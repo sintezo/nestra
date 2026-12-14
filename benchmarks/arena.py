@@ -319,6 +319,7 @@ def execute_lane(
     challenge_lead: str,
     visual_challenge: bool,
     timeout_seconds: int,
+    visual_profile: str = "logo",
 ) -> dict[str, Any]:
     """Execute one Arena lane in an isolated workspace and return full telemetry + final artifact."""
     ws = prepare_workspace(lane_dir / "workspace", starter_dir)
@@ -650,13 +651,19 @@ def execute_lane(
 
             for attempt in range(1, max_rounds + 2):
                 if attempt == 1:
+                    harness_target_note = (
+                        "- Deterministic 3D Illustration Harness: 0 hard failures (>= 18 layered vector shapes, >= 4 volumetric gradients, "
+                        "rich 3D tonal depth >= 7/16 luminance bands & >= 0.12 stddev, clean 55%+ framing without clipped limbs)."
+                        if visual_profile == "illustration"
+                        else "- Deterministic Visual Harness: 0 hard failures (valid XML/viewBox, balanced fill 12–65%, optical centering, "
+                        "WCAG contrast >= 3.0:1 on BOTH #ffffff and #0f172a, crisp 16px favicon legibility)."
+                    )
                     build_prompt = (
                         "STEP 03/04 — RHPI PLAN & IMPLEMENT (Attempt 1).\n"
                         "Use the Research Brief below and aim ABOVE the ambitious quality bar:\n"
-                        "- Deterministic Visual Harness: 0 hard failures (valid XML/viewBox, balanced fill 12–65%, optical centering, "
-                        "WCAG contrast >= 3.0:1 on BOTH #ffffff and #0f172a, crisp 16px favicon legibility).\n"
+                        f"{harness_target_note}\n"
                         f"- Independent Harsh Critic Rubric (scored by the opposite model): >= {target_score}/100.\n"
-                        "Aim for a genuinely clever, iconic, multi-layered design (not safe filler).\n\n"
+                        "Aim for genuinely jaw-dropping studio-grade craft (not safe filler).\n\n"
                         f"ORIGINAL BRIEF:\n{task_prompt.strip()}\n\n"
                         f"RESEARCH BRIEF:\n{research_brief}\n\n"
                         f"{fmt}"
@@ -692,7 +699,7 @@ def execute_lane(
                 # 02 HARNESS — Layer 1: Deterministic measurement (held-out withheld during loop!)
                 harness_res: dict[str, Any] = {"score": 100, "passed_hard_gates": True, "failures": [], "warnings": [], "pixel_checked": False}
                 if artifact_type == "svg":
-                    harness_res = arena_harness.measure_svg(cand_art, run_held_out=False)
+                    harness_res = arena_harness.measure_svg(cand_art, run_held_out=False, profile=visual_profile)
                 harness_txt = arena_harness.format_harness_report(harness_res) if artifact_type == "svg" else "Static check OK."
 
                 # Render PNG for opposite-model harsh critic
@@ -720,17 +727,26 @@ def execute_lane(
                             )
 
                 # 02 HARNESS — Layer 2: Independent Opposite-Model Harsh Critic Rubric
-                critic_prompt = (
-                    "STEP 02/04 — RHPI INDEPENDENT HARSH CRITIC (BLIND RUBRIC).\n"
-                    "Do NOT execute shell commands or create files; only read the rendered PNG if provided.\n"
-                    "Grade the candidate strictly against this 100-point rubric (be demanding — generic 'looks fine' work scores 65–75, only truly iconic studio work scores >= 88):\n"
-                    "- Concept Cleverness & Multi-Layered Meaning: 0–25\n"
+                rubric_lines = (
+                    "- 3D Volumetric Depth, Key/Rim Lighting & Material Speculars: 0–30\n"
+                    "- Anatomy, Joint Attachment, Perspective & Silhouette Appeal: 0–25\n"
+                    "- Facial Expression, Character Personality & Storytelling Detail: 0–20\n"
+                    "- Composition, Z-Layering & Grounded Contact Shadow: 0–15\n"
+                    "- Vector Craft Cleanliness (no stray gaps/clipping/artifacts): 0–10\n\n"
+                    if visual_profile == "illustration"
+                    else "- Concept Cleverness & Multi-Layered Meaning: 0–25\n"
                     "- Silhouette Memorability & 16px Recognizability: 0–25\n"
                     "- Optical Balance, Proportions & Grid Discipline: 0–20\n"
                     "- Anti-Cliché Originality (vs Research Brief): 0–20\n"
                     "- Vector / Technical Craft Precision: 0–10\n\n"
+                )
+                critic_prompt = (
+                    "STEP 02/04 — RHPI INDEPENDENT HARSH CRITIC (BLIND RUBRIC).\n"
+                    "Do NOT execute shell commands or create files; only read the rendered PNG if provided.\n"
+                    "Grade the candidate strictly against this 100-point rubric (be demanding — generic 'looks fine' work scores 60–72, only truly jaw-dropping studio work scores >= 88):\n"
+                    f"{rubric_lines}"
                     "Output MUST include a line strictly formatted as: `TOTAL_SCORE: <integer>/100`\n"
-                    "Followed by the top 2–4 concrete, surgical fixes (`Claim -> Evidence -> Concrete Fix`).\n\n"
+                    "Followed by the top 3–5 concrete, surgical coordinate/lighting/anatomy fixes (`Claim -> Evidence -> Concrete Fix`).\n\n"
                     f"ORIGINAL BRIEF:\n{task_prompt.strip()}\n\n"
                     f"RESEARCH BRIEF:\n{research_brief}\n\n"
                     f"DETERMINISTIC HARNESS:\n{harness_txt}\n"
@@ -784,7 +800,7 @@ def execute_lane(
             if best_artifact:
                 # Final HELD-OUT verification (never shown during iteration loop!)
                 if artifact_type == "svg":
-                    held_res = arena_harness.measure_svg(best_artifact, run_held_out=True)
+                    held_res = arena_harness.measure_svg(best_artifact, run_held_out=True, profile=visual_profile)
                     rhpi_log.append("\n=== HELD-OUT FINAL CHECK ===\n" + arena_harness.format_harness_report(held_res))
                 status, error, final_raw = "ok", "", best_raw
                 critique_text = "\n".join(rhpi_log)
@@ -998,12 +1014,14 @@ def main(argv: list[str] | None = None) -> int:
     starter_dir: Path | None = None
     hidden_tests_path: Path | None = None
     code_target: str | None = None
+    visual_profile = "logo"
 
     if args.task:
         spec = load_task_spec(args.task)
         title = spec.get("title", args.task)
         prompt = spec["prompt"]
         artifact_type = spec.get("artifact_type", "markdown")
+        visual_profile = spec.get("visual_profile", "logo")
         code_target = spec.get("code_target")
         if spec.get("starter_dir_abs"):
             starter_dir = Path(spec["starter_dir_abs"])
@@ -1059,6 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
             challenge_lead=args.challenge_lead,
             visual_challenge=not args.no_visual_challenge,
             timeout_seconds=args.timeout_seconds,
+            visual_profile=visual_profile,
         )
 
     if args.sequential or len(lanes) == 1:
