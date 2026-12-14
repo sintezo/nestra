@@ -23,7 +23,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 
 > **Dedicated Adversarial Code Baseline (`03-code-trap`, `v0.2.0`):** Separate from the 7 blind human-voted runs above, hidden-test code benchmarks (`6/7` hidden tests solved by Astra High; blind `CHALLENGE` critique by Neon High) caught three non-obvious production bugs inside already-strong code: BigInt DoS (`"1." + "0"*500_000 + "1"` bypassing `Decimal.adjusted()`), swallowed `WebhookError` subclasses (`except ValueError:`), and trailing-whitespace idempotency double-credit (`"evt_1"` vs `"evt_1 "`).
 >
-> **v0.3.0 Architecture:** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduces symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2) to eliminate Synthesizer Capture on high-stakes strategic and architectural decisions, while routing pure visual/UI styling honestly back to **`SOLO`**.
+> **v0.4 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** adds the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py` + optional `--intent-file` / `--raw-prompt-file` for `CHALLENGE`) scoped to logic, business/admin workflows, and session resumes — explicitly skipped on creative/visual/UX/game `SOLO` tasks per our 10+3 blind pilot results below.
 
 ---
 
@@ -143,6 +143,50 @@ For multi-line specs or diffs, pass `--task-file /tmp/brief.md` or pipe via stdi
 
 ---
 
+## Question Discipline & Targeted Intent Fidelity (`v0.4`)
+
+`v0.4` introduces two empirically calibrated additions via [`skill/SKILL.md`](skill/SKILL.md) and [`skill/scripts/intent_fidelity.py`](skill/scripts/intent_fidelity.py) (zero third-party dependencies):
+
+1. **Always-on Question Discipline (`SOLO` & dual-model):** Decide reversible choices autonomously; ask at most 1 consolidated round **only** on irreversible product forks (`0` questions on clear prompts).
+2. **Targeted / Opt-In `intent.json` Contract:** Use the minimal 4-field `intent.json` (`outcome`, `requirements[]`, `non_goals[]`, `assumptions[]`) on **logic, CLI/backend tools, business/admin workflows, multi-session resumes, and `CHALLENGE` reviews** — and skip it in `SOLO` on pure visual, creative UI/UX, and game tasks.
+
+```bash
+# Validate minimal 4-field intent.json and render a 1-screen human summary
+python3 skill/scripts/intent_fidelity.py validate intent.json
+python3 skill/scripts/intent_fidelity.py summary intent.json
+
+# Verify delivery report covers every requirement ID (with evidence) and every non-goal
+python3 skill/scripts/intent_fidelity.py check --intent intent.json --report delivery_report.json
+
+# Optional: pass intent.json + original raw prompt into an existing CHALLENGE review
+python3 skill/scripts/run_neon.py \
+  --workspace "$PWD" --nestra-mode CHALLENGE --verify-worktree \
+  --intent-file intent.json --raw-prompt-file prompt.txt \
+  --task "Audit implementation against requirements, non-goals, and original user prompt."
+
+# Non-blocking external-baseline drift observation (store-dir MUST live outside executor workspace)
+python3 skill/scripts/intent_fidelity.py snapshot --task-id task-01 --workspace "$PWD" --intent intent.json --raw-prompt prompt.txt --store-dir /tmp/nestra-pilot
+python3 skill/scripts/intent_fidelity.py observe --task-id task-01 --checkpoint resume --intent intent.json --store-dir /tmp/nestra-pilot
+python3 skill/scripts/intent_fidelity.py observe --task-id task-01 --checkpoint final --intent intent.json --store-dir /tmp/nestra-pilot
+python3 skill/scripts/intent_fidelity.py pilot-summary --store-dir /tmp/nestra-pilot --expected-tasks 10
+```
+
+### Honest 10+3 Blind Product Pilot Results (`v0.3` vs `v0.4`, Same `Astra High SOLO`)
+
+Before merging `v0.4`, we tested mandatory `intent.json` in `SOLO` against `v0.3` across **10 real blind A/B tasks** (including 2 controlled session resumes) plus a **3-task blind re-test** of the lost UX/game/resume cases after adding an anti-flattening rule:
+
+| Metric | `v0.3` (`SOLO`) | `v0.4` (`intent.json` in `SOLO`) | Honest Takeaway |
+| :--- | :---: | :---: | :--- |
+| **10-task blind A/B preference** | `4/10` | `5/10` *(1 neither)* | Delta **`+1/10`** — **below** our pre-committed `+2/10` bar for mandatory `SOLO` rollout. |
+| **3-task re-test (`#4` UX, `#8` admin inbox, `#10` game)** | `2/3` (`#4`, `#10`) | `1/3` (`#8` functional win) | Even with anti-flattening, pre-coding `intent.json` lost `0:2` on mobile UX and `0:2` on games, **but** prevented fake/broken mocks on the admin workflow (`#8`). |
+| **Questions asked (all 13 runs)** | `19` *(2 on clear prompts)* | **`5`** *(`0` on clear prompts)* | **~3.8× reduction in nagging** with zero quality loss — kept globally. |
+| **Unacceptable / truncated builds** | `1/13` | **`0/13`** | No latency penalty (`-2.5%` total build time on 10-task cohort). |
+| **Silent contract erosion (`pilot-summary`)** | — | **`0/13`** *(4 resumes verified)* | Empirically confirmed **`DEFER_HARD_PROTECTION`** — no hashes/ledgers/mutation locks needed. |
+
+**Resulting `v0.4` calibration:** Keep **Question Discipline** always on, keep **`intent.json` + `intent_fidelity.py`** strictly opt-in for logic/business/resume/`CHALLENGE` workflows, and explicitly **skip `intent.json` in `SOLO`** for visual, creative UX, and game tasks.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -211,9 +255,10 @@ nestra/
 ├── agents/
 │   └── AGENTS.snippet.md         # Routing contract injected into AGENTS.md
 ├── skill/
-│   ├── SKILL.md                  # Full Nestra v0.3 protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT)
+│   ├── SKILL.md                  # Full Nestra v0.4 protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity)
 │   └── scripts/
-│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree
+│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent context
+│       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

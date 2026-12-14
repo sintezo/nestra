@@ -94,6 +94,7 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 - `--verify-worktree`: creates a disposable detached Git worktree (mirroring HEAD + uncommitted edits), runs Neon in `auto`+sandbox inside it so tests/repro scripts execute cleanly without touching your checkout, and removes the worktree automatically on exit.
 - `--mode read-only` (default when `--verify-worktree` is omitted): uses `agy --mode plan --sandbox` for pure strategy, docs, or non-git audits.
 - `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`.
+- `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
 - Exit codes: `0` success, `75` provider quota/rate-limit, `78` recursion blocked (`NESTRA_DEPTH`), `124` timeout, `127` binary missing. Never claim a partner review ran on non-zero exit.
 
 ### 2C. Antigravity CLI / IDE (`agy`, no `delegate_task`)
@@ -113,6 +114,7 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 - `--mode read-only` (default): `codex exec -s read-only`.
 - `--mode auto --worktree`: persistent managed Git worktree for parallel `SPLIT` edits.
 - `--image <path>` (repeatable): attaches rendered PNG screenshots for visual inspection.
+- `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews.
 - Same exit codes (`0`, `75`, `78`, `124`, `127`) and `--lens` choices as `run_neon.py`.
 
 ## 3. Isolation Rules & Mode Playbooks
@@ -160,6 +162,45 @@ Replaces supervisor-driven synthesis on high-stakes open-ended decisions so neit
 ### E. Experimental Verification Lanes (`CRAFT` / `DIVERGE`, Explicit Override Only)
 
 `docs/RHPI.md`, `benchmarks/visual_harness.py`, `CRAFT`, and `DIVERGE` remain available on explicit user override as an empirical verification toolkit and benchmark harness — they are **not** auto-routed for pure visual/UI styling, where `SOLO` is faster and perceptually equivalent.
+
+## 3.5. Question Discipline & Targeted Intent Fidelity (`v0.4`, Empirically Calibrated)
+
+Across 13 blind A/B product runs (`10`-task pilot + `3`-task re-test, `v0.3` vs `v0.4`), two clear empirical boundaries emerged:
+
+1. **Question Discipline (Always On — `SOLO` and dual-model):**
+   - Resolve reversible choices autonomously and document key defaults only when helpful.
+   - Ask the user **only** when `>= 2` plausible interpretations lead to materially different products and available context does not resolve them — **max 1 consolidated round of questions** (`0` questions on clear prompts). *(Across 13 blind runs: `5` vs `19` total questions, `0` unnecessary questions on clear prompts.)*
+
+2. **Targeted / Optional `intent.json` Contract (Opt-In, NOT Forced on Creative `SOLO`):**
+   - **Use** ONE minimal 4-field `intent.json` contract for **logic, backend/CLI tools, business/admin workflows, multi-session resumes, and `CHALLENGE` reviews** — where structured acceptance criteria prevent incomplete/mocked flows and keep long work aligned without requiring a second model:
+     ```json
+     {
+       "outcome": "Who, in what situation, achieves what product result",
+       "requirements": [
+         {
+           "id": "REQ-1",
+           "text": "Concrete requirement",
+           "source": "user",
+           "acceptance_check": "Observable way to verify REQ-1 before delivery"
+         }
+       ],
+       "non_goals": ["Explicit boundary against unwanted scope creep or bloat"],
+       "assumptions": [
+         {
+           "decision": "Reversible choice taken autonomously",
+           "impact": "What changes if wrong",
+           "default": "Chosen default"
+         }
+       ]
+     }
+     ```
+   - **Skip `intent.json` in `SOLO`** on **minor local fixes, unambiguous one-liners, and creative/visual/UX-driven or game tasks** (e.g., mobile onboarding UX, micro-games, visual styling), where pre-coding JSON contracts consistently over-constrained craft (`0:2` on mobile UX and `0:2` on browser games in blind testing).
+
+**Lifecycle rules whenever `intent.json` is used (`intent.json` is a commitment floor, never a creative ceiling):**
+1. **Before coding (Interpretation & Anti-Flattening):** Separate `user` and `context` requirements from `inferred` requirements and `assumptions`. Use `non_goals` **only** to block unwanted scope creep or infrastructure bloat (e.g., unsolicited auth, backend/DB, network multiplayer, multi-page suites) — **never** to strip core interactivity or UX polish. Keep `assumptions` lean without freezing bare-bones layouts before building.
+2. **During execution & after session resumes (Continuity):** Reload `intent.json` on every session resume or delegation to preserve all commitments while still delivering a complete, ergonomic end-to-end product. Every change to a requirement requires an explicit cause and source (`user` directive or documented `context` contradiction that never unilaterally overrides explicit user instructions). Neither implementation difficulty nor `source: inferred` justifies weakening `user|context` requirements.
+3. **Before delivery (Verification):** Verify every `requirement.id` (`acceptance_check`) and every `non_goal` (`intent_fidelity.py validate` / `summary` / `check`). When the existing router invokes `CHALLENGE`, pass `--intent-file intent.json --raw-prompt-file <raw-prompt>` so the blind reviewer audits both requirement fulfillment and initial interpretation fidelity.
+4. **Hard mechanical locking deferred (`DEFER_HARD_PROTECTION`):** Across all `13/13` pilot & re-test runs (including 4 controlled session resumes), external-baseline drift observation (`intent_fidelity.py snapshot` / `observe` / `pilot-summary`) confirmed **`0/13` silent contract erosion** and **`0/13` missing contracts** — no hashes, ledgers, or automatic mutation locks are warranted.
 
 ## 4. Evidence Format & Stop-Rule
 

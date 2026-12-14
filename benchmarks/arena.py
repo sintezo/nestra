@@ -268,6 +268,8 @@ def call_model(
     images: list[Path] | None = None,
     lens: str = "general",
     creative_axis: str = "none",
+    intent_file: Path | None = None,
+    raw_prompt_file: Path | None = None,
 ) -> dict[str, Any]:
     """Invoke Neon or Astra via Nestra CLI wrappers and return structured telemetry."""
     started = time.monotonic()
@@ -295,6 +297,10 @@ def call_model(
             ]
             if timeout_seconds > 0:
                 cmd.extend(["--timeout-seconds", str(timeout_seconds)])
+            if intent_file is not None:
+                cmd.extend(["--intent-file", str(intent_file)])
+                if raw_prompt_file is not None:
+                    cmd.extend(["--raw-prompt-file", str(raw_prompt_file)])
             start_m, end_m = "=== NEON RESPONSE ===", "=== END NEON RESPONSE ==="
         elif model_role == "astra":
             cmd = [
@@ -315,6 +321,10 @@ def call_model(
             ]
             if timeout_seconds > 0:
                 cmd.extend(["--timeout-seconds", str(timeout_seconds)])
+            if intent_file is not None:
+                cmd.extend(["--intent-file", str(intent_file)])
+                if raw_prompt_file is not None:
+                    cmd.extend(["--raw-prompt-file", str(raw_prompt_file)])
             for img in images or []:
                 cmd.extend(["--image", str(img)])
             start_m, end_m = "=== ASTRA RESPONSE ===", "=== END ASTRA RESPONSE ==="
@@ -444,6 +454,7 @@ def execute_lane(
     visual_challenge: bool,
     timeout_seconds: int,
     visual_profile: str = "logo",
+    intent_file: Path | None = None,
 ) -> dict[str, Any]:
     """Execute one Arena lane in an isolated workspace and return full telemetry + final artifact."""
     ws = prepare_workspace(lane_dir / "workspace", starter_dir)
@@ -518,15 +529,31 @@ def execute_lane(
                 f"{visual_note}\n"
                 f"FINISHED ARTIFACT TO CHALLENGE:\n```\n{draft_artifact}\n```\n"
             )
-            rev_res = call_model(
-                reviewer,
-                review_prompt,
-                ws,
-                "CHALLENGE",
-                exec_mode="read-only",
-                timeout_seconds=timeout_seconds,
-                images=preview_images if reviewer == "astra" else None,
-            )
+            raw_prompt_copy: Path | None = None
+            try:
+                if intent_file is not None:
+                    with tempfile.NamedTemporaryFile(
+                        "w", encoding="utf-8", prefix="nestra-raw-prompt-", suffix=".txt", delete=False
+                    ) as tf_prompt:
+                        tf_prompt.write(task_prompt)
+                        raw_prompt_copy = Path(tf_prompt.name)
+                rev_res = call_model(
+                    reviewer,
+                    review_prompt,
+                    ws,
+                    "CHALLENGE",
+                    exec_mode="read-only",
+                    timeout_seconds=timeout_seconds,
+                    images=preview_images if reviewer == "astra" else None,
+                    intent_file=intent_file,
+                    raw_prompt_file=raw_prompt_copy,
+                )
+            finally:
+                if raw_prompt_copy is not None:
+                    try:
+                        raw_prompt_copy.unlink()
+                    except OSError:
+                        pass
             trace.append(
                 {
                     "step": "blind_challenge",
@@ -1353,6 +1380,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional override for Astra reasoning effort (low|medium|high|xhigh).",
     )
     parser.add_argument(
+        "--intent-file",
+        default="",
+        help="Optional v0.4 intent.json contract passed read-only (with raw prompt) into CHALLENGE reviews.",
+    )
+    parser.add_argument(
         "--out-dir",
         default="",
         help="Optional custom output directory (default: benchmarks/runs/<timestamp>-<slug>).",
@@ -1428,6 +1460,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.astra_effort:
         os.environ["NESTRA_ASTRA_EFFORT"] = args.astra_effort
 
+    intent_file_path: Path | None = None
+    if args.intent_file:
+        intent_file_path = Path(args.intent_file).expanduser().resolve()
+        if not intent_file_path.is_file():
+            print(f"[Arena] ERROR: intent file not found: {intent_file_path}", file=sys.stderr)
+            return 2
+
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_id = f"{ts}-{slug}"
     run_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (RUNS_DIR / run_id)
@@ -1453,6 +1492,7 @@ def main(argv: list[str] | None = None) -> int:
             visual_challenge=not args.no_visual_challenge,
             timeout_seconds=args.timeout_seconds,
             visual_profile=visual_profile,
+            intent_file=intent_file_path,
         )
 
     if args.sequential or len(lanes) == 1:

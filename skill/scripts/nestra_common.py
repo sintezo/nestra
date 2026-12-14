@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Iterator
+
+from intent_fidelity import validate_intent_data
 
 
 EXIT_RECURSION_BLOCKED = 78
@@ -201,3 +204,54 @@ def disposable_verify_worktree(workspace: Path) -> Iterator[tuple[Path, bool]]:
     finally:
         _git(repo_root, "worktree", "remove", "--force", str(wt_root))
         shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def build_intent_context_block(
+    intent_file: str | None = None,
+    raw_prompt_file: str | None = None,
+) -> str:
+    """Load optional read-only v0.4 `intent.json` (+ raw prompt) for partner review.
+
+    Returns an empty string when `intent_file` is omitted (preserving zero-overhead SOLO).
+    Raises ValueError or FileNotFoundError if supplied files are missing or invalid.
+    """
+    if not intent_file:
+        if raw_prompt_file:
+            raise ValueError("--raw-prompt-file requires --intent-file.")
+        return ""
+
+    intent_path = Path(intent_file).expanduser().resolve()
+    if not intent_path.is_file():
+        raise FileNotFoundError(f"intent file does not exist: {intent_path}")
+
+    raw_text = intent_path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in intent file {intent_path}: {exc}") from exc
+
+    errors = validate_intent_data(data)
+    if errors:
+        raise ValueError("invalid v0.4 intent.json: " + " | ".join(errors))
+
+    parts = [
+        "\n\n[INTENT FIDELITY CONTRACT (v0.4 — READ-ONLY AUDIT TARGET)]\n"
+        "Verify every requirement `id` (`acceptance_check`) and every `non_goals` boundary in the deliverable.\n"
+        "Check for silent requirement drops, scope creep against `non_goals`, and unjustified weakening of "
+        "`user|context` requirements (neither implementation difficulty nor `source: inferred` justifies weakening them).\n"
+        f"INTENT.JSON:\n```json\n{json.dumps(data, indent=2, ensure_ascii=False)}\n```"
+    ]
+
+    if raw_prompt_file:
+        prompt_path = Path(raw_prompt_file).expanduser().resolve()
+        if not prompt_path.is_file():
+            raise FileNotFoundError(f"raw prompt file does not exist: {prompt_path}")
+        raw_prompt = prompt_path.read_text(encoding="utf-8")
+        if not raw_prompt.strip():
+            raise ValueError(f"raw prompt file must not be empty: {prompt_path}")
+        parts.append(
+            "\nORIGINAL RAW USER PROMPT (check whether `intent.json` faithfully reflects user intent):\n"
+            f"```\n{raw_prompt}\n```"
+        )
+
+    return "\n".join(parts) + "\n"
