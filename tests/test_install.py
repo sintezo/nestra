@@ -50,9 +50,11 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "run_astra.py").is_file())
                 self.assertTrue((base / "scripts" / "calibrate.py").is_file())
                 self.assertTrue((base / "scripts" / "intent_fidelity.py").is_file())
+                self.assertTrue((base / "scripts" / "verify_delivery.py").is_file())
                 self.assertTrue(os.access(base / "scripts" / "run_neon.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "run_astra.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "intent_fidelity.py", os.X_OK))
+                self.assertTrue(os.access(base / "scripts" / "verify_delivery.py", os.X_OK))
 
             content1 = codex_agents.read_text(encoding="utf-8")
             self.assertIn("# My Personal Rules", content1)

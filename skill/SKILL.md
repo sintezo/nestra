@@ -95,6 +95,7 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 - `--mode read-only` (default when `--verify-worktree` is omitted): uses `agy --mode plan --sandbox` for pure strategy, docs, or non-git audits.
 - `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`.
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
+- `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews as objective runtime evidence.
 - Exit codes: `0` success, `75` provider quota/rate-limit, `78` recursion blocked (`NESTRA_DEPTH`), `124` timeout, `127` binary missing. Never claim a partner review ran on non-zero exit.
 
 ### 2C. Antigravity CLI / IDE (`agy`, no `delegate_task`)
@@ -115,6 +116,7 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 - `--mode auto --worktree`: persistent managed Git worktree for parallel `SPLIT` edits.
 - `--image <path>` (repeatable): attaches rendered PNG screenshots for visual inspection.
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews.
+- `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews.
 - Same exit codes (`0`, `75`, `78`, `124`, `127`) and `--lens` choices as `run_neon.py`.
 
 ## 3. Isolation Rules & Mode Playbooks
@@ -201,6 +203,19 @@ Across 13 blind A/B product runs (`10`-task pilot + `3`-task re-test, `v0.3` vs 
 2. **During execution & after session resumes (Continuity):** Reload `intent.json` on every session resume or delegation to preserve all commitments while still delivering a complete, ergonomic end-to-end product. Every change to a requirement requires an explicit cause and source (`user` directive or documented `context` contradiction that never unilaterally overrides explicit user instructions). Neither implementation difficulty nor `source: inferred` justifies weakening `user|context` requirements.
 3. **Before delivery (Verification):** Verify every `requirement.id` (`acceptance_check`) and every `non_goal` (`intent_fidelity.py validate` / `summary` / `check`). When the existing router invokes `CHALLENGE`, pass `--intent-file intent.json --raw-prompt-file <raw-prompt>` so the blind reviewer audits both requirement fulfillment and initial interpretation fidelity.
 4. **Hard mechanical locking deferred (`DEFER_HARD_PROTECTION`):** Across all `13/13` pilot & re-test runs (including 4 controlled session resumes), external-baseline drift observation (`intent_fidelity.py snapshot` / `observe` / `pilot-summary`) confirmed **`0/13` silent contract erosion** and **`0/13` missing contracts** — no hashes, ledgers, or automatic mutation locks are warranted.
+
+## 3.6. Working Delivery (`v0.5` — Draft / Pending 12-Task Blind Pilot)
+
+Works natively in **`SOLO`** (zero mandatory 2nd model, Python stdlib only) for executable web apps and CLI/backend deliverables via `skill/scripts/verify_delivery.py`:
+
+1. **Complete-First + Rollback Snapshot:** Finish writing a complete, runnable artifact *before* running verification. Archive it via `verify_delivery.py snapshot` (or automatic attempt-1 snapshot) so a failed/timed-out fix can always restore the last working version (`verify_delivery.py restore`).
+2. **Task-Specific Acceptance Trial (1 sentence, no extra file/questions):** Formulate the core user action (+ 1 key secondary action if present) → expected observable business outcome. Do **not** rely on blind random button clicking or static syntax alone.
+3. **Bounded Execution (`<= 30s` shared verifier budget, max 2 attempts):** Run `verify_delivery.py run --target-type web|cli --target <path> --acceptance "<action -> outcome>" --probe-script|--probe-cmd ... --session-dir <outside-dir>`. Both the initial check and optional retest share **one `30s` OS-enforced (`killpg`) verifier budget** (and the full verify+fix cycle stays inside the final `20%` of the task budget). **Hard Stop-Rule:** max 1 probe → max 1 fix → max 1 retest. General static checks (`node --check`, `</html>`, `TODO`) remain strictly `diagnostic_only`.
+4. **Honest Verdict Taxonomy:**
+   - **`PASS`** — ONLY when the runtime probe actually executed within budget and confirmed the expected outcome.
+   - **`FAIL`** — the runtime probe observed a concrete defect or non-zero exit.
+   - **`UNVERIFIED`** — runtime execution was unavailable (e.g., no local Playwright/browser), timed out, or hit the attempt/budget cap. Static checks **never** produce `PASS`.
+5. **Human-First Handover:** Put the launch link or run command FIRST, followed by 1 plain sentence stating what was actually verified (or honestly stating what could not be verified when `UNVERIFIED`). Optionally pass `--delivery-report-file <session-dir>/last_report.json` when `CHALLENGE` runs.
 
 ## 4. Evidence Format & Stop-Rule
 

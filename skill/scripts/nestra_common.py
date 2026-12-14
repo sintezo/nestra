@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterator
 
 from intent_fidelity import validate_intent_data
+from verify_delivery import validate_delivery_report_data
 
 
 EXIT_RECURSION_BLOCKED = 78
@@ -255,3 +256,47 @@ def build_intent_context_block(
         )
 
     return "\n".join(parts) + "\n"
+
+
+def build_delivery_report_block(delivery_report_file: str | None = None) -> str:
+    """Load optional read-only v0.5 `verify_delivery.py` JSON report for partner review.
+
+    Returns an empty string when omitted (preserving zero-overhead SOLO).
+    Raises ValueError or FileNotFoundError if supplied file is missing or invalid.
+    """
+    if not delivery_report_file:
+        return ""
+
+    report_path = Path(delivery_report_file).expanduser().resolve()
+    if not report_path.is_file():
+        raise FileNotFoundError(f"delivery report file does not exist: {report_path}")
+
+    try:
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in delivery report {report_path}: {exc}") from exc
+
+    errors = validate_delivery_report_data(data)
+    if errors:
+        raise ValueError("invalid v0.5 delivery report: " + " | ".join(errors))
+
+    compact = {
+        "verdict": data["verdict"],
+        "runtime_executed": data["runtime_executed"],
+        "reason": data["reason"],
+        "target_type": data["target_type"],
+        "acceptance": data["acceptance"],
+        "probe_returncode": data.get("probe_returncode"),
+        "attempt": data.get("attempt"),
+        "max_attempts": data.get("max_attempts"),
+        "duration_seconds": data.get("duration_seconds"),
+        "elapsed_seconds": data.get("elapsed_seconds"),
+        "budget_seconds": data.get("budget_seconds"),
+        "timed_out": data.get("timed_out"),
+        "diagnostics": data.get("diagnostics", []),
+    }
+    return (
+        "\n\n[WORKING DELIVERY VERIFICATION REPORT (v0.5 — READ-ONLY RUNTIME EVIDENCE)]\n"
+        "Treat `verdict=UNVERIFIED` honestly as unverified runtime behavior (never assume static checks prove runtime works).\n"
+        f"DELIVERY_REPORT.JSON:\n```json\n{json.dumps(compact, indent=2, ensure_ascii=False)}\n```\n"
+    )

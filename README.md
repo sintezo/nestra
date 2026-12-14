@@ -187,6 +187,32 @@ Before merging `v0.4`, we tested mandatory `intent.json` in `SOLO` against `v0.3
 
 ---
 
+## Working Delivery (`v0.5` — Draft, Pending 12-Task Blind Pilot)
+
+`v0.5` adds [`skill/scripts/verify_delivery.py`](skill/scripts/verify_delivery.py) (zero third-party dependencies) to standardize **complete-first artifact snapshots/rollback, isolated local HTTP/CLI probe execution, a shared `30s` OS-enforced (`killpg`) verifier budget across max 2 attempts, and honest `PASS | FAIL | UNVERIFIED` verdicts** — while keeping the acceptance assertion specific to each task (`action -> observable outcome`):
+
+```bash
+# Run a task-specific web probe (auto-snapshots complete artifact on attempt 1, serves on 127.0.0.1:0)
+python3 skill/scripts/verify_delivery.py run \
+  --target-type web --target ./index.html \
+  --acceptance "Open ticket, change status, reload, and verify status persists" \
+  --probe-script /tmp/probe.js --session-dir /tmp/nestra-verify-session --json
+
+# Run a CLI smoke/test probe in an isolated temp cwd (shared 30s budget, max 2 attempts)
+python3 skill/scripts/verify_delivery.py run \
+  --target-type cli --target ./app.py \
+  --acceptance "CLI validates sample Markdown links and exits 0" \
+  --probe-cmd "python3 -m unittest discover -s /path/to/app -v" \
+  --session-dir /tmp/nestra-verify-cli --json
+
+# Roll back immediately if a fix attempt breaks or truncates the artifact
+python3 skill/scripts/verify_delivery.py restore --session-dir /tmp/nestra-verify-session
+```
+
+> **Pilot status (`v0.5` Draft):** Pending the 12-task paired blind pilot (`v0.4` vs `v0.5` on identical `Astra High SOLO`: 4 repros, 4 new interactive web, 2 CLI/backend, 2 visual controls) with frozen hidden acceptance scenarios. Release gate requires all 5 criteria: `>= +2` net verified functional deliveries, `0` increase in timeouts/incomplete artifacts, `0` false `PASS` declarations, median overhead `<= 25s` and `<= 20%`, and not losing both visual controls.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -255,10 +281,11 @@ nestra/
 ├── agents/
 │   └── AGENTS.snippet.md         # Routing contract injected into AGENTS.md
 ├── skill/
-│   ├── SKILL.md                  # Full Nestra v0.4 protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity)
+│   ├── SKILL.md                  # Full Nestra protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity, Working Delivery)
 │   └── scripts/
-│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent context
+│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
+│       ├── verify_delivery.py    # v0.5 bounded Working Delivery verifier (snapshot/rollback, 30s budget, PASS/FAIL/UNVERIFIED)
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

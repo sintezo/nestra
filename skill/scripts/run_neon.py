@@ -26,6 +26,7 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
+    build_delivery_report_block,
     build_intent_context_block,
     build_preamble,
     check_recursion_guard,
@@ -140,6 +141,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional path to the original raw user prompt (used with --intent-file to audit interpretation).",
     )
     parser.add_argument(
+        "--delivery-report-file",
+        default="",
+        help="Optional path to a v0.5 verify_delivery.py JSON report to inject read-only runtime evidence.",
+    )
+    parser.add_argument(
         "--timeout-seconds",
         type=int,
         default=0,
@@ -191,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         intent_block = build_intent_context_block(
             args.intent_file or None, args.raw_prompt_file or None
         )
+        delivery_block = build_delivery_report_block(args.delivery_report_file or None)
     except (OSError, ValueError) as exc:
         emit(f"[Neon] ERROR: {exc}")
         return 2
@@ -201,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         + task
         + intent_block
+        + delivery_block
     )
 
     wt_ctx = (
