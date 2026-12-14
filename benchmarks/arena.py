@@ -622,6 +622,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional override for Astra model ID (default: run_astra.py default).",
     )
     parser.add_argument(
+        "--astra-effort",
+        default="",
+        help="Optional override for Astra reasoning effort (low|medium|high|xhigh).",
+    )
+    parser.add_argument(
         "--out-dir",
         default="",
         help="Optional custom output directory (default: benchmarks/runs/<timestamp>-<slug>).",
@@ -692,6 +697,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["NESTRA_NEON_MODEL"] = args.neon_model
     if args.astra_model:
         os.environ["NESTRA_ASTRA_MODEL"] = args.astra_model
+    if args.astra_effort:
+        os.environ["NESTRA_ASTRA_EFFORT"] = args.astra_effort
 
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_id = f"{ts}-{slug}"
