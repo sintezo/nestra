@@ -180,6 +180,7 @@ install_target() {
   else
     mkdir -p "$skill_dir/scripts"
     cp "$SKILL_SRC/SKILL.md" "$skill_dir/SKILL.md"
+    cp "$SKILL_SRC/scripts/nestra_common.py" "$skill_dir/scripts/nestra_common.py"
     cp "$SKILL_SRC/scripts/run_neon.py" "$skill_dir/scripts/run_neon.py"
     cp "$SKILL_SRC/scripts/run_astra.py" "$skill_dir/scripts/run_astra.py"
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"

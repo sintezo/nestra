@@ -45,6 +45,7 @@ class TestInstaller(unittest.TestCase):
 
             for base in (home / ".codex" / "skills" / "nestra", home / ".gemini" / "config" / "skills" / "nestra"):
                 self.assertTrue((base / "SKILL.md").is_file())
+                self.assertTrue((base / "scripts" / "nestra_common.py").is_file())
                 self.assertTrue((base / "scripts" / "run_neon.py").is_file())
                 self.assertTrue((base / "scripts" / "run_astra.py").is_file())
                 self.assertTrue((base / "scripts" / "calibrate.py").is_file())

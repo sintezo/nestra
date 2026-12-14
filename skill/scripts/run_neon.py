@@ -4,25 +4,35 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from nestra_common import (  # noqa: E402
+    CHALLENGE_LENSES,
+    EXIT_QUOTA_LIMITED,
+    EXIT_RECURSION_BLOCKED,
+    EXIT_TIMEOUT,
+    build_preamble,
+    check_recursion_guard,
+    child_env_with_depth,
+    disposable_verify_worktree,
+    is_quota_error,
+)
+
 
 DEFAULT_MODEL = os.environ.get("NESTRA_NEON_MODEL", "gemini-4-neon-high")
-
-ANTI_RECURSION_HEADER = """[NESTRA — DELEGATED PARTNER RUN (CHILD)]
-You are acting as the delegated partner (Gemini 4 Neon High) invoked by Astra High.
-CRITICAL ANTI-RECURSION RULE: Work strictly SOLO. Do NOT load or trigger the `nestra` or `duo` skill, do NOT delegate back to Astra/Codex, and do NOT invoke partner runs.
-Mode: {nestra_mode}
-Respond directly with concise, evidence-backed output matching the brief below.
----
-"""
 
 
 def emit(message: str) -> None:
@@ -72,7 +82,7 @@ def summarize_tool(tool_name: str, tool_info: dict[str, Any]) -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run Gemini 4 Neon via `agy` CLI as a Nestra partner from Codex."
+        description="Run Gemini 4 Neon via `agy` CLI as a Nestra partner."
     )
     task_group = parser.add_mutually_exclusive_group(required=True)
     task_group.add_argument("--task", help="Inline prompt/brief for Neon.")
@@ -88,12 +98,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="read-only uses `agy --mode plan --sandbox`; auto uses `agy --mode auto --sandbox`.",
     )
     parser.add_argument(
+        "--verify-worktree",
+        action="store_true",
+        help="Run CHALLENGE verification inside a disposable detached Git worktree (with auto+sandbox) and clean up afterward.",
+    )
+    parser.add_argument(
         "--nestra-mode",
-        "--duo-mode",
         dest="nestra_mode",
         choices=("CHALLENGE", "BLIND", "SPLIT", "SOLO"),
         default="CHALLENGE",
         help="Nestra collaboration mode metadata for the child preamble.",
+    )
+    parser.add_argument(
+        "--lens",
+        choices=tuple(CHALLENGE_LENSES.keys()),
+        default="general",
+        help="Optional adversarial CHALLENGE focus lens (default: general).",
     )
     parser.add_argument(
         "--model",
@@ -104,7 +124,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--timeout-seconds",
         type=int,
         default=0,
-        help="Optional `agy --print-timeout` in seconds (0 = wait until turn completes).",
+        help="Optional hard wall-clock timeout in seconds (0 = wait until turn completes).",
     )
     return parser.parse_args(argv)
 
@@ -119,6 +139,14 @@ def load_task(args: argparse.Namespace) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    allowed, depth, max_depth = check_recursion_guard()
+    if not allowed:
+        emit(
+            f"[Neon] ERROR: recursion guard triggered (NESTRA_DEPTH={depth} >= NESTRA_MAX_DEPTH={max_depth}). "
+            "Delegated children must work SOLO."
+        )
+        return EXIT_RECURSION_BLOCKED
+
     args = parse_args(argv)
     try:
         task = load_task(args)
@@ -135,139 +163,204 @@ def main(argv: list[str] | None = None) -> int:
         emit("[Neon] ERROR: `agy` executable not found in PATH or ~/.local/bin/agy")
         return 127
 
-    workspace = os.path.abspath(os.path.expanduser(args.workspace))
-    if not os.path.isdir(workspace):
-        emit(f"[Neon] ERROR: workspace does not exist: {workspace}")
+    workspace_path = Path(os.path.abspath(os.path.expanduser(args.workspace)))
+    if not workspace_path.is_dir():
+        emit(f"[Neon] ERROR: workspace does not exist: {workspace_path}")
         return 2
 
-    agy_mode = "plan" if args.mode == "read-only" else "auto"
-    full_prompt = ANTI_RECURSION_HEADER.format(nestra_mode=args.nestra_mode) + task
+    full_prompt = build_preamble("Gemini 4 Neon High", "the lead model", args.nestra_mode, args.lens) + task
 
-    command = [
-        agy,
-        "--model",
-        args.model,
-        "--mode",
-        agy_mode,
-        "--sandbox",
-        "--output-format",
-        "stream-json",
-    ]
-    if args.timeout_seconds > 0:
-        command.extend(["--print-timeout", f"{args.timeout_seconds}s"])
-    command.extend(["-p", full_prompt])
-
-    env = os.environ.copy()
-    # Ensure `agy` uses its normal logged-in Keychain session rather than T3's file-storage override.
-    env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)
-
-    emit(
-        f"[Neon] model={args.model} mode={args.mode} ({agy_mode}+sandbox) "
-        f"nestra={args.nestra_mode}"
+    wt_ctx = (
+        disposable_verify_worktree(workspace_path)
+        if args.verify_worktree
+        else contextlib.nullcontext((workspace_path, False))
     )
 
-    process = subprocess.Popen(
-        command,
-        cwd=workspace,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
+    with wt_ctx as (effective_ws, using_wt):
+        if args.verify_worktree and not using_wt:
+            emit("[Neon] note: --verify-worktree requested outside a Git repo; falling back to requested mode.")
 
-    final_response = ""
-    final_status = None
-    streamed_chunks: list[str] = []
+        effective_mode = "auto" if using_wt else args.mode
+        agy_mode = "plan" if effective_mode == "read-only" else "auto"
 
-    def stop_child() -> None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        command = [
+            agy,
+            "--model",
+            args.model,
+            "--mode",
+            agy_mode,
+            "--sandbox",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+        # `--mode plan` relies on slash-command expansion in `agy`; only disable slash commands in `auto` mode.
+        if agy_mode == "auto":
+            command.append("--disable-slash-commands")
+        if args.timeout_seconds > 0:
+            command.extend(["--print-timeout", f"{args.timeout_seconds}s"])
+
+        env = child_env_with_depth(os.environ, depth)
+        # Ensure `agy` uses its normal logged-in Keychain session rather than T3's file-storage override.
+        env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)
+
+        wt_tag = " verify-worktree=on" if using_wt else ""
+        lens_tag = f" lens={args.lens}" if args.lens != "general" else ""
+        emit(
+            f"[Neon] model={args.model} mode={effective_mode} ({agy_mode}+sandbox) "
+            f"nestra={args.nestra_mode}{lens_tag}{wt_tag}"
+        )
+
+        process = subprocess.Popen(
+            command,
+            cwd=str(effective_ws),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+
+        timed_out = False
+        final_response = ""
+        final_status: str | None = None
+        streamed_chunks: list[str] = []
+        raw_log_lines: list[str] = []
+
+        def stop_child() -> None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
-                pass
-
-    try:
-        assert process.stdout is not None
-        for raw_line in process.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
+                return
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                emit(f"[Neon] {line}")
-                continue
-            if not isinstance(event, dict):
-                continue
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
-            kind = str(event.get("event", ""))
-            if kind == "init":
-                init = event.get("init") if isinstance(event.get("init"), dict) else {}
-                conv_id = event.get("conversation_id", "unknown")
-                emit(
-                    f"[Neon] session {conv_id} (model={init.get('model', args.model)}, "
-                    f"perm={init.get('permission_mode', '?')})"
-                )
-            elif kind == "step_update":
-                su = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
-                step_type = str(su.get("step_type", ""))
-                state = str(su.get("state", ""))
-                if step_type == "tool":
-                    tool_name = str(su.get("tool_name") or "tool")
-                    tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                    if state == "ACTIVE":
-                        emit(f"[Neon] tool: {summarize_tool(tool_name, tool_info)}")
-                    elif state == "DONE":
-                        dur = su.get("duration_seconds")
-                        dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-                        emit(f"[Neon] tool done: {tool_name}{dur_str}")
-                elif step_type == "agent_response":
-                    delta = su.get("text_delta")
-                    if isinstance(delta, str) and delta:
-                        streamed_chunks.append(delta)
-            elif kind == "result":
-                res = event.get("result") if isinstance(event.get("result"), dict) else {}
-                final_status = str(res.get("status", "UNKNOWN"))
-                resp = res.get("response")
-                if isinstance(resp, str) and resp.strip():
-                    final_response = resp.strip()
-                usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
-                dur = res.get("duration_seconds")
-                dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
-                emit(
-                    f"[Neon] completed status={final_status} duration={dur_str} "
-                    f"(in={usage.get('input_tokens', '?')}, out={usage.get('output_tokens', '?')}, "
-                    f"think={usage.get('thinking_tokens', '?')})"
-                )
-    except KeyboardInterrupt:
-        emit("[Neon] interrupted; stopping child process")
-        stop_child()
-        return 130
+        def write_prompt() -> None:
+            assert process.stdin is not None
+            payload = json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False) + "\n"
+            try:
+                process.stdin.write(payload)
+                process.stdin.flush()
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
 
-    return_code = process.wait()
-    output_text = final_response or "".join(streamed_chunks).strip()
-    if output_text:
-        emit("\n=== NEON RESPONSE ===\n" + output_text + "\n=== END NEON RESPONSE ===")
+        writer_thread = threading.Thread(target=write_prompt, daemon=True)
+        writer_thread.start()
 
-    if return_code != 0:
-        emit(f"[Neon] ERROR: agy exited with code {return_code}")
-        return return_code
-    if final_status and final_status != "SUCCESS":
-        emit(f"[Neon] ERROR: agy finished with status {final_status}")
-        return 1
-    if not output_text:
-        emit("[Neon] ERROR: empty response from agy")
-        return 1
-    return 0
+        timer: threading.Timer | None = None
+        if args.timeout_seconds > 0:
+            # Give agy's internal --print-timeout a tiny grace window, then enforce hard killpg.
+            hard_seconds = args.timeout_seconds + 5
+
+            def on_timeout() -> None:
+                nonlocal timed_out
+                timed_out = True
+                emit(f"[Neon] ERROR: timed out after {args.timeout_seconds}s; stopping child process")
+                stop_child()
+
+            timer = threading.Timer(hard_seconds, on_timeout)
+            timer.daemon = True
+            timer.start()
+
+        try:
+            assert process.stdout is not None
+            for raw_line in process.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                raw_log_lines.append(line)
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    emit(f"[Neon] {line}")
+                    continue
+                if not isinstance(event, dict):
+                    continue
+
+                kind = str(event.get("event", ""))
+                if kind == "init":
+                    init = event.get("init") if isinstance(event.get("init"), dict) else {}
+                    conv_id = event.get("conversation_id", "unknown")
+                    emit(
+                        f"[Neon] session {conv_id} (model={init.get('model', args.model)}, "
+                        f"perm={init.get('permission_mode', '?')})"
+                    )
+                elif kind == "step_update":
+                    su = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+                    step_type = str(su.get("step_type", ""))
+                    state = str(su.get("state", ""))
+                    if step_type == "tool":
+                        tool_name = str(su.get("tool_name") or "tool")
+                        tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                        if state == "ACTIVE":
+                            emit(f"[Neon] tool: {summarize_tool(tool_name, tool_info)}")
+                        elif state == "DONE":
+                            dur = su.get("duration_seconds")
+                            dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                            emit(f"[Neon] tool done: {tool_name}{dur_str}")
+                    elif step_type == "agent_response":
+                        delta = su.get("text_delta")
+                        if isinstance(delta, str) and delta:
+                            streamed_chunks.append(delta)
+                elif kind == "result":
+                    res = event.get("result") if isinstance(event.get("result"), dict) else {}
+                    final_status = str(res.get("status", "UNKNOWN"))
+                    resp = res.get("response")
+                    if isinstance(resp, str) and resp.strip():
+                        final_response = resp.strip()
+                    usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+                    dur = res.get("duration_seconds")
+                    dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
+                    emit(
+                        f"[Neon] completed status={final_status} duration={dur_str} "
+                        f"(in={usage.get('input_tokens', '?')}, out={usage.get('output_tokens', '?')}, "
+                        f"think={usage.get('thinking_tokens', '?')})"
+                    )
+        except KeyboardInterrupt:
+            emit("[Neon] interrupted; stopping child process")
+            if timer is not None:
+                timer.cancel()
+            stop_child()
+            return 130
+        finally:
+            if timer is not None:
+                timer.cancel()
+            writer_thread.join(timeout=2)
+
+        return_code = process.wait()
+        output_text = final_response or "".join(streamed_chunks).strip()
+        if output_text:
+            emit("\n=== NEON RESPONSE ===\n" + output_text + "\n=== END NEON RESPONSE ===")
+
+        combined_log = "\n".join(raw_log_lines)
+        if timed_out or "DEADLINE_EXCEEDED" in combined_log or "print_timeout" in combined_log:
+            return EXIT_TIMEOUT
+        if return_code != 0 or (final_status and final_status != "SUCCESS"):
+            if is_quota_error(combined_log):
+                emit("[Neon] ERROR: provider quota/rate limit reached")
+                return EXIT_QUOTA_LIMITED
+            if return_code != 0:
+                emit(f"[Neon] ERROR: agy exited with code {return_code}")
+                return return_code
+            emit(f"[Neon] ERROR: agy finished with status {final_status}")
+            return 1
+        if not output_text:
+            emit("[Neon] ERROR: empty response from agy")
+            return 1
+        return 0
 
 
 if __name__ == "__main__":

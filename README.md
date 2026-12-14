@@ -1,25 +1,37 @@
 # Nestra
 
-**Nestra** (**Ne**on + A**stra**) is a lightweight, project-agnostic dual-model collaboration protocol for **Gemini 4 Neon (High)** and **GPT-6.3 Astra (High)**.
+**Nestra** is a lightweight, project-agnostic **dual-model collaboration protocol** — born from pairing **Gemini 4 Neon (High)** and **GPT-6.3 Astra (High)** (`Ne`on + A`stra`), and designed to stay model-agnostic (`lead / partner`) across model generations.
 
-It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a single skill ([`SKILL.md`](skill/SKILL.md)), a concise routing contract ([`AGENTS.snippet.md`](agents/AGENTS.snippet.md)), and two zero-dependency Python CLI bridges ([`run_neon.py`](skill/scripts/run_neon.py) & [`run_astra.py`](skill/scripts/run_astra.py)) that work across:
+It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a single skill ([`SKILL.md`](skill/SKILL.md)), a concise routing contract ([`AGENTS.snippet.md`](agents/AGENTS.snippet.md)), two hardened zero-dependency Python CLI bridges ([`run_neon.py`](skill/scripts/run_neon.py) & [`run_astra.py`](skill/scripts/run_astra.py)), and a blind human evaluation harness ([`benchmarks/`](benchmarks/README.md)) that work across:
 
 - **T3 Code** (native bidirectional delegation via `delegate_task`)
-- **ChatGPT Desktop Codex / `codex` CLI** (Astra invoking Neon via `agy`)
-- **Antigravity CLI / IDE (`agy`)** (Neon invoking Astra via `codex exec`)
+- **ChatGPT Desktop Codex / `codex` CLI** (calling Neon via `agy` over `stdin` NDJSON)
+- **Antigravity CLI / IDE (`agy`)** (calling Astra via `codex exec` over `stdin`)
 
 ---
 
-## Why Nestra?
+## What Benchmarks Actually Proved (Honest Case Study)
 
-Running two frontier models blindly on every prompt wastes time and tokens — and letting them read each other's drafts causes confirmation bias and sycophantic agreement.
+Most multi-agent repos claim two models beat one everywhere. We built [**Nestra Arena**](benchmarks/README.md) to test that blind — and the empirical results were sharper and more honest:
 
-Nestra solves this with four rules:
+- **Where `SOLO` wins:** On pure surface UI/visual polish (`02-html-microapp`), a single model was **2.5× faster** and won blind visual preference — `CHALLENGE` did not make the CSS prettier. Nestra explicitly routes pure UI styling to **`SOLO`**.
+- **Where Nestra `CHALLENGE` is unfair-level good:** On **logic, math, security, finance, and concurrency** (`03-code-trap` + the underlying math of `02-html-microapp`), blind adversarial review caught deep production bugs *even inside an already-strong solution*:
+  - **BigInt DoS bypass:** Lead bounded `Decimal.adjusted()` to `[-2, 999]` before calling `as_integer_ratio()`; partner proved `"1." + "0"*500_000 + "1"` has `adjusted() == 0` and still allocates `10**500_001`.
+  - **Swallowed custom exceptions:** `WebhookError` subclassed `ValueError`, so `except ValueError:` silently erased custom duplicate-key and non-finite-JSON errors.
+  - **Whitespace idempotency bypass:** `event_id.strip()` checked emptiness while keying state on unstripped strings (`"evt_1"` vs `"evt_1 "` double-credited).
+  - **Self-contradictory UI math:** In the cost simulator, `CHALLENGE` proved Dedicated GPU won every preset (recommending $56k/mo GPUs for an 8 RPS MVP) and caught `"0 ms faster · $351 / mo above API"` when Serverless API compared against itself.
 
-1. **`SOLO` by default** — routine tasks, small local edits, and well-tested changes stay single-model with zero overhead.
-2. **Blind isolation** — in `CHALLENGE` and `BLIND`, the partner never sees the author's self-assessment or hypotheses before forming its own judgment.
-3. **Evidence over consensus** — every finding follows `Claim → Evidence → Consequence → Verification`. Two models agreeing does **not** replace running tests or checking real data.
-4. **Hard stop-rule** — at most **1 independent round + 1 evidence confrontation + 1 fix**. No infinite back-and-forth, and no raw debate transcripts dumped in your chat.
+> **Roadmap focus:** **v0.2** hardens the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and honest SOLO shadow-audit calibration). **v0.3** will introduce a dedicated **Creative Divergence Mode** to break LLM mode collapse on visual/design tasks.
+
+---
+
+## Core Design Guarantees (v0.2)
+
+1. **`SOLO` by default** — routine tasks, local edits, and pure surface UI styling stay single-model with zero overhead.
+2. **Hard recursion guard in code (`NESTRA_DEPTH`)** — not just a prompt request; both CLI bridges enforce `NESTRA_DEPTH < NESTRA_MAX_DEPTH` and exit `78` on nested attempts.
+3. **Disposable `--verify-worktree` for `CHALLENGE`** — solves the classic conflict between `read-only` sandboxes and *"physically verify counterexamples"*: mirrors `HEAD` + uncommitted edits into a temporary detached Git worktree so the reviewer can run `pytest` / `cargo test` / repro scripts freely, then deletes the worktree cleanly.
+4. **Symmetric `stdin` transport & hard timeouts** — both `run_neon.py` (`agy --input-format stream-json`) and `run_astra.py` (`codex exec -`) stream briefs over `stdin` (no `ARG_MAX` limits, no prompt leaks in `ps`), enforce wrapper-side `killpg` timeouts (`exit 124`), and report quota exhaustion explicitly (`exit 75`).
+5. **Honest Calibration v2** — separates `verified_fix` from `unverified_change` and `regression`, supports ~10% random **SOLO shadow audits** (`shadow_audit: true`) to measure router false-negative rate, and computes **95% Wilson confidence intervals** instead of tuning on noisy small samples.
 
 ---
 
@@ -27,13 +39,13 @@ Nestra solves this with four rules:
 
 ```mermaid
 flowchart TD
-    Start["Top-level task"] --> Sub{"Running as delegated child?"}
-    Sub -- "Yes" --> Solo["SOLO (anti-recursion)"]
+    Start["Top-level task"] --> Sub{"Delegated child or NESTRA_DEPTH >= 1?"}
+    Sub -- "Yes" --> Solo["SOLO (hard anti-recursion)"]
     Sub -- "No" --> Override{"User override? (solo/challenge/blind/split/astra/neon)"}
     Override -- "Yes" --> Honor["Honor exact user choice"]
-    Override -- "No" --> Stakes{"High stakes or hidden-bug risk?"}
-    Stakes -- "Existing code/plan" --> Challenge["CHALLENGE (counterexample hunting)"]
-    Stakes -- "Open-ended problem" --> Blind["BLIND (independent first passes)"]
+    Override -- "No" --> Stakes{"High hidden-bug risk in code/logic/security/math?"}
+    Stakes -- "Existing artifact/code" --> Challenge["CHALLENGE (--verify-worktree + --lens)"]
+    Stakes -- "Open-ended arch/strategy" --> Blind["BLIND (independent first passes)"]
     Stakes -- "No" --> Second{"Independent 2nd view changes decision?"}
     Second -- "Yes" --> Blind
     Second -- "No" --> Divisible{"Cleanly divisible large scope?"}
@@ -45,27 +57,19 @@ flowchart TD
 
 ## Collaboration Modes
 
-| Mode | When it triggers | How it works |
+| Mode | Best for | How it works |
 | :--- | :--- | :--- |
-| **`SOLO`** | Clear, routine, low-risk, or local tasks | Single model executes directly. No partner overhead. |
-| **`CHALLENGE`** | Existing code, diff, plan, or audit with high stakes / hidden-bug risk | Partner receives **only** requirements + finished artifact (no author commentary) and hunts for physically verified counterexamples. Confirmed bugs become regression tests or rules. |
-| **`BLIND`** | Open-ended architecture, strategy, design, or multi-file audits | Lead writes its full position first while the partner receives **only** the raw fact packet. Only after both finish are differences compared and resolved with evidence. |
-| **`SPLIT`** | Large scope with cleanly separable modules/files | Lead defines explicit interfaces and ownership boundaries, delegates a disjoint slice (using isolated Git worktrees for parallel edits), integrates both streams, and runs final verification. |
+| **`SOLO`** | Clear, routine, local edits, pure surface UI styling | Single model executes directly. Zero partner overhead. |
+| **`CHALLENGE`** | Code, logic, math, security, concurrency, migrations, high-stakes plans | Partner receives **only** requirements + finished artifact (no author commentary), runs in a disposable `--verify-worktree` with an optional `--lens` (`security`, `logic`, `concurrency`, `api`, `perf`), and hunts verified counterexamples. |
+| **`BLIND`** | Open-ended architecture, strategy, design tradeoffs, multi-file audits | Lead writes its full position first while the partner receives **only** the raw fact packet. Differences are confronted with evidence after both finish. |
+| **`SPLIT`** | Large scope with cleanly separable modules/files | Lead defines explicit interfaces and file boundaries, delegates a disjoint slice in an isolated Git worktree, integrates both streams, and runs final verification. |
 
 ### One-Word User Overrides
 
 Drop any of these words into your prompt to override automatic routing:
-
-- `auto` — default Nestra router
-- `solo` — force single-model execution
-- `challenge` — build and run a blind counterexample review with the opposite model
-- `blind` — run independent dual-model analysis before comparing
-- `split` — partition work across both models in parallel
-- `astra` / `neon` — force which model leads the task
+`auto` · `solo` · `challenge` · `blind` · `split` · `astra` · `neon`
 
 ### Clean 1-Screen Output
-
-For dual-model or complex tasks, Nestra puts a compact summary at the top of the response instead of raw model transcripts:
 
 ```text
 RESULT    What was done or what we recommend
@@ -82,7 +86,7 @@ DECISION  Whether a user decision is needed (or "None")
 
 - **Python 3.10+** (standard library only — zero `pip` installs)
 - At least one supported runtime:
-  - **T3 Code** configured with both Codex (`gpt-6.3-astra`) and Antigravity (`gemini-4-neon`) providers, **and/or**
+  - **T3 Code** configured with both Codex and Antigravity providers, **and/or**
   - **`codex` CLI** (authenticated) + **`agy` CLI** (Antigravity CLI, authenticated)
 
 ### Install
@@ -93,18 +97,7 @@ cd nestra
 ./install.sh
 ```
 
-What `./install.sh` does (safely and idempotently):
-
-1. Installs `SKILL.md` and `scripts/{run_neon.py, run_astra.py, calibrate.py}` into:
-   - `~/.codex/skills/nestra/`
-   - `~/.gemini/config/skills/nestra/`
-2. Inserts or updates the `<!-- nestra:start --> ... <!-- nestra:end -->` routing block in:
-   - `~/.codex/AGENTS.md`
-   - `~/.gemini/config/AGENTS.md`
-   *(Automatically creates timestamped `.bak` backups before editing any existing file.)*
-3. Creates `~/.nestra/` for the optional anonymous calibration log.
-
-#### Installer Options
+Installer options:
 
 ```bash
 ./install.sh --dry-run                 # Preview changes without touching disk
@@ -114,87 +107,81 @@ What `./install.sh` does (safely and idempotently):
 ./install.sh --uninstall               # Cleanly remove skill files & AGENTS.md block
 ```
 
-> **T3 Code tip:** T3 Code automatically discovers skills from `~/.codex/skills/` (Codex) and `~/.gemini/config/skills/` (Antigravity, when linked to your Antigravity profile). Start a fresh thread after installing.
-
 ---
 
 ## Direct CLI Bridge Usage
 
-You can also invoke either partner directly from your terminal or CI/scripts. Both wrappers automatically prepend the anti-recursion preamble, enforce sandboxing, and stream live tool progress.
-
-### Call Gemini 4 Neon (High) from Codex / Shell
+### Adversarial Engineering `CHALLENGE` (Neon reviewing in a disposable worktree)
 
 ```bash
 python3 ~/.codex/skills/nestra/scripts/run_neon.py \
   --workspace "$PWD" \
   --nestra-mode CHALLENGE \
-  --mode read-only \
-  --task "Review git diff HEAD~1 for race conditions and verify any finding with a concrete trigger."
+  --lens security \
+  --verify-worktree \
+  --task "Review git diff HEAD~1 for auth, replay, or DoS defects and verify findings with repro tests."
 ```
 
-For multi-line specs or diffs, pass `--task-file /tmp/brief.md` or pipe via stdin (`--task-file -`).
-
-### Call GPT-6.3 Astra (High) from Antigravity / Shell
+### Adversarial Engineering `CHALLENGE` (Astra reviewing in a disposable worktree)
 
 ```bash
 python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
   --workspace "$PWD" \
   --nestra-mode CHALLENGE \
-  --mode read-only \
-  --task "Audit src/auth/ for token replay bugs and prove any issue with a test case."
+  --lens concurrency \
+  --verify-worktree \
+  --task "Audit src/ledger/ for check-then-act race conditions and prove any defect with a test."
 ```
 
-Pass `--mode auto` only when the partner needs to run tests or modify files (`--worktree` adds an isolated Git worktree for `codex exec`).
+For multi-line specs or diffs, pass `--task-file /tmp/brief.md` or pipe via stdin (`--task-file -`).
 
 ---
 
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
-Don't guess whether dual-model collaboration is worth the latency — test it **blind** on visual and engineering tasks:
+Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
 
 ```bash
 # Run any ad-hoc prompt "raw" across Neon SOLO, Astra SOLO, Nestra CHALLENGE, and Nestra BLIND:
 python3 benchmarks/arena.py \
-  --prompt "Design a minimalist geometric SVG logo (viewBox 0 0 256 256, 2 colors, legible at 16px) for a specialty coffee roastery." \
+  --prompt "Design a minimalist geometric SVG logo..." \
   --artifact svg \
   --lanes neon,astra,challenge,blind
 
-# Or run a Golden Suite task (SVG logo, interactive HTML micro-app, or code trap with hidden tests):
+# Or run the Golden Suite (SVG logo, interactive HTML micro-app, or code trap with hidden tests):
 python3 benchmarks/arena.py --list-tasks
-python3 benchmarks/arena.py --task 01-svg-logo
+python3 benchmarks/arena.py --task 03-code-trap
 ```
 
-`arena.py` shuffles outputs into randomized **Candidate A / B / C / D** cards (hiding model names and timings), renders a self-contained blind-voting **`arena.html`** (Light/Dark/16px favicon strips for SVGs, live Desktop/Mobile sandboxed iframes for HTML, hidden test counts for Code), and supports **Visual Screenshot-in-the-Loop `CHALLENGE`** so the blind reviewer inspects rendered PNG pixels before critiquing. Track cumulative Elo and win-rates with `python3 benchmarks/leaderboard.py` — see [`benchmarks/README.md`](benchmarks/README.md).
+Track cumulative Elo and win-rates with `python3 benchmarks/leaderboard.py` — see [`benchmarks/README.md`](benchmarks/README.md).
 
 ---
 
-## Calibration Log (Optional)
+## Honest Calibration Log & SOLO Shadow Audits
 
-To measure whether dual-model calls actually pay off in your workflow, Nestra can append one **anonymous** JSON line per dual-model run to `~/.nestra/log.jsonl` (never storing task text or private project names):
+Append 1 anonymous JSON line per dual-model run — **and on ~10% of `SOLO` tasks as a shadow `CHALLENGE` audit** (`shadow_audit: true`) — to `~/.nestra/log.jsonl`:
 
 ```json
-{"ts":"2026-12-14","domain":"code","mode":"CHALLENGE","lead":"astra","partner_changed_outcome":true,"new_tests_or_rules":2,"extra_minutes":3}
+{"ts":"2026-12-14","domain":"code","mode":"CHALLENGE","lead":"astra","outcome_type":"verified_fix","verified_by_test":true,"shadow_audit":false,"new_tests_or_rules":2,"extra_minutes":3}
 ```
 
-After ~20–30 runs, check your hit rates and get threshold-tuning hints:
+Inspect **verified fix rates**, **regression rates**, **SOLO false-negative rates**, and **95% Wilson CIs**:
 
 ```bash
 python3 ~/.codex/skills/nestra/scripts/calibrate.py
-# or JSON output:
 python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 ```
 
 ---
 
-## Configuration & Overrides
-
-Override default model IDs or binary paths via environment variables or CLI flags:
+## Configuration & Environment Overrides
 
 | Environment Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `NESTRA_NEON_MODEL` | `gemini-4-neon-high` | Model ID passed to `agy --model` |
 | `NESTRA_ASTRA_MODEL` | `gpt-6.3-astra` | Model ID passed to `codex exec -m` |
 | `NESTRA_ASTRA_EFFORT` | `high` | Reasoning effort passed to `codex exec -c model_reasoning_effort=...` |
+| `NESTRA_MAX_DEPTH` | `1` | Hard recursion limit enforced via `NESTRA_DEPTH` (exit `78` when exceeded) |
 | `NESTRA_AGY_BIN` | auto-detected `agy` | Explicit path to `agy` binary |
 | `NESTRA_CODEX_BIN` | auto-detected `codex` | Explicit path to `codex` binary |
 
@@ -206,6 +193,8 @@ Override default model IDs or binary paths via environment variables or CLI flag
 python3 -m unittest discover -s tests -v
 ```
 
+Includes unit tests, end-to-end installer tests, Arena tests, and an optional CLI flag-drift smoke test (`tests/test_cli_smoke.py`) that validates real `agy --help` and `codex exec --help` flags whenever those binaries are present in `PATH`.
+
 ---
 
 ## Repository Structure
@@ -216,19 +205,14 @@ nestra/
 ├── agents/
 │   └── AGENTS.snippet.md         # Routing contract injected into AGENTS.md
 ├── skill/
-│   ├── SKILL.md                  # Full Nestra protocol skill
+│   ├── SKILL.md                  # Full Nestra v0.2 protocol skill
 │   └── scripts/
-│       ├── run_neon.py           # Codex -> Gemini 4 Neon (High) via agy CLI
-│       ├── run_astra.py          # Antigravity -> GPT-6.3 Astra (High) via codex exec
-│       └── calibrate.py          # Hit-rate analyzer for ~/.nestra/log.jsonl
-├── benchmarks/                   # Blind human evaluation Arena & Golden Suite
-│   ├── arena.py                  # Raw & Golden Suite runner (SOLO / CHALLENGE / BLIND)
-│   ├── render.py                 # Self-contained blind-voting arena.html generator
-│   ├── screenshot.py             # Optional SVG/HTML -> PNG visual challenge renderer
-│   ├── leaderboard.py            # Win-rate & pairwise Elo aggregator over votes.jsonl
-│   └── tasks/                    # 01-svg-logo, 02-html-microapp, 03-code-trap
-├── tests/                        # Unit, installer, and Arena tests (stdlib unittest)
-└── LICENSE                       # MIT
+│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree
+│       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
+│       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
+│       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)
+├── benchmarks/                   # Nestra Arena blind human evaluation & Golden Suite
+└── tests/                        # Unit, installer, Arena, and CLI flag-drift smoke tests
 ```
 
 ---

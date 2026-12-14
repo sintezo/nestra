@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -15,17 +16,25 @@ import threading
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from nestra_common import (  # noqa: E402
+    CHALLENGE_LENSES,
+    EXIT_QUOTA_LIMITED,
+    EXIT_RECURSION_BLOCKED,
+    EXIT_TIMEOUT,
+    build_preamble,
+    check_recursion_guard,
+    child_env_with_depth,
+    disposable_verify_worktree,
+    is_quota_error,
+)
+
 
 DEFAULT_MODEL = os.environ.get("NESTRA_ASTRA_MODEL", "gpt-6.3-astra")
 DEFAULT_EFFORT = os.environ.get("NESTRA_ASTRA_EFFORT", "high")
-
-ANTI_RECURSION_HEADER = """[NESTRA — DELEGATED PARTNER RUN (CHILD)]
-You are acting as the delegated partner (GPT-6.3 Astra High) invoked by Neon High.
-CRITICAL ANTI-RECURSION RULE: Work strictly SOLO. Do NOT load or trigger the `nestra` or `duo` skill, do NOT delegate back to Neon/Antigravity, and do NOT invoke partner runs.
-Mode: {nestra_mode}
-Respond directly with concise, evidence-backed output matching the brief below.
----
-"""
 
 
 def emit(message: str) -> None:
@@ -77,7 +86,7 @@ def extract_agent_text(item: dict[str, Any]) -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run GPT-6.3 Astra via `codex exec` as a Nestra partner from Antigravity/CLI."
+        description="Run GPT-6.3 Astra via `codex exec` as a Nestra partner."
     )
     task_group = parser.add_mutually_exclusive_group(required=True)
     task_group.add_argument("--task", help="Inline prompt/brief for Astra.")
@@ -93,12 +102,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="read-only uses `-s read-only`; auto uses `-s workspace-write`.",
     )
     parser.add_argument(
+        "--verify-worktree",
+        action="store_true",
+        help="Run CHALLENGE verification inside a disposable detached Git worktree (with workspace-write sandbox) and clean up afterward.",
+    )
+    parser.add_argument(
         "--nestra-mode",
-        "--duo-mode",
         dest="nestra_mode",
         choices=("CHALLENGE", "BLIND", "SPLIT", "SOLO"),
         default="CHALLENGE",
         help="Nestra collaboration mode metadata for the child preamble.",
+    )
+    parser.add_argument(
+        "--lens",
+        choices=tuple(CHALLENGE_LENSES.keys()),
+        default="general",
+        help="Optional adversarial CHALLENGE focus lens (default: general).",
     )
     parser.add_argument(
         "--model",
@@ -113,7 +132,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--worktree",
         action="store_true",
-        help="Run Codex inside a managed Git worktree (useful for parallel SPLIT edits).",
+        help="Pass `--worktree` to `codex exec` (for persistent parallel SPLIT edits).",
     )
     parser.add_argument(
         "--image",
@@ -140,6 +159,14 @@ def load_task(args: argparse.Namespace) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    allowed, depth, max_depth = check_recursion_guard()
+    if not allowed:
+        emit(
+            f"[Astra] ERROR: recursion guard triggered (NESTRA_DEPTH={depth} >= NESTRA_MAX_DEPTH={max_depth}). "
+            "Delegated children must work SOLO."
+        )
+        return EXIT_RECURSION_BLOCKED
+
     args = parse_args(argv)
     try:
         task = load_task(args)
@@ -156,197 +183,225 @@ def main(argv: list[str] | None = None) -> int:
         emit("[Astra] ERROR: `codex` executable not found in PATH or ~/.local/bin/codex")
         return 127
 
-    workspace = os.path.abspath(os.path.expanduser(args.workspace))
-    if not os.path.isdir(workspace):
-        emit(f"[Astra] ERROR: workspace does not exist: {workspace}")
+    workspace_path = Path(os.path.abspath(os.path.expanduser(args.workspace)))
+    if not workspace_path.is_dir():
+        emit(f"[Astra] ERROR: workspace does not exist: {workspace_path}")
         return 2
 
-    sandbox_mode = "read-only" if args.mode == "read-only" else "workspace-write"
-    full_prompt = ANTI_RECURSION_HEADER.format(nestra_mode=args.nestra_mode) + task
-
-    fd, output_path = tempfile.mkstemp(prefix="nestra-astra-", suffix=".txt")
-    os.close(fd)
-
-    command = [
-        codex,
-        "exec",
-        "-m",
-        args.model,
-        "-c",
-        f"model_reasoning_effort={args.effort}",
-        "-s",
-        sandbox_mode,
-        "-C",
-        workspace,
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--json",
-        "-o",
-        output_path,
-    ]
-    if args.worktree:
-        command.append("--worktree")
+    resolved_images: list[str] = []
     for img in args.image:
         img_path = os.path.abspath(os.path.expanduser(img))
         if not os.path.isfile(img_path):
             emit(f"[Astra] ERROR: image file does not exist: {img_path}")
             return 2
-        command.extend(["-i", img_path])
-    command.append("-")
+        resolved_images.append(img_path)
 
-    emit(
-        f"[Astra] model={args.model} effort={args.effort} mode={args.mode} "
-        f"(sandbox={sandbox_mode}) nestra={args.nestra_mode}"
+    full_prompt = build_preamble("GPT-6.3 Astra High", "the lead model", args.nestra_mode, args.lens) + task
+
+    wt_ctx = (
+        disposable_verify_worktree(workspace_path)
+        if args.verify_worktree
+        else contextlib.nullcontext((workspace_path, False))
     )
 
-    process = subprocess.Popen(
-        command,
-        cwd=workspace,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
+    with wt_ctx as (effective_ws, using_wt):
+        if args.verify_worktree and not using_wt:
+            emit("[Astra] note: --verify-worktree requested outside a Git repo; falling back to requested mode.")
 
-    timed_out = False
-    failed_error: str | None = None
-    last_agent_messages: list[str] = []
+        effective_mode = "auto" if using_wt else args.mode
+        sandbox_mode = "read-only" if effective_mode == "read-only" else "workspace-write"
 
-    def stop_child() -> None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        fd, output_path = tempfile.mkstemp(prefix="nestra-astra-", suffix=".txt")
+        os.close(fd)
+
+        command = [
+            codex,
+            "exec",
+            "-m",
+            args.model,
+            "-c",
+            f"model_reasoning_effort={args.effort}",
+            "-s",
+            sandbox_mode,
+            "-C",
+            str(effective_ws),
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--json",
+            "-o",
+            output_path,
+        ]
+        if args.worktree and not using_wt:
+            command.append("--worktree")
+        for img_path in resolved_images:
+            command.extend(["-i", img_path])
+        command.append("-")
+
+        wt_tag = " verify-worktree=on" if using_wt else ""
+        lens_tag = f" lens={args.lens}" if args.lens != "general" else ""
+        emit(
+            f"[Astra] model={args.model} effort={args.effort} mode={effective_mode} "
+            f"(sandbox={sandbox_mode}) nestra={args.nestra_mode}{lens_tag}{wt_tag}"
+        )
+
+        env = child_env_with_depth(os.environ, depth)
+
+        process = subprocess.Popen(
+            command,
+            cwd=str(effective_ws),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+
+        timed_out = False
+        failed_error: str | None = None
+        last_agent_messages: list[str] = []
+        raw_log_lines: list[str] = []
+
+        def stop_child() -> None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
-                pass
+                return
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
-    def write_prompt() -> None:
-        assert process.stdin is not None
+        def write_prompt() -> None:
+            assert process.stdin is not None
+            try:
+                process.stdin.write(full_prompt)
+                process.stdin.flush()
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        writer_thread = threading.Thread(target=write_prompt, daemon=True)
+        writer_thread.start()
+
+        timer: threading.Timer | None = None
+        if args.timeout_seconds > 0:
+
+            def on_timeout() -> None:
+                nonlocal timed_out
+                timed_out = True
+                emit(f"[Astra] ERROR: timed out after {args.timeout_seconds}s; stopping child process")
+                stop_child()
+
+            timer = threading.Timer(args.timeout_seconds, on_timeout)
+            timer.daemon = True
+            timer.start()
+
         try:
-            process.stdin.write(full_prompt)
-            process.stdin.flush()
-        except BrokenPipeError:
-            pass
+            assert process.stdout is not None
+            for raw_line in process.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                raw_log_lines.append(line)
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    emit(f"[Astra] {line}")
+                    continue
+                if not isinstance(event, dict):
+                    continue
+
+                ev_type = str(event.get("type", ""))
+                if ev_type == "thread.started":
+                    emit(f"[Astra] session {event.get('thread_id', 'unknown')}")
+                elif ev_type == "item.started":
+                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                    item_type = str(item.get("type", ""))
+                    if item_type == "command_execution":
+                        cmd = item.get("command")
+                        if isinstance(cmd, str) and cmd.strip():
+                            emit(f"[Astra] command: {short_text(cmd)}")
+                elif ev_type == "item.completed":
+                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                    item_type = str(item.get("type", ""))
+                    if item_type == "command_execution":
+                        exit_code = item.get("exit_code")
+                        emit(f"[Astra] command done (exit={exit_code})")
+                    elif item_type == "agent_message":
+                        msg = extract_agent_text(item)
+                        if msg:
+                            last_agent_messages.append(msg)
+                elif ev_type == "turn.completed":
+                    usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                    emit(
+                        f"[Astra] completed (in={usage.get('input_tokens', '?')}, "
+                        f"cached={usage.get('cached_input_tokens', '?')}, "
+                        f"out={usage.get('output_tokens', '?')})"
+                    )
+                elif ev_type in ("turn.failed", "error"):
+                    err = event.get("error")
+                    if isinstance(err, dict):
+                        failed_error = str(err.get("message") or err)
+                    else:
+                        failed_error = str(event.get("message") or err or ev_type)
+                    emit(f"[Astra] ERROR event: {failed_error}")
+        except KeyboardInterrupt:
+            emit("[Astra] interrupted; stopping child process")
+            if timer is not None:
+                timer.cancel()
+            stop_child()
+            try:
+                os.unlink(output_path)
+            except OSError:
+                pass
+            return 130
+        finally:
+            if timer is not None:
+                timer.cancel()
+            writer_thread.join(timeout=2)
+
+        return_code = process.wait()
+
+        file_output = ""
+        try:
+            file_output = Path(output_path).read_text(encoding="utf-8").strip()
+        except OSError:
+            file_output = ""
         finally:
             try:
-                process.stdin.close()
+                os.unlink(output_path)
             except OSError:
                 pass
 
-    writer_thread = threading.Thread(target=write_prompt, daemon=True)
-    writer_thread.start()
+        output_text = file_output or (last_agent_messages[-1] if last_agent_messages else "")
+        if output_text:
+            emit("\n=== ASTRA RESPONSE ===\n" + output_text + "\n=== END ASTRA RESPONSE ===")
 
-    timer: threading.Timer | None = None
-    if args.timeout_seconds > 0:
-        def on_timeout() -> None:
-            nonlocal timed_out
-            timed_out = True
-            emit(f"[Astra] ERROR: timed out after {args.timeout_seconds}s; stopping child process")
-            stop_child()
-
-        timer = threading.Timer(args.timeout_seconds, on_timeout)
-        timer.daemon = True
-        timer.start()
-
-    try:
-        assert process.stdout is not None
-        for raw_line in process.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                emit(f"[Astra] {line}")
-                continue
-            if not isinstance(event, dict):
-                continue
-
-            ev_type = str(event.get("type", ""))
-            if ev_type == "thread.started":
-                emit(f"[Astra] session {event.get('thread_id', 'unknown')}")
-            elif ev_type == "item.started":
-                item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                item_type = str(item.get("type", ""))
-                if item_type == "command_execution":
-                    cmd = item.get("command")
-                    if isinstance(cmd, str) and cmd.strip():
-                        emit(f"[Astra] command: {short_text(cmd)}")
-            elif ev_type == "item.completed":
-                item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                item_type = str(item.get("type", ""))
-                if item_type == "command_execution":
-                    exit_code = item.get("exit_code")
-                    emit(f"[Astra] command done (exit={exit_code})")
-                elif item_type == "agent_message":
-                    msg = extract_agent_text(item)
-                    if msg:
-                        last_agent_messages.append(msg)
-            elif ev_type == "turn.completed":
-                usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
-                emit(
-                    f"[Astra] completed (in={usage.get('input_tokens', '?')}, "
-                    f"cached={usage.get('cached_input_tokens', '?')}, "
-                    f"out={usage.get('output_tokens', '?')})"
-                )
-            elif ev_type in ("turn.failed", "error"):
-                err = event.get("error")
-                if isinstance(err, dict):
-                    failed_error = str(err.get("message") or err)
-                else:
-                    failed_error = str(event.get("message") or err or ev_type)
-                emit(f"[Astra] ERROR event: {failed_error}")
-    except KeyboardInterrupt:
-        emit("[Astra] interrupted; stopping child process")
-        if timer is not None:
-            timer.cancel()
-        stop_child()
-        try:
-            os.unlink(output_path)
-        except OSError:
-            pass
-        return 130
-    finally:
-        if timer is not None:
-            timer.cancel()
-        writer_thread.join(timeout=2)
-
-    return_code = process.wait()
-
-    file_output = ""
-    try:
-        file_output = Path(output_path).read_text(encoding="utf-8").strip()
-    except OSError:
-        file_output = ""
-    finally:
-        try:
-            os.unlink(output_path)
-        except OSError:
-            pass
-
-    output_text = file_output or (last_agent_messages[-1] if last_agent_messages else "")
-    if output_text:
-        emit("\n=== ASTRA RESPONSE ===\n" + output_text + "\n=== END ASTRA RESPONSE ===")
-
-    if timed_out:
-        return 124
-    if return_code != 0:
-        emit(f"[Astra] ERROR: codex exited with code {return_code}")
-        return return_code
-    if failed_error:
-        emit(f"[Astra] ERROR: codex turn failed: {failed_error}")
-        return 1
-    if not output_text:
-        emit("[Astra] ERROR: empty response from codex")
-        return 1
-    return 0
+        combined_log = "\n".join(raw_log_lines) + "\n" + (failed_error or "")
+        if timed_out:
+            return EXIT_TIMEOUT
+        if return_code != 0 or failed_error:
+            if is_quota_error(combined_log):
+                emit("[Astra] ERROR: provider quota/rate limit reached")
+                return EXIT_QUOTA_LIMITED
+            if return_code != 0:
+                emit(f"[Astra] ERROR: codex exited with code {return_code}")
+                return return_code
+            emit(f"[Astra] ERROR: codex turn failed: {failed_error}")
+            return 1
+        if not output_text:
+            emit("[Astra] ERROR: empty response from codex")
+            return 1
+        return 0
 
 
 if __name__ == "__main__":

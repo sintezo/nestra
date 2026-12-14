@@ -22,7 +22,7 @@ def make_fake_agy(directory: Path, body: str) -> Path:
 
 
 class TestRunNeon(unittest.TestCase):
-    def test_streams_events_strips_t3_env_and_prepends_anti_recursion(self) -> None:
+    def test_streams_events_stdin_ndjson_depth_and_strips_t3_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             capture = tmp_path / "capture.json"
@@ -30,10 +30,13 @@ class TestRunNeon(unittest.TestCase):
                 tmp_path,
                 f"""
 import json, os, sys
-Path = __import__('pathlib').Path
-Path({str(capture)!r}).write_text(json.dumps({{
+raw_in = sys.stdin.read().strip()
+msg = json.loads(raw_in)
+__import__('pathlib').Path({str(capture)!r}).write_text(json.dumps({{
     "argv": sys.argv[1:],
+    "stdin_msg": msg,
     "has_t3_override": "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in os.environ,
+    "nestra_depth": os.environ.get("NESTRA_DEPTH"),
 }}), encoding="utf-8")
 print(json.dumps({{"event": "init", "conversation_id": "conv-123", "init": {{"model": "gemini-4-neon-high", "permission_mode": "plan"}}}}))
 print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "state": "ACTIVE", "tool_name": "read_file", "tool_info": {{"parameters": {{"Path": "/tmp/a.py"}}}}}}}}))
@@ -43,6 +46,7 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
             )
 
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
 
@@ -54,6 +58,8 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
                     str(tmp_path),
                     "--nestra-mode",
                     "CHALLENGE",
+                    "--lens",
+                    "security",
                     "--mode",
                     "read-only",
                     "--task",
@@ -72,17 +78,22 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
 
             recorded = json.loads(capture.read_text(encoding="utf-8"))
             self.assertFalse(recorded["has_t3_override"])
+            self.assertEqual(recorded["nestra_depth"], "1")
             argv = recorded["argv"]
-            self.assertIn("--mode", argv)
+            self.assertIn("--input-format", argv)
+            self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
             self.assertEqual(argv[argv.index("--mode") + 1], "plan")
-            self.assertIn("--sandbox", argv)
-            prompt = argv[argv.index("-p") + 1]
+            # Prompt must NOT leak into argv
+            self.assertNotIn("-p", argv)
+            # `--disable-slash-commands` must NOT be combined with `--mode plan`
+            self.assertNotIn("--disable-slash-commands", argv)
+            prompt = recorded["stdin_msg"]["message"]["content"]
+            self.assertEqual(recorded["stdin_msg"]["event"], "user")
             self.assertIn("[NESTRA — DELEGATED PARTNER RUN (CHILD)]", prompt)
-            self.assertIn("CRITICAL ANTI-RECURSION RULE", prompt)
-            self.assertIn("Mode: CHALLENGE", prompt)
+            self.assertIn("LENS [SECURITY]:", prompt)
             self.assertTrue(prompt.endswith("Check edge cases."))
 
-    def test_auto_mode_stdin_and_duo_alias(self) -> None:
+    def test_auto_mode_disables_slash_commands_and_reads_stdin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             capture = tmp_path / "capture.json"
@@ -90,7 +101,8 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
                 tmp_path,
                 f"""
 import json, sys
-__import__('pathlib').Path({str(capture)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+msg = json.loads(sys.stdin.read().strip())
+__import__('pathlib').Path({str(capture)!r}).write_text(json.dumps({{"argv": sys.argv[1:], "prompt": msg["message"]["content"]}}), encoding="utf-8")
 print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "agent_response", "text_delta": "Hello "}}}}))
 print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "agent_response", "text_delta": "world"}}}}))
 print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
@@ -98,6 +110,7 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
             )
 
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
 
             proc = subprocess.run(
@@ -106,7 +119,7 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
                     str(RUN_NEON),
                     "--workspace",
                     str(tmp_path),
-                    "--duo-mode",
+                    "--nestra-mode",
                     "SPLIT",
                     "--mode",
                     "auto",
@@ -122,19 +135,104 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
 
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("Hello world", proc.stdout)
-            argv = json.loads(capture.read_text(encoding="utf-8"))
-            self.assertEqual(argv[argv.index("--mode") + 1], "auto")
-            prompt = argv[argv.index("-p") + 1]
-            self.assertIn("Mode: SPLIT", prompt)
-            self.assertIn("Brief from stdin", prompt)
+            recorded = json.loads(capture.read_text(encoding="utf-8"))
+            self.assertEqual(recorded["argv"][recorded["argv"].index("--mode") + 1], "auto")
+            self.assertIn("--disable-slash-commands", recorded["argv"])
+            self.assertIn("Mode: SPLIT", recorded["prompt"])
+            self.assertIn("Brief from stdin", recorded["prompt"])
 
-    def test_nonzero_exit_propagates(self) -> None:
+    def test_recursion_guard_blocks_nested_invocation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["NESTRA_DEPTH"] = "1"
+            proc = subprocess.run(
+                [sys.executable, str(RUN_NEON), "--workspace", tmp, "--task", "hi"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 78)
+            self.assertIn("recursion guard triggered", proc.stdout)
+
+    def test_verify_worktree_mirrors_uncommitted_changes_and_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            fake_agy = make_fake_agy(tmp_path, "import sys\nsys.exit(7)\n")
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
+            (repo / "app.py").write_text("v = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py"], cwd=str(repo), check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, stdout=subprocess.DEVNULL)
+
+            # Create uncommitted edit + untracked file
+            (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
+            (repo / "extra.txt").write_text("untracked\n", encoding="utf-8")
+
+            capture = tmp_path / "wt_capture.json"
+            fake_agy = make_fake_agy(
+                tmp_path,
+                f"""
+import json, os, pathlib, sys
+_ = sys.stdin.read()
+cwd = pathlib.Path(os.getcwd())
+# Modify file inside disposable worktree to verify original repo stays untouched
+(cwd / "scratch.txt").write_text("temp repro", encoding="utf-8")
+pathlib.Path({str(capture)!r}).write_text(json.dumps({{
+    "cwd": str(cwd),
+    "app_py": (cwd / "app.py").read_text(encoding="utf-8"),
+    "extra_txt": (cwd / "extra.txt").read_text(encoding="utf-8"),
+    "argv": sys.argv[1:],
+}}), encoding="utf-8")
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "Verified in worktree."}}}}))
+""",
+            )
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
 
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUN_NEON),
+                    "--workspace",
+                    str(repo),
+                    "--verify-worktree",
+                    "--task",
+                    "Verify app.py",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            recorded = json.loads(capture.read_text(encoding="utf-8"))
+            self.assertNotEqual(Path(recorded["cwd"]).resolve(), repo.resolve())
+            self.assertEqual(recorded["app_py"], "v = 2\n")
+            self.assertEqual(recorded["extra_txt"], "untracked\n")
+            self.assertEqual(recorded["argv"][recorded["argv"].index("--mode") + 1], "auto")
+            # Original repo must NOT have scratch.txt and disposable worktree must be gone
+            self.assertFalse((repo / "scratch.txt").exists())
+            self.assertFalse(Path(recorded["cwd"]).exists())
+
+    def test_quota_error_returns_75(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_agy = make_fake_agy(
+                tmp_path,
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "RESOURCE_EXHAUSTED quota exceeded"}}))
+sys.exit(1)
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
             proc = subprocess.run(
                 [sys.executable, str(RUN_NEON), "--workspace", str(tmp_path), "--task", "hi"],
                 env=env,
@@ -142,11 +240,12 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS"}}}}))
                 text=True,
                 check=False,
             )
-            self.assertEqual(proc.returncode, 7)
+            self.assertEqual(proc.returncode, 75)
 
     def test_missing_binary_returns_127(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = "/nonexistent/agy"
             proc = subprocess.run(
                 [sys.executable, str(RUN_NEON), "--workspace", tmp, "--task", "hi"],

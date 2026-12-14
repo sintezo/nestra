@@ -53,7 +53,8 @@ class TestArena(unittest.TestCase):
                 tmp_path / "fake_agy.py",
                 f"""
 import json, sys
-prompt = sys.argv[-1]
+msg = json.loads(sys.stdin.read().strip())
+prompt = msg["message"]["content"]
 resp = "Claim -> Fix contrast -> Improved" if "CHALLENGE review" in prompt else {SAMPLE_SVG!r}
 print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": resp}}}}))
 """,
@@ -127,7 +128,8 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "out
             fake_agy = make_exec(
                 tmp_path / "fake_agy.py",
                 f"""
-import json
+import json, sys
+_ = sys.stdin.read()
 print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": {SAMPLE_SVG!r}}}}}))
 """,
             )

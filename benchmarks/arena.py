@@ -199,7 +199,7 @@ def call_model(
         status = "ok"
         error_msg = ""
         if proc.returncode != 0 or not response:
-            if is_quota_error(combined):
+            if proc.returncode == 75 or is_quota_error(combined):
                 status = "unavailable_quota"
                 error_msg = "Provider usage/quota limit reached."
             else:
