@@ -354,11 +354,18 @@ def execute_lane(
                         )
 
             # Step 2: Blind Reviewer hunts concrete defects (NO author commentary!)
+            tool_guard = (
+                "Do NOT execute shell commands or create files; only read the screenshot image if mentioned, "
+                "and write your critique directly in text.\n"
+                if artifact_type != "code"
+                else ""
+            )
             review_prompt = (
                 "You are performing a BLIND Nestra CHALLENGE review. You have NOT seen the author's reasoning.\n"
                 "Find concrete, verifiable defects, visual/layout flaws, missing requirements, or broken edge cases.\n"
                 "Format every finding as: `Claim -> Evidence -> Consequence -> Concrete Fix`.\n"
-                "No fluff or 'just in case' nitpicks. If the artifact is already strong, point out the top 2-4 highest-impact upgrades.\n\n"
+                "No fluff or 'just in case' nitpicks. If the artifact is already strong, point out the top 2-4 highest-impact upgrades.\n"
+                f"{tool_guard}\n"
                 f"ORIGINAL REQUIREMENTS:\n{task_prompt.strip()}\n"
                 f"{visual_note}\n"
                 f"FINISHED ARTIFACT TO CHALLENGE:\n```\n{draft_artifact}\n```\n"

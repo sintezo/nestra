@@ -197,8 +197,8 @@ def render_arena_html(manifest: dict[str, Any]) -> str:
   }}
   .grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-    gap: 20px;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
   }}
   .card {{
     background: var(--surface);
