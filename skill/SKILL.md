@@ -224,6 +224,7 @@ Empirically validated across a 12-task paired blind pilot (`v0.4` vs `v0.5` on `
 - **Agreement between both models does not replace independent verification** (running tests, builds, linters, or checking real data).
 - **Default budget:** at most **1 independent round + 1 evidence confrontation + 1 fix**.
 - If no decisive evidence resolves a dispute within budget, stop debating — present the uncertainty and 2 concrete options with trade-offs to the user.
+- **Failure-to-Brainstorm Offer (`v0.5.1`):** When a non-trivial approach, pilot, benchmark, or architectural path fails a verification gate or hits a dead end after the allowed budget, stop patching it and explicitly offer a fresh dual-model **`NEGOTIATE` brainstorm from first principles** as an option in `DECISION` (requires explicit owner approval; zero automatic loops; never trigger on minor local `SOLO` bugfixes).
 
 ## 5. User-Facing Response Format
 
