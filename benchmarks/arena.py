@@ -275,13 +275,26 @@ def prepare_workspace(base_dir: Path, starter_dir: Path | None) -> Path:
     return base_dir
 
 
-def read_code_deliverable(workspace: Path, code_target: str | None, fallback_text: str) -> str:
+def read_code_deliverable(
+    workspace: Path,
+    code_target: str | None,
+    fallback_text: str,
+    starter_dir: Path | None = None,
+) -> str:
+    extracted, _ = extract_artifact(fallback_text, "code")
     if code_target:
         target = workspace / code_target
         if target.is_file():
-            return target.read_text(encoding="utf-8")
-    code, _ = extract_artifact(fallback_text, "code")
-    return code
+            disk_text = target.read_text(encoding="utf-8")
+            starter_text = None
+            if starter_dir and (starter_dir / code_target).is_file():
+                starter_text = (starter_dir / code_target).read_text(encoding="utf-8")
+            # If the model returned updated code in text without writing disk, sync it to disk
+            if starter_text is not None and disk_text == starter_text and extracted and extracted != starter_text:
+                target.write_text(extracted, encoding="utf-8")
+                return extracted
+            return disk_text
+    return extracted
 
 
 def execute_lane(
@@ -325,7 +338,7 @@ def execute_lane(
             status, error = draft_res["status"], f"draft ({lead}) failed: {draft_res['error']}"
         else:
             draft_artifact = (
-                read_code_deliverable(ws, code_target, draft_res["response"])
+                read_code_deliverable(ws, code_target, draft_res["response"], starter_dir)
                 if artifact_type == "code"
                 else extract_artifact(draft_res["response"], artifact_type)[0]
             )
@@ -357,8 +370,6 @@ def execute_lane(
             tool_guard = (
                 "Do NOT execute shell commands or create files; only read the screenshot image if mentioned, "
                 "and write your critique directly in text.\n"
-                if artifact_type != "code"
-                else ""
             )
             review_prompt = (
                 "You are performing a BLIND Nestra CHALLENGE review. You have NOT seen the author's reasoning.\n"
@@ -424,12 +435,12 @@ def execute_lane(
             error = "; ".join(f"{r['model']}: {r['error']}" for r in bad)
         else:
             art_neon = (
-                read_code_deliverable(ws_neon, code_target, res_neon["response"])
+                read_code_deliverable(ws_neon, code_target, res_neon["response"], starter_dir)
                 if artifact_type == "code"
                 else extract_artifact(res_neon["response"], artifact_type)[0]
             )
             art_astra = (
-                read_code_deliverable(ws_astra, code_target, res_astra["response"])
+                read_code_deliverable(ws_astra, code_target, res_astra["response"], starter_dir)
                 if artifact_type == "code"
                 else extract_artifact(res_astra["response"], artifact_type)[0]
             )
@@ -458,9 +469,8 @@ def execute_lane(
     total_duration = round(time.monotonic() - started, 2)
 
     if artifact_type == "code":
-        final_artifact = read_code_deliverable(ws, code_target, final_raw) if status == "ok" else ""
+        final_artifact = read_code_deliverable(ws, code_target, final_raw, starter_dir) if status == "ok" else ""
         if status == "ok" and code_target:
-            # Ensure target file has extracted code if model only returned text
             target_path = ws / code_target
             if final_artifact and not target_path.exists():
                 target_path.write_text(final_artifact, encoding="utf-8")
