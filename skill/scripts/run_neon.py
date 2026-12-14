@@ -26,6 +26,7 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
+    build_decision_context_block,
     build_delivery_report_block,
     build_intent_context_block,
     build_preamble,
@@ -146,6 +147,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional path to a v0.5 verify_delivery.py JSON report to inject read-only runtime evidence.",
     )
     parser.add_argument(
+        "--decision-file",
+        default="",
+        help="Optional path to a v0.6 decision.json pre-registered contract to inject read-only for decision audit.",
+    )
+    parser.add_argument(
         "--timeout-seconds",
         type=int,
         default=0,
@@ -198,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             args.intent_file or None, args.raw_prompt_file or None
         )
         delivery_block = build_delivery_report_block(args.delivery_report_file or None)
+        decision_block = build_decision_context_block(args.decision_file or None)
     except (OSError, ValueError) as exc:
         emit(f"[Neon] ERROR: {exc}")
         return 2
@@ -209,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         + task
         + intent_block
         + delivery_block
+        + decision_block
     )
 
     wt_ctx = (

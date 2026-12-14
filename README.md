@@ -225,6 +225,33 @@ Tested across **12 frozen tasks** (`4` reproductions, `4` new interactive web ap
 
 ---
 
+## Decision Advantage (`v0.6` — Draft, Pending 20-Case Benchmark)
+
+`v0.6` adds [`skill/scripts/decision_eval.py`](skill/scripts/decision_eval.py) (zero third-party dependencies) for **measurable software and business/operational decisions** — moving beyond obedient execution toward experimentally proven decision superiority without breaking user constraints or over-questioning routine/UX work:
+
+```bash
+# 1. Pre-register standalone decision.json (SHA-256 locks threshold, metric & predictions before testing)
+python3 skill/scripts/decision_eval.py init --decision decision.json --session-dir /tmp/nestra-dec-01 --json
+
+# 2. Record at most 2 cheap discriminating experiments (cumulative cost charged into net value)
+python3 skill/scripts/decision_eval.py record-experiment \
+  --session-dir /tmp/nestra-dec-01 --hypothesis-id h_alt \
+  --observed-value 5000 --experiment-cost 75 --evidence "Replay benchmark confirmed 5000 USD net margin" --json
+
+# 3. Mechanically evaluate the 5-condition autonomous override gate
+python3 skill/scripts/decision_eval.py decide \
+  --session-dir /tmp/nestra-dec-01 --chosen-id h_alt --rationale "Beats user proposal and status_quo after cost" --json
+
+# 4. After v0.5 Working Delivery, record actual outcome & anonymous shadow calibration
+python3 skill/scripts/decision_eval.py record-outcome \
+  --session-dir /tmp/nestra-dec-01 --actual-net-value 4920 --delivery-report /tmp/verify/last_report.json --json
+python3 skill/scripts/decision_eval.py calibrate --json
+```
+
+> **Benchmark status (`v0.6` Draft):** Pending the 20-case benchmark (`10` software + `10` business/ops: `10` flawed-premise + `10` optimal-control cases) comparing decision quality and execution quality separately against **human (`H`)**, **`v0.5` (`A`)**, and **`status_quo`**, plus blind human evaluation on `10` cases. Shadow playbook candidates remain strictly `auto_inject: false` in `v0.6`.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -298,6 +325,7 @@ nestra/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5 bounded Working Delivery verifier (snapshot/rollback, 30s budget, PASS/FAIL/UNVERIFIED)
+│       ├── decision_eval.py      # v0.6 pre-registered Decision Advantage experiment & 5-condition override gate helper
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

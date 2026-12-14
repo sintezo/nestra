@@ -96,6 +96,7 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 - `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`.
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
 - `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews as objective runtime evidence.
+- `--decision-file <path>` (optional): injects a validated v0.6 pre-registered `decision.json` contract read-only into `CHALLENGE` reviews.
 - Exit codes: `0` success, `75` provider quota/rate-limit, `78` recursion blocked (`NESTRA_DEPTH`), `124` timeout, `127` binary missing. Never claim a partner review ran on non-zero exit.
 
 ### 2C. Antigravity CLI / IDE (`agy`, no `delegate_task`)
@@ -117,6 +118,7 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 - `--image <path>` (repeatable): attaches rendered PNG screenshots for visual inspection.
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews.
 - `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews.
+- `--decision-file <path>` (optional): injects a validated v0.6 pre-registered `decision.json` contract read-only into `CHALLENGE` reviews.
 - Same exit codes (`0`, `75`, `78`, `124`, `127`) and `--lens` choices as `run_neon.py`.
 
 ## 3. Isolation Rules & Mode Playbooks
@@ -216,6 +218,16 @@ Empirically validated across a 12-task paired blind pilot (`v0.4` vs `v0.5` on `
    - **`FAIL`** — the runtime probe observed a concrete defect or non-zero exit.
    - **`UNVERIFIED`** — runtime execution was unavailable (e.g., no local Playwright/browser), timed out, or hit the attempt/budget cap. Static checks **never** produce `PASS`.
 5. **Human-First Handover:** Put the launch link or run command FIRST, followed by 1 plain sentence stating what was actually verified (or honestly stating what could not be verified when `UNVERIFIED`). Optionally pass `--delivery-report-file <session-dir>/last_report.json` when `CHALLENGE` runs.
+
+## 3.7. Decision Advantage (`v0.6` — Draft / Pending 20-Case Benchmark)
+
+Strictly scoped to **measurable software & business/operational decisions** (performance/cost/architecture trade-offs, pricing/inventory/queue policies, data-driven algorithms) — **explicitly skipped** for routine coding, bugfixes, and visual/UX/game `SOLO` tasks:
+
+1. **Premise Audit & Standalone `decision.json`:** Separate inviolable `hard_constraints[]` from the user's improvable `SOLUTION_HYPOTHESIS`. Audit 3 axes (economics/ROI, UX friction, hidden failure mode) to form a competing Nestra alternative alongside the user proposal and `status_quo`.
+2. **Pre-Registration Before Experiments (`decision_eval.py init`):** Lock `value_metric`, `advantage_threshold`, `risk_budget`, falsification conditions, and predicted net values via SHA-256 **before** running any experiment (preventing post-hoc metric shifting).
+3. **Max 2 Discriminating Experiments (`decision_eval.py record-experiment`):** Run at most 2 cheapest measurements/simulations capable of changing the ranking; total cumulative experiment cost is charged into net value. Insufficient evidence yields an explicit `INCONCLUSIVE_KEEP_USER` verdict.
+4. **5-Condition Autonomous Override Gate (`decision_eval.py decide`):** Autonomous substitution of an alternative is permitted **only** when ALL 5 hold simultaneously: (a) intent aligned, (b) 100% `hard_constraints` preserved, (c) experimentally proven net value exceeds BOTH user hypothesis and `status_quo` by `>= advantage_threshold` after cost, (d) `reversible: true`, and (e) `estimated_error_cost <= risk_budget`. Otherwise keep the user's safe solution or escalate with proof.
+5. **Delivery & Shadow Calibration (`v0.5` + `decision_eval.py record-outcome`):** Implement and verify via `verify_delivery.py`, explain any override in 1 plain sentence with concrete numbers, and log anonymous forecast-error calibration + **shadow-only** lesson candidates to `~/.nestra/decisions.jsonl` (`auto_inject: false` in `v0.6`).
 
 ## 4. Evidence Format & Stop-Rule
 

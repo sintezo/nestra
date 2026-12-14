@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterator
 
+from decision_eval import load_and_verify_session, validate_decision_data
 from intent_fidelity import validate_intent_data
 from verify_delivery import validate_delivery_report_data
 
@@ -299,4 +300,55 @@ def build_delivery_report_block(delivery_report_file: str | None = None) -> str:
         "\n\n[WORKING DELIVERY VERIFICATION REPORT (v0.5 — READ-ONLY RUNTIME EVIDENCE)]\n"
         "Treat `verdict=UNVERIFIED` honestly as unverified runtime behavior (never assume static checks prove runtime works).\n"
         f"DELIVERY_REPORT.JSON:\n```json\n{json.dumps(compact, indent=2, ensure_ascii=False)}\n```\n"
+    )
+
+
+def build_decision_context_block(decision_file: str | None = None) -> str:
+    """Load optional read-only v0.6 decision contract or verified session for partner review.
+
+    If `decision_file` points to an initialized `decision_eval.py` session directory,
+    verifies its pre-registration SHA-256 + experiment history and marks it VERIFIED.
+    If `decision_file` points to a standalone `decision.json`, validates schema only and
+    explicitly labels registration as UNVERIFIED.
+    """
+    if not decision_file:
+        return ""
+
+    dec_path = Path(decision_file).expanduser()
+    if dec_path.is_symlink() or not dec_path.exists():
+        raise FileNotFoundError(f"decision path does not exist or is invalid: {dec_path}")
+
+    if dec_path.is_dir():
+        state = load_and_verify_session(dec_path.resolve())
+        dec_obj = state.pop("_decision_obj")
+        summary = {
+            "pre_registered_sha256": state["pre_registered_sha256"],
+            "decision_contract": dec_obj,
+            "experiments": state.get("experiments", []),
+            "decision": state.get("decision"),
+        }
+        return (
+            "\n\n[DECISION ADVANTAGE SESSION (v0.6 — READ-ONLY, PRE-REGISTRATION SHA-256 VERIFIED)]\n"
+            "Verify hard_constraints preservation, falsification conditions, pre-registered advantage_threshold, "
+            "and whether any proposed override is supported by real discriminating experiments (not rhetoric).\n"
+            f"DECISION_SESSION.JSON:\n```json\n{json.dumps(summary, indent=2, ensure_ascii=False)}\n```\n"
+        )
+
+    if not dec_path.is_file():
+        raise FileNotFoundError(f"decision path is not a regular file or session directory: {dec_path}")
+
+    try:
+        data = json.loads(dec_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in decision file {dec_path}: {exc}") from exc
+
+    errors = validate_decision_data(data)
+    if errors:
+        raise ValueError("invalid v0.6 decision.json: " + " | ".join(errors))
+
+    return (
+        "\n\n[DECISION ADVANTAGE CONTRACT (v0.6 — SCHEMA-VALIDATED STANDALONE FILE; PRE-REGISTRATION UNVERIFIED)]\n"
+        "NOTE: Passed as a standalone file rather than a verified session directory — pre-registration integrity "
+        "is NOT verified against a session digest. Audit hard_constraints, falsification conditions, and threshold.\n"
+        f"DECISION.JSON:\n```json\n{json.dumps(data, indent=2, ensure_ascii=False)}\n```\n"
     )
