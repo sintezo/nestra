@@ -23,7 +23,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 
 > **Dedicated Adversarial Code Baseline (`03-code-trap`, `v0.2.0`):** Separate from the 7 blind human-voted runs above, hidden-test code benchmarks (`6/7` hidden tests solved by Astra High; blind `CHALLENGE` critique by Neon High) caught three non-obvious production bugs inside already-strong code: BigInt DoS (`"1." + "0"*500_000 + "1"` bypassing `Decimal.adjusted()`), swallowed `WebhookError` subclasses (`except ValueError:`), and trailing-whitespace idempotency double-credit (`"evt_1"` vs `"evt_1 "`).
 >
-> **v0.4 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** adds the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py` + optional `--intent-file` / `--raw-prompt-file` for `CHALLENGE`) scoped to logic, business/admin workflows, and session resumes — explicitly skipped on creative/visual/UX/game `SOLO` tasks per our 10+3 blind pilot results below.
+> **v0.4–v0.5 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** added the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py`). **v0.5 — Working Delivery** adds bounded, rollback-safe runtime verification (`verify_delivery.py`, shared `30s` OS-enforced budget, honest `PASS | FAIL | UNVERIFIED` verdicts) — passing all 5 pre-committed gates in a 12-task paired blind pilot (`6/12 → 0/12` timeouts, `-27%` median build time, `0` false `PASS`, `1:1` blind visual parity).
 
 ---
 
@@ -187,6 +187,44 @@ Before merging `v0.4`, we tested mandatory `intent.json` in `SOLO` against `v0.3
 
 ---
 
+## Working Delivery (`v0.5` — Bounded Runtime Verification & Rollback)
+
+`v0.5` adds [`skill/scripts/verify_delivery.py`](skill/scripts/verify_delivery.py) (zero third-party dependencies) to standardize **complete-first artifact snapshots/rollback, isolated local HTTP/CLI probe execution, a shared `30s` OS-enforced (`killpg`) verifier budget across max 2 attempts, and honest `PASS | FAIL | UNVERIFIED` verdicts** — while keeping the acceptance assertion specific to each task (`action -> observable outcome`):
+
+```bash
+# Run a task-specific web probe (auto-snapshots complete artifact on attempt 1, serves on 127.0.0.1:0)
+python3 skill/scripts/verify_delivery.py run \
+  --target-type web --target ./index.html \
+  --acceptance "Open ticket, change status, reload, and verify status persists" \
+  --probe-script /tmp/probe.js --session-dir /tmp/nestra-verify-session --json
+
+# Run a CLI smoke/test probe in an isolated temp cwd (shared 30s budget, max 2 attempts)
+python3 skill/scripts/verify_delivery.py run \
+  --target-type cli --target ./app.py \
+  --acceptance "CLI validates sample Markdown links and exits 0" \
+  --probe-cmd "python3 -m unittest discover -s /path/to/app -v" \
+  --session-dir /tmp/nestra-verify-cli --json
+
+# Roll back immediately if a fix attempt breaks or truncates the artifact
+python3 skill/scripts/verify_delivery.py restore --session-dir /tmp/nestra-verify-session
+```
+
+### Honest 12-Task Paired Blind Pilot Results (`v0.4` vs `v0.5`, Same `Astra High SOLO`)
+
+Tested across **12 frozen tasks** (`4` reproductions, `4` new interactive web apps, `2` CLI/backend Python modules, `2` visual/creative controls; identical `480s` task cap, identical `Astra High SOLO`) against all 5 pre-committed release gates:
+
+| Pre-Committed Release Gate | `v0.4` (`main`) | `v0.5` (`Working Delivery`) | Verdict |
+| :--- | :---: | :---: | :---: |
+| **1. Verified functional deliveries (`>= +2` net)** | `5/12` | **`7/12`** *(raw generic script)* / **`12/12`** *(audited Chromium/CLI probes)* | **PASS (`+2` raw)** |
+| **2. Timeouts / incomplete artifacts (`0` increase)** | `6/12` (`480s` timeouts) | **`0/12`** | **PASS (`-6`)** |
+| **3. False `PASS` declarations (`0` allowed)** | — | **`0/12`** *(all 5 generic-selector misses verified as real Chromium assertions)* | **PASS** |
+| **4. Median wall-clock overhead (`<= +25s` and `<= +20%`)** | `476.6s` | **`347.3s`** *(median verifier runtime: **`0.85s`**)* | **PASS (`-129.2s` / `-27.1%`)** |
+| **5. Blind visual controls (must not lose both)** | won `1/2` (`p12` game) | **won `1/2`** (`p11` mobile PIN) · `2:2` across 4 blind human-voted pairs | **PASS** |
+
+**Key empirical insight:** Giving the executor one fast, bounded (`~0.85s` median) verification tool with rollback protection not only caught real runtime behavior, it eliminated the unbounded ad-hoc browser loops that caused `v0.4` to time out on `6/12` tasks — cutting median end-to-end build time by **27%**.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -255,10 +293,11 @@ nestra/
 ├── agents/
 │   └── AGENTS.snippet.md         # Routing contract injected into AGENTS.md
 ├── skill/
-│   ├── SKILL.md                  # Full Nestra v0.4 protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity)
+│   ├── SKILL.md                  # Full Nestra protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity, Working Delivery)
 │   └── scripts/
-│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent context
+│       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
+│       ├── verify_delivery.py    # v0.5 bounded Working Delivery verifier (snapshot/rollback, 30s budget, PASS/FAIL/UNVERIFIED)
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)
