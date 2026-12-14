@@ -190,9 +190,9 @@ sys.exit(1)
             ],
         }
         out = arena_render.render_arena_html(manifest)
-        # Ensure embedded JSON escaped `</` so the outer script tag stays intact
+        # Ensure raw HTML/script tag from candidate is base64-encoded and cannot break outer script
         self.assertNotIn("console.log('</script>')", out)
-        self.assertIn("<\\/script>", out)
+        self.assertIn("artifact_b64", out)
 
     def test_code_trap_starter_fails_hidden_tests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

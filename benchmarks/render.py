@@ -21,9 +21,12 @@ def _safe_json_for_script(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
 
 
+def _b64_utf8(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
 def _svg_data_uri(svg_text: str) -> str:
-    encoded = base64.b64encode(svg_text.encode("utf-8")).decode("ascii")
-    return f"data:image/svg+xml;base64,{encoded}"
+    return f"data:image/svg+xml;base64,{_b64_utf8(svg_text)}"
 
 
 def render_arena_html(manifest: dict[str, Any]) -> str:
@@ -44,7 +47,8 @@ def render_arena_html(manifest: dict[str, Any]) -> str:
             "status": c.get("status", "error"),
             "error": c.get("error", ""),
             "duration_seconds": c.get("duration_seconds", 0),
-            "artifact": c.get("artifact", ""),
+            "artifact": "" if artifact_type == "html" else c.get("artifact", ""),
+            "artifact_b64": _b64_utf8(c["artifact"]) if artifact_type == "html" and c.get("artifact") else "",
             "svg_uri": _svg_data_uri(c["artifact"]) if artifact_type == "svg" and c.get("artifact") else "",
             "artifact_meta": c.get("artifact_meta", {}),
             "test_report": c.get("test_report"),
@@ -497,6 +501,20 @@ ARENA.candidates.forEach(c => {{
   state.scores[c.blind_id] = {{ craft: 3, correctness: 3, originality: 3 }};
 }});
 
+function decodeUtf8B64(b64) {{
+  if (!b64) return "";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}}
+
+function getArtifactText(c) {{
+  if (c._decodedArtifact !== undefined) return c._decodedArtifact;
+  c._decodedArtifact = c.artifact_b64 ? decodeUtf8B64(c.artifact_b64) : (c.artifact || "");
+  return c._decodedArtifact;
+}}
+
 function escapeHtml(str) {{
   return String(str)
     .replaceAll("&", "&amp;")
@@ -633,7 +651,7 @@ function renderCards() {{
       : "";
 
     const sourceBlock = (ARENA.artifact_type === "svg" || ARENA.artifact_type === "html") && c.status === "ok"
-      ? `<details class="meta-details"><summary style="cursor:pointer;">Inspect Source</summary><pre>${{escapeHtml(c.artifact)}}</pre></details>`
+      ? `<details class="meta-details"><summary style="cursor:pointer;">Inspect Source</summary><pre>${{escapeHtml(getArtifactText(c))}}</pre></details>`
       : "";
 
     card.innerHTML = `
@@ -683,7 +701,7 @@ function renderCards() {{
 
     if (ARENA.artifact_type === "html" && c.status === "ok") {{
       const frame = card.querySelector("iframe[data-cand]");
-      if (frame) frame.srcdoc = c.artifact;
+      if (frame) frame.srcdoc = getArtifactText(c);
     }}
   }});
 
@@ -712,7 +730,7 @@ function renderCards() {{
       if (!cand) return;
       document.getElementById("fs-title").textContent =
         `Candidate ${{cand.blind_id}}` + (state.revealed ? ` — ${{cand.lane_label}}` : "");
-      document.getElementById("fs-iframe").srcdoc = cand.artifact;
+      document.getElementById("fs-iframe").srcdoc = getArtifactText(cand);
       document.getElementById("fs-modal").classList.add("open");
     }});
   }});
