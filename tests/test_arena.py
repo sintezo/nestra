@@ -687,6 +687,83 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 5, "outp
             if expected_status == "ESCALATED":
                 self.assertEqual(len(data["sign_off"]["unresolved_tradeoffs"]), 2)
 
+    def test_arena_intent_file_passed_to_challenge_only_not_solo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            neon_prompts = tmp_path / "neon_prompts.jsonl"
+            astra_prompts = tmp_path / "astra_prompts.jsonl"
+            intent_p = tmp_path / "intent.json"
+            intent_p.write_text(
+                json.dumps({
+                    "outcome": "Mobile follow-up tracker.",
+                    "requirements": [
+                        {"id": "REQ-42", "text": "No login required.", "source": "user", "acceptance_check": "Direct open."}
+                    ],
+                    "non_goals": ["No signup form."],
+                    "assumptions": [],
+                }),
+                encoding="utf-8",
+            )
+            fake_agy = make_exec(
+                tmp_path / "fake_agy.py",
+                f"""
+import json, pathlib, sys
+msg = json.loads(sys.stdin.read().strip())
+pathlib.Path({str(neon_prompts)!r}).open("a", encoding="utf-8").write(json.dumps(msg["message"]["content"]) + "\\n")
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "Checked REQ-42."}}}}))
+""",
+            )
+            fake_codex = make_exec(
+                tmp_path / "fake_codex.py",
+                f"""
+import json, pathlib, sys
+argv = sys.argv[1:]
+prompt = sys.stdin.read()
+out_path = argv[argv.index("-o") + 1]
+pathlib.Path({str(astra_prompts)!r}).open("a", encoding="utf-8").write(json.dumps(prompt) + "\\n")
+pathlib.Path(out_path).write_text("# Tracker Spec", encoding="utf-8")
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 5, "output_tokens": 5}}}}))
+""",
+            )
+            out_dir = tmp_path / "run_intent"
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            env["NESTRA_CODEX_BIN"] = str(fake_codex)
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ARENA),
+                    "--prompt",
+                    "Build a mobile follow-up tracker without login.",
+                    "--artifact",
+                    "markdown",
+                    "--lanes",
+                    "astra,challenge",
+                    "--intent-file",
+                    str(intent_p),
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            neon_seen = [json.loads(line) for line in neon_prompts.read_text(encoding="utf-8").splitlines()]
+            astra_seen = [json.loads(line) for line in astra_prompts.read_text(encoding="utf-8").splitlines()]
+            # Neon (CHALLENGE reviewer) received BOTH intent.json (REQ-42) and original raw prompt
+            self.assertEqual(len(neon_seen), 1)
+            self.assertIn("[INTENT FIDELITY CONTRACT (v0.4 — READ-ONLY AUDIT TARGET)]", neon_seen[0])
+            self.assertIn("REQ-42", neon_seen[0])
+            self.assertIn("ORIGINAL RAW USER PROMPT", neon_seen[0])
+            # Astra SOLO lane never had intent block forced onto it
+            self.assertFalse(any("INTENT FIDELITY CONTRACT" in p for p in astra_seen))
+            # Existing workspace files must never be created/clobbered inside lane workspace
+            self.assertFalse((out_dir / "lanes" / "challenge" / "workspace" / "_nestra_raw_prompt.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

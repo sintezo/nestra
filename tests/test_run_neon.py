@@ -293,6 +293,64 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
             self.assertIn("Mode: NEGOTIATE", prompt)
             self.assertIn("SYMMETRIC PEER-TO-PEER RULE [NEGOTIATE]", prompt)
 
+    def test_optional_intent_file_and_raw_prompt_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            capture = tmp_path / "capture.json"
+            intent_p = tmp_path / "intent.json"
+            intent_p.write_text(
+                json.dumps({
+                    "outcome": "Fast offline notes CLI.",
+                    "requirements": [
+                        {"id": "REQ-1", "text": "Save notes locally.", "source": "user", "acceptance_check": "File exists."}
+                    ],
+                    "non_goals": ["No cloud sync."],
+                    "assumptions": [],
+                }),
+                encoding="utf-8",
+            )
+            raw_p = tmp_path / "prompt.txt"
+            raw_p.write_text("    Build a fast offline notes CLI with no cloud sync.\n", encoding="utf-8")
+
+            fake_agy = make_fake_agy(
+                tmp_path,
+                f"""
+import json, sys
+msg = json.loads(sys.stdin.read().strip())
+__import__('pathlib').Path({str(capture)!r}).write_text(json.dumps({{"prompt": msg["message"]["content"]}}), encoding="utf-8")
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "Intent audited."}}}}))
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUN_NEON),
+                    "--workspace",
+                    str(tmp_path),
+                    "--nestra-mode",
+                    "CHALLENGE",
+                    "--intent-file",
+                    str(intent_p),
+                    "--raw-prompt-file",
+                    str(raw_p),
+                    "--task",
+                    "Audit implementation.",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            prompt = json.loads(capture.read_text(encoding="utf-8"))["prompt"]
+            self.assertIn("[INTENT FIDELITY CONTRACT (v0.4 — READ-ONLY AUDIT TARGET)]", prompt)
+            self.assertIn("REQ-1", prompt)
+            # Preserves exact leading indentation of the original raw prompt
+            self.assertIn("    Build a fast offline notes CLI with no cloud sync.", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

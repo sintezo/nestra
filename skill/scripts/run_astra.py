@@ -27,6 +27,7 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
+    build_intent_context_block,
     build_preamble,
     check_recursion_guard,
     child_env_with_depth,
@@ -149,6 +150,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional image file(s) to attach to the Codex prompt (repeatable).",
     )
     parser.add_argument(
+        "--intent-file",
+        default="",
+        help="Optional path to a v0.4 intent.json contract to inject read-only for intent-fidelity review.",
+    )
+    parser.add_argument(
+        "--raw-prompt-file",
+        default="",
+        help="Optional path to the original raw user prompt (used with --intent-file to audit interpretation).",
+    )
+    parser.add_argument(
         "--timeout-seconds",
         type=int,
         default=0,
@@ -204,9 +215,21 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         resolved_images.append(img_path)
 
-    full_prompt = build_preamble(
-        "GPT-6.3 Astra High", "the lead model", args.nestra_mode, args.lens, args.creative_axis
-    ) + task
+    try:
+        intent_block = build_intent_context_block(
+            args.intent_file or None, args.raw_prompt_file or None
+        )
+    except (OSError, ValueError) as exc:
+        emit(f"[Astra] ERROR: {exc}")
+        return 2
+
+    full_prompt = (
+        build_preamble(
+            "GPT-6.3 Astra High", "the lead model", args.nestra_mode, args.lens, args.creative_axis
+        )
+        + task
+        + intent_block
+    )
 
     wt_ctx = (
         disposable_verify_worktree(workspace_path)

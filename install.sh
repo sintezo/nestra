@@ -184,10 +184,12 @@ install_target() {
     cp "$SKILL_SRC/scripts/run_neon.py" "$skill_dir/scripts/run_neon.py"
     cp "$SKILL_SRC/scripts/run_astra.py" "$skill_dir/scripts/run_astra.py"
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"
+    cp "$SKILL_SRC/scripts/intent_fidelity.py" "$skill_dir/scripts/intent_fidelity.py"
     chmod +x \
       "$skill_dir/scripts/run_neon.py" \
       "$skill_dir/scripts/run_astra.py" \
-      "$skill_dir/scripts/calibrate.py"
+      "$skill_dir/scripts/calibrate.py" \
+      "$skill_dir/scripts/intent_fidelity.py"
     log "  [ok] installed skill & scripts to $skill_dir"
   fi
 
@@ -232,7 +234,7 @@ if [[ "$UNINSTALL" -eq 0 ]]; then
 
   log ""
   log "Done! Start a new T3 Code, Codex, or Antigravity session to use Nestra."
-  log "Tip: steer any prompt with a single word: auto | solo | challenge | blind | split | astra | neon"
+  log "Tip: steer any prompt with a single word: auto | solo | challenge | negotiate | blind | split | astra | neon"
 else
   log ""
   log "Uninstall complete. (Optional calibration log at ~/.nestra/log.jsonl was left untouched.)"

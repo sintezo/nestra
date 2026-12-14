@@ -94,6 +94,7 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 - `--verify-worktree`: creates a disposable detached Git worktree (mirroring HEAD + uncommitted edits), runs Neon in `auto`+sandbox inside it so tests/repro scripts execute cleanly without touching your checkout, and removes the worktree automatically on exit.
 - `--mode read-only` (default when `--verify-worktree` is omitted): uses `agy --mode plan --sandbox` for pure strategy, docs, or non-git audits.
 - `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`.
+- `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
 - Exit codes: `0` success, `75` provider quota/rate-limit, `78` recursion blocked (`NESTRA_DEPTH`), `124` timeout, `127` binary missing. Never claim a partner review ran on non-zero exit.
 
 ### 2C. Antigravity CLI / IDE (`agy`, no `delegate_task`)
@@ -113,6 +114,7 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 - `--mode read-only` (default): `codex exec -s read-only`.
 - `--mode auto --worktree`: persistent managed Git worktree for parallel `SPLIT` edits.
 - `--image <path>` (repeatable): attaches rendered PNG screenshots for visual inspection.
+- `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews.
 - Same exit codes (`0`, `75`, `78`, `124`, `127`) and `--lens` choices as `run_neon.py`.
 
 ## 3. Isolation Rules & Mode Playbooks
@@ -160,6 +162,38 @@ Replaces supervisor-driven synthesis on high-stakes open-ended decisions so neit
 ### E. Experimental Verification Lanes (`CRAFT` / `DIVERGE`, Explicit Override Only)
 
 `docs/RHPI.md`, `benchmarks/visual_harness.py`, `CRAFT`, and `DIVERGE` remain available on explicit user override as an empirical verification toolkit and benchmark harness — they are **not** auto-routed for pure visual/UI styling, where `SOLO` is faster and perceptually equivalent.
+
+## 3.5. Intent Fidelity (`v0.4` — Works Natively in `SOLO`, Zero Mandatory 2nd Model)
+
+For non-trivial product tasks (skip for minor local fixes or unambiguous one-liners), anchor work in ONE minimal 4-field `intent.json` contract before coding — without requiring a second model, extra `INTENT.md` files, hashes, ledgers, or automatic blocking:
+
+```json
+{
+  "outcome": "Who, in what situation, achieves what product result",
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "text": "Concrete requirement",
+      "source": "user",
+      "acceptance_check": "Observable way to verify REQ-1 before delivery"
+    }
+  ],
+  "non_goals": ["Explicit boundary the product must not cross"],
+  "assumptions": [
+    {
+      "decision": "Reversible choice taken autonomously",
+      "impact": "What changes if wrong",
+      "default": "Chosen default"
+    }
+  ]
+}
+```
+
+**Single rule across the full task lifecycle:**
+1. **Before coding (Interpretation):** Separate `user` and `context` requirements from `inferred` requirements and `assumptions`. Resolve reversible choices autonomously. Ask the user **only** when `>= 2` plausible interpretations lead to materially different products and available context does not resolve them — **max 1 consolidated round of questions** (`0` questions on clear prompts).
+2. **During execution & after session resumes (Continuity):** Reload `intent.json` on every session resume or delegation. Every change to a requirement requires an explicit cause and source (`user` directive or documented `context` contradiction that never unilaterally overrides explicit user instructions). Neither implementation difficulty nor `source: inferred` justifies weakening `user|context` requirements.
+3. **Before delivery (Verification):** Verify every `requirement.id` (`acceptance_check`) and every `non_goal` (`intent_fidelity.py validate` / `summary` / `check`). When the existing router invokes `CHALLENGE`, pass `--intent-file intent.json --raw-prompt-file <raw-prompt>` so the blind reviewer audits both requirement fulfillment and initial interpretation fidelity.
+4. **Pilot drift measurement (Non-blocking in `v0.4`):** During the 10-task blind product pilot, an external evaluator archives the initial `intent.json` **outside** the executor workspace (`intent_fidelity.py snapshot`) and observes changes at every `resume` and `final` checkpoint (`intent_fidelity.py observe` — strictly non-blocking). Hard mechanical protection is deferred unless `pilot-summary` confirms `>= 1/10` erosion or missing-contract incidents (with complete observations required for `0/10`, and extraction/execution errors excluded from the mutation-lock trigger).
 
 ## 4. Evidence Format & Stop-Rule
 
