@@ -38,7 +38,9 @@ QUOTA_PATTERNS = (
     "quota exceeded",
     "rate limit",
     "insufficient_quota",
-    "429",
+    "resource_exhausted",
+    "http 429",
+    "status 429",
 )
 
 SUPPORTED_LANES = ("neon", "astra", "challenge", "blind", "diverge", "craft")

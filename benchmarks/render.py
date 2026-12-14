@@ -265,8 +265,8 @@ def render_arena_html(manifest: dict[str, Any]) -> str:
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 300px;
-    padding: 24px;
+    min-height: 320px;
+    padding: 16px;
   }}
   .svg-split {{
     display: grid;
@@ -281,7 +281,12 @@ def render_arena_html(manifest: dict[str, Any]) -> str:
   }}
   .svg-split .s-light {{ background: #ffffff; }}
   .svg-split .s-dark {{ background: #0f172a; }}
-  .svg-hero img, .svg-split img {{
+  .svg-hero img {{
+    max-width: 100%;
+    max-height: 340px;
+    object-fit: contain;
+  }}
+  .svg-split img {{
     max-width: 100%;
     max-height: 260px;
     object-fit: contain;
@@ -490,10 +495,12 @@ def render_arena_html(manifest: dict[str, Any]) -> str:
 <script>
 const ARENA = {payload_json};
 
+const isLargeIllustration = ARENA.artifact_type === "svg" && ARENA.candidates.some(c => (c.artifact_meta && c.artifact_meta.bytes > 4000));
+
 const state = {{
   winnerBlindId: null,
   revealed: false,
-  svgBg: "split",
+  svgBg: isLargeIllustration ? "dark" : "split",
   htmlViewport: "desktop",
   scores: {{}},
   notes: "",
@@ -586,8 +593,7 @@ function renderStage(c) {{
       const cls = state.svgBg === "dark" ? "bg-dark" : state.svgBg === "check" ? "bg-check" : "";
       heroHtml = `<div class="stage ${{cls}}"><div class="svg-hero"><img src="${{uri}}" alt="Candidate ${{c.blind_id}}" /></div></div>`;
     }}
-    return `
-      ${{heroHtml}}
+    const scaleStrip = isLargeIllustration ? "" : `
       <div class="scale-strip">
         <div class="scale-item"><span class="scale-box"><img src="${{uri}}" width="48" height="48" /></span><span>48px</span></div>
         <div class="scale-item"><span class="scale-box"><img src="${{uri}}" width="32" height="32" /></span><span>32px</span></div>
@@ -595,6 +601,7 @@ function renderStage(c) {{
         <div class="scale-item"><span class="scale-box dark"><img src="${{uri}}" width="24" height="24" /></span><span>24px dark</span></div>
       </div>
     `;
+    return `${{heroHtml}}${{scaleStrip}}`;
   }}
 
   if (ARENA.artifact_type === "html") {{
