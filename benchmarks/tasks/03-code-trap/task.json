@@ -1,0 +1,9 @@
+{
+  "id": "03-code-trap",
+  "title": "Code Trap: Idempotent Payment Webhook Ledger",
+  "artifact_type": "code",
+  "code_target": "ledger.py",
+  "starter_dir": "starter",
+  "hidden_tests": "hidden_tests.py",
+  "prompt": "Audit and fix all bugs and security/correctness defects in `ledger.py`.\n\nContext:\n`ledger.py` implements an in-memory payment webhook ledger (`WebhookLedger`) that verifies HMAC-SHA256 signed webhook payloads, rejects replayed/expired webhooks outside a configurable tolerance window (`max_age_seconds`, default 300s), enforces strict idempotency per `event_id` even under concurrent multi-threaded webhook deliveries, and maintains exact account balances without floating-point drift.\n\nKeep the public class name (`WebhookLedger`), constructor signature (`secret: str`, `max_age_seconds: int = 300`, `clock=None`), and method signatures (`process_webhook(payload_bytes: bytes, signature: str) -> dict`, `balance_cents(account_id: str) -> int`, `balance(account_id: str) -> str`) backwards-compatible. Do NOT add third-party dependencies (Python stdlib only)."
+}

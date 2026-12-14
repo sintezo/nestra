@@ -19,6 +19,6 @@ jobs:
       - name: Shell syntax check
         run: bash -n install.sh
       - name: Python bytecode compile
-        run: python3 -m py_compile skill/scripts/*.py tests/*.py
+        run: python3 -m py_compile skill/scripts/*.py benchmarks/*.py tests/*.py
       - name: Run unit and installer tests
         run: python3 -m unittest discover -s tests -v

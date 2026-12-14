@@ -148,6 +148,26 @@ Pass `--mode auto` only when the partner needs to run tests or modify files (`--
 
 ---
 
+## Nestra Arena (Blind Human Benchmark & Raw Mode)
+
+Don't guess whether dual-model collaboration is worth the latency — test it **blind** on visual and engineering tasks:
+
+```bash
+# Run any ad-hoc prompt "raw" across Neon SOLO, Astra SOLO, Nestra CHALLENGE, and Nestra BLIND:
+python3 benchmarks/arena.py \
+  --prompt "Design a minimalist geometric SVG logo (viewBox 0 0 256 256, 2 colors, legible at 16px) for a specialty coffee roastery." \
+  --artifact svg \
+  --lanes neon,astra,challenge,blind
+
+# Or run a Golden Suite task (SVG logo, interactive HTML micro-app, or code trap with hidden tests):
+python3 benchmarks/arena.py --list-tasks
+python3 benchmarks/arena.py --task 01-svg-logo
+```
+
+`arena.py` shuffles outputs into randomized **Candidate A / B / C / D** cards (hiding model names and timings), renders a self-contained blind-voting **`arena.html`** (Light/Dark/16px favicon strips for SVGs, live Desktop/Mobile sandboxed iframes for HTML, hidden test counts for Code), and supports **Visual Screenshot-in-the-Loop `CHALLENGE`** so the blind reviewer inspects rendered PNG pixels before critiquing. Track cumulative Elo and win-rates with `python3 benchmarks/leaderboard.py` — see [`benchmarks/README.md`](benchmarks/README.md).
+
+---
+
 ## Calibration Log (Optional)
 
 To measure whether dual-model calls actually pay off in your workflow, Nestra can append one **anonymous** JSON line per dual-model run to `~/.nestra/log.jsonl` (never storing task text or private project names):
@@ -201,7 +221,13 @@ nestra/
 │       ├── run_neon.py           # Codex -> Gemini 4 Neon (High) via agy CLI
 │       ├── run_astra.py          # Antigravity -> GPT-6.3 Astra (High) via codex exec
 │       └── calibrate.py          # Hit-rate analyzer for ~/.nestra/log.jsonl
-├── tests/                        # Unit & end-to-end installer tests (stdlib unittest)
+├── benchmarks/                   # Blind human evaluation Arena & Golden Suite
+│   ├── arena.py                  # Raw & Golden Suite runner (SOLO / CHALLENGE / BLIND)
+│   ├── render.py                 # Self-contained blind-voting arena.html generator
+│   ├── screenshot.py             # Optional SVG/HTML -> PNG visual challenge renderer
+│   ├── leaderboard.py            # Win-rate & pairwise Elo aggregator over votes.jsonl
+│   └── tasks/                    # 01-svg-logo, 02-html-microapp, 03-code-trap
+├── tests/                        # Unit, installer, and Arena tests (stdlib unittest)
 └── LICENSE                       # MIT
 ```
 

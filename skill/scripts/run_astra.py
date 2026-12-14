@@ -116,6 +116,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run Codex inside a managed Git worktree (useful for parallel SPLIT edits).",
     )
     parser.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        help="Optional image file(s) to attach to the Codex prompt (repeatable).",
+    )
+    parser.add_argument(
         "--timeout-seconds",
         type=int,
         default=0,
@@ -180,6 +186,12 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.worktree:
         command.append("--worktree")
+    for img in args.image:
+        img_path = os.path.abspath(os.path.expanduser(img))
+        if not os.path.isfile(img_path):
+            emit(f"[Astra] ERROR: image file does not exist: {img_path}")
+            return 2
+        command.extend(["-i", img_path])
     command.append("-")
 
     emit(

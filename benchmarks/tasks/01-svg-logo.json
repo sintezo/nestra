@@ -1,0 +1,6 @@
+{
+  "id": "01-svg-logo",
+  "title": "Brand Mark SVG: Kestrel Dynamics (Alpine Rescue Drones)",
+  "artifact_type": "svg",
+  "prompt": "Design a memorable, geometric, production-ready brand mark in pure SVG for **Kestrel Dynamics** — a European deep-tech company building autonomous all-weather alpine search-and-rescue drones.\n\nHard constraints:\n1. Pure geometric symbol/emblem ONLY (no text or lettering inside the mark, so it scales cleanly as an app icon and 16px favicon).\n2. Explicit `viewBox=\"0 0 256 256\"` with clean breathing room (at least 16px safe padding on all sides).\n3. Strict 2-color palette (one crisp alpine/rescue accent + one structural neutral/slate) that maintains strong contrast and silhouette legibility on BOTH pure white (`#ffffff`) and deep navy/slate (`#0f172a`) backgrounds.\n4. Avoid generic AI clip-art (no cluttered gradients, no tiny 1px strokes that vanish at 16px, no literal detailed quadcopter illustration). Aim for Braun / Swiss / NASA-grade geometric clarity — evocative of a kestrel wing, mountain peak, and precision beacon.\n5. Clean, compact, hand-crafted SVG geometry (`<path>`, `<polygon>`, `<circle>` — zero external URLs or filters that break rendering)."
+}
