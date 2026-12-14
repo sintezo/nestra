@@ -17,6 +17,7 @@ CODE_TRAP_DIR = REPO_ROOT / "benchmarks" / "tasks" / "03-code-trap"
 
 sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
 import render as arena_render  # noqa: E402
+import visual_harness as arena_harness  # noqa: E402
 
 
 SAMPLE_SVG = (
@@ -45,6 +46,8 @@ class TestArena(unittest.TestCase):
         self.assertIn("01-svg-logo", proc.stdout)
         self.assertIn("02-html-microapp", proc.stdout)
         self.assertIn("03-code-trap", proc.stdout)
+        self.assertIn("04-creative-brand", proc.stdout)
+        self.assertIn("05-rhpi-brand", proc.stdout)
 
     def test_raw_svg_arena_all_four_lanes_and_rerender(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,7 +89,7 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "out
                     "--artifact",
                     "svg",
                     "--lanes",
-                    "neon,astra,challenge,blind",
+                    "neon,astra,challenge,blind,diverge",
                     "--no-visual-challenge",
                     "--out-dir",
                     str(out_dir),
@@ -101,9 +104,9 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "out
             self.assertTrue((out_dir / "arena.html").is_file())
 
             manifest = json.loads((out_dir / "run.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(manifest["candidates"]), 4)
+            self.assertEqual(len(manifest["candidates"]), 5)
             blind_ids = sorted(c["blind_id"] for c in manifest["candidates"])
-            self.assertEqual(blind_ids, ["A", "B", "C", "D"])
+            self.assertEqual(blind_ids, ["A", "B", "C", "D", "E"])
             for c in manifest["candidates"]:
                 self.assertEqual(c["status"], "ok")
                 self.assertTrue(c["artifact_meta"]["valid_svg_xml"])
@@ -261,6 +264,92 @@ sys.exit(1)
             self.assertGreater(by_lane["blind"]["elo"], by_lane["astra"]["elo"])
             self.assertEqual(by_lane["challenge"]["wins"], 1)
             self.assertEqual(data["wins_by_artifact"]["svg"]["challenge"], 1)
+
+
+    def test_visual_harness_rejects_broken_svg_and_passes_clean_svg(self) -> None:
+        bad = arena_harness.measure_svg("<svg><unclosed>", run_held_out=False)
+        self.assertFalse(bad["passed_hard_gates"])
+        self.assertLess(bad["score"], 80)
+
+        good = arena_harness.measure_svg(SAMPLE_SVG, run_held_out=True)
+        self.assertTrue(good["metrics"]["static"]["valid_xml"])
+        self.assertTrue(good["metrics"]["static"]["has_viewbox"])
+        report = arena_harness.format_harness_report(good)
+        self.assertIn("Deterministic Visual Harness Score:", report)
+
+    def test_craft_rhpi_lane_iterates_and_stops_on_target_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            counter_file = tmp_path / "critic_calls.txt"
+            fake_agy = make_exec(
+                tmp_path / "fake_agy.py",
+                f"""
+import json, pathlib, sys
+msg = json.loads(sys.stdin.read().strip())
+prompt = msg["message"]["content"]
+cpath = pathlib.Path({str(counter_file)!r})
+if "STEP 01 — RHPI RESEARCH" in prompt:
+    resp = "1. Use figure-ground negative space. 2. Avoid clip-art."
+elif "RHPI INDEPENDENT HARSH CRITIC" in prompt:
+    n = int(cpath.read_text()) + 1 if cpath.exists() else 1
+    cpath.write_text(str(n))
+    score = 72 if n == 1 else 91
+    resp = f"TOTAL_SCORE: {{score}}/100\\nClaim -> Tighten optical balance -> Fixed"
+else:
+    resp = {SAMPLE_SVG!r}
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": resp}}}}))
+""",
+            )
+            clean_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">'
+                '<polygon points="128,28 220,212 36,212" fill="#c2410c"/>'
+                '</svg>'
+            )
+            fake_codex = make_exec(
+                tmp_path / "fake_codex.py",
+                f"""
+import json, pathlib, sys
+argv = sys.argv[1:]
+_ = sys.stdin.read()
+out_path = argv[argv.index("-o") + 1]
+pathlib.Path(out_path).write_text({clean_svg!r}, encoding="utf-8")
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 20}}}}))
+""",
+            )
+            out_dir = tmp_path / "craft_run"
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            env["NESTRA_CODEX_BIN"] = str(fake_codex)
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ARENA),
+                    "--prompt",
+                    "Design a minimalist emblem.",
+                    "--artifact",
+                    "svg",
+                    "--lanes",
+                    "craft",
+                    "--no-visual-challenge",
+                    "--out-dir",
+                    str(out_dir),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            manifest = json.loads((out_dir / "run.json").read_text(encoding="utf-8"))
+            cand = manifest["candidates"][0]
+            self.assertEqual(cand["lane"], "craft")
+            self.assertEqual(cand["status"], "ok")
+            # Critic scored 72 on attempt 1 -> iterated -> scored 91 on attempt 2 -> stopped early!
+            self.assertEqual(counter_file.read_text().strip(), "2")
+            self.assertIn("Target met on Attempt 2 (91/100 >= 88/100)", cand["critique"])
+            self.assertIn("HELD-OUT FINAL CHECK", cand["critique"])
 
 
 if __name__ == "__main__":

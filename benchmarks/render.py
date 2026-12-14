@@ -14,6 +14,8 @@ LANE_LABELS = {
     "astra": "GPT-6.3 Astra (SOLO)",
     "challenge": "Nestra CHALLENGE (Neon + Astra)",
     "blind": "Nestra BLIND (Neon + Astra)",
+    "diverge": "Nestra DIVERGE (Creative Anti-Cliché)",
+    "craft": "Nestra CRAFT (RHPI: Research → Harness → Iterate)",
 }
 
 

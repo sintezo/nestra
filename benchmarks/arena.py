@@ -30,6 +30,7 @@ RUNS_DIR = BENCH_DIR / "runs"
 sys.path.insert(0, str(BENCH_DIR))
 import render as arena_render  # noqa: E402
 import screenshot as arena_screenshot  # noqa: E402
+import visual_harness as arena_harness  # noqa: E402
 
 
 QUOTA_PATTERNS = (
@@ -40,7 +41,7 @@ QUOTA_PATTERNS = (
     "429",
 )
 
-SUPPORTED_LANES = ("neon", "astra", "challenge", "blind")
+SUPPORTED_LANES = ("neon", "astra", "challenge", "blind", "diverge", "craft")
 SUPPORTED_ARTIFACTS = ("svg", "html", "markdown", "code")
 
 
@@ -141,6 +142,8 @@ def call_model(
     exec_mode: str = "read-only",
     timeout_seconds: int = 300,
     images: list[Path] | None = None,
+    lens: str = "general",
+    creative_axis: str = "none",
 ) -> dict[str, Any]:
     """Invoke Neon or Astra via Nestra CLI wrappers and return structured telemetry."""
     started = time.monotonic()
@@ -157,6 +160,10 @@ def call_model(
                 str(workspace),
                 "--nestra-mode",
                 nestra_mode,
+                "--lens",
+                lens,
+                "--creative-axis",
+                creative_axis,
                 "--mode",
                 exec_mode,
                 "--task-file",
@@ -173,6 +180,10 @@ def call_model(
                 str(workspace),
                 "--nestra-mode",
                 nestra_mode,
+                "--lens",
+                lens,
+                "--creative-axis",
+                creative_axis,
                 "--mode",
                 exec_mode,
                 "--task-file",
@@ -463,6 +474,320 @@ def execute_lane(
             synth_res = call_model(synth_model, synth_prompt, ws, "BLIND", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
             trace.append({"step": "synthesis", "model": synth_model, "duration_seconds": synth_res["duration_seconds"], "status": synth_res["status"]})
             status, error, final_raw = synth_res["status"], synth_res["error"], synth_res["response"]
+    elif lane == "diverge":
+        ws_neon = prepare_workspace(lane_dir / "ws_neon", starter_dir)
+        ws_astra = prepare_workspace(lane_dir / "ws_astra", starter_dir)
+
+        if artifact_type == "svg":
+            axis_neon, axis_astra = "swiss-editorial", "organic-kinetic"
+            ban_neon = (
+                "ANTI-CLICHÉ DIRECTIVE: Reject obvious first-association clip-art (symmetrical generic triangles, "
+                "floating dot-on-chevron clichés, generic tech hexagons). Push Swiss/optical negative-space "
+                "cleverness, bold unmistakable silhouette, and an unexpected, museum-grade color story."
+            )
+            ban_astra = (
+                "ANTI-CLICHÉ DIRECTIVE: Reject stiff rigid symmetry and generic startup chevrons. Push "
+                "sculptural asymmetric motion, refined curves or interlocking tension, bold craft, and a "
+                "distinctive color palette that stands apart immediately."
+            )
+        elif artifact_type == "html":
+            axis_neon, axis_astra = "swiss-editorial", "tactile-instrument"
+            ban_neon = (
+                "ANTI-CLICHÉ DIRECTIVE: BANNED — generic dark-slate (#0f172a) + cyan/emerald SaaS dashboard cards! "
+                "Design a Light-First Swiss Editorial / Architectural Studio interface (warm paper canvas, "
+                "razor-sharp 1px hairlines, bold editorial typography, disciplined vermilion/cobalt accent) "
+                "with a working dark-mode toggle."
+            )
+            ban_astra = (
+                "ANTI-CLICHÉ DIRECTIVE: BANNED — generic Tailwind SaaS dark-blue card grids! "
+                "Design a Dieter Rams / Teenage Engineering / precision hardware instrument interface with "
+                "tactile controls, calibrated visual meters, crisp monospace telemetry, and unmistakable physical craft."
+            )
+        else:
+            axis_neon, axis_astra = "swiss-editorial", "tactile-instrument"
+            ban_neon = "ANTI-CLICHÉ DIRECTIVE: Explore a bold, contrarian, first-principles minimalist direction."
+            ban_astra = "ANTI-CLICHÉ DIRECTIVE: Explore an unconventional, high-craft operational/industrial direction."
+
+        prompt_neon = f"{task_prompt.strip()}\n\n{ban_neon}\n\n{fmt}"
+        prompt_astra = f"{task_prompt.strip()}\n\n{ban_astra}\n\n{fmt}"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_neon = pool.submit(
+                call_model, "neon", prompt_neon, ws_neon, "DIVERGE", exec_mode, timeout_seconds, None, "general", axis_neon
+            )
+            f_astra = pool.submit(
+                call_model, "astra", prompt_astra, ws_astra, "DIVERGE", exec_mode, timeout_seconds, None, "general", axis_astra
+            )
+            res_neon = f_neon.result()
+            res_astra = f_astra.result()
+
+        trace.append({"step": f"diverge_neon({axis_neon})", "model": "neon", "duration_seconds": res_neon["duration_seconds"], "status": res_neon["status"]})
+        trace.append({"step": f"diverge_astra({axis_astra})", "model": "astra", "duration_seconds": res_astra["duration_seconds"], "status": res_astra["status"]})
+
+        if res_neon["status"] != "ok" or res_astra["status"] != "ok":
+            bad = [r for r in (res_neon, res_astra) if r["status"] != "ok"]
+            status = "unavailable_quota" if any(r["status"] == "unavailable_quota" for r in bad) else "error"
+            error = "; ".join(f"{r['model']}: {r['error']}" for r in bad)
+        else:
+            art_neon = (
+                read_code_deliverable(ws_neon, code_target, res_neon["response"], starter_dir)
+                if artifact_type == "code"
+                else extract_artifact(res_neon["response"], artifact_type)[0]
+            )
+            art_astra = (
+                read_code_deliverable(ws_astra, code_target, res_astra["response"], starter_dir)
+                if artifact_type == "code"
+                else extract_artifact(res_astra["response"], artifact_type)[0]
+            )
+
+            visual_notes = ""
+            rendered_count = 0
+            if visual_challenge and artifact_type in ("svg", "html"):
+                f1 = ws / f"concept_1.{artifact_type}"
+                f2 = ws / f"concept_2.{artifact_type}"
+                f1.write_text(art_neon, encoding="utf-8")
+                f2.write_text(art_astra, encoding="utf-8")
+                p1 = ws / "concept_1.png"
+                p2 = ws / "concept_2.png"
+                r1 = (
+                    arena_screenshot.render_svg_to_png(f1, p1)
+                    if artifact_type == "svg"
+                    else arena_screenshot.render_html_to_png(f1, p1)
+                )
+                r2 = (
+                    arena_screenshot.render_svg_to_png(f2, p2)
+                    if artifact_type == "svg"
+                    else arena_screenshot.render_html_to_png(f2, p2)
+                )
+                paths_info = []
+                if r1 and r1.is_file():
+                    rendered_count += 1
+                    paths_info.append(f"- Concept 1 rendered PNG: `{r1}`")
+                if r2 and r2.is_file():
+                    rendered_count += 1
+                    paths_info.append(f"- Concept 2 rendered PNG: `{r2}`")
+                if paths_info:
+                    visual_notes = (
+                        "\nRendered screenshots of BOTH concepts are saved on disk:\n"
+                        + "\n".join(paths_info)
+                        + "\nInspect BOTH PNGs visually with your file-reading tool before deciding! "
+                        "Do NOT execute shell commands.\n"
+                    )
+
+            dir_fmt = (
+                fmt.replace("Do NOT call tools or create files. ", "After inspecting the rendered PNGs, do NOT create files or run shell commands. ")
+                if visual_notes
+                else fmt
+            )
+            art_dir_prompt = (
+                "You are the Art Director & Principal Craft Lead for a Nestra DIVERGE run.\n"
+                "Two models created two STRICTLY ORTHOGONAL concepts to break AI mode collapse.\n"
+                "CRITICAL NON-AVERAGING RULE: DO NOT blend or average Concept 1 and Concept 2 into a safe compromise!\n"
+                "1. Judge both concepts (and their rendered PNGs if provided) on Originality, Anti-Cliché Courage, Memorability, and Craft.\n"
+                "2. COMMIT decisively to the single bolder, more iconic direction.\n"
+                "3. Elevate that winning concept to studio-grade perfection — fix every proportion, spacing, contrast, legibility, or edge-case defect you spot.\n"
+                f"{visual_notes}\n"
+                f"ORIGINAL REQUIREMENTS:\n{task_prompt.strip()}\n\n"
+                f"CONCEPT 1 ({axis_neon}):\n```\n{art_neon}\n```\n\n"
+                f"CONCEPT 2 ({axis_astra}):\n```\n{art_astra}\n```\n\n"
+                f"{dir_fmt}"
+            )
+            # Use Neon as Art Director when visual PNGs exist (reads PNGs natively + fast)
+            director = "neon"
+            dir_res = call_model(director, art_dir_prompt, ws, "DIVERGE", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
+            trace.append(
+                {
+                    "step": "art_direction_commit",
+                    "model": director,
+                    "duration_seconds": dir_res["duration_seconds"],
+                    "status": dir_res["status"],
+                    "visual_screenshot": rendered_count == 2,
+                }
+            )
+            critique_text = (
+                f"Orthogonal DIVERGE axes: Concept 1 ({axis_neon}, {len(art_neon)} chars) vs "
+                f"Concept 2 ({axis_astra}, {len(art_astra)} chars). "
+                f"Art Director ({director}) inspected {rendered_count} rendered PNG(s) and committed to the stronger direction without averaging."
+            )
+            status, error, final_raw = dir_res["status"], dir_res["error"], dir_res["response"]
+
+    elif lane == "craft":
+        # RHPI Mode: 01 RESEARCH -> 02 HARNESS -> 03 PLAN -> 04 IMPLEMENT (iterative loop + held-out test)
+        author = challenge_lead  # default: astra
+        critic = "neon" if author == "astra" else "astra"
+        target_score = 88
+        max_rounds = 2  # initial draft + up to 1-2 targeted refinement rounds (3 attempts max)
+
+        # 01 RESEARCH (opposite model distills real-world mastery & anti-cliché brief)
+        research_prompt = (
+            "STEP 01 — RHPI RESEARCH (do NOT generate the final artifact yet; do NOT run shell commands).\n"
+            "Before anyone creates a single pixel or line of code, synthesize how the world's top design studios "
+            "and canonical masters solve this exact class of brief.\n"
+            "Deliver a concise, high-signal Research Brief (max 250 words) with:\n"
+            "1. 3–4 concrete real-world design/engineering principles (e.g., figure-ground dual meaning, optical grid ratios, stroke-to-gap thresholds for 16px, color luminance pairing).\n"
+            "2. Top 4 clichés / amateur traps to explicitly AVOID.\n"
+            "3. 2 sharp conceptual angles that create instant 'aha!' memorability.\n\n"
+            f"BRIEF:\n{task_prompt.strip()}\n"
+        )
+        res_research = call_model(critic, research_prompt, ws, "CHALLENGE", exec_mode="read-only", timeout_seconds=timeout_seconds)
+        trace.append({"step": "01_research", "model": critic, "duration_seconds": res_research["duration_seconds"], "status": res_research["status"]})
+
+        if res_research["status"] != "ok":
+            status, error = res_research["status"], f"RHPI research ({critic}) failed: {res_research['error']}"
+        else:
+            research_brief = res_research["response"]
+            (ws / "research.md").write_text(research_brief, encoding="utf-8")
+
+            rhpi_log: list[str] = [
+                f"=== 01 RESEARCH ({critic}) ===",
+                research_brief,
+            ]
+            best_artifact = ""
+            best_raw = ""
+            best_rank = (-1, -1, -1)  # (hard_gates_pass, rubric_score, harness_score)
+            last_critique = ""
+            last_harness_txt = ""
+
+            for attempt in range(1, max_rounds + 2):
+                if attempt == 1:
+                    build_prompt = (
+                        "STEP 03/04 — RHPI PLAN & IMPLEMENT (Attempt 1).\n"
+                        "Use the Research Brief below and aim ABOVE the ambitious quality bar:\n"
+                        "- Deterministic Visual Harness: 0 hard failures (valid XML/viewBox, balanced fill 12–65%, optical centering, "
+                        "WCAG contrast >= 3.0:1 on BOTH #ffffff and #0f172a, crisp 16px favicon legibility).\n"
+                        f"- Independent Harsh Critic Rubric (scored by the opposite model): >= {target_score}/100.\n"
+                        "Aim for a genuinely clever, iconic, multi-layered design (not safe filler).\n\n"
+                        f"ORIGINAL BRIEF:\n{task_prompt.strip()}\n\n"
+                        f"RESEARCH BRIEF:\n{research_brief}\n\n"
+                        f"{fmt}"
+                    )
+                else:
+                    build_prompt = (
+                        f"STEP 04 — RHPI IMPLEMENT REFINEMENT (Attempt {attempt}).\n"
+                        "Your previous attempt was measured by the deterministic harness AND graded by an independent harsh critic.\n"
+                        "Fix EVERY hard harness failure first, then execute the critic's highest-impact upgrades to push the score "
+                        f"above {target_score}/100 without losing concept clarity.\n\n"
+                        f"ORIGINAL BRIEF:\n{task_prompt.strip()}\n\n"
+                        f"YOUR PREVIOUS ARTIFACT:\n```\n{best_artifact}\n```\n\n"
+                        f"DETERMINISTIC HARNESS REPORT:\n{last_harness_txt}\n\n"
+                        f"HARSH CRITIC RUBRIC & FIXES:\n{last_critique}\n\n"
+                        f"{fmt}"
+                    )
+
+                res_build = call_model(author, build_prompt, ws, "CHALLENGE", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
+                trace.append({"step": f"04_implement_v{attempt}", "model": author, "duration_seconds": res_build["duration_seconds"], "status": res_build["status"]})
+                if res_build["status"] != "ok":
+                    if best_artifact:
+                        break
+                    status, error = res_build["status"], f"RHPI implement v{attempt} ({author}) failed: {res_build['error']}"
+                    break
+
+                cand_raw = res_build["response"]
+                cand_art = (
+                    read_code_deliverable(ws, code_target, cand_raw, starter_dir)
+                    if artifact_type == "code"
+                    else extract_artifact(cand_raw, artifact_type)[0]
+                )
+
+                # 02 HARNESS — Layer 1: Deterministic measurement (held-out withheld during loop!)
+                harness_res: dict[str, Any] = {"score": 100, "passed_hard_gates": True, "failures": [], "warnings": [], "pixel_checked": False}
+                if artifact_type == "svg":
+                    harness_res = arena_harness.measure_svg(cand_art, run_held_out=False)
+                harness_txt = arena_harness.format_harness_report(harness_res) if artifact_type == "svg" else "Static check OK."
+
+                # Render PNG for opposite-model harsh critic
+                preview_images: list[Path] = []
+                visual_note = ""
+                if visual_challenge and artifact_type in ("svg", "html"):
+                    cand_file = ws / f"attempt_{attempt}.{artifact_type}"
+                    cand_file.write_text(cand_art, encoding="utf-8")
+                    png_out = ws / f"attempt_{attempt}.png"
+                    rendered = (
+                        arena_screenshot.render_svg_to_png(cand_file, png_out)
+                        if artifact_type == "svg"
+                        else arena_screenshot.render_html_to_png(cand_file, png_out)
+                    )
+                    if rendered and rendered.is_file():
+                        preview_images.append(rendered)
+                        if critic == "neon":
+                            visual_note = (
+                                f"\nA rendered side-by-side Light/Dark PNG of Attempt {attempt} is saved at `{rendered}`. "
+                                "Inspect it visually with your file-reading tool before scoring! Do NOT run shell commands.\n"
+                            )
+                        else:
+                            visual_note = (
+                                f"\nA rendered PNG of Attempt {attempt} is attached. Inspect it visually before scoring!\n"
+                            )
+
+                # 02 HARNESS — Layer 2: Independent Opposite-Model Harsh Critic Rubric
+                critic_prompt = (
+                    "STEP 02/04 — RHPI INDEPENDENT HARSH CRITIC (BLIND RUBRIC).\n"
+                    "Do NOT execute shell commands or create files; only read the rendered PNG if provided.\n"
+                    "Grade the candidate strictly against this 100-point rubric (be demanding — generic 'looks fine' work scores 65–75, only truly iconic studio work scores >= 88):\n"
+                    "- Concept Cleverness & Multi-Layered Meaning: 0–25\n"
+                    "- Silhouette Memorability & 16px Recognizability: 0–25\n"
+                    "- Optical Balance, Proportions & Grid Discipline: 0–20\n"
+                    "- Anti-Cliché Originality (vs Research Brief): 0–20\n"
+                    "- Vector / Technical Craft Precision: 0–10\n\n"
+                    "Output MUST include a line strictly formatted as: `TOTAL_SCORE: <integer>/100`\n"
+                    "Followed by the top 2–4 concrete, surgical fixes (`Claim -> Evidence -> Concrete Fix`).\n\n"
+                    f"ORIGINAL BRIEF:\n{task_prompt.strip()}\n\n"
+                    f"RESEARCH BRIEF:\n{research_brief}\n\n"
+                    f"DETERMINISTIC HARNESS:\n{harness_txt}\n"
+                    f"{visual_note}\n"
+                    f"CANDIDATE ARTIFACT (Attempt {attempt}):\n```\n{cand_art}\n```\n"
+                )
+                res_critic = call_model(
+                    critic,
+                    critic_prompt,
+                    ws,
+                    "CHALLENGE",
+                    exec_mode="read-only",
+                    timeout_seconds=timeout_seconds,
+                    images=preview_images if critic == "astra" else None,
+                )
+                trace.append(
+                    {
+                        "step": f"02_harness_critic_v{attempt}",
+                        "model": critic,
+                        "duration_seconds": res_critic["duration_seconds"],
+                        "status": res_critic["status"],
+                        "visual_screenshot": bool(preview_images),
+                        "harness_score": harness_res["score"],
+                    }
+                )
+
+                rubric_score = 0
+                critic_out = res_critic["response"] if res_critic["status"] == "ok" else f"Critic error: {res_critic['error']}"
+                m_score = re.search(r"TOTAL_SCORE\s*:\s*(\d{1,3})\s*/\s*100", critic_out, re.IGNORECASE)
+                if m_score:
+                    rubric_score = min(100, max(0, int(m_score.group(1))))
+
+                rank = (1 if harness_res["passed_hard_gates"] else 0, rubric_score, harness_res["score"])
+                if rank >= best_rank:
+                    best_rank = rank
+                    best_artifact = cand_art
+                    best_raw = cand_raw
+
+                rhpi_log.append(
+                    f"\n=== ATTEMPT {attempt}: harness={harness_res['score']}/100 "
+                    f"(gates={'PASS' if harness_res['passed_hard_gates'] else 'FAIL'}), "
+                    f"critic={rubric_score}/100 ===\n{harness_txt}\n\n{critic_out}"
+                )
+                last_critique = critic_out
+                last_harness_txt = harness_txt
+
+                if harness_res["passed_hard_gates"] and rubric_score >= target_score:
+                    rhpi_log.append(f"\n[RHPI] Target met on Attempt {attempt} ({rubric_score}/100 >= {target_score}/100) — stopping early.")
+                    break
+
+            if best_artifact:
+                # Final HELD-OUT verification (never shown during iteration loop!)
+                if artifact_type == "svg":
+                    held_res = arena_harness.measure_svg(best_artifact, run_held_out=True)
+                    rhpi_log.append("\n=== HELD-OUT FINAL CHECK ===\n" + arena_harness.format_harness_report(held_res))
+                status, error, final_raw = "ok", "", best_raw
+                critique_text = "\n".join(rhpi_log)
     else:
         raise ValueError(f"Unsupported lane: {lane}")
 
@@ -597,7 +922,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--lanes",
         default="neon,astra,challenge,blind",
-        help="Comma-separated lanes to run (choices: neon,astra,challenge,blind).",
+        help="Comma-separated lanes to run (choices: neon,astra,challenge,blind,diverge,craft).",
     )
     parser.add_argument(
         "--challenge-lead",

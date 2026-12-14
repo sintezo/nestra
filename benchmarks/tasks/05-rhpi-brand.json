@@ -1,0 +1,6 @@
+{
+  "id": "05-rhpi-brand",
+  "title": "Open Creative Brand Mark SVG: NORDVA (Electric Hydrofoil Ferries)",
+  "artifact_type": "svg",
+  "prompt": "Design an iconic, studio-grade pure SVG brand mark for **NORDVA** — a Scandinavian clean-tech maritime company building silent, zero-emission electric hydrofoil passenger ferries connecting coastal cities across Stockholm, Oslo, and Helsinki.\n\nGuidelines (intentionally open-ended — choose your own visual metaphor, geometric construction, and color story):\n1. Pure emblem/mark ONLY (no full brand name text, though a clever abstract 'N' monogram, hydrofoil lift geometry, wave/horizon optical motif, or multi-layered negative-space symbol is welcome).\n2. Explicit `viewBox=\"0 0 256 256\"` with clean breathing room.\n3. Must look authoritative, modern, and unmistakable on BOTH pure white (`#ffffff`) and deep dark (`#0f172a`) backgrounds, and stay crisp down to a 16px favicon.\n4. Avoid generic ship clipart, anchor clichés, or cheesy lightning bolts. Aim for the timeless Scandinavian industrial clarity of Polestar, Volvo, Bang & Olufsen, or Stockholm Metro wayfinding.\n5. Clean, compact, self-contained SVG (zero external URLs, images, or web fonts)."
+}

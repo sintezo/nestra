@@ -74,16 +74,45 @@ def is_quota_error(text: str) -> bool:
     return any(pat in lower for pat in QUOTA_PATTERNS)
 
 
-def build_preamble(partner_label: str, caller_label: str, nestra_mode: str, lens: str = "general") -> str:
+CREATIVE_AXES: dict[str, str] = {
+    "none": "",
+    "swiss-editorial": (
+        "CREATIVE AXIS [SWISS EDITORIAL / OPTICAL MINIMALISM]: Reject dark-slate generic AI aesthetics "
+        "and obvious first-association clichés. Favor Swiss/International Typographic clarity, bold figure-ground "
+        "negative space, unexpected architectural proportions, warm/light editorial palettes (or high-contrast "
+        "monochrome + 1 surprising accent), and crisp geometric discipline."
+    ),
+    "tactile-instrument": (
+        "CREATIVE AXIS [TACTILE INDUSTRIAL / AVIONICS INSTRUMENT]: Reject generic startup templates and "
+        "first-association clichés. Favor Dieter Rams / Teenage Engineering / Japanese industrial instrument craft: "
+        "purposeful asymmetry, kinetic directional energy, precision micro-details, tactile controls/surfaces, "
+        "and unmistakable physical character."
+    ),
+    "organic-kinetic": (
+        "CREATIVE AXIS [ORGANIC KINETIC / SCULPTURAL]: Reject stiff rigid symmetry and generic tech triangles. "
+        "Favor fluid curves, optical tension, dynamic negative-space cuts, calligraphic or sculptural silhouette, "
+        "and memorable visual rhythm."
+    ),
+}
+
+
+def build_preamble(
+    partner_label: str,
+    caller_label: str,
+    nestra_mode: str,
+    lens: str = "general",
+    creative_axis: str = "none",
+) -> str:
     lens_line = CHALLENGE_LENSES.get(lens, "")
-    lens_block = f"{lens_line}\n" if lens_line else ""
+    axis_line = CREATIVE_AXES.get(creative_axis, "")
+    extras = "".join(f"{line}\n" for line in (lens_line, axis_line) if line)
     return (
         f"[NESTRA — DELEGATED PARTNER RUN (CHILD)]\n"
         f"You are acting as the delegated partner ({partner_label}) invoked by {caller_label}.\n"
         "CRITICAL ANTI-RECURSION RULE: Work strictly SOLO. Do NOT load or trigger the `nestra` skill, "
         "do NOT delegate back to the lead model, and do NOT spawn partner runs.\n"
         f"Mode: {nestra_mode}\n"
-        f"{lens_block}"
+        f"{extras}"
         "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
         "---\n"
     )

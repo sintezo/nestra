@@ -21,7 +21,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
   - **Whitespace idempotency bypass:** `event_id.strip()` checked emptiness while keying state on unstripped strings (`"evt_1"` vs `"evt_1 "` double-credited).
   - **Self-contradictory UI math:** In the cost simulator, `CHALLENGE` proved Dedicated GPU won every preset (recommending $56k/mo GPUs for an 8 RPS MVP) and caught `"0 ms faster · $351 / mo above API"` when Serverless API compared against itself.
 
-> **Roadmap focus:** **v0.2** hardens the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and honest SOLO shadow-audit calibration). **v0.3** will introduce a dedicated **Creative Divergence Mode** to break LLM mode collapse on visual/design tasks.
+> **Architecture:** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and honest SOLO shadow-audit calibration). **v0.3** adds **`CRAFT` — the RHPI methodology (`Research → Harness → Plan → Implement`)** documented in [`docs/RHPI.md`](docs/RHPI.md), combining deterministic pixel/geometry harnesses (`benchmarks/visual_harness.py`) with an independent opposite-model 100-point rubric loop and held-out verification.
 
 ---
 
@@ -61,13 +61,14 @@ flowchart TD
 | :--- | :--- | :--- |
 | **`SOLO`** | Clear, routine, local edits, pure surface UI styling | Single model executes directly. Zero partner overhead. |
 | **`CHALLENGE`** | Code, logic, math, security, concurrency, migrations, high-stakes plans | Partner receives **only** requirements + finished artifact (no author commentary), runs in a disposable `--verify-worktree` with an optional `--lens` (`security`, `logic`, `concurrency`, `api`, `perf`), and hunts verified counterexamples. |
+| **`CRAFT` (RHPI)** | Creative, visual, brand, product design, high-craft deliverables ([`docs/RHPI.md`](docs/RHPI.md)) | Runs **01 Research** → **02 Harness** (`visual_harness.py` pixel/WCAG/16px gates + opposite-model 100-pt harsh rubric, target `≥ 88/100`) → **03 Plan** → **04 Implement** (up to 3 `Build → Measure → Refine` iterations + held-out squint/grayscale check). |
 | **`BLIND`** | Open-ended architecture, strategy, design tradeoffs, multi-file audits | Lead writes its full position first while the partner receives **only** the raw fact packet. Differences are confronted with evidence after both finish. |
 | **`SPLIT`** | Large scope with cleanly separable modules/files | Lead defines explicit interfaces and file boundaries, delegates a disjoint slice in an isolated Git worktree, integrates both streams, and runs final verification. |
 
 ### One-Word User Overrides
 
 Drop any of these words into your prompt to override automatic routing:
-`auto` · `solo` · `challenge` · `blind` · `split` · `astra` · `neon`
+`auto` · `solo` · `challenge` · `craft` · `blind` · `split` · `diverge` · `astra` · `neon`
 
 ### Clean 1-Screen Output
 
@@ -211,7 +212,9 @@ nestra/
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)
-├── benchmarks/                   # Nestra Arena blind human evaluation & Golden Suite
+├── docs/
+│   └── RHPI.md                   # Research -> Harness -> Plan -> Implement methodology
+├── benchmarks/                   # Nestra Arena blind human evaluation, visual_harness.py & Golden Suite
 └── tests/                        # Unit, installer, Arena, and CLI flag-drift smoke tests
 ```
 

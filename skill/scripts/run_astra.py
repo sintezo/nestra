@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from nestra_common import (  # noqa: E402
     CHALLENGE_LENSES,
+    CREATIVE_AXES,
     EXIT_QUOTA_LIMITED,
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
@@ -109,7 +110,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--nestra-mode",
         dest="nestra_mode",
-        choices=("CHALLENGE", "BLIND", "SPLIT", "SOLO"),
+        choices=("CHALLENGE", "BLIND", "SPLIT", "DIVERGE", "SOLO"),
         default="CHALLENGE",
         help="Nestra collaboration mode metadata for the child preamble.",
     )
@@ -118,6 +119,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=tuple(CHALLENGE_LENSES.keys()),
         default="general",
         help="Optional adversarial CHALLENGE focus lens (default: general).",
+    )
+    parser.add_argument(
+        "--creative-axis",
+        choices=tuple(CREATIVE_AXES.keys()),
+        default="none",
+        help="Optional orthogonal creative direction axis for DIVERGE mode (default: none).",
     )
     parser.add_argument(
         "--model",
@@ -196,7 +203,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         resolved_images.append(img_path)
 
-    full_prompt = build_preamble("GPT-6.3 Astra High", "the lead model", args.nestra_mode, args.lens) + task
+    full_prompt = build_preamble(
+        "GPT-6.3 Astra High", "the lead model", args.nestra_mode, args.lens, args.creative_axis
+    ) + task
 
     wt_ctx = (
         disposable_verify_worktree(workspace_path)

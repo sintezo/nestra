@@ -1,0 +1,6 @@
+{
+  "id": "04-creative-brand",
+  "title": "Open Creative Brand Mark SVG: SOLV (Architectural Lighting Studio)",
+  "artifact_type": "svg",
+  "prompt": "Design an iconic, gallery-grade pure SVG brand mark for **SOLV** — an independent European architectural lighting and acoustic design studio (Zurich & Warsaw) that crafts sculptural minimalist luminaires for museums, concert halls, and quiet modernist spaces.\n\nGuidelines (intentionally open-ended — choose your own visual metaphor, geometry, and color story!):\n1. Pure emblem/mark ONLY (no full brand name text, though an abstract geometric 'S' or sculptural optical motif is totally welcome).\n2. Explicit `viewBox=\"0 0 256 256\"` with balanced breathing room.\n3. Must look refined and unmistakable on BOTH pure white (`#ffffff`) and deep dark (`#0f172a`) backgrounds, and stay recognizable down to a 16px favicon.\n4. Avoid generic lightbulb or sun-rays clip-art. Aim for the quiet confidence of Flos, Dieter Rams, Bang & Olufsen, or a MoMA permanent-collection studio.\n5. Clean, self-contained SVG (zero external URLs or web fonts)."
+}

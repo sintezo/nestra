@@ -4,10 +4,11 @@ description: >-
   Nestra — project-agnostic dual-model collaboration protocol (default flagship preset: Gemini 4 Neon High
   + GPT-6.3 Astra High) across T3 Code, ChatGPT Desktop Codex / codex CLI, and Antigravity CLI (agy).
   ALWAYS consider for non-trivial top-level tasks and ACTIVATE whenever:
-  (1) the user specifies a mode or lead override (split, blind, challenge, astra, neon),
+  (1) the user specifies a mode or lead override (solo, split, blind, challenge, craft, diverge, astra, neon),
   (2) stakes or hidden-bug risk are high on code, logic, math, security, concurrency, or plans (CHALLENGE),
-  (3) the problem is open-ended architecture, strategy, or multi-file audit where an independent second view helps (BLIND),
-  or (4) a large, cleanly divisible scope benefits from parallel execution (SPLIT).
+  (3) high-craft creative/visual/product/brand work where Research + Harness + opposite-model rubric iteration beats 1-shot clichés (CRAFT / RHPI),
+  (4) the problem is open-ended architecture, strategy, or multi-file audit where an independent second view helps (BLIND),
+  or (5) a large, cleanly divisible scope benefits from parallel execution (SPLIT).
   Skip for simple, routine, or pure surface UI-polish tasks (SOLO). NEVER activate inside a delegated child run unless explicitly instructed.
 ---
 
@@ -28,16 +29,18 @@ Both CLI bridges enforce this mechanically in code via `NESTRA_DEPTH` / `NESTRA_
 Score every non-trivial top-level task across 4 axes: **openness**, **stakes**, **verifiability**, and **decomposability**.
 
 ```text
-1. Did the user specify a mode (solo / split / blind / challenge) or lead (astra / neon)?
+1. Did the user specify a mode (solo / split / blind / challenge / craft / diverge) or lead (astra / neon)?
    → Honor that exact choice.
 2. Are stakes or hidden-bug risk high in code, logic, math, security, concurrency, or migrations?
    → Existing solution / code / diff / plan → CHALLENGE (with appropriate --lens + --verify-worktree)
    → Open-ended architecture / strategy     → BLIND (+ optional CHALLENGE on critical assumptions)
-3. Could an independent second perspective materially change the decision?
+3. Is high-craft creative, visual, brand, or product design quality the primary goal?
+   → CRAFT (RHPI: Research → Deterministic Harness + Opposite-Model Rubric Critic → Plan → Iterate + Held-Out Check)
+4. Could an independent second perspective materially change an analytical/strategic decision?
    → BLIND
-4. Would an independent split genuinely reduce wall-clock time on separable modules?
+5. Would an independent split genuinely reduce wall-clock time on separable modules?
    → SPLIT
-5. Everything else (routine work, small local edits, pure surface UI/visual styling, covered by existing tests)
+6. Everything else (routine work, small local edits, minor UI tweaks, covered by existing tests)
    → SOLO (do NOT invoke the partner!)
 ```
 
@@ -131,6 +134,19 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 1. Define an explicit interface contract (file ownership boundaries, API/type contracts, acceptance criteria).
 2. Delegate the disjoint slice to the partner (with `isolation: "worktree"` or `--worktree` when editing code in parallel).
 3. Integrate both streams and run end-to-end verification on the combined result.
+
+### D. `CRAFT` — RHPI Mode (`Research → Harness → Plan → Implement`, see `docs/RHPI.md`)
+
+For creative, visual, brand, and product-craft tasks, 1-shot prompting stops as soon as output "looks OK", and letting a single model judge its own work triggers self-preference bias. `CRAFT` applies the full 4-step **RHPI** loop across two orthogonal models:
+
+1. **`01 RESEARCH` (Partner):** Study real-world studio/master patterns, geometric/optical rules, and explicit clichés to avoid (`research.md`) before drawing a single pixel.
+2. **`02 HARNESS` (Deterministic + Opposite-Model Harsh Critic):**
+   - **Deterministic layer** (`benchmarks/visual_harness.py`): pixel fill/span/margin, optical centering, WCAG contrast on light + dark, 16px favicon survival.
+   - **Opposite-model 100-pt rubric** (NEVER the author grading itself!): strict scoring with an ambitious bar (`>= 88/100`) and a **held-out test** (e.g., grayscale + squint cohesion check) evaluated ONLY at the end.
+3. **`03 PLAN`:** Quick pre-flight checklist (research ready, harness working, target > "good enough", max 3 loop iterations).
+4. **`04 IMPLEMENT`:** `Build → Measure with Harness → Opposite-Model Rubric Critique → Surgical Fix` until passing hard gates + target score (always tracking best candidate so quality never regresses), followed by the held-out final check.
+
+*(For quick multi-direction brainstorming where the human wants to choose taste directly, `DIVERGE` generates 2–3 orthogonal concepts in parallel without an AI judge.)*
 
 ## 4. Evidence Format & Stop-Rule
 
