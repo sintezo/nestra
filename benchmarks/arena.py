@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra Arena — blind human evaluation & raw benchmark harness for Neon, Astra, CHALLENGE, and BLIND."""
+"""Nestra Arena — blind human evaluation & raw benchmark harness for Neon, Astra, CHALLENGE, BLIND, and NEGOTIATE."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ QUOTA_PATTERNS = (
     "status 429",
 )
 
-SUPPORTED_LANES = ("neon", "astra", "challenge", "blind", "diverge", "craft")
+SUPPORTED_LANES = ("neon", "astra", "challenge", "blind", "negotiate", "diverge", "craft")
 SUPPORTED_ARTIFACTS = ("svg", "html", "markdown", "code")
 
 
@@ -66,6 +66,128 @@ def extract_between_markers(stdout: str, start_marker: str, end_marker: str) -> 
     if end == -1:
         return stdout[start:].strip()
     return stdout[start:end].strip()
+
+
+_NEGOTIATE_HEADING_MD_RE = re.compile(
+    r"^\s*#{1,6}\s*(?:\d+[\.\)]\s*)?(?:\*\*|__)?\s*"
+    r"(ADOPT|DEFEND|VETO|COUNTER[\s\-_]?OFFER)"
+    r"(?:\s*\([^)]*\))?\s*(?:\*\*|__)?\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+_NEGOTIATE_HEADING_COLON_RE = re.compile(
+    r"^\s*(?:\d+[\.\)]\s*)?(?:\*\*|__)?\s*"
+    r"(ADOPT|DEFEND|VETO|COUNTER[\s\-_]?OFFER)"
+    r"(?:\s*\([^)]*\))?\s*(?:\*\*|__)?\s*:(.*)$",
+    re.IGNORECASE,
+)
+
+_NEGOTIATE_HEADING_STANDALONE_RE = re.compile(
+    r"^\s*(?:\d+[\.\)]\s*)?(?:\*\*|__)?\s*"
+    r"(ADOPT|DEFEND|VETO|COUNTER[\s\-_]?OFFER)"
+    r"(?:\s*\([^)]*\))?\s*(?:\*\*|__)?\s*$",
+    re.IGNORECASE,
+)
+
+_SIGN_OFF_STRICT_LINE_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*SIGN[_\-\s]?OFF\s*(?:\*\*|__)?\s*:\s*"
+    r"(?:\*\*|__)?\s*(APPROVE|VETO)\s*(?:\*\*|__)?\s*$",
+    re.IGNORECASE,
+)
+
+_SIGN_OFF_VETO_LINE_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*SIGN[_\-\s]?OFF\s*(?:\*\*|__)?\s*:\s*"
+    r"(?:\*\*|__)?\s*VETO\b",
+    re.IGNORECASE,
+)
+
+REQUIRED_NEGOTIATE_SECTIONS = ("adopt", "defend", "veto", "counter_offer")
+
+
+def parse_negotiation_sections(text: str) -> dict[str, str]:
+    """Extract unambiguous ADOPT / DEFEND / VETO / COUNTER-OFFER headings from a Round 1 cross-offer."""
+    sections: dict[str, list[str]] = {k: [] for k in REQUIRED_NEGOTIATE_SECTIONS}
+    current_key: str | None = None
+    in_fence = False
+    for line in (text or "").splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            if current_key is not None:
+                sections[current_key].append(line)
+            continue
+
+        if not in_fence:
+            match = (
+                _NEGOTIATE_HEADING_MD_RE.match(line)
+                or _NEGOTIATE_HEADING_COLON_RE.match(line)
+                or _NEGOTIATE_HEADING_STANDALONE_RE.match(line)
+            )
+            if match:
+                raw_key = re.sub(r"[\s\-]+", "_", match.group(1).strip().lower())
+                if raw_key == "counteroffer":
+                    raw_key = "counter_offer"
+                current_key = raw_key
+                inline = (match.group(2) if match.lastindex and match.lastindex >= 2 else "").strip()
+                if inline:
+                    sections[current_key].append(inline)
+                continue
+
+        if current_key is not None:
+            sections[current_key].append(line)
+
+    return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def missing_negotiation_sections(sections: dict[str, str]) -> list[str]:
+    """Return required Round 1 section keys that are absent or empty."""
+    return [k for k in REQUIRED_NEGOTIATE_SECTIONS if not sections.get(k, "").strip()]
+
+
+def parse_sign_off(text: str) -> tuple[str, str]:
+    """Parse a Round 2 SIGN_OFF verdict fail-closed on the first non-empty line.
+
+    Requires an exact full-line `SIGN_OFF: APPROVE` or `SIGN_OFF: VETO` header on the
+    first non-empty line. Malformed headers, trailing qualifiers (e.g. `APPROVE only if...`),
+    ambiguous tokens (`APPROVE|VETO`), fenced examples, or conflicting VETO lines all fail
+    closed to `VETO`.
+    """
+    lines = (text or "").splitlines()
+    first_idx: int | None = None
+    for idx, line in enumerate(lines):
+        if line.strip():
+            first_idx = idx
+            break
+
+    if first_idx is None:
+        return "VETO", "Empty SIGN_OFF response (fail-closed VETO)."
+
+    first_line = lines[first_idx]
+    match = _SIGN_OFF_STRICT_LINE_RE.match(first_line)
+    if not match:
+        snippet = (text or "").strip()[:400]
+        return (
+            "VETO",
+            f"Invalid or non-strict SIGN_OFF header on first non-empty line (fail-closed VETO): {first_line.strip()!r}. Raw: {snippet}",
+        )
+
+    verdict = match.group(1).upper()
+    remaining_lines = lines[first_idx + 1 :]
+    rationale = "\n".join(remaining_lines).strip()
+
+    # Fail closed if a subsequent non-fenced line issues a conflicting SIGN_OFF: VETO
+    if verdict == "APPROVE":
+        in_fence = False
+        for line in remaining_lines:
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if not in_fence and _SIGN_OFF_VETO_LINE_RE.match(line):
+                return (
+                    "VETO",
+                    f"Conflicting SIGN_OFF: VETO found after APPROVE (fail-closed VETO). {rationale}".strip(),
+                )
+
+    return verdict, rationale or f"SIGN_OFF: {verdict}"
 
 
 def extract_artifact(raw_text: str, artifact_type: str) -> tuple[str, dict[str, Any]]:
@@ -335,6 +457,7 @@ def execute_lane(
     final_raw = ""
     status = "ok"
     error = ""
+    extra_meta: dict[str, Any] = {}
 
     if lane in ("neon", "astra"):
         res = call_model(lane, base_prompt, ws, "SOLO", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
@@ -477,6 +600,253 @@ def execute_lane(
             synth_res = call_model(synth_model, synth_prompt, ws, "BLIND", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
             trace.append({"step": "synthesis", "model": synth_model, "duration_seconds": synth_res["duration_seconds"], "status": synth_res["status"]})
             status, error, final_raw = synth_res["status"], synth_res["error"], synth_res["response"]
+
+    elif lane == "negotiate":
+        # Symmetric Peer-to-Peer NEGOTIATE (Zero Supervisor, Mutual Veto & Sign-Off, Hard Stop-Rule: Max 2 Rounds)
+        ws_neon = prepare_workspace(lane_dir / "ws_neon", starter_dir)
+        ws_astra = prepare_workspace(lane_dir / "ws_astra", starter_dir)
+
+        # Round 0 — Blind Opening Positions (Parallel, Zero Anchoring)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_neon_r0 = pool.submit(call_model, "neon", base_prompt, ws_neon, "NEGOTIATE", exec_mode, timeout_seconds)
+            f_astra_r0 = pool.submit(call_model, "astra", base_prompt, ws_astra, "NEGOTIATE", exec_mode, timeout_seconds)
+            r0_neon = f_neon_r0.result()
+            r0_astra = f_astra_r0.result()
+
+        trace.append({"step": "negotiate_r0_open", "model": "neon", "duration_seconds": r0_neon["duration_seconds"], "status": r0_neon["status"]})
+        trace.append({"step": "negotiate_r0_open", "model": "astra", "duration_seconds": r0_astra["duration_seconds"], "status": r0_astra["status"]})
+
+        if r0_neon["status"] != "ok" or r0_astra["status"] != "ok":
+            bad = [r for r in (r0_neon, r0_astra) if r["status"] != "ok"]
+            status = "unavailable_quota" if any(r["status"] == "unavailable_quota" for r in bad) else "error"
+            error = "; ".join(f"round0 {r['model']}: {r['error']}" for r in bad)
+        else:
+            art_neon_r0 = (
+                read_code_deliverable(ws_neon, code_target, r0_neon["response"], starter_dir)
+                if artifact_type == "code"
+                else extract_artifact(r0_neon["response"], artifact_type)[0]
+            )
+            art_astra_r0 = (
+                read_code_deliverable(ws_astra, code_target, r0_astra["response"], starter_dir)
+                if artifact_type == "code"
+                else extract_artifact(r0_astra["response"], artifact_type)[0]
+            )
+
+            # Round 1 — Symmetric Cross-Offer (Parallel, Zero Boss)
+            def build_r1_prompt(own_art: str, partner_art: str) -> str:
+                return (
+                    "ROUND 1 — SYMMETRIC PEER-TO-PEER CROSS-OFFER (NEGOTIATE MODE, ZERO SUPERVISOR).\n"
+                    "Neither model is boss; both hold equal veto and mutual SIGN_OFF power.\n"
+                    "Do NOT execute shell commands or create files. Inspect your own Round 0 proposal alongside "
+                    "your partner's Round 0 proposal and output EXACTLY these 4 strict sections:\n\n"
+                    "ADOPT:\n"
+                    "- List at least 2 concrete elements from the partner's Round 0 proposal that are objectively "
+                    "stronger than yours, and explain WHY (anti-ego).\n\n"
+                    "DEFEND:\n"
+                    "- List at most 2 evidence-backed non-negotiables from your own Round 0 proposal "
+                    "(MUST cite concrete risk/failure mode, not personal preference — anti-sycophancy).\n\n"
+                    "VETO:\n"
+                    "- List specific flaws, blind spots, or risks in the partner's Round 0 proposal.\n\n"
+                    "COUNTER-OFFER:\n"
+                    "- Present a unified counter-offer integrating both sides' strongest points + an optional "
+                    "'Third Door' breaking a hidden assumption silently shared by both Round 0 proposals.\n\n"
+                    f"ORIGINAL REQUIREMENTS:\n{task_prompt.strip()}\n\n"
+                    f"YOUR ROUND 0 PROPOSAL:\n```\n{own_art}\n```\n\n"
+                    f"PARTNER'S ROUND 0 PROPOSAL:\n```\n{partner_art}\n```\n"
+                )
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_neon_r1 = pool.submit(
+                    call_model, "neon", build_r1_prompt(art_neon_r0, art_astra_r0), ws_neon, "NEGOTIATE", "read-only", timeout_seconds
+                )
+                f_astra_r1 = pool.submit(
+                    call_model, "astra", build_r1_prompt(art_astra_r0, art_neon_r0), ws_astra, "NEGOTIATE", "read-only", timeout_seconds
+                )
+                r1_neon = f_neon_r1.result()
+                r1_astra = f_astra_r1.result()
+
+            trace.append({"step": "negotiate_r1_cross_offer", "model": "neon", "duration_seconds": r1_neon["duration_seconds"], "status": r1_neon["status"]})
+            trace.append({"step": "negotiate_r1_cross_offer", "model": "astra", "duration_seconds": r1_astra["duration_seconds"], "status": r1_astra["status"]})
+
+            if r1_neon["status"] != "ok" or r1_astra["status"] != "ok":
+                bad = [r for r in (r1_neon, r1_astra) if r["status"] != "ok"]
+                status = "unavailable_quota" if any(r["status"] == "unavailable_quota" for r in bad) else "error"
+                error = "; ".join(f"round1 {r['model']}: {r['error']}" for r in bad)
+            else:
+                sec_neon = parse_negotiation_sections(r1_neon["response"])
+                sec_astra = parse_negotiation_sections(r1_astra["response"])
+                missing_neon = missing_negotiation_sections(sec_neon)
+                missing_astra = missing_negotiation_sections(sec_astra)
+
+                if missing_neon or missing_astra:
+                    missing_parts: list[str] = []
+                    if missing_astra:
+                        missing_parts.append(f"astra missing {', '.join(missing_astra)}")
+                    if missing_neon:
+                        missing_parts.append(f"neon missing {', '.join(missing_neon)}")
+                    status = "error"
+                    error = "round1 protocol violation (fail-closed): " + "; ".join(missing_parts)
+                    critique_text = (
+                        "NEGOTIATE VERDICT: PROTOCOL_ERROR (Round 1 missing mandatory sections — fail-closed)\n"
+                        f"Details: {'; '.join(missing_parts)}"
+                    )
+                else:
+                    # Round 2A — Unified Deliverable honoring both peers' ADOPT + DEFEND + VETO (Zero Silent Deletions)
+                    drafter = challenge_lead
+                    unified_prompt = (
+                        "ROUND 2 — UNIFIED NEGOTIATED DELIVERABLE (ANTI-CAPTURE CONTRACT).\n"
+                        "You are drafting the single unified deliverable from BOTH peers' Round 1 Cross-Offers.\n"
+                        "CRITICAL ANTI-CAPTURE RULES:\n"
+                        "1. You are NOT the supervisor — BOTH peers will independently audit your deliverable immediately "
+                        "and hold mutual `SIGN_OFF: VETO` power if you silently drop partner ideas or capture the output.\n"
+                        "2. Honor BOTH peers' `DEFEND` non-negotiables and BOTH peers' `ADOPT` concessions.\n"
+                        "3. Address every valid `VETO` flaw. Zero silent deletions — if two items genuinely conflict, "
+                        "resolve them via a concrete 'Third Door' or document the trade-off explicitly.\n\n"
+                        f"ORIGINAL REQUIREMENTS:\n{task_prompt.strip()}\n\n"
+                        f"PEER A (ASTRA) ROUND 1 CROSS-OFFER:\n{r1_astra['response']}\n\n"
+                        f"PEER B (NEON) ROUND 1 CROSS-OFFER:\n{r1_neon['response']}\n\n"
+                        f"{fmt}"
+                    )
+                    r2_draft = call_model(drafter, unified_prompt, ws, "NEGOTIATE", exec_mode=exec_mode, timeout_seconds=timeout_seconds)
+                    trace.append({"step": "negotiate_r2_unified_draft", "model": drafter, "duration_seconds": r2_draft["duration_seconds"], "status": r2_draft["status"]})
+
+                    if r2_draft["status"] != "ok":
+                        status, error = r2_draft["status"], f"round2 unified draft ({drafter}) failed: {r2_draft['error']}"
+                    else:
+                        unified_artifact = (
+                            read_code_deliverable(ws, code_target, r2_draft["response"], starter_dir)
+                            if artifact_type == "code"
+                            else extract_artifact(r2_draft["response"], artifact_type)[0]
+                        )
+
+                        # Round 2B — Parallel Mutual SIGN_OFF Gate (Hard Stop-Rule: Max 2 Rounds)
+                        def build_sign_off_prompt(own_r1: str, partner_r1: str) -> str:
+                            return (
+                                "ROUND 2 — MUTUAL SIGN-OFF GATE (HARD STOP-RULE: FINAL CHECK).\n"
+                                "Do NOT execute shell commands or create files. Independently audit the Unified Deliverable below "
+                                "against BOTH Round 1 Cross-Offers:\n"
+                                "- Were YOUR `DEFEND` non-negotiables honored?\n"
+                                "- Were BOTH peers' `ADOPT` concessions preserved without Synthesizer Capture (last-writer bias)?\n"
+                                "- Were concrete `VETO` flaws resolved?\n\n"
+                                "Your FIRST non-empty line MUST be strictly and ONLY either:\n"
+                                "SIGN_OFF: APPROVE\n"
+                                "or:\n"
+                                "SIGN_OFF: VETO\n\n"
+                                "- If APPROVE: briefly state (2 sentences) why the unified deliverable is sound and honors both sides.\n"
+                                "- If VETO: list ONLY the 1–2 concrete unresolved trade-offs with a crisp 2-sentence case "
+                                "for human tie-break (Hard Stop-Rule: debate ends after Round 2).\n\n"
+                                f"ORIGINAL REQUIREMENTS:\n{task_prompt.strip()}\n\n"
+                                f"YOUR ROUND 1 CROSS-OFFER:\n{own_r1}\n\n"
+                                f"PARTNER'S ROUND 1 CROSS-OFFER:\n{partner_r1}\n\n"
+                                f"UNIFIED ROUND 2 DELIVERABLE:\n```\n{unified_artifact}\n```\n"
+                            )
+
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                            f_neon_so = pool.submit(
+                                call_model, "neon", build_sign_off_prompt(r1_neon["response"], r1_astra["response"]), ws_neon, "NEGOTIATE", "read-only", timeout_seconds
+                            )
+                            f_astra_so = pool.submit(
+                                call_model, "astra", build_sign_off_prompt(r1_astra["response"], r1_neon["response"]), ws_astra, "NEGOTIATE", "read-only", timeout_seconds
+                            )
+                            so_neon = f_neon_so.result()
+                            so_astra = f_astra_so.result()
+
+                        if so_neon["status"] != "ok" or so_astra["status"] != "ok":
+                            bad = [r for r in (so_neon, so_astra) if r["status"] != "ok"]
+                            status = "unavailable_quota" if any(r["status"] == "unavailable_quota" for r in bad) else "error"
+                            error = "; ".join(f"round2 sign_off {r['model']}: {r['error']}" for r in bad)
+                            trace.append({"step": "negotiate_r2_sign_off", "model": "neon", "duration_seconds": so_neon["duration_seconds"], "status": so_neon["status"]})
+                            trace.append({"step": "negotiate_r2_sign_off", "model": "astra", "duration_seconds": so_astra["duration_seconds"], "status": so_astra["status"]})
+                        else:
+                            verdict_neon, notes_neon = parse_sign_off(so_neon["response"])
+                            verdict_astra, notes_astra = parse_sign_off(so_astra["response"])
+                            trace.append({
+                                "step": "negotiate_r2_sign_off",
+                                "model": "neon",
+                                "duration_seconds": so_neon["duration_seconds"],
+                                "status": so_neon["status"],
+                                "verdict": verdict_neon,
+                            })
+                            trace.append({
+                                "step": "negotiate_r2_sign_off",
+                                "model": "astra",
+                                "duration_seconds": so_astra["duration_seconds"],
+                                "status": so_astra["status"],
+                                "verdict": verdict_astra,
+                            })
+
+                            both_approved = verdict_neon == "APPROVE" and verdict_astra == "APPROVE"
+                            sign_off_state = "APPROVED" if both_approved else "ESCALATED"
+                            # When split, preserve BOTH peers' balanced two-sided cases for human tie-break
+                            unresolved: list[dict[str, str]] = []
+                            if not both_approved:
+                                unresolved = [
+                                    {
+                                        "peer": "astra",
+                                        "verdict": verdict_astra,
+                                        "case": notes_astra,
+                                        "defended_non_negotiables": sec_astra["defend"],
+                                    },
+                                    {
+                                        "peer": "neon",
+                                        "verdict": verdict_neon,
+                                        "case": notes_neon,
+                                        "defended_non_negotiables": sec_neon["defend"],
+                                    },
+                                ]
+
+                            extra_meta = {
+                                "negotiate_sign_off": sign_off_state,
+                                "sign_off_verdicts": {"astra": verdict_astra, "neon": verdict_neon},
+                                "unresolved_tradeoffs": unresolved,
+                            }
+
+                            header_line = (
+                                "NEGOTIATE VERDICT: APPROVED (2/2 Mutual SIGN_OFF — Zero Supervisor)"
+                                if both_approved
+                                else "NEGOTIATE VERDICT: ESCALATED (SPLIT SIGN_OFF — Hard Stop-Rule triggered after Round 2)"
+                            )
+                            trace_parts = [
+                                header_line,
+                                "",
+                                "=== ROUND 1: WHAT ASTRA ADOPTED FROM NEON ===",
+                                sec_astra["adopt"],
+                                "",
+                                "=== ROUND 1: WHAT ASTRA DEFENDED (NON-NEGOTIABLES) ===",
+                                sec_astra["defend"],
+                                "",
+                                "=== ROUND 1: ASTRA VETOES ON NEON ===",
+                                sec_astra["veto"],
+                                "",
+                                "=== ROUND 1: WHAT NEON ADOPTED FROM ASTRA ===",
+                                sec_neon["adopt"],
+                                "",
+                                "=== ROUND 1: WHAT NEON DEFENDED (NON-NEGOTIABLES) ===",
+                                sec_neon["defend"],
+                                "",
+                                "=== ROUND 1: NEON VETOES ON ASTRA ===",
+                                sec_neon["veto"],
+                                "",
+                                "=== ROUND 2: MUTUAL SIGN-OFF GATE ===",
+                                f"Astra: SIGN_OFF: {verdict_astra}\n{notes_astra}",
+                                "",
+                                f"Neon: SIGN_OFF: {verdict_neon}\n{notes_neon}",
+                            ]
+                            if unresolved:
+                                trace_parts.extend([
+                                    "",
+                                    "=== UNRESOLVED TRADE-OFFS FOR HUMAN TIE-BREAK (BOTH SIDES) ===",
+                                    *(
+                                        f"- {item['peer'].title()} ({item['verdict']}): {item['case']}\n"
+                                        f"  Non-negotiables defended: {item['defended_non_negotiables']}"
+                                        for item in unresolved
+                                    ),
+                                ])
+                            critique_text = "\n".join(trace_parts)
+
+                            # Keep the blind artifact 100% free of model/lane metadata (revealed only after vote)
+                            final_raw = r2_draft["response"]
+                            status, error = "ok", ""
     elif lane == "diverge":
         ws_neon = prepare_workspace(lane_dir / "ws_neon", starter_dir)
         ws_astra = prepare_workspace(lane_dir / "ws_astra", starter_dir)
@@ -821,6 +1191,9 @@ def execute_lane(
     else:
         final_artifact, artifact_meta = extract_artifact(final_raw, artifact_type) if status == "ok" else ("", {})
 
+    if status == "ok" and extra_meta:
+        artifact_meta.update(extra_meta)
+
     test_report: dict[str, Any] | None = None
     if status == "ok" and artifact_type == "code" and hidden_tests_path and hidden_tests_path.is_file():
         test_report = run_hidden_tests(ws, hidden_tests_path)
@@ -921,7 +1294,7 @@ def build_run_manifest(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Nestra Arena — run blind side-by-side human evaluations across SOLO, CHALLENGE, and BLIND."
+        description="Nestra Arena — run blind side-by-side human evaluations across SOLO, CHALLENGE, BLIND, and NEGOTIATE."
     )
     src = parser.add_mutually_exclusive_group(required=False)
     src.add_argument("--task", help="Golden Suite task name/path (use --list-tasks to see all).")
@@ -940,7 +1313,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--lanes",
         default="neon,astra,challenge,blind",
-        help="Comma-separated lanes to run (choices: neon,astra,challenge,blind,diverge,craft).",
+        help="Comma-separated lanes to run (choices: neon,astra,challenge,blind,negotiate,diverge,craft).",
     )
     parser.add_argument(
         "--challenge-lead",

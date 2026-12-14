@@ -256,6 +256,43 @@ sys.exit(1)
             )
             self.assertEqual(proc.returncode, 127)
 
+    def test_negotiate_mode_adds_symmetric_preamble(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            capture = tmp_path / "capture.json"
+            fake_agy = make_fake_agy(
+                tmp_path,
+                f"""
+import json, sys
+msg = json.loads(sys.stdin.read().strip())
+__import__('pathlib').Path({str(capture)!r}).write_text(json.dumps({{"prompt": msg["message"]["content"]}}), encoding="utf-8")
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response": "SIGN_OFF: APPROVE"}}}}))
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUN_NEON),
+                    "--workspace",
+                    str(tmp_path),
+                    "--nestra-mode",
+                    "NEGOTIATE",
+                    "--task",
+                    "Evaluate cross-offer.",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            prompt = json.loads(capture.read_text(encoding="utf-8"))["prompt"]
+            self.assertIn("Mode: NEGOTIATE", prompt)
+            self.assertIn("SYMMETRIC PEER-TO-PEER RULE [NEGOTIATE]", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

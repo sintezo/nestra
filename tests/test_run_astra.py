@@ -202,6 +202,46 @@ print(json.dumps({"type": "turn.failed", "error": {"message": "Your ChatGPT usag
             self.assertEqual(proc.returncode, 75)
             self.assertIn("quota/rate limit", proc.stdout)
 
+    def test_negotiate_mode_adds_symmetric_preamble(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            capture = tmp_path / "capture.json"
+            fake_codex = make_fake_codex(
+                tmp_path,
+                f"""
+import json, pathlib, sys
+argv = sys.argv[1:]
+prompt = sys.stdin.read()
+out_path = argv[argv.index("-o") + 1]
+pathlib.Path(out_path).write_text("SIGN_OFF: APPROVE", encoding="utf-8")
+pathlib.Path({str(capture)!r}).write_text(json.dumps({{"prompt": prompt}}), encoding="utf-8")
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 10}}}}))
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_CODEX_BIN"] = str(fake_codex)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUN_ASTRA),
+                    "--workspace",
+                    str(tmp_path),
+                    "--nestra-mode",
+                    "NEGOTIATE",
+                    "--task",
+                    "Evaluate cross-offer.",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            prompt = json.loads(capture.read_text(encoding="utf-8"))["prompt"]
+            self.assertIn("Mode: NEGOTIATE", prompt)
+            self.assertIn("SYMMETRIC PEER-TO-PEER RULE [NEGOTIATE]", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

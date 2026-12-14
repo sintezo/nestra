@@ -4,19 +4,19 @@ description: >-
   Nestra — project-agnostic dual-model collaboration protocol (default flagship preset: Gemini 4 Neon High
   + GPT-6.3 Astra High) across T3 Code, ChatGPT Desktop Codex / codex CLI, and Antigravity CLI (agy).
   ALWAYS consider for non-trivial top-level tasks and ACTIVATE whenever:
-  (1) the user specifies a mode or lead override (solo, split, blind, challenge, craft, diverge, astra, neon),
-  (2) stakes or hidden-bug risk are high on code, logic, math, security, concurrency, or plans (CHALLENGE),
-  (3) high-craft creative/visual/product/brand work where Research + Harness + opposite-model rubric iteration beats 1-shot clichés (CRAFT / RHPI),
-  (4) the problem is open-ended architecture, strategy, or multi-file audit where an independent second view helps (BLIND),
+  (1) the user specifies a mode or lead override (solo, split, negotiate, blind, challenge, craft, diverge, astra, neon),
+  (2) stakes or hidden-bug risk are high on code, logic, math, security, concurrency, or migrations (CHALLENGE),
+  (3) open-ended strategic, product, or architectural decisions benefit from symmetric peer-to-peer consensus with mutual veto & sign-off (NEGOTIATE),
+  (4) fast independent second-opinion audits help without full negotiation (BLIND),
   or (5) a large, cleanly divisible scope benefits from parallel execution (SPLIT).
-  Skip for simple, routine, or pure surface UI-polish tasks (SOLO). NEVER activate inside a delegated child run unless explicitly instructed.
+  Skip for simple, routine, or pure visual/UI styling tasks (SOLO). NEVER activate inside a delegated child run unless explicitly instructed.
 ---
 
 # Nestra — Dual-Model Collaboration Protocol
 
 **Nestra** is a lightweight, model-agnostic `lead / partner` collaboration protocol born from pairing **Gemini 4 Neon (High)** and **GPT-6.3 Astra (High)** (the default flagship preset; configurable to any two orthogonal model families).
 
-Most tasks stay `SOLO`. When hidden-bug risk, architectural uncertainty, or cleanly divisible scope justify a second independent brain, Nestra routes the work into `CHALLENGE`, `BLIND`, or `SPLIT` with hard anti-recursion, blind isolation, and evidence-first stop rules.
+Most tasks stay `SOLO`. When hidden-bug risk, strategic/architectural uncertainty, or cleanly divisible scope justify a second independent brain, Nestra routes the work into `CHALLENGE`, `NEGOTIATE`, `BLIND`, or `SPLIT` with hard anti-recursion, blind isolation, mutual veto/sign-off, and evidence-first stop rules.
 
 ## 0. Anti-Recursion Rule (CRITICAL)
 
@@ -29,24 +29,27 @@ Both CLI bridges enforce this mechanically in code via `NESTRA_DEPTH` / `NESTRA_
 Score every non-trivial top-level task across 4 axes: **openness**, **stakes**, **verifiability**, and **decomposability**.
 
 ```text
-1. Did the user specify a mode (solo / split / blind / challenge / craft / diverge) or lead (astra / neon)?
+1. Did the user specify a mode (solo / split / negotiate / blind / challenge / craft / diverge) or lead (astra / neon)?
    → Honor that exact choice.
 2. Are stakes or hidden-bug risk high in code, logic, math, security, concurrency, or migrations?
    → Existing solution / code / diff / plan → CHALLENGE (with appropriate --lens + --verify-worktree)
-   → Open-ended architecture / strategy     → BLIND (+ optional CHALLENGE on critical assumptions)
-3. Is high-craft creative, visual, brand, or product design quality the primary goal?
-   → CRAFT (RHPI: Research → Deterministic Harness + Opposite-Model Rubric Critic → Plan → Iterate + Held-Out Check)
-4. Could an independent second perspective materially change an analytical/strategic decision?
+3. Is it a high-stakes open-ended strategic, product, or architectural decision?
+   → NEGOTIATE (symmetric P2P: Round 0 blind openings → Round 1 ADOPT/DEFEND/VETO/COUNTER-OFFER → Round 2 unified draft + mutual SIGN_OFF gate; max 2 rounds)
+4. Could a lightweight independent second perspective materially improve an audit or analysis?
    → BLIND
 5. Would an independent split genuinely reduce wall-clock time on separable modules?
    → SPLIT
-6. Everything else (routine work, small local edits, minor UI tweaks, covered by existing tests)
+6. Everything else (routine work, small local edits, pure visual/UI styling, logos/illustrations, covered by existing tests)
    → SOLO (do NOT invoke the partner!)
 ```
 
 Do **not** invoke the partner when both models are missing the same external fact or data — gather the missing ground truth first.
 
-> **Empirical note (from Nestra Arena benchmarks):** Pure surface UI/visual polish rarely benefits from `CHALLENGE` — single-model `SOLO` is faster and visually equivalent. Reserve `CHALLENGE` for **logic, math, security, concurrency, API contracts, and high-stakes plans**, where blind adversarial review consistently catches deep defects inside already-polished solutions.
+> **Empirical routing calibration (from 7 blind Nestra Arena benchmarks):**
+> - **Pure visual / UI styling & SVG generation → `SOLO`:** Across 6 blind visual runs (3× SVG logos, 1× interactive UI, 2× 3D SVG characters), dual-model (`CHALLENGE`, `DIVERGE`, `CRAFT`) took 2–3× longer for statistical noise over `Astra High SOLO`. Keep `docs/RHPI.md` and `benchmarks/` as an empirical verification toolkit, not an automatic routing rule for surface visuals.
+> - **Adversarial code / logic / security / math → `CHALLENGE`:** Consistently caught deep production defects inside already-strong solutions (BigInt DoS bypass, swallowed exceptions, whitespace idempotency double-credit, broken unit economics).
+> - **Observed role complementarity:** **GPT-6.3 Astra High** is the default **builder / executor** (strongest empirical rigor & code execution); **Gemini 4 Neon High** is the default **adversarial security/logic critic & broad product/ecosystem synthesizer**.
+> - **Why `NEGOTIATE` replaces supervisor `BLIND` on strategy:** Supervisor-driven synthesis suffers from *Synthesizer Capture (Last-Writer Bias)* — whoever holds the final pen pulls the output 70–80% toward its own style. Symmetric `NEGOTIATE` enforces explicit `ADOPT`/`DEFEND`/`VETO` concessions and mutual `SIGN_OFF`.
 
 ## 2. Partner Execution Backends
 
@@ -122,31 +125,41 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 4. Partner mission: find and verify defects that break invariants, security, concurrency, math, or contracts (use `--lens security|logic|concurrency|api|perf` when appropriate). Zero hand-waving or "just in case" nitpicks.
 5. The lead responds with evidence only, fixes confirmed defects, and **locks in every repeatable failure mode** (regression test or guardrail rule).
 
-### B. `BLIND` (Open Decisions, Architecture, Strategy, Multi-File Audits)
+### B. `NEGOTIATE` (Symmetric Peer-to-Peer Strategy, Product & Architecture — Zero Supervisor)
+
+Replaces supervisor-driven synthesis on high-stakes open-ended decisions so neither model can silently capture the final output. **Hard Stop-Rule: Max 2 Rounds.**
+
+1. **Round 0 — Blind Opening Positions (Parallel, Zero Anchoring):**
+   - Lead and Partner independently write their full opening proposals without seeing each other.
+2. **Round 1 — Symmetric Cross-Offer (Parallel, Zero Boss):**
+   - Both models simultaneously inspect the partner's Round 0 proposal and MUST output 4 strict sections:
+     - **`ADOPT`** *(anti-ego)*: at least 2 concrete elements from the partner's proposal that are objectively stronger than own (and why).
+     - **`DEFEND`** *(anti-sycophancy)*: at most 2 evidence-backed non-negotiables from own proposal (must cite concrete risk/failure mode, not preference).
+     - **`VETO`**: specific flaws, blind spots, or risks in the partner's proposal.
+     - **`COUNTER-OFFER`**: unified draft integrating adopted points + optional *"Third Door"* breaking a hidden assumption silently shared by both models.
+3. **Round 2 — Unified Deliverable + Mutual `SIGN_OFF` Gate:**
+   - Produce **ONE** unified deliverable honoring both models' `DEFEND` non-negotiables and `ADOPT` concessions (**zero silent deletions** — any omitted point must be explicitly justified).
+   - **BOTH** models independently inspect the unified deliverable and emit strictly `SIGN_OFF: APPROVE` or `SIGN_OFF: VETO` (listing only the 1–2 concrete unresolved trade-offs).
+   - **Hard Stop-Rule:**
+     - If **2/2 `APPROVE`** → deliver the mutually signed-off joint plan.
+     - If **still split after Round 2** → stop debating immediately; present the ~80% mutually agreed plan + the 1–2 explicit unresolved trade-offs (2-sentence case from each side) for human tie-break.
+
+### C. `BLIND` (Lightweight Independent Second Opinion / Multi-File Audits)
 
 1. **First**, write down your own full position or draft before seeing the partner's output.
 2. In parallel, send the partner **only the clean fact packet and requirements** — strip out your own hypotheses and conclusions.
 3. Only after both independent outputs are ready, diff the two — paying special attention to unique risks or options spotted by only one model.
-4. If the models disagree: at most 1 round of evidence confrontation.
+4. If the models disagree: at most 1 round of evidence confrontation. (For major strategic/product decisions where Synthesizer Capture matters, escalate to `NEGOTIATE`.)
 
-### C. `SPLIT` (Large, Cleanly Divisible Scope)
+### D. `SPLIT` (Large, Cleanly Divisible Scope)
 
 1. Define an explicit interface contract (file ownership boundaries, API/type contracts, acceptance criteria).
 2. Delegate the disjoint slice to the partner (with `isolation: "worktree"` or `--worktree` when editing code in parallel).
 3. Integrate both streams and run end-to-end verification on the combined result.
 
-### D. `CRAFT` — RHPI Mode (`Research → Harness → Plan → Implement`, see `docs/RHPI.md`)
+### E. Experimental Verification Lanes (`CRAFT` / `DIVERGE`, Explicit Override Only)
 
-For creative, visual, brand, and product-craft tasks, 1-shot prompting stops as soon as output "looks OK", and letting a single model judge its own work triggers self-preference bias. `CRAFT` applies the full 4-step **RHPI** loop across two orthogonal models:
-
-1. **`01 RESEARCH` (Partner):** Study real-world studio/master patterns, geometric/optical rules, and explicit clichés to avoid (`research.md`) before drawing a single pixel.
-2. **`02 HARNESS` (Deterministic + Opposite-Model Harsh Critic):**
-   - **Deterministic layer** (`benchmarks/visual_harness.py`): pixel fill/span/margin, optical centering, WCAG contrast on light + dark, 16px favicon survival.
-   - **Opposite-model 100-pt rubric** (NEVER the author grading itself!): strict scoring with an ambitious bar (`>= 88/100`) and a **held-out test** (e.g., grayscale + squint cohesion check) evaluated ONLY at the end.
-3. **`03 PLAN`:** Quick pre-flight checklist (research ready, harness working, target > "good enough", max 3 loop iterations).
-4. **`04 IMPLEMENT`:** `Build → Measure with Harness → Opposite-Model Rubric Critique → Surgical Fix` until passing hard gates + target score (always tracking best candidate so quality never regresses), followed by the held-out final check.
-
-*(For quick multi-direction brainstorming where the human wants to choose taste directly, `DIVERGE` generates 2–3 orthogonal concepts in parallel without an AI judge.)*
+`docs/RHPI.md`, `benchmarks/visual_harness.py`, `CRAFT`, and `DIVERGE` remain available on explicit user override as an empirical verification toolkit and benchmark harness — they are **not** auto-routed for pure visual/UI styling, where `SOLO` is faster and perceptually equivalent.
 
 ## 4. Evidence Format & Stop-Rule
 
@@ -169,10 +182,10 @@ DECISION  Whether a user decision is needed (or "None")
 
 ## 6. Honest Calibration Log & SOLO Shadow Audits (Optional)
 
-After finishing a `SPLIT`, `BLIND`, or `CHALLENGE` task, append 1 anonymous JSON line (**NO** task text and **NO** private project names!) to `~/.nestra/log.jsonl`:
+After finishing a `SPLIT`, `NEGOTIATE`, `BLIND`, or `CHALLENGE` task, append 1 anonymous JSON line (**NO** task text and **NO** private project names!) to `~/.nestra/log.jsonl`:
 
 ```json
-{"ts":"YYYY-MM-DD","domain":"code|arch|strategy|research|writing|debug|other","mode":"CHALLENGE|BLIND|SPLIT|SOLO","lead":"astra|neon","outcome_type":"verified_fix|unverified_change|regression|no_change","verified_by_test":true,"shadow_audit":false,"new_tests_or_rules":2,"extra_minutes":3}
+{"ts":"YYYY-MM-DD","domain":"code|arch|strategy|research|writing|debug|other","mode":"CHALLENGE|NEGOTIATE|BLIND|SPLIT|SOLO","lead":"astra|neon","outcome_type":"verified_fix|unverified_change|regression|no_change","verified_by_test":true,"shadow_audit":false,"new_tests_or_rules":2,"extra_minutes":3}
 ```
 
 **Why `shadow_audit` matters:** Logging only dual-model runs never tells you how many bugs your router *missed* in `SOLO`. Periodically (~10% of non-trivial `SOLO` tasks), run a silent background `CHALLENGE` and log it with `"mode":"SOLO","shadow_audit":true`.

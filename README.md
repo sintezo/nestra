@@ -10,18 +10,20 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
-## What Benchmarks Actually Proved (Honest Case Study)
+## What 7 Blind Benchmarks Actually Proved (Honest Empirical Baseline)
 
-Most multi-agent repos claim two models beat one everywhere. We built [**Nestra Arena**](benchmarks/README.md) to test that blind — and the empirical results were sharper and more honest:
+Most multi-agent repos claim two models beat one everywhere. We built [**Nestra Arena**](benchmarks/README.md) and ran **7 real blind evaluations** across `v0.2.0` (`7543d62`, lanes `neon/astra/challenge/blind`) through `main` (`e2c39ca..70b4402`, adding experimental `diverge/craft`) to test where dual-model collaboration genuinely pays off — and where it doesn't:
 
-- **Where `SOLO` wins:** On pure surface UI/visual polish (`02-html-microapp`), a single model was **2.5× faster** and won blind visual preference — `CHALLENGE` did not make the CSS prettier. Nestra explicitly routes pure UI styling to **`SOLO`**.
-- **Where Nestra `CHALLENGE` is unfair-level good:** On **logic, math, security, finance, and concurrency** (`03-code-trap` + the underlying math of `02-html-microapp`), blind adversarial review caught deep production bugs *even inside an already-strong solution*:
-  - **BigInt DoS bypass:** Lead bounded `Decimal.adjusted()` to `[-2, 999]` before calling `as_integer_ratio()`; partner proved `"1." + "0"*500_000 + "1"` has `adjusted() == 0` and still allocates `10**500_001`.
-  - **Swallowed custom exceptions:** `WebhookError` subclassed `ValueError`, so `except ValueError:` silently erased custom duplicate-key and non-finite-JSON errors.
-  - **Whitespace idempotency bypass:** `event_id.strip()` checked emptiness while keying state on unstripped strings (`"evt_1"` vs `"evt_1 "` double-credited).
-  - **Self-contradictory UI math:** In the cost simulator, `CHALLENGE` proved Dedicated GPU won every preset (recommending $56k/mo GPUs for an 8 RPS MVP) and caught `"0 ms faster · $351 / mo above API"` when Serverless API compared against itself.
+| # | Blind Evaluation | Repo Revision | Dual-Model ROI | Empirical Finding | Default Route |
+| :---: | :--- | :---: | :---: | :--- | :--- |
+| 1–3 | **3× SVG Logos** (`01-svg-logo`, `04-creative-brand`, `05-rhpi-brand`) | `v0.2.0..e2c39ca` | **Statistical Noise** | Dual-model (`CHALLENGE`, `DIVERGE`, `CRAFT`) took **2–3× longer** with negligible perceptual gain over `Astra High SOLO`. | **`SOLO`** |
+| 4 | **Interactive UI + Pricing Math** (`02-html-microapp`) | `v0.2.0` | **Split: Noise on CSS / High ROI on Math** | Surface CSS stayed visual noise (`SOLO` won aesthetics & speed), **but** `CHALLENGE` exposed broken unit economics (`$56k/mo` GPU recommended for an 8 RPS MVP) and self-contradictory copy (`"0 ms faster · $351/mo above API"`). | **`SOLO`** for CSS / **`CHALLENGE`** for logic |
+| 5–6 | **2× 3D SVG Characters** (`06-svg-character-3d`) | `cdc4292..70b4402` | **Statistical Noise** | Even with dedicated 3D harness profiles, dual-model creative iteration did not beat `Astra High SOLO` blindly. | **`SOLO`** *(keep `docs/RHPI.md` & `benchmarks/` as verification toolkit)* |
+| 7 | **Strategic Roadmap** (`v0.3–v0.6` blind strategy run) | `70b4402` | **Role Complementarity + Capture Risk** | **Gemini 4 Neon High** won the blind roadmap vote (`132s`); across the 7 blind runs **GPT-6.3 Astra High** won `4/7` overall. Supervisor-driven `BLIND` suffered from **Synthesizer Capture (Last-Writer Bias)** (~70–80% pull toward whichever model held the final pen). | **`NEGOTIATE`** (symmetric P2P, mutual `SIGN_OFF`) |
 
-> **Architecture:** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and honest SOLO shadow-audit calibration). **v0.3** adds **`CRAFT` — the RHPI methodology (`Research → Harness → Plan → Implement`)** documented in [`docs/RHPI.md`](docs/RHPI.md), combining deterministic pixel/geometry harnesses (`benchmarks/visual_harness.py`) with an independent opposite-model 100-point rubric loop and held-out verification.
+> **Dedicated Adversarial Code Baseline (`03-code-trap`, `v0.2.0`):** Separate from the 7 blind human-voted runs above, hidden-test code benchmarks (`6/7` hidden tests solved by Astra High; blind `CHALLENGE` critique by Neon High) caught three non-obvious production bugs inside already-strong code: BigInt DoS (`"1." + "0"*500_000 + "1"` bypassing `Decimal.adjusted()`), swallowed `WebhookError` subclasses (`except ValueError:`), and trailing-whitespace idempotency double-credit (`"evt_1"` vs `"evt_1 "`).
+>
+> **v0.3.0 Architecture:** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduces symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2) to eliminate Synthesizer Capture on high-stakes strategic and architectural decisions, while routing pure visual/UI styling honestly back to **`SOLO`**.
 
 ---
 
@@ -41,13 +43,14 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 flowchart TD
     Start["Top-level task"] --> Sub{"Delegated child or NESTRA_DEPTH >= 1?"}
     Sub -- "Yes" --> Solo["SOLO (hard anti-recursion)"]
-    Sub -- "No" --> Override{"User override? (solo/challenge/blind/split/astra/neon)"}
+    Sub -- "No" --> Override{"User override? (solo/challenge/negotiate/blind/split/astra/neon)"}
     Override -- "Yes" --> Honor["Honor exact user choice"]
     Override -- "No" --> Stakes{"High hidden-bug risk in code/logic/security/math?"}
     Stakes -- "Existing artifact/code" --> Challenge["CHALLENGE (--verify-worktree + --lens)"]
-    Stakes -- "Open-ended arch/strategy" --> Blind["BLIND (independent first passes)"]
-    Stakes -- "No" --> Second{"Independent 2nd view changes decision?"}
-    Second -- "Yes" --> Blind
+    Stakes -- "No" --> Strategy{"High-stakes open strategy, product, or architecture?"}
+    Strategy -- "Yes" --> Negotiate["NEGOTIATE (symmetric P2P, mutual SIGN_OFF)"]
+    Strategy -- "No" --> Second{"Lightweight 2nd view helps audit?"}
+    Second -- "Yes" --> Blind["BLIND (independent first passes)"]
     Second -- "No" --> Divisible{"Cleanly divisible large scope?"}
     Divisible -- "Yes" --> Split["SPLIT (parallel worktrees + integration)"]
     Divisible -- "No" --> Solo
@@ -59,16 +62,18 @@ flowchart TD
 
 | Mode | Best for | How it works |
 | :--- | :--- | :--- |
-| **`SOLO`** | Clear, routine, local edits, pure surface UI styling | Single model executes directly. Zero partner overhead. |
+| **`SOLO`** | Clear, routine, local edits, pure visual/UI styling, SVG generation | Single model executes directly (default builder: Astra High). Zero partner overhead. |
 | **`CHALLENGE`** | Code, logic, math, security, concurrency, migrations, high-stakes plans | Partner receives **only** requirements + finished artifact (no author commentary), runs in a disposable `--verify-worktree` with an optional `--lens` (`security`, `logic`, `concurrency`, `api`, `perf`), and hunts verified counterexamples. |
-| **`CRAFT` (RHPI)** | Creative, visual, brand, product design, high-craft deliverables ([`docs/RHPI.md`](docs/RHPI.md)) | Runs **01 Research** → **02 Harness** (`visual_harness.py` pixel/WCAG/16px gates + opposite-model 100-pt harsh rubric, target `≥ 88/100`) → **03 Plan** → **04 Implement** (up to 3 `Build → Measure → Refine` iterations + held-out squint/grayscale check). |
-| **`BLIND`** | Open-ended architecture, strategy, design tradeoffs, multi-file audits | Lead writes its full position first while the partner receives **only** the raw fact packet. Differences are confronted with evidence after both finish. |
+| **`NEGOTIATE`** | High-stakes open-ended strategy, product roadmaps, system architecture | **Symmetric peer-to-peer (zero supervisor, max 2 rounds):** Round 0 parallel blind openings → Round 1 parallel `ADOPT` (≥2 partner wins) / `DEFEND` (≤2 evidence-backed non-negotiables) / `VETO` / `COUNTER-OFFER` → Round 2 unified deliverable + parallel mutual `SIGN_OFF: APPROVE\|VETO` gate. If split after Round 2, hard stop-rule escalates only the 1–2 unresolved trade-offs to the human. |
+| **`BLIND`** | Lightweight independent second opinion, multi-file audits | Lead writes its full position first while the partner receives **only** the raw fact packet. Differences are confronted with evidence after both finish. |
 | **`SPLIT`** | Large scope with cleanly separable modules/files | Lead defines explicit interfaces and file boundaries, delegates a disjoint slice in an isolated Git worktree, integrates both streams, and runs final verification. |
+
+> *Empirical verification toolkit:* `docs/RHPI.md`, `benchmarks/visual_harness.py`, `CRAFT`, and `DIVERGE` remain available on explicit override for benchmarking and measurement, rather than automatic routing on surface visuals.
 
 ### One-Word User Overrides
 
 Drop any of these words into your prompt to override automatic routing:
-`auto` · `solo` · `challenge` · `craft` · `blind` · `split` · `diverge` · `astra` · `neon`
+`auto` · `solo` · `challenge` · `negotiate` · `blind` · `split` · `craft` · `diverge` · `astra` · `neon`
 
 ### Clean 1-Screen Output
 
@@ -143,11 +148,11 @@ For multi-line specs or diffs, pass `--task-file /tmp/brief.md` or pipe via stdi
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
 
 ```bash
-# Run any ad-hoc prompt "raw" across Neon SOLO, Astra SOLO, Nestra CHALLENGE, and Nestra BLIND:
+# Run any ad-hoc prompt "raw" across Neon SOLO, Astra SOLO, and symmetric NEGOTIATE:
 python3 benchmarks/arena.py \
-  --prompt "Design a minimalist geometric SVG logo..." \
-  --artifact svg \
-  --lanes neon,astra,challenge,blind
+  --prompt "Design our Q3 architecture roadmap with concrete milestones, verification gates, and anti-scope..." \
+  --artifact markdown \
+  --lanes neon,astra,negotiate
 
 # Or run the Golden Suite (SVG logo, interactive HTML micro-app, or code trap with hidden tests):
 python3 benchmarks/arena.py --list-tasks
@@ -206,7 +211,7 @@ nestra/
 ├── agents/
 │   └── AGENTS.snippet.md         # Routing contract injected into AGENTS.md
 ├── skill/
-│   ├── SKILL.md                  # Full Nestra v0.2 protocol skill
+│   ├── SKILL.md                  # Full Nestra v0.3 protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT)
 │   └── scripts/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
