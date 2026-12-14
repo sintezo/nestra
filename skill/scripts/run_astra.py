@@ -26,6 +26,7 @@ from nestra_common import (  # noqa: E402
     EXIT_QUOTA_LIMITED,
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
+    NESTRA_MODES,
     build_preamble,
     check_recursion_guard,
     child_env_with_depth,
@@ -110,7 +111,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--nestra-mode",
         dest="nestra_mode",
-        choices=("CHALLENGE", "BLIND", "SPLIT", "DIVERGE", "SOLO"),
+        choices=NESTRA_MODES,
         default="CHALLENGE",
         help="Nestra collaboration mode metadata for the child preamble.",
     )

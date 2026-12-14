@@ -15,6 +15,15 @@ EXIT_RECURSION_BLOCKED = 78
 EXIT_QUOTA_LIMITED = 75
 EXIT_TIMEOUT = 124
 
+NESTRA_MODES: tuple[str, ...] = (
+    "CHALLENGE",
+    "BLIND",
+    "NEGOTIATE",
+    "SPLIT",
+    "DIVERGE",
+    "SOLO",
+)
+
 QUOTA_PATTERNS = (
     "usage limit",
     "quota exceeded",
@@ -105,7 +114,14 @@ def build_preamble(
 ) -> str:
     lens_line = CHALLENGE_LENSES.get(lens, "")
     axis_line = CREATIVE_AXES.get(creative_axis, "")
-    extras = "".join(f"{line}\n" for line in (lens_line, axis_line) if line)
+    negotiate_line = (
+        "SYMMETRIC PEER-TO-PEER RULE [NEGOTIATE]: Neither model is supervisor. "
+        "Both peers hold equal veto and mutual SIGN_OFF power; zero silent deletions — "
+        "concede stronger partner ideas explicitly and defend non-negotiables with concrete failure modes."
+        if nestra_mode == "NEGOTIATE"
+        else ""
+    )
+    extras = "".join(f"{line}\n" for line in (lens_line, axis_line, negotiate_line) if line)
     return (
         f"[NESTRA — DELEGATED PARTNER RUN (CHILD)]\n"
         f"You are acting as the delegated partner ({partner_label}) invoked by {caller_label}.\n"

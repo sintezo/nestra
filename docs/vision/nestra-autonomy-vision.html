@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nestra v0.3.0 — Wizja Autonomii Projektów & Protokół NEGOTIATE</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --ink: #111111;
+    --muted: #57534e;
+    --line: #e5e5e4;
+    --line-strong: #111111;
+    --accent: #d9381e;
+    --accent-2: #1d4ed8;
+    --ok: #15803d;
+    --warn: #b45309;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Inter", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .deck {
+    height: 100vh;
+    display: grid;
+    grid-template-rows: 52px 1fr 56px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 32px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    background: var(--accent);
+    display: inline-block;
+  }
+  .meta {
+    font-family: var(--mono);
+    color: var(--muted);
+  }
+  main {
+    position: relative;
+    overflow: hidden;
+  }
+  .slide {
+    position: absolute;
+    inset: 0;
+    padding: 36px 56px;
+    display: none;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow-y: auto;
+  }
+  .slide.active {
+    display: flex;
+    animation: fadeIn 180ms ease-out;
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .kicker {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--accent);
+    margin-bottom: 10px;
+    font-weight: 600;
+  }
+  h1 {
+    margin: 0 0 14px;
+    font-size: clamp(32px, 4.4vw, 56px);
+    line-height: 1.04;
+    letter-spacing: -0.03em;
+    font-weight: 700;
+    max-width: 18ch;
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 3vw, 38px);
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+  }
+  p.lead {
+    margin: 0;
+    font-size: clamp(15px, 1.55vw, 19px);
+    line-height: 1.48;
+    color: var(--muted);
+    max-width: 68ch;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    margin-top: 22px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+    margin-top: 22px;
+  }
+  .grid-5 {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 12px;
+    margin-top: 22px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 18px 20px;
+  }
+  .card.strong {
+    border-top: 3px solid var(--ink);
+  }
+  .card.accent {
+    border-top: 3px solid var(--accent);
+  }
+  .card.blue {
+    border-top: 3px solid var(--accent-2);
+  }
+  .card h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+  }
+  .card p, .card li {
+    font-size: 13.5px;
+    line-height: 1.48;
+    color: var(--muted);
+    margin: 0;
+  }
+  .card ul {
+    margin: 8px 0 0;
+    padding-left: 16px;
+    display: grid;
+    gap: 6px;
+  }
+  .stat {
+    font-family: var(--mono);
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    margin-right: 6px;
+  }
+  .tag.ok { border-color: #bbf7d0; background: #f0fdf4; color: var(--ok); }
+  .tag.warn { border-color: #fde68a; background: #fffbeb; color: var(--warn); }
+  .tag.err { border-color: #fecaca; background: #fef2f2; color: var(--accent); }
+  .tag.blue { border-color: #bfdbfe; background: #eff6ff; color: var(--accent-2); }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    background: var(--bg);
+  }
+  .code-box {
+    background: #141413;
+    color: #f5f5f4;
+    padding: 16px 18px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .sim-bar {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 14px 0 16px;
+  }
+  button.ctrl {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 7px 13px;
+    border: 1px solid var(--ink);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+    transition: background 120ms, color 120ms;
+  }
+  button.ctrl:hover, button.ctrl.active {
+    background: var(--ink);
+    color: #ffffff;
+  }
+  button.ctrl.accent-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .sim-stage {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    padding: 18px 20px;
+    min-height: 250px;
+  }
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 32px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .progress {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .pip {
+    width: 24px;
+    height: 4px;
+    background: var(--line);
+    cursor: pointer;
+    border: 0;
+    padding: 0;
+  }
+  .pip.active { background: var(--ink); }
+  .nav-btns {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .slide-foot {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  @media (max-width: 900px) {
+    .slide { padding: 24px; }
+    .grid-2, .grid-3, .grid-5 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="deck">
+  <header>
+    <div class="brand"><span class="dot"></span> NESTRA v0.3.0 — WIZJA & PROTOKÓŁ</div>
+    <div class="meta" id="slide-counter">01 / 08</div>
+  </header>
+
+  <main>
+    <!-- SLIDE 1 -->
+    <section class="slide active" data-title="North Star">
+      <div>
+        <div class="kicker">North Star / Długoterminowa Wizja</div>
+        <h1>Od jednego promptu do skończonego projektu.</h1>
+        <p class="lead">
+          Praktyczne AGI projektowe nie polega na większym czacie z jednym modelem.
+          Polega na <strong>zdyscyplinowanej autonomii projektów</strong> — systemie, który zamienia
+          intencję człowieka w zweryfikowany, gotowy produkt bez dryfu wymagań, bez halucynacji
+          i bez przejmowania decyzji przez jeden stronniczy model.
+        </p>
+        <div class="grid-3">
+          <div class="card strong">
+            <div class="stat">1 Prompt</div>
+            <h3>Intent Lock przed kodem</h3>
+            <p>Zanim powstanie pierwsza linia kodu, intencja człowieka zamraża się w czytelnym kontrakcie i wykonywalnych testach akceptacji.</p>
+          </div>
+          <div class="card accent">
+            <div class="stat">2 Mózgi</div>
+            <h3>Ortogonalna weryfikacja</h3>
+            <p>Dwie różne rodziny modeli sprawdzają się nawzajem tam, gdzie to daje realny zysk: adwersarialny kod (<code>CHALLENGE</code>) i strategia (<code>NEGOTIATE</code>).</p>
+          </div>
+          <div class="card blue">
+            <div class="stat">0 Hype'u</div>
+            <h3>Empiria zamiast wiary</h3>
+            <p>Każda reguła routera w Nestra musi wygrać w ślepych testach Arena. Co nie dowozi ROI (np. dual-model CSS) — wraca uczciwie do <code>SOLO</code>.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>sintezo/nestra · Issue #1 · v0.3.0 PR Vision Deck</span>
+        <span>Nawigacja: ← / → lub kliknij pasek na dole</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 2 -->
+    <section class="slide" data-title="7 Benchmarków">
+      <div>
+        <div class="kicker">Empiryczny Punkt Startowy (v0.2.0 → 70b4402)</div>
+        <h2>Co naprawdę udowodniło 7 ślepych testów Arena?</h2>
+        <p class="lead">
+          Zamiast zgadywać, kiedy dwa modele są lepsze od jednego, przetestowaliśmy to na ślepo.
+          Wynik obalił popularny mit „multi-agent zawsze wygrywa” i wskazał dokładnie, gdzie leży dźwignia.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Obszar</th>
+              <th>Próba</th>
+              <th>Zwrot z inwestycji (ROI)</th>
+              <th>Konkretny wniosek empiryczny</th>
+              <th>Router v0.3</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Kod, logika, bezpieczeństwo, matematyka</strong></td>
+              <td><code>03-code-trap</code> + logika <code>02-html-microapp</code></td>
+              <td><span class="tag ok">Wysoki binarny ROI</span></td>
+              <td>Ślepy <code>CHALLENGE</code> złapał realne błędy w silnym kodzie: BigInt DoS (<code>"1."+"0"*500k+"1"</code>), połykane <code>WebhookError</code>, podwójne księgowanie przez spację <code>"evt_1 "</code>, GPU za $56k/m dla 8 RPS.</td>
+              <td><strong><code>CHALLENGE</code></strong></td>
+            </tr>
+            <tr>
+              <td><strong>Czysta grafika / UI styling / 3D SVG</strong></td>
+              <td>6 ślepych runów (3× logo, 1× UI, 2× 3D)</td>
+              <td><span class="tag warn">Szum statystyczny</span></td>
+              <td>Dual-model (<code>CHALLENGE</code>, <code>DIVERGE</code>, <code>CRAFT</code>) trwał 2–3× dłużej bez zauważalnej przewagi nad <code>Astra High SOLO</code>.</td>
+              <td><strong><code>SOLO</code></strong></td>
+            </tr>
+            <tr>
+              <td><strong>Strategia / architektura / roadmapy</strong></td>
+              <td>Roadmapa v0.3–v0.6</td>
+              <td><span class="tag blue">Komplementarność ról</span></td>
+              <td>Astra High wygrywał egzekucję (<code>4/7</code> ogółem, <code>6/7</code> testów kodu); Neon High wygrał strategię (<code>132s</code>) i krytykę bezpieczeństwa. Ale tryb <code>BLIND</code> cierpiał na <em>Synthesizer Capture</em>.</td>
+              <td><strong><code>NEGOTIATE</code></strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-foot">
+        <span>Uczciwość inżynierska: usuwamy to, co jest szumem; wzmacniamy to, co łapie błędy</span>
+        <span>02 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 3 -->
+    <section class="slide" data-title="Synthesizer Capture">
+      <div>
+        <div class="kicker">Zidentyfikowana Luka Architektoniczna</div>
+        <h2>Dlaczego zwykły BLIND zawodzi w strategii: Synthesizer Capture.</h2>
+        <p class="lead">
+          W klasycznym modelu „dwóch niezależnych autorów + jeden syntetyzer” zawsze wygrywa ten,
+          kto trzyma długopis na końcu. Obserwowaliśmy to powtarzalnie: model-szef po cichu wyrzuca
+          pomysły partnera i przeciąga 70–80% dokumentu w stronę własnego stylu.
+        </p>
+        <div class="grid-2">
+          <div class="card accent">
+            <h3>Stary schemat: Supervisor Synthesis (BLIND)</h3>
+            <ul>
+              <li>Brak obowiązku jawnego nazwania ustępstw — ciche kasowanie niewygodnych punktów partnera.</li>
+              <li>Brak prawa weta — partner nie widzi końcowego dokumentu przed dostarczeniem go człowiekowi.</li>
+              <li>Pozorna zgoda: dokument wygląda gładko, ale realnie jest echem jednego modelu.</li>
+            </ul>
+          </div>
+          <div class="card blue">
+            <h3>Nowy schemat v0.3: Symmetric Peer-to-Peer (NEGOTIATE)</h3>
+            <ul>
+              <li><strong>Zero nadzorcy:</strong> żaden model nie ma jednostronnego prawa do ostatecznej wersji.</li>
+              <li><strong>Wymuszone anty-ego i anty-sykofancja:</strong> oba modele muszą wskazać ≥2 lepsze punkty partnera (<code>ADOPT</code>) i ≤2 twarde nienegocjowalne zasady z dowodem ryzyka (<code>DEFEND</code>).</li>
+              <li><strong>Obustronne <code>SIGN_OFF: APPROVE|VETO</code>:</strong> przechwycenie draftu natychmiast uruchamia weto i eskalację 1–2 konkretnych sporów do człowieka.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Synthesizer Capture (Last-Writer Bias) to główna bariera przed autonomicznym planowaniem</span>
+        <span>03 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 4 -->
+    <section class="slide" data-title="Protokół NEGOTIATE">
+      <div>
+        <div class="kicker">Rdzeń Wydania v0.3.0</div>
+        <h2>Protokół NEGOTIATE: Maksymalnie 2 rundy, twardy Stop-Rule.</h2>
+        <p class="lead">
+          Zero nieskończonych debat agentów. Sztywna maszyna stanów gwarantuje skończony czas,
+          przejrzysty ślad ustępstw oraz eskalację wyłącznie realnych trade-offów.
+        </p>
+        <div class="grid-3">
+          <div class="card strong">
+            <span class="tag">RUNDA 0 · RÓWNOLEGLE</span>
+            <h3 style="margin-top:10px;">Ślepe Pozycje Otwarcia</h3>
+            <p>Astra i Neon niezależnie tworzą pełne propozycje bez kotwiczenia się na sobie. Zero wpływu na pierwszy szkic.</p>
+          </div>
+          <div class="card blue">
+            <span class="tag blue">RUNDA 1 · RÓWNOLEGLE</span>
+            <h3 style="margin-top:10px;">Symetryczny Cross-Offer</h3>
+            <ul>
+              <li><code>ADOPT</code>: min. 2 mocniejsze elementy partnera</li>
+              <li><code>DEFEND</code>: maks. 2 twarde zasady (ryzyko, nie gust)</li>
+              <li><code>VETO</code>: konkretne luki partnera</li>
+              <li><code>COUNTER-OFFER</code>: wspólna wersja + „Third Door”</li>
+            </ul>
+          </div>
+          <div class="card accent">
+            <span class="tag err">RUNDA 2 · HARD STOP</span>
+            <h3 style="margin-top:10px;">Unified Draft + SIGN_OFF</h3>
+            <p>Jeden wspólny dokument bez cichych usunięć → równoległy audyt obu modeli: ścisły nagłówek <code>SIGN_OFF: APPROVE</code> lub <code>VETO</code> (fail-closed). 2/2 = dostawa; rozłam = natychmiastowa eskalacja obu stron do człowieka.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Fail-closed parsers: brak 4 sekcji w R1 lub niejednoznaczny nagłówek w R2 nigdy nie przepuszczają APPROVED</span>
+        <span>04 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 5 (INTERACTIVE SIMULATOR) -->
+    <section class="slide" data-title="Symulator NEGOTIATE">
+      <div>
+        <div class="kicker">Interaktywne Demo Maszyny Stanów</div>
+        <h2>Przeklikaj NEGOTIATE na żywo: ścieżka APPROVE vs VETO.</h2>
+        <div class="sim-bar">
+          <button class="ctrl active" data-sim-sc="approve">Scenariusz A: Intent Lock (2/2 APPROVE)</button>
+          <button class="ctrl accent-btn" data-sim-sc="veto">Scenariusz B: Auto-Merge (1/2 VETO Stop-Rule)</button>
+          <span style="width:1px;height:20px;background:var(--line);margin:0 4px;"></span>
+          <button class="ctrl active" data-sim-step="0">Runda 0: Blind</button>
+          <button class="ctrl" data-sim-step="1">Runda 1: Cross-Offer</button>
+          <button class="ctrl" data-sim-step="2">Runda 2: SIGN_OFF Gate</button>
+        </div>
+        <div class="sim-stage" id="sim-stage"></div>
+      </div>
+      <div class="slide-foot">
+        <span>Ten sam przepływ działa z terminala: python3 benchmarks/demo_negotiate_poc.py --scenario approve|veto</span>
+        <span>05 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 6 -->
+    <section class="slide" data-title="Architektura Autonomii">
+      <div>
+        <div class="kicker">Architektura Docelowa — Droga do Autonomii Projektów</div>
+        <h2>5 warstw od promptu do ukończonego projektu zgodnie z myślą.</h2>
+        <p class="lead">
+          Aby projekt mógł powstać w pełni autonomicznie i trafić dokładnie w intencję użytkownika,
+          każdy etap musi mieć własną bramkę weryfikacyjną zamiast ślepego zaufania do LLM.
+        </p>
+        <div class="grid-5">
+          <div class="card strong">
+            <span class="tag">01</span>
+            <h3 style="margin-top:8px;">Intent Lock</h3>
+            <p>Krótki wywiad (maks. 3 pytania) → <code>INTENT.md</code> (człowiek) + <code>intent.lock.json</code> (testy i budżet).</p>
+          </div>
+          <div class="card blue">
+            <span class="tag blue">02</span>
+            <h3 style="margin-top:8px;">Spec NEGOTIATE</h3>
+            <p>Symetryczna negocjacja architektury i Anti-Scope z obustronnym <code>SIGN_OFF</code> przed pierwszą linią kodu.</p>
+          </div>
+          <div class="card">
+            <span class="tag">03</span>
+            <h3 style="margin-top:8px;">Build & SPLIT</h3>
+            <p>Astra High buduje rdzeń; przy dużym zakresie rozłączne worktree z jawnym kontraktem interfejsów.</p>
+          </div>
+          <div class="card accent">
+            <span class="tag err">04</span>
+            <h3 style="margin-top:8px;">CHALLENGE Gate</h3>
+            <p>Ślepy audyt w jednorazowym <code>--verify-worktree</code> (<code>security</code>, <code>logic</code>, <code>concurrency</code>) + testy regresyjne.</p>
+          </div>
+          <div class="card">
+            <span class="tag ok">05</span>
+            <h3 style="margin-top:8px;">Delivery & Calibrate</h3>
+            <p>Czysty PR z dowodem E2E, śladem weryfikacji i kalibracją Wilson 95% CI (w tym shadow-audyty SOLO).</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Model-agnostic: dziś Gemini 4 Neon High + GPT-6.3 Astra High; opcjonalnie 3. rodzina (np. Claude Opus) jako arbiter</span>
+        <span>06 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 7 -->
+    <section class="slide" data-title="Bezpieczeństwo i Dyscyplina">
+      <div>
+        <div class="kicker">Twarde Gwarancje Inżynierskie</div>
+        <h2>Dlaczego Nestra nie zamieni się w niekontrolowany rój agentów.</h2>
+        <div class="grid-2">
+          <div class="card strong">
+            <h3>Mechaniczne bezpieczniki (w kodzie, nie tylko w prompcie)</h3>
+            <ul>
+              <li><strong><code>NESTRA_DEPTH</code> (exit 78):</strong> twarda blokada rekursji w obu wrapperach CLI.</li>
+              <li><strong><code>--verify-worktree</code>:</strong> detektyw uruchamia testy na tymczasowej kopii roboczej i sprząta po sobie bez brudzenia repozytorium.</li>
+              <li><strong>Fail-closed parsers:</strong> <code>SIGN_OFF: APPROVE|VETO</code> lub brak sekcji w R1 nigdy nie przechodzą cicho jako <code>APPROVE</code>.</li>
+              <li><strong>Blind integrity:</strong> <code>arena.html</code> ukrywa tożsamości, diagnostykę błędów i ślad negocjacji aż do oddania ślepego głosu.</li>
+            </ul>
+          </div>
+          <div class="card accent">
+            <h3>Świadomy Anti-Scope (czego NIE budujemy)</h3>
+            <ul>
+              <li>Żadnych wielogodzinnych otwartych chatroomów między 6 agentami.</li>
+              <li>Żadnych ciężkich zależności Pythona — czysta biblioteka standardowa.</li>
+              <li>Żadnego przepalania dual-model tokenów na czysto estetyczny CSS/SVG.</li>
+              <li>Żadnego cichego auto-merge na <code>main</code> bez zweryfikowanych bramek i ścieżki rollbacku.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Wszystkie 5 defektów wykrytych przez ślepy CHALLENGE Astry zostało naprawionych i zablokowanych testami regresyjnymi</span>
+        <span>07 / 08</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 8 -->
+    <section class="slide" data-title="PoC i Uruchomienie">
+      <div>
+        <div class="kicker">Uruchom Dziś (Zero Zależności)</div>
+        <h2>PoC, testy i pełny 3-torowy eksperyment ślepy.</h2>
+        <p class="lead">
+          Wszystko w tym PR działa lokalnie z czystego Pythona 3 (<code>unittest</code>, <code>demo_negotiate_poc.py</code>, <code>benchmarks/arena.py</code>).
+        </p>
+        <div class="grid-2">
+          <div class="code-box"># 1. Natychmiastowy PoC NEGOTIATE (offline: APPROVE i VETO)
+python3 benchmarks/demo_negotiate_poc.py --scenario approve
+python3 benchmarks/demo_negotiate_poc.py --scenario veto
+
+# 2. Komplet testów (unit + parsery fail-closed + CLI + installer)
+python3 -m unittest discover -s tests -v</div>
+          <div class="code-box"># 3. Pełny ślepy eksperyment 3-torowy (Neon vs Astra vs NEGOTIATE)
+python3 benchmarks/arena.py \
+  --prompt-file my-strategy-brief.md \
+  --artifact html \
+  --lanes neon,astra,negotiate \
+  --neon-model gemini-4-neon-high \
+  --astra-effort high \
+  --timeout-seconds 600</div>
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Nestra v0.3.0 · Gotowe do ślepego głosowania na roadmapę v0.3–v0.6 i dalszej budowy autonomii</span>
+        <span>08 / 08</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="progress" id="pips"></div>
+    <div class="nav-btns">
+      <button class="ctrl" id="prev-btn">← Poprzedni</button>
+      <button class="ctrl" id="next-btn">Następny →</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+const slides = Array.from(document.querySelectorAll(".slide"));
+const pipsEl = document.getElementById("pips");
+const counterEl = document.getElementById("slide-counter");
+let current = 0;
+
+slides.forEach((_, idx) => {
+  const b = document.createElement("button");
+  b.className = "pip" + (idx === 0 ? " active" : "");
+  b.title = `Slajd ${idx + 1}: ${slides[idx].dataset.title || ""}`;
+  b.addEventListener("click", () => go(idx));
+  pipsEl.appendChild(b);
+});
+
+function go(idx) {
+  current = Math.max(0, Math.min(slides.length - 1, idx));
+  slides.forEach((s, i) => s.classList.toggle("active", i === current));
+  Array.from(pipsEl.children).forEach((p, i) => p.classList.toggle("active", i === current));
+  counterEl.textContent = `${String(current + 1).padStart(2, "0")} / ${String(slides.length).padStart(2, "0")}`;
+}
+
+document.getElementById("prev-btn").addEventListener("click", () => go(current - 1));
+document.getElementById("next-btn").addEventListener("click", () => go(current + 1));
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); go(current + 1); }
+  if (e.key === "ArrowLeft") { e.preventDefault(); go(current - 1); }
+});
+
+// Interactive NEGOTIATE Simulator on Slide 5
+const SIM_DATA = {
+  approve: [
+    {
+      badge: '<span class="tag">RUNDA 0 · ŚLEPE OTWARCIE</span>',
+      html: `<div class="grid-2" style="margin-top:10px;">
+        <div class="card"><h3>Astra (Blind R0)</h3><p>Maszynowy kontrakt <code>intent.json</code> z testami akceptacji i twardym budżetem tokenów/czasu. Odrzuca luźną prozę.</p></div>
+        <div class="card"><h3>Neon (Blind R0)</h3><p>3-pytaniowy wywiad intencji (Cele, Non-Goals, Weryfikacja) → czytelny <code>INTENT.md</code> z kryteriami rollbacku.</p></div>
+      </div>`
+    },
+    {
+      badge: '<span class="tag blue">RUNDA 1 · SYMETRYCZNY CROSS-OFFER</span>',
+      html: `<div class="grid-2" style="margin-top:10px;">
+        <div class="card"><h3>Astra → Neon</h3><ul><li><strong>ADOPT:</strong> 3-pytaniowy wywiad + jawne Non-Goals</li><li><strong>DEFEND:</strong> wykonywalne bramki <code>intent.lock.json</code> + limity budżetu</li><li><strong>THIRD DOOR:</strong> Dual-View Intent Lock (<code>INTENT.md</code> + <code>intent.lock.json</code>)</li></ul></div>
+        <div class="card"><h3>Neon → Astra</h3><ul><li><strong>ADOPT:</strong> wykonywalne bramki CI + twardy budżet</li><li><strong>DEFEND:</strong> czytelny 1-ekranowy <code>INTENT.md</code> dla człowieka</li><li><strong>THIRD DOOR:</strong> jedno źródło z wywiadu generujące oba artefakty 1:1</li></ul></div>
+      </div>`
+    },
+    {
+      badge: '<span class="tag ok">RUNDA 2 · 2/2 MUTUAL SIGN_OFF: APPROVED</span>',
+      html: `<p style="margin:10px 0;"><strong>Wspólny artefakt:</strong> Dual-View Intent Lock (3-pytaniowy wywiad → <code>INTENT.md</code> + <code>intent.lock.json</code> + <code>CHALLENGE</code> Drift Guard).</p>
+      <div class="grid-2" style="margin-top:10px;">
+        <div class="card" style="border-left:3px solid var(--ok);"><h3>Astra: SIGN_OFF: APPROVE</h3><p>Zachowane wykonywalne bramki CI i limity budżetu; przejęty wywiad i Non-Goals Neona.</p></div>
+        <div class="card" style="border-left:3px solid var(--ok);"><h3>Neon: SIGN_OFF: APPROVE</h3><p>Zachowany czytelny kontrakt dla człowieka bez Synthesizer Capture; zintegrowany strażnik dryfu.</p></div>
+      </div>`
+    }
+  ],
+  veto: [
+    {
+      badge: '<span class="tag">RUNDA 0 · ŚLEPE OTWARCIE</span>',
+      html: `<div class="grid-2" style="margin-top:10px;">
+        <div class="card"><h3>Astra (Blind R0)</h3><p>Auto-merge na <code>main</code> po zielonym CI + ślepym <code>CHALLENGE</code>, z automatycznym revert przy błędzie health-checku.</p></div>
+        <div class="card"><h3>Neon (Blind R0)</h3><p>Zero autonomicznego merge na <code>main</code> — zawsze osobny branch + zweryfikowany PR i 1-klik akceptacji człowieka.</p></div>
+      </div>`
+    },
+    {
+      badge: '<span class="tag blue">RUNDA 1 · SYMETRYCZNY CROSS-OFFER</span>',
+      html: `<div class="grid-2" style="margin-top:10px;">
+        <div class="card"><h3>Astra → Neon</h3><ul><li><strong>ADOPT:</strong> ślad PR + bramka człowieka dla migracji/auth</li><li><strong>DEFEND:</strong> auto-merge dla małych zielonych iteracji (nocna autonomia)</li><li><strong>VETO:</strong> ręczna kolejka na każdy drobny commit</li></ul></div>
+        <div class="card"><h3>Neon → Astra</h3><ul><li><strong>ADOPT:</strong> health-check + auto-revert + twarde bramki CI</li><li><strong>DEFEND:</strong> zakaz auto-merge na <code>main</code> przy testach pisanych przez agenta</li><li><strong>VETO:</strong> cichy dryf produktu mimo zielonych testów</li></ul></div>
+      </div>`
+    },
+    {
+      badge: '<span class="tag warn">RUNDA 2 · ESCALATED (1/2 VETO — HARD STOP-RULE)</span>',
+      html: `<p style="margin:10px 0;"><strong>~80% uzgodnionego planu:</strong> izolowane branche, CI + ślepy <code>CHALLENGE</code>, staging preview i auto-revert. <strong>Zero Rundy 3 — natychmiastowa eskalacja 1 sporu do człowieka (obie strony):</strong></p>
+      <div class="grid-2" style="margin-top:10px;">
+        <div class="card" style="border-left:3px solid var(--ok);"><h3>Astra (SIGN_OFF: APPROVE)</h3><p>Utrzymuje nocną prędkość na małych zmianach z zielonym CI, przy zachowaniu bramki człowieka dla bezpieczeństwa i migracji.</p></div>
+        <div class="card" style="border-left:3px solid var(--accent);"><h3>Neon (SIGN_OFF: VETO)</h3><p>Testy pisane przez samego agenta nie chronią przed dryfem intencji. Dopóki nie ma zewnętrznego wyroczni akceptacji, promocja na <code>main</code> powinna pozostać 1-klikiem człowieka.</p></div>
+      </div>`
+    }
+  ]
+};
+
+let simSc = "approve";
+let simStep = 0;
+
+function renderSim() {
+  const stage = document.getElementById("sim-stage");
+  const item = SIM_DATA[simSc][simStep];
+  stage.innerHTML = item.badge + item.html;
+  document.querySelectorAll("[data-sim-sc]").forEach(b => b.classList.toggle("active", b.dataset.simSc === simSc));
+  document.querySelectorAll("[data-sim-step]").forEach(b => b.classList.toggle("active", Number(b.dataset.simStep) === simStep));
+}
+
+document.querySelectorAll("[data-sim-sc]").forEach(b => {
+  b.addEventListener("click", () => { simSc = b.dataset.simSc; renderSim(); });
+});
+document.querySelectorAll("[data-sim-step]").forEach(b => {
+  b.addEventListener("click", () => { simStep = Number(b.dataset.simStep); renderSim(); });
+});
+renderSim();
+</script>
+</body>
+</html>

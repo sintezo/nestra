@@ -14,6 +14,7 @@ LANE_LABELS = {
     "astra": "GPT-6.3 Astra (SOLO)",
     "challenge": "Nestra CHALLENGE (Neon + Astra)",
     "blind": "Nestra BLIND (Neon + Astra)",
+    "negotiate": "Nestra NEGOTIATE (Symmetric P2P Mutual Sign-Off)",
     "diverge": "Nestra DIVERGE (Creative Anti-Cliché)",
     "craft": "Nestra CRAFT (RHPI: Research → Harness → Iterate)",
 }
@@ -575,9 +576,12 @@ function renderToolbar() {{
 
 function renderStage(c) {{
   if (c.status !== "ok") {{
+    const errText = state.revealed
+      ? (c.error || "No output produced.")
+      : "Diagnostics hidden during blind evaluation — reveal models to inspect failure details.";
     return `<div class="error-stage">
       <strong>Candidate unavailable (${{escapeHtml(c.status)}})</strong>
-      <p style="margin:6px 0 0;color:var(--muted);">${{escapeHtml(c.error || "No output produced.")}}</p>
+      <p style="margin:6px 0 0;color:var(--muted);">${{escapeHtml(errText)}}</p>
     </div>`;
   }}
 
@@ -644,15 +648,23 @@ function renderCards() {{
     const sc = state.scores[c.blind_id];
 
     const traceSummary = (c.trace || [])
-      .map(t => `${{t.step}}(${{t.model}}, ${{t.duration_seconds}}s${{t.visual_screenshot ? ", +PNG" : ""}})`)
+      .map(t => `${{t.step}}(${{t.model}}, ${{t.duration_seconds}}s${{t.verdict ? `, ${{t.verdict}}` : ""}}${{t.visual_screenshot ? ", +PNG" : ""}})`)
       .join(" → ");
+
+    const negotiatePill = (state.revealed && c.artifact_meta && c.artifact_meta.negotiate_sign_off)
+      ? `<span class="${{c.artifact_meta.negotiate_sign_off === "APPROVED" ? "badge-ok" : "badge-warn"}}" style="margin-left:8px;">${{c.artifact_meta.negotiate_sign_off === "APPROVED" ? "✓ 2/2 SIGN_OFF" : "⚠ ESCALATED (VETO)"}}</span>`
+      : "";
 
     const fsBtn = (ARENA.artifact_type === "html" && c.status === "ok")
       ? `<button data-fs="${{c.blind_id}}" style="padding:4px 10px;font-size:12px;">⤢ Fullscreen</button>`
       : "";
 
+    const critiqueTitle = c.lane === "negotiate"
+      ? "Symmetric Negotiation Trace (ADOPT / DEFEND / VETO / SIGN_OFF)"
+      : "Blind Partner Critique / Synthesis Notes";
+
     const critiqueBlock = (state.revealed && c.critique)
-      ? `<details class="meta-details"><summary style="cursor:pointer;color:var(--accent-2);">Blind Partner Critique / Synthesis Notes</summary><pre>${{escapeHtml(c.critique)}}</pre></details>`
+      ? `<details class="meta-details"><summary style="cursor:pointer;color:var(--accent-2);">${{critiqueTitle}}</summary><pre>${{escapeHtml(c.critique)}}</pre></details>`
       : "";
 
     const testBlock = (c.test_report && c.test_report.output)
@@ -678,7 +690,7 @@ function renderCards() {{
       </div>
 
       <div class="reveal-banner ${{state.revealed ? "show" : ""}}">
-        <strong>${{escapeHtml(c.lane_label)}}</strong>
+        <strong>${{escapeHtml(c.lane_label)}}</strong>${{negotiatePill}}
         <span style="color:var(--muted);">${{c.duration_seconds}}s · ${{escapeHtml(traceSummary || c.lane)}}</span>
       </div>
 
