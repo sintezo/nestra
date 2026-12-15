@@ -51,6 +51,36 @@ def _http_req(
 
 
 class TestNestraMissionControl(unittest.TestCase):
+    @unittest.skipIf(os.getuid() == 0, "NVM discovery is disabled for root")
+    def test_ui_finds_only_trusted_default_node_when_path_is_minimal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ui.pwd, "getpwuid") as account:
+            home = Path(tmp).resolve()
+            account.return_value.pw_dir = str(home)
+            nvm = home / ".nvm"
+            alias = nvm / "alias" / "default"
+            folder = nvm / "versions" / "node" / "v22.1.0" / "bin"
+            for directory in (nvm, alias.parent, nvm / "versions", folder.parent.parent, folder.parent, folder):
+                directory.mkdir(mode=0o700)
+            node = folder / "node"
+            node.touch(mode=0o700)
+            initial = str(home / "bin")
+            with mock.patch.dict(os.environ, HOME=str(home), PATH=initial):
+                alias.write_text("../../bin")
+                ui._configure_living_eyes_path()
+                self.assertEqual(os.environ["PATH"], initial)
+                alias.write_text("22.1.0\n")
+                alias.chmod(0o600)
+                folder.chmod(0o777)
+                ui._configure_living_eyes_path()
+                self.assertEqual(os.environ["PATH"], initial)
+                folder.chmod(0o700)
+                with ui.start_ui_server(runs_root=home / "runs")[0]:
+                    self.assertEqual(ui.shutil.which("node"), str(node))
+                    self.assertEqual(os.environ["PATH"], initial + os.pathsep + str(folder))
+                os.environ["PATH"] = str(folder)
+                ui._configure_living_eyes_path()
+                self.assertEqual(os.environ["PATH"], str(folder))
+
     def test_loopback_only_and_symlink_runs_root_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -180,6 +210,46 @@ class TestNestraMissionControl(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return repo, url, {"Origin": url.rstrip("/"), "X-Nestra-CSRF": srv.csrf_token}
+
+    def test_digest_unavailable_for_invalid_or_symlinked_evidence(self) -> None:
+        repo, base, headers = self._project_server()
+        code, raw, _ = _http_req(
+            base + "api/approve", method="POST", headers=headers,
+            body={"repo": str(repo), "plan": str(repo / ".nestra/plan.json"), "run_id": "digest"},
+        )
+        self.assertEqual(code, 201, raw)
+        app = json.loads(raw)
+        url = base + "api/runs/" + app["run_key"]
+        evidence = Path(app["state_dir"]) / "evidence"
+        digest = evidence / "digest.json"
+
+        def unavailable():
+            status, body, _ = _http_req(url)
+            self.assertEqual(status, 200, body)
+            detail = json.loads(body)
+            self.assertIsNone(detail["digest"])
+            self.assertIs(detail["evidence"]["has_digest"], False)
+
+        unavailable()
+        for invalid in (b"{", b"[]", b'{"value":NaN}', b'{"value":"\\ud800"}', b"\xff"):
+            with self.subTest(invalid=invalid):
+                digest.write_bytes(invalid)
+                unavailable()
+        digest.unlink()
+        outside = repo.parent / "outside"
+        outside.mkdir()
+        secret = outside / "digest.json"
+        secret.write_text('{"next_decision":"private"}')
+        digest.symlink_to(secret)
+        (evidence / "digest.html").symlink_to(secret)
+        unavailable()
+        self.assertEqual(_http_req(url + "/evidence/digest.json")[0], 404)
+        self.assertEqual(_http_req(url + "/evidence/digest.html")[0], 404)
+        digest.unlink()
+        evidence.rename(evidence.with_name("saved"))
+        evidence.symlink_to(outside, target_is_directory=True)
+        unavailable()
+        self.assertEqual(_http_req(url + "/evidence/digest.json")[0], 404)
 
     def _picker_server(self):
         tmp = tempfile.TemporaryDirectory()
@@ -629,6 +699,14 @@ else:
                 self.assertEqual(detail["status"], cli_status["status"])
                 self.assertEqual(detail["milestones_done"], cli_status["milestones_done"])
                 self.assertEqual(detail["sessions_used"], cli_status["sessions_used"])
+                self.assertIs(detail["evidence"]["has_digest"], True)
+                self.assertEqual(detail["digest"], json.loads((st_dir / "evidence/digest.json").read_bytes()))
+                self.assertEqual(detail["digest"]["status"], "COMPLETED")
+                with urllib.request.urlopen(f"{base2}api/runs/{run_key}/evidence/digest.html", timeout=5) as response:
+                    self.assertEqual(response.headers.get_content_type(), "text/plain")
+                    self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                    self.assertIn("sandbox", response.headers["Content-Security-Policy"].split("; "))
+                    self.assertIn(b"Morning Digest", response.read())
 
                 # Strict no-op on completed run
                 st_noop, raw_noop, _ = _http_req(
@@ -701,8 +779,21 @@ else:
                 nr._append_journal_entry(journal, {"event": "DONE", "milestone": "M1", "head": "abcdef1234"})
                 if name == "blocked":
                     nr._append_journal_entry(journal, {"event": "BLOCKED", "note": "challenge_unavailable_rc_75"})
+                    attack = '<img src=x onerror="throw 1">'
+                    nr._atomic_write_json(evidence / "digest.json", {
+                        "status": "BLOCKED", "next_decision": "Review " + attack, "branch": "feature",
+                        "blockers": ["Missing <script>throw 1</script>"], "commits": {attack: "1234"},
+                        "tests": [{"event": "VERIFY_FAIL", "passed_checks": 1, "total_checks": 2, "failed": [attack]}],
+                        "challenge": [{"event": "CHALLENGE_FAIL", "reason": attack}], "living_eyes": [attack],
+                    })
+                    (evidence / "digest.html").write_text("<script>throw 1</script>")
+                elif name == "working":
+                    nr._atomic_write_json(evidence / "digest.json", {"next_decision": "Old decision"})
                 elif name == "paused":
                     nr._append_journal_entry(journal, {"event": "INTERRUPTED", "note": "SIGINT"})
+                    nr._atomic_write_json(evidence / "digest.json", {
+                        "status": "BLOCKED", "next_decision": "Previous stop",
+                    })
                 elif name == "budget":
                     nr._append_journal_entry(journal, {"event": "BUDGET_EXHAUSTED", "note": "wall_s exhausted"})
                 elif name in ("complete", "report"):
@@ -710,6 +801,11 @@ else:
                     nr._append_journal_entry(journal, {"event": "COMPLETED"})
                     nr._atomic_write_json(evidence / "final_report.json", {"final_verify": {"passed_checks": 2, "total_checks": 2}})
                 if name == "complete":
+                    nr._atomic_write_json(evidence / "digest.json", {
+                        "status": "COMPLETED", "next_decision": "Review the branch.",
+                        "commits": {"M1": "1234567890" * 4},
+                        "tests": [{"event": "FINAL_VERIFY_PASS", "passed_checks": 2, "total_checks": 2}],
+                    })
                     completed_journal = journal
                     _, approval = nr._load_and_verify_approval(state)
                     wt = Path(approval["worktree_path"])
@@ -770,6 +866,25 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
       if (name === "Blocked") assert.match(await hero.innerText(), /independent review/);
       if (name === "Working") assert.match(await hero.locator(".decision").innerText(), /Stage 2/);
       if (name === "Report") assert.match(await page.locator(".report").innerText(), /2 of 2 final checks passed/);
+      const digest = page.locator(".digest");
+      if (name === "Blocked") {
+        await digest.getByRole("heading", {name:"Morning Digest"}).waitFor();
+        assert.match(await digest.innerText(), /Review <img src=x onerror="throw 1">/);
+        assert.match(await digest.innerText(), /Missing <script>throw 1<\/script>/);
+        assert.match(await digest.innerText(), /1 of 2 checks passed/);
+        assert.match(await digest.getByText("HTML source").getAttribute("href"), /\/evidence\/digest\.html$/);
+        await digest.locator("summary").click();
+        assert.match(await digest.innerText(), /CHALLENGE_FAIL/);
+        assert.equal(await digest.locator("img,script,iframe").count(), 0);
+      } else if (name === "Complete") {
+        assert.match(await digest.innerText(), /Review the branch\./);
+        await digest.locator("summary").click();
+        const commit = digest.locator("span[title]");
+        assert.equal(await commit.innerText(), "123456789012");
+        assert.equal(await commit.getAttribute("title"), "1234567890".repeat(4));
+      } else {
+        assert.equal(await digest.count(), 0);
+      }
       const text = await page.locator("body").innerText();
       assert.doesNotMatch(text, /HEAD Commit|Wall Time|Sessions|SES\b|Worktree|Live Journal|runner_stdio|challenge_|abcdef|BLOCKED|RUNNING|COMPLETED|READY|SIGINT|wall_s/);
       for (const width of [375,1280]) {
@@ -777,7 +892,7 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflow");
       }
     }
-    const preview = page.locator(".hero + .preview .capture img");
+    const preview = page.locator(".hero + .digest + .preview .capture img");
     assert.match(await preview.getAttribute("src"), /living_eyes_C10\.png/);
     await preview.evaluate(img => img.decode());
     const changes = page.locator(".preview + .changes");
@@ -805,6 +920,7 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
     assert.equal(await drawer.locator(".log-view").innerText(), "Example <output>");
     assert.equal(await drawer.locator(".log-btn").getAttribute("aria-pressed"), "true");
     assert.equal(changesRequests, beforePoll);
+    assert(await page.locator(".digest details").evaluate(d => d.open));
     assert(await diff.evaluate(d => d.open));
     assert.equal(await changes.locator(".file:visible").count(), 9);
     await page.click("#btn-new-approve");

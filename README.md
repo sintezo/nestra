@@ -270,6 +270,29 @@ nestra status --state-dir <dir>  # Direct passthrough to nestra_run.py
 
 ---
 
+## v0.8 — Overnight Mode
+
+Set the overnight limits **before approval**, then use the usual Autopilot commands. For example, to allow up to four hours and stop by 06:00 UTC, choose a future date and merge these fields into the plan’s `limits` object.
+
+```json
+{
+  "wall_s": 14400,
+  "deadline_utc": "2030-01-15T06:00:00Z",
+  "quota_backoff_s": 30,
+  "max_quota_retries": 2
+}
+```
+
+The first time limit reached stops the run with `BUDGET_EXHAUSTED`. The optional UTC deadline also bounds workers, checks, CHALLENGE and Living Eyes. To pause earlier, use **Pause** in Mission Control or send `SIGINT`. Resuming preserves the worktree, deadline and spent budgets.
+
+When a worker exits with code `75`, Autopilot records `WORKER_QUOTA` and waits before retrying if budget remains. The defaults allow two quota retries across the run with a 30-second wait each. Set `max_quota_retries` to `0` to stop immediately. Each retry still needs an available session and milestone attempt. The journal records actual wait time in `QUOTA_BACKOFF` and charges it to `wall_s`. An unavailable CHALLENGE reviewer still blocks the run.
+
+**In the morning**, open `nestra ui` and select the project. The **Morning Digest** shows blockers and the next decision. Expand **Run evidence** for commits, checks, CHALLENGE outcomes and Living Eyes filenames. Completed and stopped runs also save `digest.md`, `digest.html` and `digest.json` in the run’s `evidence/` directory. Mission Control renders escaped JSON values and opens **HTML source** as sandboxed plain text.
+
+Mission Control uses the Python standard library. Living Eyes also needs a local Node.js, Playwright and Chromium installation. If a desktop launch lacks `node` on `PATH`, Mission Control appends the user’s NVM default `bin` directory to its process path when the default names an exact version and the installation passes ownership and permission checks. It never runs shell startup scripts.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -343,8 +366,8 @@ nestra/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
-│       ├── nestra_run.py         # v0.6 Autopilot deterministic multi-milestone Git worktree runner
-│       ├── nestra_ui.py          # v0.7 Mission Control standalone loopback Web UI & terminal watch TUI
+│       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode and Morning Digest generation
+│       ├── nestra_ui.py          # Mission Control loopback Web UI, Morning Digest and terminal watch
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

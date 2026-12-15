@@ -253,6 +253,14 @@ To operate Nestra independently of T3 Code (while remaining 100% compatible with
 - **`nestra watch` (or `nestra` in TTY):** Lightweight ANSI terminal cockpit (`j/k` navigate, `Enter` detail, `r` run/resume detached, `s` graceful `SIGINT`, `q` quit without stopping runner; non-TTY prints clean read-only snapshot or `--json`).
 - **`nestra validate|approve|run|resume|status ...`:** Forwards directly to `nestra_run.py` (works seamlessly from standalone terminals, T3 Code, and local Codex agents).
 
+## 3.9. v0.8 — Overnight Mode
+
+1. Before approval, add any overnight settings to the existing plan’s `limits`. Use an absolute UTC instant for `deadline_utc` (for example `2030-01-15T06:00:00Z`). Omit it for no calendar cutoff. The earlier of the deadline and remaining `wall_s` bounds workers, verification, CHALLENGE and Living Eyes. Expiry stops execution with `BUDGET_EXHAUSTED`. Use Pause or `SIGINT` for a graceful interruption.
+2. A worker exit of `75` records `WORKER_QUOTA`. Set `quota_backoff_s` to a positive delay in seconds (default 30) and `max_quota_retries` to a nonnegative integer (default 2 across the run, 0 disables retries). The interruptible wait records actual `elapsed_s` in `QUOTA_BACKOFF` and consumes `wall_s`. Resume preserves prior charges and retry counts. Session and milestone limits still apply. An unavailable CHALLENGE stays `BLOCKED`.
+3. On `COMPLETED`, `INTERRUPTED`, `BLOCKED`, `STALLED` or `BUDGET_EXHAUSTED`, inspect the **Morning Digest** in `nestra ui` or read `evidence/digest.md`, `evidence/digest.html` or `evidence/digest.json` under the run state directory. Review blockers, milestone commits, verification, CHALLENGE, Living Eyes and `next_decision` before proceeding. Revised limits require new approval.
+
+Mission Control exposes the parsed object as `digest` and its availability as `evidence.has_digest` in `GET /api/runs/<run_key>`. Missing, unreadable or symlinked JSON yields `null` and `false`. Treat all fields as untrusted text. Serve HTML evidence as `text/plain` with a sandboxed Content Security Policy.
+
 ## 4. Evidence Format & Stop-Rule
 
 - Every material objection or finding must follow:
