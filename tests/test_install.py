@@ -52,11 +52,15 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "intent_fidelity.py").is_file())
                 self.assertTrue((base / "scripts" / "verify_delivery.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_run.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_ui.py").is_file())
                 self.assertTrue(os.access(base / "scripts" / "run_neon.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "run_astra.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "intent_fidelity.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "verify_delivery.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "nestra_run.py", os.X_OK))
+                self.assertTrue(os.access(base / "scripts" / "nestra_ui.py", os.X_OK))
+            self.assertTrue((home / ".local" / "bin" / "nestra").is_file())
+            self.assertTrue(os.access(home / ".local" / "bin" / "nestra", os.X_OK))
 
             content1 = codex_agents.read_text(encoding="utf-8")
             self.assertIn("# My Personal Rules", content1)
@@ -76,10 +80,43 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(proc3.returncode, 0, proc3.stdout + proc3.stderr)
             self.assertFalse((home / ".codex" / "skills" / "nestra").exists())
             self.assertFalse((home / ".gemini" / "config" / "skills" / "nestra").exists())
+            self.assertFalse((home / ".local" / "bin" / "nestra").exists())
             final_content = codex_agents.read_text(encoding="utf-8")
             self.assertIn("# My Personal Rules", final_content)
             self.assertNotIn("<!-- nestra:start -->", final_content)
             self.assertNotIn("<!-- nestra:end -->", final_content)
+
+    def test_installer_wrapper_ownership_symlink_refusal_and_partial_uninstall(self) -> None:
+        """Locks P1.4 (no symlink overwrite / no unrelated binary clobber) and P2.3 (partial uninstall keeps CLI)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            local_bin = home / ".local" / "bin"
+            local_bin.mkdir(parents=True)
+
+            # 1) Pre-existing unrelated binary containing marker as a substring must NOT be overwritten or deleted!
+            custom = local_bin / "nestra"
+            custom.write_text("#!/bin/sh\necho '# nestra-managed-cli-wrapper' nestra_ui.py\n", encoding="utf-8")
+            proc_i = self.run_installer(home)
+            self.assertEqual(proc_i.returncode, 0)
+            self.assertEqual(custom.read_text(encoding="utf-8"), "#!/bin/sh\necho '# nestra-managed-cli-wrapper' nestra_ui.py\n")
+            proc_u = self.run_installer(home, "--uninstall")
+            self.assertEqual(proc_u.returncode, 0)
+            self.assertTrue(custom.is_file())
+            custom.unlink()
+
+            # 2) Pre-existing symlink target must NOT be overwritten!
+            victim = home / "victim.sh"
+            victim.write_text("UNTOUCHED\n", encoding="utf-8")
+            custom.symlink_to(victim)
+            self.run_installer(home)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "UNTOUCHED\n")
+            custom.unlink()
+
+            # 3) Partial uninstall (--target antigravity) keeps working CLI pointing to remaining Codex install!
+            self.assertEqual(self.run_installer(home).returncode, 0)
+            self.assertEqual(self.run_installer(home, "--target", "antigravity", "--uninstall").returncode, 0)
+            self.assertTrue(custom.is_file())
+            self.assertIn(".codex/skills/nestra/scripts/nestra_ui.py", custom.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
