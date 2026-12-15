@@ -119,6 +119,12 @@ python3 ~/.gemini/config/skills/nestra/scripts/run_astra.py \
 - `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews.
 - Same exit codes (`0`, `75`, `78`, `124`, `127`) and `--lens` choices as `run_neon.py`.
 
+### 2D. Progress watchdog (v0.7.5)
+
+Both CLI bridges allow **240 seconds without credible progress** by default. Active reviews can run longer. Set `--idle-timeout-seconds 0` to disable the idle check. The independent `--timeout-seconds` wall limit defaults to 0 (unbounded) on standalone bridges. Only a positive wall limit reaches `agy --print-timeout`, rounded up to whole seconds. Either timeout returns 124 with a distinct diagnostic.
+
+Neon reports session start, tool transitions, response text, completed planning steps and results. Astra reports thread and turn starts, typed items and turn completion. Neither runtime exposes intermediate tokens during silent reasoning. Logs, heartbeats, blank text and repeated errors do not reset the clock. After three identical consecutive calls or chunks, further repeats stop counting.
+
 ## 3. Isolation Rules & Mode Playbooks
 
 ### A. `CHALLENGE` (Flagship Engineering Mode — Adversarial Counterexample Hunting)
@@ -231,6 +237,8 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - Runs each milestone in a fresh bounded worker session (`NESTRA_DEPTH=1`, `killpg` timeout, default `--sandbox workspace-write`), recording `START` + `fsync` before launch so every attempt counts toward `limits.sessions` even after `SIGKILL`.
    - Reconciles `HEAD` against `journal.jsonl` via `Nestra-Run / Nestra-Milestone / Nestra-Attempt` commit trailers, preserves dirty worktrees (zero `git reset --hard`), and **verifies recovered work first** before spawning another worker (`rc=124` timeout auto-continues within limits; `SIGINT` stops cleanly until `resume`; `resume` on `COMPLETED` is a strict no-op; `status` is strictly read-only).
    - Enforces full **cross-milestone regression** after every milestone (counted inside `wall_s`) and fail-closed independent **`CHALLENGE`** whenever `milestone.risk` or the actual diff touches high-risk areas (auth, payments, migrations, security) — never bypassing owner approval for irreversible production actions.
+   - `run` and `resume` apply the idle watchdog to workers and reviews. The approved `wall_s` and worker `session_s` still apply. Only a CHALLENGE idle timeout allows a single extended retry per milestone attempt, including across resume. Neon must supply `RETRY_REQUEST_IDLE_S` (whole seconds above the current idle limit, at most 600 and within the remaining budget) and a concrete `RETRY_REASON`. Read-only Astra must explicitly return `RETRY_APPROVAL: APPROVE`. Each decision call gets at most 60 seconds. Both calls and the retry consume the original wall budget. Rejection, missing evidence or a second idle timeout blocks the review. Exhausting the wall budget stops the run.
+   - Set `--idle-timeout-seconds` for both workers and reviews, or override reviews with `NESTRA_CHALLENGE_IDLE_TIMEOUT_S` and `NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S`. Custom runners can flush `{"nestra_progress":"<distinct step>"}` lines to stdout. The optional JSON argv hooks `--challenge-justify-argv` and `--challenge-approver-argv` receive context on stdin. The journal stores requests, decisions, durations and evidence paths.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
 
 ## 3.8. Mission Control (`v0.7` — Standalone Local Web UI & Terminal `watch`)

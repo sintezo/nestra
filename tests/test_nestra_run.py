@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +96,215 @@ def _make_worker(tmp: Path, code: str, name: str = "worker.py") -> list[str]:
     script = tmp / name
     script.write_text(code, encoding="utf-8")
     return [sys.executable, str(script)]
+
+
+class TestChallengeWatchdog(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.calls = self.root / "calls"
+        env = mock.patch.dict(os.environ, NESTRA_CHALLENGE_IDLE_TIMEOUT_S=".22",
+                              NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S="2", NESTRA_DEPTH="0")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _approve(self, wall: float = 6) -> None:
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        plan = _base_plan(wall_s=wall, m1_risk=["auth"])
+        plan["criteria"].pop()
+        plan["milestones"].pop()
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan), run_id="watch", state_dir=self.state)
+        self.options = dict(
+            state_dir=self.state, is_resume=False,
+            worker_argv=_make_worker(self.root, 'from pathlib import Path; Path("m1.txt").write_text("OK1")'),
+            challenge_justify_argv=[sys.executable, "-c", """
+import sys, time
+assert 'Milestone M1' in sys.stdin.read()
+time.sleep(.03)
+print('RETRY_REQUEST_IDLE_S: 1')
+print('RETRY_REASON: trace the transaction through both branches')
+"""],
+            challenge_approver_argv=[sys.executable, "-c", """
+import sys, time
+prompt = sys.stdin.read()
+assert 'remaining_wall_s=' in prompt and 'trace the transaction' in prompt
+time.sleep(.03)
+print('RETRY_APPROVAL: APPROVE')
+"""],
+        )
+
+    def _review(self, code: str) -> list[str]:
+        return [sys.executable, "-c", f"""
+import json, os, sys, time
+idle = float(os.environ['NESTRA_CHALLENGE_IDLE_TIMEOUT_S'])
+with open({str(self.calls)!r}, 'a') as log:
+    print(idle, file=log)
+{code}
+print('CHALLENGE_VERDICT: APPROVE')
+"""]
+
+    def _events(self) -> list[dict]:
+        return nr._read_journal(self.state / "journal.jsonl")[0]
+
+    def test_activity_can_outlive_idle(self) -> None:
+        self._approve()
+        review = self._review("""
+for i in range(10):
+    print(json.dumps({'nestra_progress': str(i)}) if i < 5 else '[Neon] tool: read ' + str(i), flush=True)
+    time.sleep(.07)
+""")
+        rc, result = nr.execute_run(**self.options, challenge_argv=review)
+        self.assertEqual((rc, result["status"]), (nr.EXIT_OK, "COMPLETED"), result)
+        self.assertEqual(self.calls.read_text().splitlines(), ["0.22"])
+
+    def test_wall_stops_progress_without_extension(self) -> None:
+        self._approve(wall=.8)
+        review = self._review("""
+for i in range(60):
+    print(json.dumps({'nestra_progress': str(i)}), flush=True)
+    time.sleep(.04)
+""")
+        rc, result = nr.execute_run(**self.options, challenge_argv=review)
+        self.assertEqual((rc, result["status"]), (nr.EXIT_BUDGET, "BUDGET_EXHAUSTED"), result)
+        self.assertFalse(any("RETRY" in e["event"] for e in self._events()))
+        self.assertEqual(self.calls.read_text().splitlines(), ["0.22"])
+
+    def test_spam_and_rejection_fail_closed(self) -> None:
+        self._approve()
+        review = self._review("""
+for i in range(50):
+    print('debug', i, flush=True)
+    print(json.dumps({'nestra_progress': str(i)}), file=sys.stderr, flush=True)
+    print(json.dumps({'nestra_progress': 'same'}), flush=True)
+    time.sleep(.03)
+""")
+        self.options["challenge_approver_argv"] = [sys.executable, "-c", "print('RETRY_APPROVAL: REJECT')"]
+        rc, result = nr.execute_run(**self.options, challenge_argv=review)
+        self.assertEqual((rc, result["status"]), (nr.EXIT_BLOCKED, "BLOCKED"), result)
+        self.assertEqual(result["reason"], "challenge_idle_timed_out_rc_124")
+        self.assertIn("CHALLENGE_RETRY_REJECTED", [e["event"] for e in self._events()])
+        self.assertEqual(self.calls.read_text().splitlines(), ["0.22"])
+
+    def test_cli_one_extension_charges_every_stage(self) -> None:
+        self._approve()
+        self.options["challenge_argv"] = self._review("time.sleep(.4)")
+        cmd = [sys.executable, str(RUN_SCRIPT), "run", "--state-dir", str(self.state), "--json"]
+        for key, value in self.options.items():
+            if key.endswith("_argv"):
+                cmd.extend(["--" + key.replace("_", "-"), json.dumps(value)])
+        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(self.calls.read_text().splitlines(), ["0.22", "1.0"])
+        entries = self._events()
+        stages = [e for e in entries if e["event"].startswith("CHALLENGE_")]
+        self.assertEqual([e["event"] for e in stages], [
+            "CHALLENGE_IDLE_TIMEOUT", "CHALLENGE_RETRY_REQUEST", "CHALLENGE_RETRY_APPROVED", "CHALLENGE_PASS",
+        ])
+        self.assertEqual(stages[2]["evidence"]["requested_idle_s"], 1)
+        self.assertIn("transaction", stages[2]["evidence"]["reason"])
+        self.assertGreater(stages[2]["evidence"]["remaining_wall_s"], 1)
+        self.assertTrue(all(e["elapsed_s"] >= .03 for e in stages))
+        paths = {Path(e["evidence"]["evidence_file"]) for e in stages}
+        self.assertEqual(len(paths), 4)
+        self.assertTrue(all(path.exists() for path in paths))
+        self.assertAlmostEqual(result["wall_used_s"], sum(e["elapsed_s"] for e in entries), places=3)
+        self.assertLess(result["wall_used_s"], 6)
+
+    def test_extended_timeout_blocks_and_resume_cannot_approve_again(self) -> None:
+        self._approve()
+        review = self._review("time.sleep(3)")
+        for resume in (False, True):
+            self.options["is_resume"] = resume
+            rc, result = nr.execute_run(**self.options, challenge_argv=review)
+            self.assertEqual(rc, nr.EXIT_BLOCKED, result)
+            self.assertEqual(result["reason"], "challenge_extended_retry_idle_timed_out_rc_124")
+            self.assertEqual([e["event"] for e in self._events()].count("CHALLENGE_RETRY_APPROVED"), 1)
+        self.assertEqual(self.calls.read_text().splitlines(), ["0.22", "1.0", "0.22"])
+
+    def test_native_bridges_relay_deltas_and_exchange_only_final_answers(self) -> None:
+        self._approve(wall=10)
+        agy = self.root / "agy"
+        codex = self.root / "codex"
+        agy.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+prompt = json.loads(sys.stdin.read())['message']['content']
+assert sys.argv[sys.argv.index('--mode') + 1] == 'plan'
+if 'RETRY_REQUEST_IDLE_S' in prompt:
+    assert '[Neon] progress: response' in prompt
+    response = 'RETRY_REQUEST_IDLE_S: 2\\nRETRY_REASON: inspect the rollback path'
+else:
+    assert 'targeted line ranges' in prompt and 'CHALLENGE_VERDICT' in prompt
+    assert int(sys.argv[sys.argv.index('--print-timeout') + 1][:-1]) <= 10
+    if float(os.environ['NESTRA_CHALLENGE_IDLE_TIMEOUT_S']) < 1:
+        for i in range(10):
+            print(json.dumps(dict(event='step_update', step_update=dict(step_type='agent_response',
+                  state='ACTIVE', text_delta=str(i)))), flush=True)
+            time.sleep(.1)
+        time.sleep(3)
+    response = 'CHALLENGE_VERDICT: APPROVE'
+print(json.dumps(dict(event='result', result=dict(status='SUCCESS', response=response))))
+""")
+        codex.write_text(f"""#!{sys.executable}
+import json, sys
+assert sys.argv[sys.argv.index('-s') + 1] == 'read-only'
+assert 'inspect the rollback path' in sys.stdin.read()
+print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text='RETRY_APPROVAL: APPROVE'))))
+""")
+        agy.chmod(0o700)
+        codex.chmod(0o700)
+        with mock.patch.dict(os.environ, NESTRA_AGY_BIN=str(agy), NESTRA_CODEX_BIN=str(codex),
+                             NESTRA_CHALLENGE_IDLE_TIMEOUT_S=".85"):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.options["worker_argv"])
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        entries = self._events()
+        initial = next(e for e in entries if e["event"] == "CHALLENGE_IDLE_TIMEOUT")
+        self.assertGreater(initial["elapsed_s"], 1.5)
+        self.assertEqual([e["event"] for e in entries].count("CHALLENGE_RETRY_APPROVED"), 1)
+
+    def test_no_extension_for_provider_failures_and_fix_required(self) -> None:
+        for code in ("raise SystemExit(75)", "raise SystemExit(124)",
+                     "print('CHALLENGE_VERDICT: FIX_REQUIRED'); raise SystemExit(0)"):
+            with self.subTest(code=code):
+                result = nr._run_challenge_gate(
+                    wt=self.root, state_dir=self.state, ms=_base_plan()["milestones"][0], risk_reasons=["auth"],
+                    challenge_argv=self._review(code), remaining_wall_s=3, interrupt_flag=[False],
+                    idle_timeout_s=.5, checkpoint=lambda *a, **kw: self.fail("unexpected retry"),
+                )
+                self.assertFalse(result["ok"])
+                self.assertFalse(result["timed_out"])
+
+    def test_approval_and_budget_guards(self) -> None:
+        valid = '{"RETRY_REQUEST_IDLE_S":1,"RETRY_REASON":"inspect the rollback path"}'
+        for request, approval, wall in (
+            (valid, "RETRY_APPROVAL: APPROVE\nRETRY_APPROVAL: REJECT", 4),
+            (valid, "RETRY_APPROVAL: APPROVE but reject", 4),
+            (valid, "", 4),
+            (valid, None, 4),
+            (valid, "RETRY_APPROVAL: APPROVE", .7),
+            (valid.replace(":1", ":3"), "RETRY_APPROVAL: APPROVE", 5),
+            (valid.replace("inspect the rollback path", " "), "RETRY_APPROVAL: APPROVE", 4),
+            ("DECLINE", "RETRY_APPROVAL: APPROVE", 4),
+        ):
+            with self.subTest(request=request, approval=approval, wall=wall):
+                self.calls.write_text("")
+                events = []
+                result = nr._run_challenge_gate(
+                    wt=self.root, state_dir=self.state, ms=_base_plan()["milestones"][0], risk_reasons=["auth"],
+                    challenge_argv=self._review("time.sleep(2)"), remaining_wall_s=wall, interrupt_flag=[False],
+                    idle_timeout_s=.15, max_extended_idle_s=2,
+                    challenge_justify_argv=[sys.executable, "-c", f"print({request!r})"],
+                    challenge_approver_argv=[sys.executable, "-c", f"print({approval!r})"]
+                    if approval is not None else [str(self.root / "missing")],
+                    checkpoint=lambda event, **kw: events.append(event),
+                )
+                self.assertEqual(result["reason"], "challenge_idle_timed_out_rc_124")
+                self.assertEqual(events[-1], "CHALLENGE_RETRY_REJECTED")
+                self.assertEqual(self.calls.read_text().splitlines(), ["0.15"])
 
 
 class TestNestraRunAutopilot(unittest.TestCase):
@@ -911,6 +1121,34 @@ time.sleep(30)
                 time.sleep(0.1)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(gc_pid, 0)
+
+    def test_codex_progress_channels_do_not_double_count_start_and_complete(self) -> None:
+        """Running the same command 3 times emits 3 item.started + 3 item.completed; all 3 pairs must count cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            worker = _make_worker(
+                t,
+                """
+import json, time
+for i in range(3):
+    print(json.dumps({"type": "item.started", "item": {"id": f"s{i}", "type": "command_execution", "command": "pytest"}}), flush=True)
+    time.sleep(0.12)
+    print(json.dumps({"type": "item.completed", "item": {"id": f"s{i}", "type": "command_execution", "command": "pytest", "exit_code": 0}}), flush=True)
+    time.sleep(0.12)
+""",
+                "w_codex_3x.py",
+            )
+            res = nr._run_bounded_argv(
+                worker,
+                cwd=t,
+                env=os.environ.copy(),
+                timeout_seconds=3.0,
+                idle_timeout_seconds=0.30,
+                progress_line_predicate=nr._progress_lines(codex=True),
+            )
+            self.assertEqual(res.rc, 0, res)
+            self.assertIsNone(res.timeout_kind)
+            self.assertGreater(res.elapsed_s, 0.60)
 
 
 if __name__ == "__main__":

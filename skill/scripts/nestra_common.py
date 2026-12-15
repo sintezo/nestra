@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
+import math
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 from intent_fidelity import validate_intent_data
 from verify_delivery import validate_delivery_report_data
@@ -18,6 +24,162 @@ from verify_delivery import validate_delivery_report_data
 EXIT_RECURSION_BLOCKED = 78
 EXIT_QUOTA_LIMITED = 75
 EXIT_TIMEOUT = 124
+
+DEFAULT_IDLE_TIMEOUT_SECONDS = 240.0
+MAX_CONSECUTIVE_DUPLICATE_PROGRESS = 3
+
+
+def timeout_seconds(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("timeout must be finite and nonnegative")
+    return seconds
+
+
+def add_timeout_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--timeout-seconds", type=timeout_seconds, default=0.0,
+                        help="Hard total wall limit in seconds (0 = unbounded).")
+    parser.add_argument("--idle-timeout-seconds", type=timeout_seconds, default=DEFAULT_IDLE_TIMEOUT_SECONDS,
+                        help="Seconds without credible progress (default 240, 0 = disabled).")
+
+
+class ProgressFilter:
+    """Track phases separately so alternating starts and completions cannot mask loops."""
+
+    def __init__(self) -> None:
+        self._repeats: dict[str, tuple[str, int]] = {}
+
+    def accept(self, fingerprint: str, channel: str) -> bool:
+        previous, count = self._repeats.get(channel, ("", 0))
+        count = count + 1 if previous == fingerprint else 1
+        self._repeats[channel] = fingerprint, count
+        return count <= MAX_CONSECUTIVE_DUPLICATE_PROGRESS
+
+
+class ProgressWatchdog:
+    """Monotonic deadlines shared between the output reader and the supervisor."""
+
+    def __init__(self, start: float, wall_s: float, idle_s: float):
+        self.wall_deadline = start + wall_s if wall_s else math.inf
+        self.idle_s = idle_s or math.inf
+        self.last_progress = start
+        self._lock = threading.Lock()
+        self._progress = ProgressFilter()
+
+    def mark(self, fingerprint: str, channel: str = "stdout") -> bool:
+        if not fingerprint.strip():
+            return False
+        with self._lock:
+            now = time.monotonic()
+            if now >= min(self.wall_deadline, self.last_progress + self.idle_s):
+                return False  # Late input cannot resurrect an expired watch.
+            if not self._progress.accept(fingerprint, channel):
+                return False
+            self.last_progress = now
+            return True
+
+    def check(self) -> tuple[str | None, float]:
+        with self._lock:
+            now = time.monotonic()
+            idle_deadline = self.last_progress + self.idle_s
+            if now >= self.wall_deadline:
+                return "wall", 0.0
+            if now >= idle_deadline:
+                return "idle", 0.0
+            return None, min(self.wall_deadline, idle_deadline) - now
+
+
+def stop_child(pgid: int, grace_seconds: float = 0.15) -> None:
+    """Also kill resistant descendants after the group leader has exited."""
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + grace_seconds
+        while time.monotonic() < deadline:
+            os.killpg(pgid, 0)
+            time.sleep(0.01)
+    except ProcessLookupError:
+        pass
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGKILL)
+
+
+def stream_partner(
+    process: subprocess.Popen[str], prompt: str, args: argparse.Namespace, label: str,
+    on_event: Callable[[dict[str, Any], ProgressWatchdog], None], logs: list[str],
+) -> int:
+    """Feed stdin and supervise the whole session, including waits after stdout EOF."""
+    watch = ProgressWatchdog(time.monotonic(), args.timeout_seconds, args.idle_timeout_seconds)
+    finished = threading.Event()
+    expired = None
+    terminated = False
+
+    def on_sigterm(_signum: int, _frame: Any) -> None:
+        nonlocal terminated
+        terminated = True
+        stop_child(process.pid)
+
+    def write_prompt() -> None:
+        assert process.stdin is not None
+        with contextlib.suppress(OSError), process.stdin:
+            process.stdin.write(prompt)
+
+    def drain_errors() -> None:
+        assert process.stderr is not None
+        for line in process.stderr:
+            logs.append(line.rstrip())
+            print(f"[{label}] {line.rstrip()}", file=sys.stderr, flush=True)
+
+    def supervise() -> None:
+        nonlocal expired
+        while not finished.is_set():
+            kind, delay = watch.check()
+            if kind:
+                expired = kind
+                stop_child(process.pid)
+                return
+            finished.wait(min(delay, 3600.0))
+
+    previous = signal.signal(signal.SIGTERM, on_sigterm)
+    threads = [threading.Thread(target=target, daemon=True)
+               for target in (supervise, write_prompt, drain_errors)]
+    try:
+        for thread in threads:
+            thread.start()
+        assert process.stdout is not None
+        for raw in process.stdout:
+            line = raw.strip()
+            if not line:
+                continue
+            logs.append(line)
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                print(f"[{label}] log: {line}", flush=True)
+                continue
+            if isinstance(event, dict):
+                on_event(event, watch)
+        process.wait()
+        finished.set()
+    except KeyboardInterrupt:
+        print(f"[{label}] interrupted; stopping child process", flush=True)
+        return 130
+    finally:
+        finished.set()
+        stop_child(process.pid)
+        process.wait()
+        for thread in threads:
+            thread.join(timeout=1.0)
+        signal.signal(signal.SIGTERM, previous)
+
+    if terminated:
+        return 143
+    if expired:
+        detail = (f"idle timeout after {args.idle_timeout_seconds:g}s without credible progress"
+                  if expired == "idle" else f"wall timeout after {args.timeout_seconds:g}s")
+        print(f"[{label}] ERROR: {detail}", flush=True)
+        return EXIT_TIMEOUT
+    return process.returncode
+
 
 NESTRA_MODES: tuple[str, ...] = (
     "CHALLENGE",

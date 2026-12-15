@@ -6,13 +6,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import shutil
-import signal
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +25,8 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
+    ProgressWatchdog,
+    add_timeout_options,
     build_delivery_report_block,
     build_intent_context_block,
     build_preamble,
@@ -34,6 +34,7 @@ from nestra_common import (  # noqa: E402
     child_env_with_depth,
     disposable_verify_worktree,
     is_quota_error,
+    stream_partner,
 )
 
 
@@ -146,12 +147,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Optional path to a v0.5 verify_delivery.py JSON report to inject read-only runtime evidence.",
     )
-    parser.add_argument(
-        "--timeout-seconds",
-        type=int,
-        default=0,
-        help="Optional hard wall-clock timeout in seconds (0 = wait until turn completes).",
-    )
+    add_timeout_options(parser)
     return parser.parse_args(argv)
 
 
@@ -241,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         if agy_mode == "auto":
             command.append("--disable-slash-commands")
         if args.timeout_seconds > 0:
-            command.extend(["--print-timeout", f"{args.timeout_seconds}s"])
+            command.extend(["--print-timeout", f"{math.ceil(args.timeout_seconds)}s"])
 
         env = child_env_with_depth(os.environ, depth)
         # Ensure `agy` uses its normal logged-in Keychain session rather than T3's file-storage override.
@@ -260,161 +256,111 @@ def main(argv: list[str] | None = None) -> int:
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
+            errors="replace",
             text=True,
             bufsize=1,
             start_new_session=True,
         )
 
-        timed_out = False
         final_response = ""
         final_status: str | None = None
         streamed_chunks: list[str] = []
         raw_log_lines: list[str] = []
 
-        def stop_child(*, grace_seconds: float = 0.5) -> None:
-            pgid = process.pid
-            try:
-                os.killpg(pgid, signal.SIGTERM)
-            except (ProcessLookupError, OSError):
-                return
-            deadline = time.monotonic() + max(0.05, grace_seconds)
-            while time.monotonic() < deadline:
-                try:
-                    os.killpg(pgid, 0)
-                except (ProcessLookupError, OSError):
-                    break
-                time.sleep(0.02)
-            # Always SIGKILL any SIGTERM-resistant descendants still alive in the process group!
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except (ProcessLookupError, OSError):
-                pass
-            try:
-                process.wait(timeout=1.0)
-            except Exception:
-                pass
+        initialized = False
+        tool_loop = False
+        last_response_index = -1
+        sequence = 0
 
-        terminated_by_signal = False
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        def on_event(event: dict[str, Any], watch: ProgressWatchdog) -> None:
+            nonlocal initialized, tool_loop, last_response_index, final_response, final_status
 
-        def _on_sigterm(_signum: int, _frame: Any) -> None:
-            nonlocal terminated_by_signal
-            terminated_by_signal = True
-            stop_child(grace_seconds=0.15)
+            def progress(channel: str, fingerprint: str) -> bool:
+                nonlocal sequence
+                if not watch.mark(fingerprint, channel):
+                    return False
+                # Relay accepted events only. Human summaries truncate parameters
+                # and can look identical even when the underlying calls differ.
+                if os.environ.get("NESTRA_CHALLENGE_MILESTONE"):
+                    sequence += 1
+                    emit(f"[Neon] progress: {channel} {sequence}")
+                return True
 
-        signal.signal(signal.SIGTERM, _on_sigterm)
+            kind = str(event.get("event", ""))
+            if kind == "init" and not initialized:
+                initialized = True
+                progress("session", "init")
+                init = event.get("init") if isinstance(event.get("init"), dict) else {}
+                conv_id = event.get("conversation_id", "unknown")
+                emit(
+                    f"[Neon] session {conv_id} (model={init.get('model', args.model)}, "
+                    f"perm={init.get('permission_mode', '?')})"
+                )
+            elif kind == "step_update":
+                su = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+                step_type = str(su.get("step_type", ""))
+                state = str(su.get("state", ""))
+                index = su.get("step_index")
+                if step_type == "tool" and state in ("ACTIVE", "DONE"):
+                    tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                    tool_name = str(su.get("tool_name") or tool_info.get("name") or "tool")
+                    params = tool_info.get("parameters", {})
+                    fingerprint = json.dumps([tool_name, params], sort_keys=True)
+                    tool_loop = not progress("tool-" + state, fingerprint)
+                    if tool_loop:
+                        return
+                    if state == "ACTIVE":
+                        emit(f"[Neon] tool: {summarize_tool(tool_name, tool_info)}")
+                    elif state == "DONE":
+                        dur = su.get("duration_seconds")
+                        dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                        emit(f"[Neon] tool done: {tool_name}{dur_str}")
+                elif step_type == "agent_response":
+                    delta = su.get("text_delta")
+                    if isinstance(delta, str) and delta:
+                        streamed_chunks.append(delta)
+                        if delta.strip():
+                            progress("response", delta.strip())
+                    # Planning a repeated tool call can generate a fresh index
+                    # and usage on every iteration even in a stuck loop.
+                    elif state == "DONE" and not tool_loop:
+                        usage = su.get("usage")
+                        positive = isinstance(usage, dict) and any(
+                            type(usage.get(key)) in (int, float) and usage[key] > 0
+                            for key in ("output_tokens", "thinking_tokens")
+                        )
+                        if type(index) is int and index >= 0:
+                            if index > last_response_index:
+                                last_response_index = index
+                                progress("response-done", str(index))
+                        elif positive:
+                            progress("response-done", "usage")
+            elif kind == "result":
+                progress("result", "result")
+                res = event.get("result") if isinstance(event.get("result"), dict) else {}
+                final_status = str(res.get("status", "UNKNOWN"))
+                resp = res.get("response")
+                if isinstance(resp, str) and resp.strip():
+                    final_response = resp.strip()
+                usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+                dur = res.get("duration_seconds")
+                dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
+                emit(
+                    f"[Neon] completed status={final_status} duration={dur_str} "
+                    f"(in={usage.get('input_tokens', '?')}, out={usage.get('output_tokens', '?')}, "
+                    f"think={usage.get('thinking_tokens', '?')})"
+                )
 
-        def write_prompt() -> None:
-            assert process.stdin is not None
-            payload = json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False) + "\n"
-            try:
-                process.stdin.write(payload)
-                process.stdin.flush()
-            except BrokenPipeError:
-                pass
-            finally:
-                try:
-                    process.stdin.close()
-                except OSError:
-                    pass
-
-        writer_thread = threading.Thread(target=write_prompt, daemon=True)
-        writer_thread.start()
-
-        timer: threading.Timer | None = None
-        if args.timeout_seconds > 0:
-            # Give agy's internal --print-timeout a tiny grace window, then enforce hard killpg.
-            hard_seconds = args.timeout_seconds + 5
-
-            def on_timeout() -> None:
-                nonlocal timed_out
-                timed_out = True
-                emit(f"[Neon] ERROR: timed out after {args.timeout_seconds}s; stopping child process")
-                stop_child()
-
-            timer = threading.Timer(hard_seconds, on_timeout)
-            timer.daemon = True
-            timer.start()
-
-        try:
-            assert process.stdout is not None
-            for raw_line in process.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                raw_log_lines.append(line)
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    emit(f"[Neon] {line}")
-                    continue
-                if not isinstance(event, dict):
-                    continue
-
-                kind = str(event.get("event", ""))
-                if kind == "init":
-                    init = event.get("init") if isinstance(event.get("init"), dict) else {}
-                    conv_id = event.get("conversation_id", "unknown")
-                    emit(
-                        f"[Neon] session {conv_id} (model={init.get('model', args.model)}, "
-                        f"perm={init.get('permission_mode', '?')})"
-                    )
-                elif kind == "step_update":
-                    su = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
-                    step_type = str(su.get("step_type", ""))
-                    state = str(su.get("state", ""))
-                    if step_type == "tool":
-                        tool_name = str(su.get("tool_name") or "tool")
-                        tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                        if state == "ACTIVE":
-                            emit(f"[Neon] tool: {summarize_tool(tool_name, tool_info)}")
-                        elif state == "DONE":
-                            dur = su.get("duration_seconds")
-                            dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-                            emit(f"[Neon] tool done: {tool_name}{dur_str}")
-                    elif step_type == "agent_response":
-                        delta = su.get("text_delta")
-                        if isinstance(delta, str) and delta:
-                            streamed_chunks.append(delta)
-                elif kind == "result":
-                    res = event.get("result") if isinstance(event.get("result"), dict) else {}
-                    final_status = str(res.get("status", "UNKNOWN"))
-                    resp = res.get("response")
-                    if isinstance(resp, str) and resp.strip():
-                        final_response = resp.strip()
-                    usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
-                    dur = res.get("duration_seconds")
-                    dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
-                    emit(
-                        f"[Neon] completed status={final_status} duration={dur_str} "
-                        f"(in={usage.get('input_tokens', '?')}, out={usage.get('output_tokens', '?')}, "
-                        f"think={usage.get('thinking_tokens', '?')})"
-                    )
-        except KeyboardInterrupt:
-            emit("[Neon] interrupted; stopping child process")
-            if timer is not None:
-                timer.cancel()
-            stop_child()
-            return 130
-        finally:
-            signal.signal(signal.SIGTERM, prev_sigterm)
-            if timer is not None:
-                timer.cancel()
-            writer_thread.join(timeout=2)
-            stop_child(grace_seconds=0.15)
-
-        if terminated_by_signal:
-            return 143
-
-        return_code = process.wait()
+        payload = json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False) + "\n"
+        return_code = stream_partner(process, payload, args, "Neon", on_event, raw_log_lines)
+        if return_code in (130, 143, EXIT_TIMEOUT):
+            return return_code
         output_text = final_response or "".join(streamed_chunks).strip()
         if output_text:
             emit("\n=== NEON RESPONSE ===\n" + output_text + "\n=== END NEON RESPONSE ===")
 
         combined_log = "\n".join(raw_log_lines)
-        if timed_out:
-            return EXIT_TIMEOUT
         if return_code != 0 or (final_status and final_status != "SUCCESS"):
             if "DEADLINE_EXCEEDED" in combined_log or "print_timeout" in combined_log:
                 return EXIT_TIMEOUT
