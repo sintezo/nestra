@@ -1,0 +1,917 @@
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skill" / "scripts"
+RUN_SCRIPT = SCRIPTS_DIR / "nestra_run.py"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import nestra_run as nr  # noqa: E402
+
+
+def _init_git_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(path), check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(path), check=True)
+    subprocess.run(["git", "config", "user.email", "test@local.dev"], cwd=str(path), check=True)
+    (path / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(path), check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(path), check=True, stdout=subprocess.DEVNULL)
+
+
+def _write_plan(repo: Path, plan: dict) -> Path:
+    p = repo / ".nestra" / "plan.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    subprocess.run(["git", "add", ".nestra/plan.json"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "add plan"], cwd=str(repo), check=True, stdout=subprocess.DEVNULL)
+    return p
+
+
+def _base_plan(
+    *,
+    wall_s: float = 120.0,
+    sessions: int = 8,
+    retries: int = 3,
+    session_s: float = 15.0,
+    m1_risk: list[str] | None = None,
+    m2_risk: list[str] | None = None,
+) -> dict:
+    return {
+        "schema_version": "0.6",
+        "goal": "Build a clean two-stage verified module.",
+        "criteria": [
+            {
+                "id": "C1",
+                "text": "m1.txt contains OK1",
+                "check": [sys.executable, "-c", "from pathlib import Path; assert Path('m1.txt').read_text().strip() == 'OK1'"],
+            },
+            {
+                "id": "C2",
+                "text": "m2.txt contains OK2",
+                "check": [sys.executable, "-c", "from pathlib import Path; assert Path('m2.txt').read_text().strip() == 'OK2'"],
+            },
+        ],
+        "milestones": [
+            {
+                "id": "M1",
+                "title": "Stage 1",
+                "task": "Write m1.txt with OK1",
+                "covers": ["C1"],
+                "risk": m1_risk or [],
+            },
+            {
+                "id": "M2",
+                "title": "Stage 2",
+                "task": "Write m2.txt with OK2",
+                "covers": ["C2"],
+                "risk": m2_risk or [],
+            },
+        ],
+        "limits": {
+            "wall_s": wall_s,
+            "sessions": sessions,
+            "retries": retries,
+            "session_s": session_s,
+        },
+        "permissions": {
+            "allowed_scope": ["worktree"],
+            "allow_production_actions": False,
+        },
+    }
+
+
+def _make_worker(tmp: Path, code: str, name: str = "worker.py") -> list[str]:
+    script = tmp / name
+    script.write_text(code, encoding="utf-8")
+    return [sys.executable, str(script)]
+
+
+class TestNestraRunAutopilot(unittest.TestCase):
+    def test_plan_validation_rejects_uncovered_criteria_and_prod_actions(self) -> None:
+        bad1 = _base_plan()
+        bad1["milestones"][1]["covers"] = []
+        with self.assertRaises(ValueError):
+            nr.normalize_and_validate_plan(bad1)
+
+        bad2 = _base_plan()
+        bad2["permissions"]["allow_production_actions"] = True
+        with self.assertRaises(ValueError):
+            nr.normalize_and_validate_plan(bad2)
+
+    def test_approve_rejects_state_inside_repo_and_status_is_strictly_readonly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+
+            with self.assertRaises(ValueError):
+                nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="r1", state_dir=repo / ".nestra_state")
+
+            state = t / "state"
+            nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="r1", state_dir=state)
+            j_path = state / "journal.jsonl"
+            before_bytes = j_path.read_bytes()
+            before_files = sorted(p.name for p in state.iterdir())
+
+            st = nr.get_status(state)
+            self.assertEqual(st["status"], "READY")
+            self.assertEqual(j_path.read_bytes(), before_bytes)
+            self.assertEqual(sorted(p.name for p in state.iterdir()), before_files)
+
+    def test_timeout_124_preserves_dirty_work_recovers_and_noop_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan(session_s=1.2, retries=3, sessions=6))
+            state = t / "state"
+            nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="to1", state_dir=state)
+
+            worker = _make_worker(
+                t,
+                """
+import os, time
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+att = int(os.environ["NESTRA_ATTEMPT"])
+if ms == "M1" and att == 1:
+    # Write partial dirty file + untracked helper, then hang past session_s=1.2s
+    Path("partial_untracked.txt").write_text("KEEP_ME", encoding="utf-8")
+    Path("m1.txt").write_text("PARTIAL", encoding="utf-8")
+    time.sleep(5.0)
+elif ms == "M1" and att == 2:
+    # Must see preserved untracked file from timed-out attempt 1!
+    assert Path("partial_untracked.txt").read_text() == "KEEP_ME"
+    Path("m1.txt").write_text("OK1", encoding="utf-8")
+elif ms == "M2":
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+            )
+            rc, res = nr.execute_run(state_dir=state, is_resume=False, worker_argv=worker)
+            self.assertEqual(rc, nr.EXIT_OK, res)
+            self.assertEqual(res["status"], "COMPLETED")
+            self.assertEqual(res["sessions_used"], 3)  # M1 a1 (timeout) + M1 a2 + M2 a1
+            wt = Path(res["final_report"]["worktree_path"])
+            self.assertEqual((wt / "partial_untracked.txt").read_text(), "KEEP_ME")
+
+            # Strict no-op resume on COMPLETED run
+            head_before = nr._git_head(wt)
+            rc2, res2 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
+            self.assertEqual(rc2, nr.EXIT_OK)
+            self.assertTrue(res2["noop"])
+            self.assertEqual(res2["sessions_used"], 3)
+            self.assertEqual(nr._git_head(wt), head_before)
+
+    def test_timeout_124_verifies_recovered_passing_work_without_extra_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan(session_s=1.0, retries=2, sessions=4))
+            state = t / "state"
+            nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="to_pass", state_dir=state)
+
+            worker = _make_worker(
+                t,
+                """
+import os, time
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+if ms == "M1":
+    Path("m1.txt").write_text("OK1", encoding="utf-8")
+    time.sleep(5.0)  # Time out AFTER writing passing work!
+else:
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+            )
+            rc, res = nr.execute_run(state_dir=state, is_resume=False, worker_argv=worker)
+            self.assertEqual(rc, nr.EXIT_OK, res)
+            # Only 2 sessions total (M1 a1 timed out with valid work -> verified immediately -> M2 a1!)
+            self.assertEqual(res["sessions_used"], 2)
+
+    def test_sigint_stops_cleanly_preserves_worktree_and_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan(session_s=20.0, retries=3, sessions=6))
+            state = t / "state"
+            nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="sig1", state_dir=state)
+
+            ready_marker = t / "worker_started"
+            worker = _make_worker(
+                t,
+                f"""
+import os, time
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+att = int(os.environ["NESTRA_ATTEMPT"])
+if ms == "M1" and att == 1:
+    Path("m1.txt").write_text("OK1", encoding="utf-8")
+    Path({str(ready_marker)!r}).write_text("ready")
+    time.sleep(30.0)
+elif ms == "M2":
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+            )
+
+            proc = subprocess.Popen(
+                [sys.executable, str(RUN_SCRIPT), "run", "--state-dir", str(state), "--worker-argv", json.dumps(worker), "--json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 10.0
+            while not ready_marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(ready_marker.exists())
+            proc.send_signal(signal.SIGINT)
+            out, err = proc.communicate(timeout=10.0)
+            self.assertEqual(proc.returncode, nr.EXIT_INTERRUPTED, out + err)
+
+            # Now resume: should verify recovered M1 passing work FIRST without spawning M1 attempt 2, then run M2!
+            rc2, res2 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
+            self.assertEqual(rc2, nr.EXIT_OK, res2)
+            self.assertEqual(res2["sessions_used"], 2)  # M1 a1 (interrupted) + M2 a1 (M1 recovered without 2nd worker!)
+
+    def test_sigkill_reconciles_trailer_commit_and_tolerates_truncated_journal_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan(sessions=5))
+            state = t / "state"
+            app = nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="sk1", state_dir=state)
+            wt = Path(app["worktree_path"])
+
+            # Simulate: START written for M1, worker committed with Nestra trailers, then SIGKILL tore journal tail before DONE!
+            nr._append_journal_entry(
+                state / "journal.jsonl",
+                {"seq": 2, "ts": nr._utc_now(), "event": "START", "milestone": "M1", "attempt": 1, "head": app["base_sha"], "tree": nr._git_tree(wt), "rc": None, "elapsed_s": 0.0},
+            )
+            (wt / "m1.txt").write_text("OK1", encoding="utf-8")
+            nr._commit_milestone(wt, "sk1", app["plan_snapshot"]["milestones"][0], 1)
+            with (state / "journal.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write('{"seq":3,"event":"DONE","trunca')
+
+            calls_log = t / "calls.txt"
+            worker = _make_worker(
+                t,
+                f"""
+import os
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+with open({str(calls_log)!r}, "a") as fh:
+    fh.write(ms + "\\n")
+if ms == "M2":
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+            )
+            rc, res = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
+            self.assertEqual(rc, nr.EXIT_OK, res)
+            # M1 must NOT have been re-executed — only M2!
+            self.assertEqual(calls_log.read_text().strip().splitlines(), ["M2"])
+            # Sessions used MUST account for both SIGKILLed M1 START (1) + M2 START (1) = 2!
+            self.assertEqual(res["sessions_used"], 2)
+
+    def test_concurrent_resume_blocked_by_exclusive_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+            state = t / "state"
+            nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="lk1", state_dir=state)
+
+            with nr._state_lock(state):
+                proc = subprocess.run(
+                    [sys.executable, str(RUN_SCRIPT), "resume", "--state-dir", str(state)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, nr.EXIT_LOCKED, proc.stderr)
+
+    def test_budget_limits_and_stagnation_stop_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1) sessions limit exhausted
+            repo1 = t / "repo1"
+            _init_git_repo(repo1)
+            p1 = _write_plan(repo1, _base_plan(sessions=1, retries=3))
+            s1 = t / "state1"
+            nr.approve_plan(repo_path=repo1, plan_path=p1, run_id="b1", state_dir=s1)
+            w_good = _make_worker(t, 'import os; from pathlib import Path; ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])', "w_good.py")
+            rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w_good)
+            self.assertEqual(rc1, nr.EXIT_BUDGET)
+            self.assertEqual(res1["reason"], "sessions_exhausted")
+
+            # 2) stagnation (2 consecutive failures with no test progress -> STALLED + offer_negotiate)
+            repo2 = t / "repo2"
+            _init_git_repo(repo2)
+            p2 = _write_plan(repo2, _base_plan(sessions=6, retries=4))
+            s2 = t / "state2"
+            nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="st1", state_dir=s2)
+            w_bad = _make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("WRONG")', "w_bad.py")
+            rc2, res2 = nr.execute_run(state_dir=s2, is_resume=False, worker_argv=w_bad)
+            self.assertEqual(rc2, nr.EXIT_STALLED)
+            self.assertEqual(res2["reason"], "stagnation")
+            self.assertTrue(res2["offer_negotiate"])
+            st2 = nr.get_status(s2)
+            self.assertEqual(st2["sessions_used"], 2)  # stopped after 2 stagnant attempts, not 4!
+
+    def test_plan_tamper_replan_guards_and_valid_bounded_replan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1) Worker tampers with .nestra/plan.json criteria -> BLOCKED
+            repo1 = t / "repo1"
+            _init_git_repo(repo1)
+            p1 = _write_plan(repo1, _base_plan())
+            s1 = t / "state1"
+            nr.approve_plan(repo_path=repo1, plan_path=p1, run_id="tm1", state_dir=s1)
+            w_tamper = _make_worker(
+                t,
+                """
+import json
+from pathlib import Path
+p = Path(".nestra/plan.json")
+data = json.loads(p.read_text())
+data["criteria"][0]["text"] = "WEAKENED"
+p.write_text(json.dumps(data))
+Path("m1.txt").write_text("OK1")
+""",
+                "w_tamper.py",
+            )
+            rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w_tamper)
+            self.assertEqual(rc1, nr.EXIT_BLOCKED)
+            self.assertIn("plan_tamper", res1["reason"])
+
+            # 2) Valid bounded REPLAN (+1 technical step) works, while forbidden REPLAN (downgrade risk / expand scope) is rejected!
+            repo2 = t / "repo2"
+            _init_git_repo(repo2)
+            p2 = _write_plan(repo2, _base_plan(m2_risk=["migration"]))
+            s2 = t / "state2"
+            nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="rp1", state_dir=s2)
+            w_replan = _make_worker(
+                t,
+                """
+import json, os
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+rp = Path(os.environ["NESTRA_REPLAN_OUT_FILE"])
+if ms == "M1":
+    Path("m1.txt").write_text("OK1")
+    # Valid bounded replan: add 1 technical step M3 (covers existing owner-approved C2; no unapproved check argv!)
+    rp.write_text(json.dumps({
+        "add_milestones": [{
+            "id": "M3",
+            "title": "Extra polish",
+            "task": "Write polish.txt",
+            "covers": ["C2"],
+        }]
+    }))
+elif ms == "M2":
+    Path("m2.txt").write_text("OK2")
+    # Forbidden replan attempt: expand allowed_scope!
+    rp.write_text(json.dumps({"allowed_scope": ["worktree", "production"]}))
+elif ms == "M3":
+    Path("polish.txt").write_text("DONE")
+""",
+                "w_replan.py",
+            )
+            ch_ok = _make_worker(t, 'print("CHALLENGE_VERDICT: APPROVE")', "ch_ok.py")
+            rc2, res2 = nr.execute_run(state_dir=s2, is_resume=False, worker_argv=w_replan, challenge_argv=ch_ok)
+            self.assertEqual(rc2, nr.EXIT_OK, res2)
+            st2 = nr.get_status(s2)
+            self.assertEqual(st2["milestones_total"], 3)
+            self.assertEqual(st2["replan_added"], 1)
+            entries, _ = nr._read_journal(s2 / "journal.jsonl")
+            events = [e["event"] for e in entries]
+            self.assertIn("REPLAN", events)
+            self.assertIn("REPLAN_REJECTED", events)
+
+    def test_cross_milestone_regression_and_fail_closed_challenge_on_diff_risk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # 1) Cross-milestone regression: M2 corrupts m1.txt -> M2 blocked!
+            repo1 = t / "repo1"
+            _init_git_repo(repo1)
+            p1 = _write_plan(repo1, _base_plan(retries=2))
+            s1 = t / "state1"
+            nr.approve_plan(repo_path=repo1, plan_path=p1, run_id="rg1", state_dir=s1)
+            w_reg = _make_worker(
+                t,
+                """
+import os
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+if ms == "M1":
+    Path("m1.txt").write_text("OK1")
+else:
+    Path("m2.txt").write_text("OK2")
+    Path("m1.txt").write_text("BROKEN_BY_M2")
+""",
+                "w_reg.py",
+            )
+            rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w_reg)
+            self.assertEqual(rc1, nr.EXIT_STALLED)
+            self.assertEqual(res1["milestone"], "M2")
+
+            # 2) Diff risk (`auth.py`) triggers CHALLENGE even when milestone.risk=[] -> unavailable CHALLENGE fails closed (BLOCKED)!
+            repo2 = t / "repo2"
+            _init_git_repo(repo2)
+            p2 = _write_plan(repo2, _base_plan())
+            s2 = t / "state2"
+            nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="ch1", state_dir=s2)
+            w_auth = _make_worker(
+                t,
+                'from pathlib import Path; Path("m1.txt").write_text("OK1"); Path("auth.py").write_text("def login(): pass\\n")',
+                "w_auth.py",
+            )
+            ch_unavail = _make_worker(t, "import sys; sys.exit(127)", "ch_unavail.py")
+            rc2, res2 = nr.execute_run(state_dir=s2, is_resume=False, worker_argv=w_auth, challenge_argv=ch_unavail)
+            self.assertEqual(rc2, nr.EXIT_BLOCKED)
+            self.assertIn("challenge_unavailable", res2["reason"])
+
+    def test_challenge_p1_torn_journal_reread_and_readonly_git_index(self) -> None:
+        """Locks P1.1 (subsequent reads after torn tail) and P1.11 (status leaves .git/index bit-identical)."""
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+            state = t / "state"
+            approval = nr.approve_plan(repo_path=repo, plan_path=plan_path, run_id="p1_1", state_dir=state)
+            wt = Path(approval["worktree_path"])
+
+            # P1.11: touch tracked file mtime and verify get_status() leaves .git/index bytes untouched!
+            readme = wt / "README.md"
+            os.utime(readme, (time.time() + 30, time.time() + 30))
+            git_dir = Path(
+                subprocess.run(["git", "rev-parse", "--git-dir"], cwd=str(wt), capture_output=True, text=True, check=True).stdout.strip()
+            )
+            if not git_dir.is_absolute():
+                git_dir = (wt / git_dir).resolve()
+            idx_path = git_dir / "index"
+            before_idx = hashlib.sha256(idx_path.read_bytes()).hexdigest()
+            nr.get_status(state)
+            after_idx = hashlib.sha256(idx_path.read_bytes()).hexdigest()
+            self.assertEqual(before_idx, after_idx)
+
+            # P1.1: append torn trailing JSON fragment, resume to COMPLETED, then call status + resume AGAIN!
+            with open(state / "journal.jsonl", "a", encoding="utf-8") as fh:
+                fh.write('{"seq":99,"event":"BROKEN_TORN_LINE')
+            w_ok = _make_worker(t, 'import os; from pathlib import Path; ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])', "w_ok.py")
+            rc1, res1 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=w_ok)
+            self.assertEqual(rc1, nr.EXIT_OK, res1)
+            # Subsequent status & resume MUST NOT raise ValueError: corrupt journal line!
+            st_after = nr.get_status(state)
+            self.assertEqual(st_after["status"], "COMPLETED")
+            self.assertFalse(st_after["journal_truncated_tail"])
+            rc2, res2 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=w_ok)
+            self.assertEqual(rc2, nr.EXIT_OK)
+            self.assertTrue(res2["noop"])
+
+    def test_challenge_p1_approval_and_full_plan_tamper_and_scope_and_replan_guards(self) -> None:
+        """Locks P1.5 (full plan hash + post-verify tamper), P1.6 (approval snapshot hash), P1.7 (replan check & allowed_scope), P2.1 (malformed replan), P2.5 (detached HEAD)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # P1.6: tampered approval.json plan_snapshot -> BLOCKED
+            repo1 = t / "repo1"
+            _init_git_repo(repo1)
+            p1 = _write_plan(repo1, _base_plan())
+            s1 = t / "state1"
+            nr.approve_plan(repo_path=repo1, plan_path=p1, run_id="p1_6", state_dir=s1)
+            app_path = s1 / "approval.json"
+            app_data = json.loads(app_path.read_text())
+            app_data["plan_snapshot"]["criteria"][0]["check"] = ["true"]
+            app_path.write_text(json.dumps(app_data))
+            rc, res = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=_make_worker(t, "pass", "noop.py"))
+            self.assertEqual(rc, nr.EXIT_BLOCKED)
+            self.assertIn("approval_integrity_error", res["reason"])
+
+            # P1.5: removing a milestone check in worktree .nestra/plan.json -> BLOCKED
+            repo2 = t / "repo2"
+            _init_git_repo(repo2)
+            plan2 = _base_plan()
+            plan2["milestones"][0]["check"] = [sys.executable, "-c", "pass"]
+            p2 = _write_plan(repo2, plan2)
+            s2 = t / "state2"
+            nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="p1_5", state_dir=s2)
+            w_drop_chk = _make_worker(
+                t,
+                """
+import json
+from pathlib import Path
+p = Path(".nestra/plan.json")
+d = json.loads(p.read_text())
+d["milestones"][0].pop("check", None)
+p.write_text(json.dumps(d))
+Path("m1.txt").write_text("OK1")
+""",
+                "w_drop_chk.py",
+            )
+            rc2, res2 = nr.execute_run(state_dir=s2, is_resume=False, worker_argv=w_drop_chk)
+            self.assertEqual(rc2, nr.EXIT_BLOCKED)
+            self.assertIn("plan_tamper", res2["reason"])
+
+            # P1.7: allowed_scope=["src/"] blocks writing root m1.txt; REPLAN with unapproved check or allowed_scope=null is rejected without crashing
+            repo3 = t / "repo3"
+            _init_git_repo(repo3)
+            plan3 = _base_plan()
+            plan3["permissions"]["allowed_scope"] = ["src/"]
+            p3 = _write_plan(repo3, plan3)
+            s3 = t / "state3"
+            nr.approve_plan(repo_path=repo3, plan_path=p3, run_id="p1_7", state_dir=s3)
+            w_oob = _make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w_oob.py")
+            rc3, res3 = nr.execute_run(state_dir=s3, is_resume=False, worker_argv=w_oob)
+            self.assertEqual(rc3, nr.EXIT_BLOCKED)
+            self.assertIn("scope_violation", res3["reason"])
+
+            # REPLAN unit checks: reject unapproved check command & null allowed_scope (P1.7 + P2.1)
+            app_obj = json.loads((s2 / "approval.json").read_text())
+            _, _, err_chk = nr._validate_replan_proposal(
+                proposal={"add_milestones": [{"id": "M9", "task": "x", "covers": ["C1"], "check": ["touch", "/tmp/bad"]}]},
+                approval=app_obj,
+                current_milestones=app_obj["plan_snapshot"]["milestones"],
+                done_ids=set(),
+                replan_added_so_far=0,
+            )
+            self.assertIsNotNone(err_chk)
+            self.assertIn("unapproved check", err_chk)
+            _, _, err_null = nr._validate_replan_proposal(
+                proposal={"allowed_scope": None},
+                approval=app_obj,
+                current_milestones=app_obj["plan_snapshot"]["milestones"],
+                done_ids=set(),
+                replan_added_so_far=0,
+            )
+            self.assertIsNotNone(err_null)
+
+            # P2.5: detached HEAD -> BLOCKED (branch_mismatch)
+            repo4 = t / "repo4"
+            _init_git_repo(repo4)
+            p4 = _write_plan(repo4, _base_plan())
+            s4 = t / "state4"
+            app4 = nr.approve_plan(repo_path=repo4, plan_path=p4, run_id="p2_5", state_dir=s4)
+            subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=app4["worktree_path"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rc4, res4 = nr.execute_run(state_dir=s4, is_resume=False, worker_argv=_make_worker(t, "pass", "noop4.py"))
+            self.assertEqual(rc4, nr.EXIT_BLOCKED)
+            self.assertIn("branch_mismatch", res4["reason"])
+
+    def test_challenge_p1_diff_risks_symlinks_gitignore_zero_check_and_wall_accounting(self) -> None:
+        """Locks P1.3, P1.4, P1.8, P1.9, P1.10, P1.12, P1.13, P2.3, P2.4."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # P1.8: untracked db.py with DROP TABLE, auth/routes.py, and multi-attempt baseline persistence
+            repo1 = t / "repo1"
+            _init_git_repo(repo1)
+            p1 = _write_plan(repo1, _base_plan())
+            s1 = t / "state1"
+            app1 = nr.approve_plan(repo_path=repo1, plan_path=p1, run_id="p1_8", state_dir=s1)
+            wt1 = Path(app1["worktree_path"])
+            (wt1 / "db.py").write_text("DROP TABLE orders;\n")
+            risks_db = nr._detect_diff_risks(wt1, app1["base_sha"])
+            self.assertTrue(any("db.py" in r for r in risks_db), risks_db)
+            (wt1 / "db.py").unlink()
+            (wt1 / "auth").mkdir()
+            (wt1 / "auth" / "routes.py").write_text("def r(): pass\n")
+            risks_dir = nr._detect_diff_risks(wt1, app1["base_sha"])
+            self.assertTrue(any("auth/routes.py" in r for r in risks_dir), risks_dir)
+
+            # P1.9: --worktree inside state_dir rejected; symlink state_dir rejected by status
+            repo2 = t / "repo2"
+            _init_git_repo(repo2)
+            p2 = _write_plan(repo2, _base_plan())
+            s2 = t / "state2"
+            with self.assertRaises(ValueError):
+                nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="p1_9", state_dir=s2, worktree_path=s2 / "evidence")
+            nr.approve_plan(repo_path=repo2, plan_path=p2, run_id="p1_9ok", state_dir=s2)
+            sym_state = t / "sym_state"
+            sym_state.symlink_to(s2)
+            with self.assertRaises(ValueError):
+                nr.get_status(sym_state)
+
+            # P1.12: technical milestone with covers=[] and no check + rc=124 MUST NOT auto-complete!
+            repo3 = t / "repo3"
+            _init_git_repo(repo3)
+            plan3 = _base_plan(retries=3)
+            plan3["milestones"].insert(0, {"id": "M0", "title": "Tech prep", "task": "Prep", "covers": [], "risk": []})
+            p3 = _write_plan(repo3, plan3)
+            s3 = t / "state3"
+            nr.approve_plan(repo_path=repo3, plan_path=p3, run_id="p1_12", state_dir=s3)
+            w_to = _make_worker(t, "import sys; sys.exit(124)", "w_to.py")
+            rc3, res3 = nr.execute_run(state_dir=s3, is_resume=False, worker_argv=w_to)
+            # Stops after 2 stagnant timeouts (locks P1.12 AND P2.3!)
+            self.assertEqual(rc3, nr.EXIT_STALLED)
+            self.assertEqual(res3["milestone"], "M0")
+            self.assertEqual(nr.get_status(s3)["sessions_used"], 2)
+
+            # P1.13: gitignored passing artifact MUST NOT complete!
+            repo4 = t / "repo4"
+            _init_git_repo(repo4)
+            p4 = _write_plan(repo4, _base_plan(retries=2))
+            s4 = t / "state4"
+            nr.approve_plan(repo_path=repo4, plan_path=p4, run_id="p1_13", state_dir=s4)
+            w_ign = _make_worker(
+                t,
+                'from pathlib import Path; Path(".gitignore").write_text("m1.txt\\n"); Path("m1.txt").write_text("OK1")',
+                "w_ign.py",
+            )
+            rc4, res4 = nr.execute_run(state_dir=s4, is_resume=False, worker_argv=w_ign)
+            self.assertEqual(rc4, nr.EXIT_STALLED)
+            self.assertEqual(res4["milestone"], "M1")
+
+            # P1.4: persisted wall_used_s matches in-memory wall_used_s accurately & honors wall_s budget!
+            repo5 = t / "repo5"
+            _init_git_repo(repo5)
+            p5 = _write_plan(repo5, _base_plan(wall_s=30.0))
+            s5 = t / "state5"
+            nr.approve_plan(repo_path=repo5, plan_path=p5, run_id="p1_4", state_dir=s5)
+            w_sleep = _make_worker(
+                t,
+                'import os, time; from pathlib import Path; time.sleep(0.15); ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])',
+                "w_sleep.py",
+            )
+            rc5, res5 = nr.execute_run(state_dir=s5, is_resume=False, worker_argv=w_sleep)
+            self.assertEqual(rc5, nr.EXIT_OK, res5)
+            st5 = nr.get_status(s5)
+            self.assertAlmostEqual(res5["wall_used_s"], st5["wall_used_s"], places=2)
+            self.assertGreaterEqual(st5["wall_used_s"], 0.25)
+
+            # P2.4: contradictory reviewer verdict (APPROVE followed by REJECT) must NOT approve!
+            repo6 = t / "repo6"
+            _init_git_repo(repo6)
+            p6 = _write_plan(repo6, _base_plan(m1_risk=["security"], retries=2))
+            s6 = t / "state6"
+            nr.approve_plan(repo_path=repo6, plan_path=p6, run_id="p2_4", state_dir=s6)
+            w_m1 = _make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w_m1.py")
+            ch_contradict = _make_worker(t, 'print("CHALLENGE_VERDICT: APPROVE\\nCHALLENGE_VERDICT: REJECT")', "ch_contradict.py")
+            rc6, res6 = nr.execute_run(state_dir=s6, is_resume=False, worker_argv=w_m1, challenge_argv=ch_contradict)
+            self.assertNotEqual(rc6, nr.EXIT_OK)
+
+            # P1.2: stale orphaned worker PGID tracked in active_worker.json is killed on startup!
+            repo7 = t / "repo7"
+            _init_git_repo(repo7)
+            p7 = _write_plan(repo7, _base_plan())
+            s7 = t / "state7"
+            nr.approve_plan(repo_path=repo7, plan_path=p7, run_id="p1_2", state_dir=s7)
+            orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+            try:
+                nr._write_active_worker(s7, orphan.pid, orphan.pid, "M1", 1)
+                w_ok7 = _make_worker(t, 'import os; from pathlib import Path; ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])', "w_ok7.py")
+                rc7, res7 = nr.execute_run(state_dir=s7, is_resume=True, worker_argv=w_ok7)
+                self.assertEqual(rc7, nr.EXIT_OK, res7)
+                orphan.wait(timeout=3.0)
+                self.assertIsNotNone(orphan.poll())
+                entries7, _ = nr._read_journal(s7 / "journal.jsonl")
+                self.assertIn("STALE_WORKER_KILLED", [e["event"] for e in entries7])
+            finally:
+                if orphan.poll() is None:
+                    orphan.kill()
+
+            # P1.3: trailer commit with high-risk auth.py + unavailable reviewer MUST BLOCK (not bypass CHALLENGE!)
+            repo8 = t / "repo8"
+            _init_git_repo(repo8)
+            p8 = _write_plan(repo8, _base_plan())
+            s8 = t / "state8"
+            app8 = nr.approve_plan(repo_path=repo8, plan_path=p8, run_id="p1_3", state_dir=s8)
+            wt8 = Path(app8["worktree_path"])
+            (wt8 / "m1.txt").write_text("OK1")
+            (wt8 / "auth.py").write_text("def login(): pass\n")
+            subprocess.run(["git", "add", "-A"], cwd=str(wt8), check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "feat(M1): auth\n\nNestra-Run: p1_3\nNestra-Milestone: M1\nNestra-Attempt: 1\n"],
+                cwd=str(wt8),
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            ch_127 = _make_worker(t, "import sys; sys.exit(127)", "ch_127.py")
+            rc8, res8 = nr.execute_run(state_dir=s8, is_resume=True, worker_argv=_make_worker(t, "pass", "noop8.py"), challenge_argv=ch_127)
+            self.assertEqual(rc8, nr.EXIT_BLOCKED)
+            self.assertIn("challenge_unavailable", res8["reason"])
+
+    def test_challenge_round2_recheck_all_remaining_edge_cases(self) -> None:
+        """Locks all Round 2 CHALLENGE findings: P1.1, P1.3, P1.4, P1.5, P1.7, P1.8, P1.9, P1.12, P2.3, P2.4, P2.5."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # P1.1: missing trailing newline on valid journal line -> resume + subsequent status/resume succeed
+            r1 = t / "r1"
+            _init_git_repo(r1)
+            p1 = _write_plan(r1, _base_plan())
+            s1 = t / "s1"
+            nr.approve_plan(repo_path=r1, plan_path=p1, run_id="r2_1", state_dir=s1)
+            jp1 = s1 / "journal.jsonl"
+            jp1.write_text(jp1.read_text().rstrip("\n"), encoding="utf-8")
+            w_ok = _make_worker(t, 'import os; from pathlib import Path; ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])', "w_ok_r2.py")
+            rc1, _ = nr.execute_run(state_dir=s1, is_resume=True, worker_argv=w_ok)
+            self.assertEqual(rc1, nr.EXIT_OK)
+            self.assertEqual(nr.get_status(s1)["status"], "COMPLETED")
+            rc1b, res1b = nr.execute_run(state_dir=s1, is_resume=True, worker_argv=w_ok)
+            self.assertEqual(rc1b, nr.EXIT_OK)
+            self.assertTrue(res1b["noop"])
+
+            # P1.9: symlinked final_report.json on COMPLETED resume refused; default state/worktree symlink refused
+            ext = t / "unrelated.json"
+            ext.write_text('{"leaked": true}\n')
+            fr = s1 / "evidence" / "final_report.json"
+            fr.unlink()
+            fr.symlink_to(ext)
+            with self.assertRaises(ValueError):
+                nr.execute_run(state_dir=s1, is_resume=True, worker_argv=w_ok)
+
+            r_sym = t / "r_sym"
+            _init_git_repo(r_sym)
+            p_sym = _write_plan(r_sym, _base_plan())
+            s_sym = t / "s_sym"
+            (s_sym / "evidence").mkdir(parents=True)
+            (s_sym / "worktree").symlink_to(s_sym / "evidence")
+            with self.assertRaises(ValueError):
+                nr.approve_plan(repo_path=r_sym, plan_path=p_sym, run_id="r2_9", state_dir=s_sym)
+
+            # P1.3: M1 trailer commit followed by unreviewed extra commit (auth.py) -> BLOCKED (unreviewed_head_commits)
+            r3 = t / "r3"
+            _init_git_repo(r3)
+            plan_one = _base_plan()
+            plan_one["criteria"] = [plan_one["criteria"][0]]
+            plan_one["milestones"] = [plan_one["milestones"][0]]
+            p3 = _write_plan(r3, plan_one)
+            s3 = t / "s3"
+            app3 = nr.approve_plan(repo_path=r3, plan_path=p3, run_id="r2_3", state_dir=s3)
+            wt3 = Path(app3["worktree_path"])
+            (wt3 / "m1.txt").write_text("OK1")
+            subprocess.run(["git", "add", "-A"], cwd=str(wt3), check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "feat(M1): ok\n\nNestra-Run: r2_3\nNestra-Milestone: M1\nNestra-Attempt: 1\n"],
+                cwd=str(wt3),
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            (wt3 / "auth.py").write_text("def bypass(): pass\n")
+            subprocess.run(["git", "add", "auth.py"], cwd=str(wt3), check=True)
+            subprocess.run(["git", "commit", "-m", "sneaky extra commit"], cwd=str(wt3), check=True, stdout=subprocess.DEVNULL)
+            rc3, res3 = nr.execute_run(state_dir=s3, is_resume=True, worker_argv=_make_worker(t, "pass", "noop3.py"))
+            self.assertEqual(rc3, nr.EXIT_BLOCKED)
+            self.assertIn("unreviewed_head_commits", res3["reason"])
+
+            # P1.7: allowed_scope=["src/"] rejects ".src/evil.py" (no lstrip("./") bug)
+            r7 = t / "r7"
+            _init_git_repo(r7)
+            p7 = _write_plan(r7, _base_plan())
+            s7 = t / "s7"
+            app7 = nr.approve_plan(repo_path=r7, plan_path=p7, run_id="r2_7", state_dir=s7)
+            wt7 = Path(app7["worktree_path"])
+            (wt7 / ".src").mkdir()
+            (wt7 / ".src" / "evil.py").write_text("x = 1\n")
+            sc_err = nr._check_allowed_scope(wt7, app7["base_sha"], ["src/"])
+            self.assertIsNotNone(sc_err)
+            self.assertIn(".src/evil.py", sc_err)
+
+            # P1.8: non-ASCII untracked `dane_ł.py` & >31k char file with DROP TABLE both detected!
+            (wt7 / "dane_ł.py").write_text("DROP TABLE orders;\n", encoding="utf-8")
+            risks_u = nr._detect_diff_risks(wt7, app7["base_sha"])
+            self.assertTrue(any("dane_ł.py" in x for x in risks_u), risks_u)
+            (wt7 / "dane_ł.py").unlink()
+            (wt7 / "big_ok.py").write_text("# " + ("a" * 35000) + "\nDROP TABLE users;\n", encoding="utf-8")
+            risks_big = nr._detect_diff_risks(wt7, app7["base_sha"])
+            self.assertTrue(any("big_ok.py" in x for x in risks_big), risks_big)
+
+            # P1.12: after passing M1, technical M2 (covers=[], no check) with rc=124 OR rc=1 MUST NOT pass!
+            r12 = t / "r12"
+            _init_git_repo(r12)
+            plan12 = _base_plan(retries=2)
+            plan12["criteria"] = [plan12["criteria"][0]]
+            plan12["milestones"] = [
+                plan12["milestones"][0],
+                {"id": "M2", "title": "Tech step", "task": "Tech work", "covers": [], "risk": []},
+            ]
+            p12 = _write_plan(r12, plan12)
+            s12 = t / "s12"
+            nr.approve_plan(repo_path=r12, plan_path=p12, run_id="r2_12", state_dir=s12)
+            w12 = _make_worker(
+                t,
+                'import os, sys; from pathlib import Path\nif os.environ["NESTRA_MILESTONE_ID"]=="M1": Path("m1.txt").write_text("OK1")\nelse: sys.exit(1)\n',
+                "w12.py",
+            )
+            rc12, res12 = nr.execute_run(state_dir=s12, is_resume=False, worker_argv=w12)
+            self.assertEqual(rc12, nr.EXIT_STALLED)
+            self.assertEqual(res12["milestone"], "M2")
+
+            # P2.4: APPROVE followed by REJECT (found a blocker) must be rejected!
+            r24 = t / "r24"
+            _init_git_repo(r24)
+            p24 = _write_plan(r24, _base_plan(m1_risk=["security"], retries=2))
+            s24 = t / "s24"
+            nr.approve_plan(repo_path=r24, plan_path=p24, run_id="r2_24", state_dir=s24)
+            ch_prose = _make_worker(t, 'print("CHALLENGE_VERDICT: APPROVE\\nCHALLENGE_VERDICT: REJECT (found a blocker)")', "ch_prose.py")
+            rc24, _ = nr.execute_run(state_dir=s24, is_resume=False, worker_argv=_make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w24.py"), challenge_argv=ch_prose)
+            self.assertEqual(rc24, nr.EXIT_STALLED)
+
+            # P2.5: verification command detaching HEAD -> BLOCKED (branch_mismatch)
+            r25 = t / "r25"
+            _init_git_repo(r25)
+            plan25 = _base_plan()
+            plan25["criteria"] = [
+                {
+                    "id": "C1",
+                    "text": "detaches head during check",
+                    "check": [sys.executable, "-c", "import subprocess; subprocess.run(['git', 'checkout', '--detach', 'HEAD'], check=True)"],
+                }
+            ]
+            plan25["milestones"] = [plan25["milestones"][0]]
+            p25 = _write_plan(r25, plan25)
+            s25 = t / "s25"
+            nr.approve_plan(repo_path=r25, plan_path=p25, run_id="r2_25", state_dir=s25)
+            rc25, res25 = nr.execute_run(state_dir=s25, is_resume=False, worker_argv=_make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w25.py"))
+            self.assertEqual(rc25, nr.EXIT_BLOCKED)
+            self.assertIn("branch_mismatch", res25["reason"])
+
+            # Round 3 locks:
+            # 1) P1.7: git mv README.md src/moved.md must be blocked by allowed_scope=["src/"] (--no-renames catches source!)
+            r_mv = t / "r_mv"
+            _init_git_repo(r_mv)
+            plan_mv = _base_plan()
+            plan_mv["permissions"]["allowed_scope"] = ["src/"]
+            plan_mv["criteria"] = [
+                {"id": "C1", "text": "src/moved.md exists", "check": [sys.executable, "-c", "from pathlib import Path; assert Path('src/moved.md').is_file()"]},
+            ]
+            plan_mv["milestones"] = [{"id": "M1", "title": "Move", "task": "Move", "covers": ["C1"], "risk": []}]
+            p_mv = _write_plan(r_mv, plan_mv)
+            s_mv = t / "s_mv"
+            nr.approve_plan(repo_path=r_mv, plan_path=p_mv, run_id="r3_mv", state_dir=s_mv)
+            w_mv = _make_worker(
+                t,
+                'import subprocess; from pathlib import Path; Path("src").mkdir(exist_ok=True); subprocess.run(["git", "mv", "README.md", "src/moved.md"], check=True)',
+                "w_mv.py",
+            )
+            rc_mv, res_mv = nr.execute_run(state_dir=s_mv, is_resume=False, worker_argv=w_mv)
+            self.assertEqual(rc_mv, nr.EXIT_BLOCKED)
+            self.assertIn("scope_violation", res_mv["reason"])
+            self.assertIn("README.md", res_mv["reason"])
+
+            # 2) P2.4: APPROVE followed by empty/formatting-only CHALLENGE_VERDICT line must be rejected!
+            r_ev = t / "r_ev"
+            _init_git_repo(r_ev)
+            p_ev = _write_plan(r_ev, _base_plan(m1_risk=["security"], retries=2))
+            s_ev = t / "s_ev"
+            nr.approve_plan(repo_path=r_ev, plan_path=p_ev, run_id="r3_ev", state_dir=s_ev)
+            ch_fmt = _make_worker(t, 'print("CHALLENGE_VERDICT: APPROVE\\nCHALLENGE_VERDICT: ***")', "ch_fmt.py")
+            rc_ev, _ = nr.execute_run(
+                state_dir=s_ev,
+                is_resume=False,
+                worker_argv=_make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w_ev.py"),
+                challenge_argv=ch_fmt,
+            )
+            self.assertEqual(rc_ev, nr.EXIT_STALLED)
+
+            # 3) P1.4: run_neon.py unconditionally kills SIGTERM-resistant descendants on short deadline!
+            fake_agy = t / "fake_agy.py"
+            pid_file = t / "grandchild.pid"
+            fake_agy.write_text(
+                f"""#!/usr/bin/env python3
+import os, signal, subprocess, sys, time
+# Spawn SIGTERM-ignoring grandchild in same process group, close stdout early, then exit on SIGTERM
+gc = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"])
+open({str(pid_file)!r}, "w").write(str(gc.pid))
+sys.stdout.close()
+time.sleep(30)
+""",
+                encoding="utf-8",
+            )
+            os.chmod(fake_agy, 0o755)
+            env_rn = os.environ.copy()
+            env_rn["NESTRA_AGY_BIN"] = str(fake_agy)
+            env_rn.pop("NESTRA_DEPTH", None)
+            t0_rn = time.monotonic()
+            rc_rn, _, _, _, to_rn, _, _ = nr._run_bounded_argv(
+                [sys.executable, str(SCRIPTS_DIR / "run_neon.py"), "--workspace", str(r_ev), "--mode", "read-only", "--task", "hi"],
+                cwd=r_ev,
+                env=env_rn,
+                timeout_seconds=0.45,
+            )
+            dur_rn = time.monotonic() - t0_rn
+            self.assertTrue(to_rn or rc_rn == 124)
+            self.assertLess(dur_rn, 2.0, f"short deadline took too long: {dur_rn:.2f}s")
+            if pid_file.is_file():
+                gc_pid = int(pid_file.read_text().strip())
+                time.sleep(0.1)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(gc_pid, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

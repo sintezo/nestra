@@ -221,6 +221,18 @@ Empirically validated across a 12-task paired blind pilot (`v0.4` vs `v0.5` on `
    - Skip `eyes` completely on backend, library, or CLI tasks (`0%` overhead).
 6. **Human-First Handover:** Put the verified launch link or run command FIRST, followed by 1 plain sentence stating what was actually verified (or honestly stating what could not be verified when `UNVERIFIED`). Optionally pass `--delivery-report-file <session-dir>/last_report.json` when `CHALLENGE` runs.
 
+## 3.7. Autopilot (`v0.6` — Opt-In Multi-Milestone Project Runner; Zero Invocations on `SOLO`)
+
+For large, multi-session projects where the owner wants a **Vision → Measurable Criteria → Negotiated Roadmap → One `"OK"` → Unattended Execution** workflow, use `skill/scripts/nestra_run.py` (opt-in CLI only — **never invoked on routine `SOLO` tasks**):
+
+1. **Frame & Negotiate:** Convert the owner's raw vision into 3–5 concrete, testable `criteria[]`, run `NEGOTIATE` with the partner to decompose into `milestones[]` (covering 100% of `criteria[]`, with explicit `risk[]`, `limits`, and `permissions.allowed_scope`), and save `.nestra/plan.json`.
+2. **One Explicit Approval:** Validate (`nestra_run.py validate --plan .nestra/plan.json`) and present the concise 1-screen plan to the owner. Only after explicit approval, run `nestra_run.py approve --repo <repo> --plan .nestra/plan.json --run-id <id>`, which freezes `criteria_sha256`, `permissions_sha256`, and `limits_sha256` outside the worktree (`~/.nestra/runs/...` or `--state-dir`) and creates a dedicated branch + persistent Git worktree.
+3. **Unattended Execution & Crash Recovery (`run` / `resume` / `status`):**
+   - Runs each milestone in a fresh bounded worker session (`NESTRA_DEPTH=1`, `killpg` timeout, default `--sandbox workspace-write`), recording `START` + `fsync` before launch so every attempt counts toward `limits.sessions` even after `SIGKILL`.
+   - Reconciles `HEAD` against `journal.jsonl` via `Nestra-Run / Nestra-Milestone / Nestra-Attempt` commit trailers, preserves dirty worktrees (zero `git reset --hard`), and **verifies recovered work first** before spawning another worker (`rc=124` timeout auto-continues within limits; `SIGINT` stops cleanly until `resume`; `resume` on `COMPLETED` is a strict no-op; `status` is strictly read-only).
+   - Enforces full **cross-milestone regression** after every milestone (counted inside `wall_s`) and fail-closed independent **`CHALLENGE`** whenever `milestone.risk` or the actual diff touches high-risk areas (auth, payments, migrations, security) — never bypassing owner approval for irreversible production actions.
+   - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
+
 ## 4. Evidence Format & Stop-Rule
 
 - Every material objection or finding must follow:

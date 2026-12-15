@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -271,18 +272,38 @@ def main(argv: list[str] | None = None) -> int:
         streamed_chunks: list[str] = []
         raw_log_lines: list[str] = []
 
-        def stop_child() -> None:
+        def stop_child(*, grace_seconds: float = 0.5) -> None:
+            pgid = process.pid
             try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
+                os.killpg(pgid, signal.SIGTERM)
+            except (ProcessLookupError, OSError):
                 return
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            deadline = time.monotonic() + max(0.05, grace_seconds)
+            while time.monotonic() < deadline:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                    os.killpg(pgid, 0)
+                except (ProcessLookupError, OSError):
+                    break
+                time.sleep(0.02)
+            # Always SIGKILL any SIGTERM-resistant descendants still alive in the process group!
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+            try:
+                process.wait(timeout=1.0)
+            except Exception:
+                pass
+
+        terminated_by_signal = False
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            nonlocal terminated_by_signal
+            terminated_by_signal = True
+            stop_child(grace_seconds=0.15)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
 
         def write_prompt() -> None:
             assert process.stdin is not None
@@ -377,9 +398,14 @@ def main(argv: list[str] | None = None) -> int:
             stop_child()
             return 130
         finally:
+            signal.signal(signal.SIGTERM, prev_sigterm)
             if timer is not None:
                 timer.cancel()
             writer_thread.join(timeout=2)
+            stop_child(grace_seconds=0.15)
+
+        if terminated_by_signal:
+            return 143
 
         return_code = process.wait()
         output_text = final_response or "".join(streamed_chunks).strip()
