@@ -53,6 +53,7 @@ from nestra_common import (
     DEFAULT_IDLE_TIMEOUT_SECONDS, UNSTRUCTURED_WARNING, ProgressWatchdog, RuntimeEvents,
     classify_runtime_line, empty_telemetry, open_event_log, timeout_seconds,
 )
+import nestra_secrets as ns
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -61,6 +62,7 @@ EXIT_BUDGET = 3
 EXIT_LOCKED = 4
 EXIT_BLOCKED = 5
 EXIT_STALLED = 6
+EXIT_WAITING = 8
 EXIT_INTERRUPTED = 130
 
 SCHEMA_VERSION = "0.6"
@@ -73,6 +75,7 @@ _NEXT_DECISION = {
     "BLOCKED": "Resolve the reported blocker before resuming the run.",
     "BUDGET_EXHAUSTED": "Review the remaining work and approve a new run with revised limits if needed.",
     "INTERRUPTED": "Inspect the preserved worktree and use nestra resume to continue.",
+    "WAITING_FOR_OWNER": "Answer the open question in the Decision Inbox and resume the run.",
 }
 
 # Matches risk keywords in ANY path segment (directory OR filename) or any .sql file.
@@ -362,7 +365,7 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         "allow_production_actions": False,
     }
 
-    return {
+    out_plan: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "goal": goal.strip(),
         "criteria": criteria,
@@ -370,6 +373,14 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         "limits": limits,
         "permissions": permissions,
     }
+    if "secrets" in data:
+        raw_secrets = data.get("secrets")
+        if not isinstance(raw_secrets, list):
+            raise ValueError("secrets must be a list of secret reference names")
+        validated_secrets = ns.validate_secret_refs(raw_secrets)
+        if validated_secrets:
+            out_plan["secrets"] = validated_secrets
+    return out_plan
 
 
 class _ApprovalIntegrityError(ValueError):
@@ -558,10 +569,13 @@ def _find_trailer_commits(wt: Path, run_id: str, base_sha: str) -> dict[str, lis
     return by_ms
 
 
+STATE_LOCK_FILENAME = "lock"
+
+
 @contextlib.contextmanager
 def _state_lock(state_dir: Path) -> Iterator[None]:
     _reject_symlink(state_dir, "state_dir")
-    lock_path = state_dir / "lock"
+    lock_path = state_dir / STATE_LOCK_FILENAME
     _reject_symlink(lock_path, "lock file")
     state_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_RDWR
@@ -741,6 +755,8 @@ def _run_bounded_argv(
     stdin_text: str | None = None,
     interrupt_flag: list[bool] | None = None,
     active_worker_tracker: tuple[Path, str, int] | None = None,
+    pass_fds: tuple[int, ...] = (),
+    scrub_fn: Callable[[str], str] | None = None,
 ) -> BoundedResult:
     """Run argv in its own process group under hard timeout + SIGINT awareness (Python 3.9+ safe)."""
     t0 = time.monotonic()
@@ -753,7 +769,7 @@ def _run_bounded_argv(
     watch = ProgressWatchdog(t0, timeout_seconds, idle_timeout_seconds or 0.0)
     log = open_event_log(event_log_path)
     observe = log is not None or progress_line_predicate or idle_timeout_seconds is not None or custom_launcher
-    events = RuntimeEvents(watch, log, custom_launcher)
+    events = RuntimeEvents(watch, log, custom_launcher, scrub_fn=scrub_fn)
     if observe:
         env = dict(env, NESTRA_RUNTIME_RELAY="1")
     try:
@@ -764,6 +780,7 @@ def _run_bounded_argv(
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            pass_fds=pass_fds,
             text=True,
             errors="replace",
             start_new_session=True,
@@ -890,6 +907,7 @@ def approve_plan(
     branch: str | None = None,
     worktree_path: Path | None = None,
     expected_plan_sha256: str | None = None,
+    expected_base_sha: str | None = None,
 ) -> dict[str, Any]:
     """Validate `.nestra/plan.json`, freeze approval hashes outside worktree, and create persistent worktree."""
     if not _RUN_ID_RE.match(run_id):
@@ -935,14 +953,21 @@ def approve_plan(
     if approval_file.exists():
         raise FileExistsError(f"approval already exists in {resolved_state}; use a new --run-id or resume")
 
-    base_sha = _git_head(resolved_repo)
+    if expected_base_sha is not None:
+        exp_base = expected_base_sha.strip()
+        cur_head = _git_head(resolved_repo)
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", exp_base) or cur_head != exp_base:
+            raise ValueError(f"draft_base_commit_mismatch: expected {exp_base}, current HEAD is {cur_head}")
+        base_sha = exp_base
+    else:
+        base_sha = _git_head(resolved_repo)
     branch_name = branch or f"nestra/autopilot-{run_id}"
     resolved_state.mkdir(parents=True, exist_ok=True)
     evidence_dir = resolved_state / "evidence"
     _reject_symlink(evidence_dir, "evidence dir")
     evidence_dir.mkdir(parents=True, exist_ok=True)
 
-    # Create dedicated branch & persistent worktree
+    # Create dedicated branch & persistent worktree pinned directly to the verified `base_sha`.
     _git(resolved_repo, ["worktree", "add", "-b", branch_name, str(resolved_wt), base_sha])
 
     plan_rel = ""
@@ -1108,6 +1133,11 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
     terminal_reason: str | None = None
     last_error_by_ms: dict[str, str] = {}
     last_done_sha: str = approval["base_sha"]
+    open_question: dict[str, Any] | None = None
+    answered_questions: dict[str, dict[str, Any]] = {}
+    committed_answers_by_idem: dict[str, dict[str, Any]] = {}
+    committed_idempotency_keys: set[str] = set()
+    unconsumed_answers_by_ms: set[str] = set()
 
     for e in entries:
         ev = e.get("event")
@@ -1120,6 +1150,48 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                 attempts_by_ms[ms] = attempts_by_ms.get(ms, 0) + 1
                 last_challenge_fail_by_ms.pop(ms, None)
                 quota_slept_by_ms.pop(ms, None)
+        elif ev == "DECISION_CONSUMED":
+            if ms:
+                unconsumed_answers_by_ms.discard(ms)
+        elif ev == "QUESTION_OPENED":
+            q_ev = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
+            qid = str(q_ev.get("question_id") or "")
+            if qid:
+                open_question = {
+                    "question_id": qid,
+                    "seq": int(e.get("seq") or 0),
+                    "milestone": ms or "",
+                    "prompt": str(q_ev.get("prompt") or e.get("note") or ""),
+                    "options": list(q_ev.get("options") or []),
+                    "opened_at": str(e.get("ts") or ""),
+                }
+                terminal_status = "WAITING_FOR_OWNER"
+                terminal_reason = f"Waiting for owner decision ({qid})"
+        elif ev == "QUESTION_ANSWERED":
+            a_ev = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
+            qid = str(a_ev.get("question_id") or "")
+            idem = str(a_ev.get("idempotency_key") or "")
+            if ms:
+                unconsumed_answers_by_ms.add(ms)
+            rec_ans = {
+                "question_id": qid,
+                "milestone": ms or "",
+                "answer": str(a_ev.get("answer") or ""),
+                "idempotency_key": idem,
+                "expected_state_seq": int(a_ev.get("expected_state_seq") or 0),
+                "answered_at": str(e.get("ts") or ""),
+                "seq": int(e.get("seq") or 0),
+            }
+            if idem:
+                committed_idempotency_keys.add(idem)
+                committed_answers_by_idem[idem] = rec_ans
+            if qid:
+                answered_questions[qid] = rec_ans
+                if open_question and open_question.get("question_id") == qid:
+                    open_question = None
+                    if terminal_status == "WAITING_FOR_OWNER":
+                        terminal_status = None
+                        terminal_reason = None
         elif ev == "WORKER_QUOTA" and ms:
             # Count the worker once, even if SIGINT splits its wait across resumes.
             quota_hits += 1
@@ -1129,6 +1201,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         elif ev in ("DONE", "RECONCILED_DONE"):
             if ms:
                 quota_slept_by_ms.pop(ms, None)
+                unconsumed_answers_by_ms.discard(ms)
                 csha = (e.get("evidence") or {}).get("reconciled_sha") or e.get("head")
                 done_milestones[ms] = {
                     "commit_sha": csha,
@@ -1190,8 +1263,190 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         "replan_added": replan_added,
         "terminal_status": terminal_status,
         "terminal_reason": terminal_reason,
+        "open_question": open_question,
+        "answered_questions": answered_questions,
+        "committed_answers_by_idem": committed_answers_by_idem,
+        "committed_idempotency_keys": committed_idempotency_keys,
+        "unconsumed_answers_by_ms": unconsumed_answers_by_ms,
         "next_seq": (int(entries[-1].get("seq", len(entries))) + 1) if entries else 1,
     }
+
+
+_QUESTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{3,127}$")
+
+
+def _read_inbox_queue(state_dir: Path) -> list[dict[str, Any]]:
+    ev_dir = state_dir / "evidence"
+    _reject_symlink(ev_dir, "evidence dir")
+    q_path = ev_dir / "inbox_queue.jsonl"
+    _reject_symlink(q_path, "inbox_queue.jsonl")
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(q_path), flags)
+    except FileNotFoundError:
+        return []
+    try:
+        st_info = os.fstat(fd)
+        if not stat.S_ISREG(st_info.st_mode):
+            raise ValueError("inbox_queue.jsonl must be a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(1024 * 1024)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    out: list[dict[str, Any]] = []
+    for line in raw.decode("utf-8", "replace").split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                out.append(obj)
+        except ValueError:
+            continue
+    return out
+
+
+def enqueue_owner_decision(
+    state_dir: Path,
+    *,
+    question_id: str,
+    answer: str,
+    expected_state_seq: int,
+    idempotency_key: str,
+    answered_by_device_id: str | None = None,
+    answered_by_scopes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Durably queue an owner decision for the Autopilot runner (NEVER touches `journal.jsonl`).
+
+    Single-writer invariant: Gateway writes ONLY to `evidence/inbox_queue.jsonl` under
+    `evidence/.inbox.lck`. ONLY `nestra_run.py` under `lock` validates and commits
+    `QUESTION_ANSWERED` into `journal.jsonl`.
+    """
+    resolved_state, approval = _load_and_verify_approval(state_dir)
+    qid = (question_id or "").strip()
+    if not _QUESTION_ID_RE.fullmatch(qid):
+        raise ValueError("invalid question_id")
+    ans = (answer or "").strip()
+    if not ans or len(ans) > 2000:
+        raise ValueError("answer must be between 1 and 2000 characters")
+    idem = (idempotency_key or "").strip()
+    if not _IDEMPOTENCY_KEY_RE.fullmatch(idem):
+        raise ValueError("invalid idempotency_key (4-128 safe characters)")
+    exp_seq = int(expected_state_seq)
+    if exp_seq <= 0:
+        raise ValueError("expected_state_seq must be a positive integer")
+    scopes = sorted(set(str(s) for s in (answered_by_scopes or [])))
+    if answered_by_device_id is not None and "decide" not in scopes:
+        raise PermissionError("decide scope required to answer owner decisions")
+
+    # Check committed idempotency_key FIRST using independent idempotency index (survives reused question_ids!).
+    entries, _ = _read_journal(resolved_state / "journal.jsonl")
+    st = _derive_state(approval, entries)
+    prev_idem = (st.get("committed_answers_by_idem") or {}).get(idem)
+    if prev_idem is not None:
+        if (
+            prev_idem.get("question_id") == qid
+            and prev_idem.get("answer") == ans
+            and int(prev_idem.get("expected_state_seq") or 0) == exp_seq
+        ):
+            return {"queued": True, "already_committed": True, "question_id": qid, "idempotency_key": idem}
+        raise ValueError("idempotency_key_conflict")
+
+    open_q = st.get("open_question")
+    if open_q is None:
+        raise ValueError("no_open_question")
+    if open_q["question_id"] != qid:
+        raise ValueError(f"question_id_mismatch: open question is '{open_q['question_id']}'")
+    if int(open_q["seq"]) != exp_seq:
+        raise ValueError(f"state_seq_mismatch: expected {open_q['seq']}, got {exp_seq}")
+
+    ev_dir = resolved_state / "evidence"
+    _reject_symlink(ev_dir, "evidence dir")
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = ev_dir / ".inbox.lck"
+    _reject_symlink(lock_path, ".inbox.lck")
+    q_path = ev_dir / "inbox_queue.jsonl"
+    _reject_symlink(q_path, "inbox_queue.jsonl")
+
+    lflags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        lflags |= os.O_NOFOLLOW
+    lfd = os.open(str(lock_path), lflags, 0o600)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        existing = _read_inbox_queue(resolved_state)
+        for item in existing:
+            if item.get("idempotency_key") == idem:
+                if (
+                    item.get("question_id") == qid
+                    and item.get("answer") == ans
+                    and int(item.get("expected_state_seq") or 0) == exp_seq
+                ):
+                    return {"queued": True, "duplicate": True, "question_id": qid, "idempotency_key": idem}
+                raise ValueError("idempotency_key_conflict")
+        rec = {
+            "question_id": qid,
+            "answer": ans,
+            "expected_state_seq": exp_seq,
+            "idempotency_key": idem,
+            "answered_by_device_id": answered_by_device_id,
+            "answered_by_scopes": scopes,
+            "queued_at": _utc_now(),
+        }
+        # Atomically repair any torn trailing line (e.g. from prior crash without trailing '\n')
+        # so the new record is NEVER swallowed onto a corrupt line!
+        needs_repair = False
+        if q_path.exists():
+            raw_existing = q_path.read_bytes()
+            if raw_existing and not raw_existing.endswith(b"\n"):
+                needs_repair = True
+        if needs_repair:
+            rebuilt = "".join(json.dumps(it, ensure_ascii=False) + "\n" for it in [*existing, rec]).encode("utf-8")
+            fd_t, tmp_name = tempfile.mkstemp(prefix=".inbox.", suffix=".tmp", dir=str(ev_dir))
+            tmp_p = Path(tmp_name)
+            try:
+                os.fchmod(fd_t, 0o600)
+                os.write(fd_t, rebuilt)
+                os.fsync(fd_t)
+                os.close(fd_t)
+                fd_t = -1
+                os.replace(str(tmp_p), str(q_path))
+                dfd = os.open(str(ev_dir), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except Exception:
+                if fd_t >= 0:
+                    os.close(fd_t)
+                try:
+                    tmp_p.unlink()
+                except OSError:
+                    pass
+                raise
+        else:
+            line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+            wflags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            if hasattr(os, "O_NOFOLLOW"):
+                wflags |= os.O_NOFOLLOW
+            wfd = os.open(str(q_path), wflags, 0o600)
+            try:
+                os.write(wfd, line)
+                os.fsync(wfd)
+            finally:
+                os.close(wfd)
+        return {"queued": True, "duplicate": False, "question_id": qid, "idempotency_key": idem, "expected_state_seq": exp_seq}
+    finally:
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
+        finally:
+            os.close(lfd)
 
 
 def _validate_replan_proposal(
@@ -1363,8 +1618,7 @@ def _run_verification_checks(
             add_check(f"criterion:{c['id']}", c["check"])
 
     t0 = time.monotonic()
-    env = os.environ.copy()
-    env["NESTRA_DEPTH"] = "1"
+    env = ns.build_minimal_subprocess_env(os.environ, overrides={"NESTRA_DEPTH": "1"})
     results: list[dict[str, Any]] = []
     passed = 0
     failed = 0
@@ -1765,6 +2019,8 @@ def _build_worker_prompt(
     last_error: str,
     replan_out_path: Path,
     recovered_dirty: bool,
+    owner_answers: list[dict[str, Any]] = (),
+    question_out_path: Path | None = None,
 ) -> str:
     criteria_lines = "\n".join(f"- [{c['id']}] {c['text']}" for c in plan["criteria"])
     done_list = ", ".join(sorted(done_ids)) if done_ids else "(none yet)"
@@ -1776,6 +2032,16 @@ def _build_worker_prompt(
         else ""
     )
     err_note = f"\nPrevious verification error to fix:\n{last_error}\n" if last_error else ""
+    ans_note = ""
+    if owner_answers:
+        ans_lines = "\n".join(f"- [{a.get('question_id')}] Owner answer: {a.get('answer')}" for a in owner_answers)
+        ans_note = f"\n## Committed Owner Decisions\n{ans_lines}\n"
+    q_rule = (
+        f"4. If blocked on an owner product/scope decision, write a JSON object `{{\"prompt\": \"...\", \"options\": [...]}}` "
+        f"to `{question_out_path}` and exit 0 without modifying out-of-scope files; Autopilot will pause in `WAITING_FOR_OWNER`.\n"
+        if question_out_path is not None
+        else ""
+    )
     return (
         f"You are executing milestone `{ms['id']}` ({ms['title']}) inside Nestra v0.6 Autopilot.\n"
         f"Worktree: `{wt}`\n\n"
@@ -1784,12 +2050,13 @@ def _build_worker_prompt(
         f"## Already Completed Milestones\n{done_list}\n\n"
         f"## Current Milestone Task (`{ms['id']}`)\n{ms['task']}\n"
         f"Covers criteria: {', '.join(ms.get('covers', [])) or '(technical step)'}\n"
-        f"{dirty_note}{err_note}\n"
+        f"{dirty_note}{ans_note}{err_note}\n"
         "## Rules\n"
         "1. Implement the milestone cleanly and verify your changes locally.\n"
         "2. Do NOT run `git reset --hard`, do NOT modify `.nestra/plan.json`, and do NOT perform irreversible production deploys.\n"
         f"3. Optional bounded retrospection: if you discover a missing technical step for a FUTURE milestone, you may write a JSON object to `{replan_out_path}` "
         "with `add_milestones` and/or `adjust_milestones` (max 3 added steps total; no new unapproved check commands; immutable criteria/risk/limits/scope).\n"
+        f"{q_rule}"
     )
 
 
@@ -1829,6 +2096,9 @@ def get_status(state_dir: Path) -> dict[str, Any]:
         "replan_added": st["replan_added"],
         "journal_entries": len(entries),
         "journal_truncated_tail": truncated_tail,
+        "open_question": st.get("open_question"),
+        "answered_questions": st.get("answered_questions", {}),
+        "secrets": list(st["plan"].get("secrets") or []),
     }
 
 
@@ -1971,6 +2241,9 @@ def execute_run(
     challenge_approver_argv: list[str] | None = None,
     idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
     sandbox_mode: str = "workspace-write",
+    secret_provider: ns.SecretProvider | None = None,
+    secret_delivery: str = "fd",
+    push_notifier: Callable[[], Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Execute or resume an approved Autopilot run under exclusive lock."""
     try:
@@ -2163,6 +2436,88 @@ def execute_run(
                     record("BLOCKED", note=scope_err)
                     return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": scope_err}
                 return time_stop("deadline_utc reached")
+
+            # Runner-only Decision Inbox reconciliation under exclusive `lock` (single-writer invariant!).
+            open_question = st.get("open_question")
+            answered_questions: dict[str, dict[str, Any]] = dict(st.get("answered_questions") or {})
+            committed_idem: set[str] = set(st.get("committed_idempotency_keys") or set())
+            unconsumed_answers_by_ms: set[str] = set(st.get("unconsumed_answers_by_ms") or set())
+
+            def try_commit_queued_answer(target_q: dict[str, Any]) -> dict[str, Any] | None:
+                # Synchronize with Gateway's `.inbox.lck` (strict lock order: `lock` -> `.inbox.lck`, never reversed!).
+                ev_dir = resolved_state / "evidence"
+                _reject_symlink(ev_dir, "evidence dir")
+                ev_dir.mkdir(parents=True, exist_ok=True)
+                ilock = ev_dir / ".inbox.lck"
+                _reject_symlink(ilock, ".inbox.lck")
+                iflags = os.O_CREAT | os.O_RDWR
+                if hasattr(os, "O_NOFOLLOW"):
+                    iflags |= os.O_NOFOLLOW
+                ifd = os.open(str(ilock), iflags, 0o600)
+                try:
+                    fcntl.flock(ifd, fcntl.LOCK_EX)
+                    queued_items = _read_inbox_queue(resolved_state)
+                finally:
+                    try:
+                        fcntl.flock(ifd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(ifd)
+                for qitem in queued_items:
+                    q_id = str(qitem.get("question_id") or "")
+                    q_seq = int(qitem.get("expected_state_seq") or 0)
+                    q_idem = str(qitem.get("idempotency_key") or "")
+                    q_dev = qitem.get("answered_by_device_id")
+                    q_scopes = set(str(s) for s in (qitem.get("answered_by_scopes") or []))
+                    if (
+                        q_id == target_q["question_id"]
+                        and q_seq == int(target_q["seq"])
+                        and q_idem
+                        and q_idem not in committed_idem
+                        and (q_dev is None or "decide" in q_scopes)
+                    ):
+                        ans_ev = {
+                            "question_id": target_q["question_id"],
+                            "expected_state_seq": int(target_q["seq"]),
+                            "idempotency_key": q_idem,
+                            "answer": str(qitem["answer"]),
+                            "answered_by_device_id": q_dev,
+                        }
+                        q_ms = target_q.get("milestone") or None
+                        record(
+                            "QUESTION_ANSWERED",
+                            milestone=q_ms,
+                            evidence=ans_ev,
+                            note=f"Committed owner decision for {target_q['question_id']}",
+                        )
+                        committed_idem.add(q_idem)
+                        answered_questions[target_q["question_id"]] = ans_ev
+                        if q_ms:
+                            unconsumed_answers_by_ms.add(q_ms)
+                        return ans_ev
+                return None
+
+            if open_question is not None:
+                if try_commit_queued_answer(open_question) is None:
+                    return EXIT_WAITING, {
+                        "status": "WAITING_FOR_OWNER",
+                        "run_id": run_id,
+                        "open_question": open_question,
+                        "human_summary": f"WAITING_FOR_OWNER: awaiting decision for '{open_question['question_id']}'.",
+                    }
+                open_question = None
+
+            # Resolve host-local secret references ONLY for explicitly approved plan references.
+            approved_secret_refs: list[str] = list(plan.get("secrets") or [])
+            resolved_secrets: dict[str, str] = {}
+            if approved_secret_refs:
+                provider = secret_provider or ns.get_secret_provider()
+                try:
+                    resolved_secrets = provider.resolve_many(approved_secret_refs)
+                except Exception as exc:
+                    msg = f"secret_unavailable: {exc}"
+                    record("BLOCKED", note=msg)
+                    return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": msg, "human_summary": f"BLOCKED: {msg}"}
+            redactor = ns.RedactionGuard(resolved_secrets.values())
 
             trailer_map = _find_trailer_commits(wt, run_id, approval["base_sha"])
             milestones: list[dict[str, Any]] = st["milestones"]
@@ -2393,10 +2748,12 @@ def execute_run(
                     if remaining_wall() <= _WORKER_START_MARGIN_S:
                         return time_stop("wall_s exhausted during quota backoff", mid, attempt)
 
-                # A quota-aborted attempt may have left partial or previously rejected
-                # edits. Only the retry worker can make those ready for verification.
+                # A quota-aborted attempt or an unconsumed owner decision may have left
+                # provisional edits. Suppress dirty-worktree recovery until a fresh worker
+                # consumes the owner's committed decision!
                 recover_dirty = (
                     is_resume and not quota_retry_pending and attempts_by_ms.get(mid, 0) > 0
+                    and mid not in unconsumed_answers_by_ms
                     and bool(_git_status_porcelain(wt, read_only=True).strip())
                 )
                 # Skip redundant recovery verify+CHALLENGE if this exact dirty worktree already failed CHALLENGE on resume.
@@ -2540,6 +2897,7 @@ def execute_run(
                 tmp_io = Path(tempfile.mkdtemp(prefix=f"nestra-io-{mid}-"))
                 prompt_file = tmp_io / "prompt.txt"
                 replan_out = tmp_io / "replan.json"
+                question_out = tmp_io / "question.json"
                 last_msg_file = tmp_io / "last_message.txt"
 
                 try:
@@ -2548,20 +2906,27 @@ def execute_run(
                         ms=ms,
                         done_ids=set(done_milestones.keys()),
                         wt=wt,
-                        last_error=last_error_by_ms.get(mid, ""),
+                        last_error=redactor.scrub_text(last_error_by_ms.get(mid, "")),
                         replan_out_path=replan_out,
                         recovered_dirty=bool(_git_status_porcelain(wt, read_only=True).strip()),
+                        owner_answers=list(answered_questions.values()),
+                        question_out_path=question_out,
                     )
                     prompt_file.write_text(prompt_text, encoding="utf-8")
 
-                    env = os.environ.copy()
-                    env["NESTRA_DEPTH"] = "1"
-                    env["NESTRA_RUN_ID"] = run_id
-                    env["NESTRA_MILESTONE_ID"] = mid
-                    env["NESTRA_ATTEMPT"] = str(attempt_num)
-                    env["NESTRA_WORKTREE"] = str(wt)
-                    env["NESTRA_PROMPT_FILE"] = str(prompt_file)
-                    env["NESTRA_REPLAN_OUT_FILE"] = str(replan_out)
+                    env = ns.build_minimal_subprocess_env(
+                        os.environ,
+                        overrides={
+                            "NESTRA_DEPTH": "1",
+                            "NESTRA_RUN_ID": run_id,
+                            "NESTRA_MILESTONE_ID": mid,
+                            "NESTRA_ATTEMPT": str(attempt_num),
+                            "NESTRA_WORKTREE": str(wt),
+                            "NESTRA_PROMPT_FILE": str(prompt_file),
+                            "NESTRA_REPLAN_OUT_FILE": str(replan_out),
+                            "NESTRA_QUESTION_OUT_FILE": str(question_out),
+                        },
+                    )
 
                     if worker_argv is not None:
                         cmd = list(worker_argv)
@@ -2599,6 +2964,8 @@ def execute_run(
                     if _deadline_left(deadline_ts) <= 0:
                         return time_stop("deadline_utc reached before worker", mid)
                     # Persist START + fsync BEFORE launching worker so SIGKILL still accounts for this session!
+                    # Note: do NOT clear `unconsumed_answers_by_ms` on START — only clear after the worker
+                    # actually launches and completes cleanly (prevents SIGKILL/launch_err committing stale provisional work!).
                     record("START", milestone=mid, attempt=attempt_num, note=f"Starting worker attempt {attempt_num}")
                     sessions_used += 1
                     attempts_by_ms[mid] = attempt_num
@@ -2607,28 +2974,35 @@ def execute_run(
                     if worker_budget <= 0:
                         return time_stop("deadline_utc reached before launch", mid, attempt_num)
                     event_path = resolved_state / "evidence" / f"events_{mid}_a{attempt_num}.jsonl"
-                    worker = _run_bounded_argv(
-                        cmd,
-                        cwd=wt,
-                        env=env,
-                        timeout_seconds=worker_budget,
-                        deadline_ts=deadline_ts,
-                        idle_timeout_seconds=idle_timeout_seconds,
-                        event_log_path=event_path,
-                        custom_launcher=worker_argv is not None,
-                        stdin_text=stdin_text,
-                        interrupt_flag=interrupt_flag,
-                        active_worker_tracker=(resolved_state, mid, attempt_num),
-                    )
+                    with ns.secret_delivery_context(resolved_secrets, mode=secret_delivery) as (sec_env, sec_fds):
+                        launch_env = dict(env)
+                        launch_env.update(sec_env)
+                        worker = _run_bounded_argv(
+                            cmd,
+                            cwd=wt,
+                            env=launch_env,
+                            timeout_seconds=worker_budget,
+                            deadline_ts=deadline_ts,
+                            idle_timeout_seconds=idle_timeout_seconds,
+                            event_log_path=event_path,
+                            custom_launcher=worker_argv is not None,
+                            stdin_text=stdin_text,
+                            interrupt_flag=interrupt_flag,
+                            active_worker_tracker=(resolved_state, mid, attempt_num),
+                            pass_fds=sec_fds,
+                            scrub_fn=redactor.scrub_text,
+                        )
                     rc, stdout, stderr, w_dur, timeout_kind, interrupted, launch_err = worker
                     wall_used_s = round(wall_used_s + w_dur, 3)
 
+                    safe_stdout = redactor.scrub_text(stdout[-4000:])
+                    safe_stderr = redactor.scrub_text(stderr[-4000:])
                     ev_log = resolved_state / "evidence" / f"worker_{mid}_a{attempt_num}.log"
                     _atomic_write_text(
                         ev_log,
                         f"RC={rc} TIMED_OUT={bool(timeout_kind)} TIMEOUT_KIND={timeout_kind} INTERRUPTED={interrupted} ELAPSED={w_dur}s\n\n"
                         f"{worker.diagnostics()}EVENT_LOG={event_path}\n"
-                        f"STDOUT:\n{stdout[-4000:]}\n\nSTDERR:\n{stderr[-4000:]}\n",
+                        f"STDOUT:\n{safe_stdout}\n\nSTDERR:\n{safe_stderr}\n",
                     )
 
                     if interrupted:
@@ -2652,6 +3026,11 @@ def execute_run(
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
+                    # Worker launched and ran without launch_err/SIGINT -> mark pending owner decision durably consumed!
+                    if mid in unconsumed_answers_by_ms and not timeout_kind and rc == 0:
+                        record("DECISION_CONSUMED", milestone=mid, attempt=attempt_num, note="Worker completed after consuming committed owner decision")
+                        unconsumed_answers_by_ms.discard(mid)
+
                     tamper_err = _check_worktree_plan_integrity(wt, approval)
                     if tamper_err:
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, note=tamper_err)
@@ -2673,6 +3052,60 @@ def execute_run(
                             "reason": scope_err,
                             "human_summary": f"BLOCKED: {scope_err}",
                         }
+
+                    # If worker opened an explicit owner question (`NESTRA_QUESTION_OUT_FILE`), pause cleanly in WAITING_FOR_OWNER!
+                    if rc == 0 and not timeout_kind and question_out.is_file() and not question_out.is_symlink():
+                        try:
+                            q_obj = json.loads(question_out.read_text(encoding="utf-8"))
+                        except Exception:
+                            q_obj = None
+                        if isinstance(q_obj, dict) and isinstance(q_obj.get("prompt"), str) and q_obj["prompt"].strip():
+                            raw_qid = str(q_obj.get("question_id") or "").strip()
+                            qid = raw_qid if _QUESTION_ID_RE.fullmatch(raw_qid) else f"q_{secrets.token_hex(6)}"
+                            q_prompt = redactor.scrub_text(q_obj["prompt"].strip()[:1200])
+                            raw_opts = q_obj.get("options") if isinstance(q_obj.get("options"), list) else []
+                            q_opts = [redactor.scrub_text(str(o).strip()[:160]) for o in raw_opts[:6] if str(o).strip()]
+                            q_seq = seq
+                            q_ev = {"question_id": qid, "prompt": q_prompt, "options": q_opts}
+                            record("QUESTION_OPENED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, evidence=q_ev, note=q_prompt[:200])
+                            _write_morning_digest(resolved_state, approval, entries)
+                            # Best-effort zero-content push notification (NEVER includes project name or question text!).
+                            # Measure & charge push duration strictly against wall_s / deadline_utc!
+                            push_t0 = time.monotonic()
+                            try:
+                                if push_notifier is not None:
+                                    push_notifier()
+                                else:
+                                    import nestra_auth as _na
+                                    import nestra_push as _np
+                                    _np.PushManager(_na.default_auth_dir()).notify_decision_needed(
+                                        timeout_s=max(0.2, min(5.0, remaining_wall()))
+                                    )
+                            except Exception:
+                                pass
+                            push_dur = round(time.monotonic() - push_t0, 3)
+                            if push_dur > 0:
+                                wall_used_s = round(wall_used_s + push_dur, 3)
+                                record("PUSH_NOTIFIED", milestone=mid, attempt=attempt_num, elapsed_s=push_dur, note="Zero-content push notification attempted")
+                            if remaining_wall() <= _WORKER_START_MARGIN_S:
+                                return time_stop(f"wall_s limit reached after push ({wall_used_s:.1f}s/{limits['wall_s']}s)", mid, attempt_num)
+                            # Re-check inbox under `lock` in case owner answered while push was dispatching!
+                            opened_obj = {
+                                "question_id": qid,
+                                "seq": q_seq,
+                                "milestone": mid,
+                                "prompt": q_prompt,
+                                "options": q_opts,
+                            }
+                            if try_commit_queued_answer(opened_obj) is not None:
+                                continue
+                            return EXIT_WAITING, {
+                                "status": "WAITING_FOR_OWNER",
+                                "run_id": run_id,
+                                "milestone": mid,
+                                "open_question": opened_obj,
+                                "human_summary": f"WAITING_FOR_OWNER on {mid}: {q_prompt[:120]}",
+                            }
 
                     if rc == 75:
                         # Persist the worker cost and pending retry before sleeping. Quota
@@ -2698,6 +3131,8 @@ def execute_run(
                         last_error_by_ms[mid] = f"Previous attempt timed out (rc=124) after {w_dur:.1f}s"
                         if remaining_wall() <= _CHECK_START_MARGIN_S:
                             return time_stop("wall_s exhausted on worker timeout", mid, attempt_num)
+                        if mid in unconsumed_answers_by_ms:
+                            continue
                         v_after_to = verify(wt, ms)
                         if v_after_to["interrupted"]:
                             record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note="SIGINT during post-timeout verify")
@@ -2743,6 +3178,8 @@ def execute_run(
                                 note=f"Worker exited rc={rc}",
                             )
                             last_error_by_ms[mid] = f"Worker exited rc={rc}: {(stderr or stdout).strip()[-300:]}"
+                            if mid in unconsumed_answers_by_ms:
+                                continue
                         else:
                             record(
                                 "WORKER_DONE",

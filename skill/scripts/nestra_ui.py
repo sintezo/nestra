@@ -38,14 +38,17 @@ import signal
 import socket
 import socketserver
 import stat
+import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
 import tty
 import urllib.parse
 import webbrowser
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -55,10 +58,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import nestra_auth as na  # noqa: E402
+import nestra_chat as nc  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
+import nestra_push as np  # noqa: E402
 import nestra_run as nr  # noqa: E402
+import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -67,6 +73,125 @@ _OS_ROOT_SYMLINKS = frozenset({Path("/var"), Path("/tmp"), Path("/etc")})
 _LAUNCH_LOCKS_GUARD = threading.Lock()
 _LAUNCH_LOCKS: dict[str, threading.Lock] = {}
 _DETACHED_PROCS: list[subprocess.Popen[Any]] = []
+_HANDOFF_WATCHERS_LOCK = threading.Lock()
+_HANDOFF_WATCHERS: dict[str, int] = {}
+
+
+def _is_run_lock_file_busy(state_dir: Path) -> bool:
+    """Non-blocking `lock` probe for write/launch paths ONLY (never called by read-only GETs)."""
+    lock_path = state_dir / nr.STATE_LOCK_FILENAME
+    if not lock_path.exists():
+        return False
+    nr._reject_symlink(lock_path, "lock file")
+    lflags = os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        lflags |= os.O_NOFOLLOW
+    fd = os.open(str(lock_path), lflags, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _has_pending_answer_for_open_question(state_dir: Path) -> bool:
+    st_now = nr.get_status(state_dir)
+    if st_now.get("status") == "COMPLETED":
+        return False
+    oq = st_now.get("open_question")
+    if not isinstance(oq, dict):
+        return False
+    qid = str(oq.get("question_id") or "")
+    try:
+        qseq = int(oq.get("seq") or 0)
+    except (TypeError, ValueError):
+        return False
+    for item in nr._read_inbox_queue(state_dir):
+        if str(item.get("question_id") or "") == qid and int(item.get("expected_state_seq") or 0) == qseq:
+            return True
+    return False
+
+
+def _schedule_handoff_resume_watcher(
+    runs_root: Path,
+    run_key: str,
+    st_dir: Path,
+    *,
+    worker_argv: list[str] | None,
+    challenge_argv: list[str] | None,
+) -> bool:
+    """Block on the runner's `lock` + exiting runner PID teardown, then resume if an open question has a queued answer.
+
+    Eliminates arbitrary polling timeouts when an owner submits an answer during slow runner exit/teardown.
+    """
+    key = str(st_dir.resolve())
+    with _HANDOFF_WATCHERS_LOCK:
+        if key in _HANDOFF_WATCHERS:
+            _HANDOFF_WATCHERS[key] += 1
+            return True
+        _HANDOFF_WATCHERS[key] = 1
+
+    def _watch() -> None:
+        seen_gen = 0
+        try:
+            lock_path = st_dir / nr.STATE_LOCK_FILENAME
+            nr._reject_symlink(lock_path, "lock file")
+            lflags = os.O_CREAT | os.O_RDWR
+            if hasattr(os, "O_NOFOLLOW"):
+                lflags |= os.O_NOFOLLOW
+            while True:
+                with _HANDOFF_WATCHERS_LOCK:
+                    seen_gen = _HANDOFF_WATCHERS.get(key, seen_gen)
+
+                # 1) Kernel-block on the runner's `lock` (0% CPU) until the active runner releases it.
+                fd = os.open(str(lock_path), lflags, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
+                # 2) If the exiting runner dropped `lock` but is still tearing down in `ps`,
+                #    wait cleanly until it exits (or re-acquires `lock` -> back to blocking flock).
+                while _find_active_runner_pid(st_dir) is not None:
+                    if not _has_pending_answer_for_open_question(st_dir):
+                        break
+                    if _is_run_lock_file_busy(st_dir):
+                        break
+                    time.sleep(0.05)
+
+                if not _has_pending_answer_for_open_question(st_dir):
+                    with _HANDOFF_WATCHERS_LOCK:
+                        if _HANDOFF_WATCHERS.get(key, 0) > seen_gen:
+                            continue
+                        _HANDOFF_WATCHERS.pop(key, None)
+                    return
+
+                code, _res = launch_detached_run(
+                    runs_root,
+                    run_key,
+                    force_resume=True,
+                    worker_argv=worker_argv,
+                    challenge_argv=challenge_argv,
+                )
+                if code != 409:
+                    with _HANDOFF_WATCHERS_LOCK:
+                        if _HANDOFF_WATCHERS.get(key, 0) > seen_gen:
+                            continue
+                        _HANDOFF_WATCHERS.pop(key, None)
+                    return
+                # Another runner or slow exit raced in between unlock and launch -> loop and wait cleanly.
+                time.sleep(0.05)
+        except Exception:
+            with _HANDOFF_WATCHERS_LOCK:
+                _HANDOFF_WATCHERS.pop(key, None)
+
+    threading.Thread(target=_watch, daemon=True).start()
+    return True
 
 
 def _get_launch_mutex(state_dir: Path) -> threading.Lock:
@@ -448,6 +573,8 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
                     "worktree_head": st["worktree_head"],
                     "approved_at": approved_at,
                     "journal_entries": st["journal_entries"],
+                    "has_open_question": bool(st.get("open_question")),
+                    "open_question": st.get("open_question"),
                 }
             )
         except Exception as exc:
@@ -636,6 +763,9 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         },
         "final_report": final_report,
         "digest": digest,
+        "open_question": st.get("open_question"),
+        "answered_questions": st.get("answered_questions", {}),
+        "secrets": list(plan.get("secrets") or []),
     }
 
 
@@ -786,6 +916,7 @@ def approve_via_cockpit(
     plan_path: str = "",
     run_id: str,
     expected_plan_sha256: str | None = None,
+    expected_base_sha: str | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
     resolved_root = _validate_runs_root(runs_root)
@@ -803,6 +934,7 @@ def approve_via_cockpit(
         repo_path=resolved_repo,
         plan_path=resolved_plan,
         expected_plan_sha256=expected_plan_sha256,
+        expected_base_sha=expected_base_sha,
         run_id=run_id,
         state_dir=state_dir,
     )
@@ -836,7 +968,7 @@ def launch_detached_run(
             except BlockingIOError:
                 return 409, {"ok": False, "error": "already_running", "run_key": run_key}
 
-            if _is_run_lock_held(st_dir):
+            if _is_run_lock_held(st_dir) or _is_run_lock_file_busy(st_dir):
                 return 409, {"ok": False, "error": "already_running", "run_key": run_key}
 
             st = nr.get_status(st_dir)
@@ -950,13 +1082,82 @@ def stop_detached_run(runs_root: Path, run_key: str) -> tuple[int, dict[str, Any
     return 202, {"ok": True, "stopped": True, "pid": pid, "signal": "SIGINT"}
 
 
+def _make_solid_png(width: int = 192, height: int = 192, rgb: tuple[int, int, int] = (15, 118, 110)) -> bytes:
+    """Generate a valid minimal PNG icon using stdlib `zlib` + `struct` (zero dependencies)."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+    row = b"\x00" + bytes(rgb) * width
+    raw = row * height
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+
+
+PWA_ICON_PNG = _make_solid_png()
+PWA_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#FAF7F2"/>'
+    '<path d="M12 50V14l34 36V14M20 50V30l18 20M26 14l9 10V14M52 14v36" '
+    'fill="none" stroke="#0F766E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>'
+    "</svg>\n"
+).encode("utf-8")
+
+PWA_MANIFEST = json.dumps(
+    {
+        "name": "Nestra Mission Control",
+        "short_name": "Nestra",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#FAF7F2",
+        "theme_color": "#0F766E",
+        "icons": [
+            {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        ],
+    },
+    indent=2,
+).encode("utf-8")
+
+PWA_SW_JS = (
+    'const CACHE = "nestra-shell-v0.9.0";\n'
+    'const SHELL_ASSETS = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png"];\n'
+    'self.addEventListener("install", e => {\n'
+    '  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL_ASSETS)).then(() => self.skipWaiting()));\n'
+    '});\n'
+    'self.addEventListener("activate", e => {\n'
+    '  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith("nestra-shell-") && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));\n'
+    '});\n'
+    'self.addEventListener("fetch", e => {\n'
+    '  const req = e.request;\n'
+    '  if (req.method !== "GET") return;\n'
+    '  if (req.headers.get("Authorization") || req.headers.get("X-Nestra-CSRF")) return;\n'
+    '  const url = new URL(req.url);\n'
+    '  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || !SHELL_ASSETS.includes(url.pathname)) return;\n'
+    '  e.respondWith(caches.match(req).then(hit => hit || fetch(req)));\n'
+    '});\n'
+    'self.addEventListener("push", e => {\n'
+    '  e.waitUntil(self.registration.showNotification("Nestra", { body: "Nestra czeka na decyzj\\u0119", icon: "/icon-192.png", tag: "nestra-decision" }));\n'
+    '});\n'
+    'self.addEventListener("notificationclick", e => {\n'
+    '  e.notification.close();\n'
+    '  e.waitUntil(clients.openWindow("/"));\n'
+    '});\n'
+).encode("utf-8")
+
+
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0F766E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Nestra · Mission Control</title>
-<link rel="icon" href="data:,">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <style>
   :root {
     --paper:#FAF7F2; --white:#FFFFFF; --ink:#1A1D1A; --muted:#626963; --line:#E4E2DA;
@@ -1189,8 +1390,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .pair-gate { max-width:460px; margin:40px auto; padding:32px }
   .pair-gate input { width:100%; padding:12px; border:1px solid #D6D7CF; border-radius:9px; margin:12px 0; font:inherit }
   @media (max-width:640px) {
-    #btn-nodes { padding:8px 10px; font-size:13px }
+    #btn-nodes, #btn-chat { padding:8px 10px; font-size:13px }
   }
+  #chat-modal { width:min(620px,95vw); padding:28px }
+  #chat-modal textarea, #chat-modal input { width:100%; padding:10px 12px; border:1px solid #D6D7CF; border-radius:9px; background:var(--white); font:inherit }
+  .chat-tabs { display:flex; gap:8px; margin-bottom:14px }
+  .chat-tabs button[aria-selected="true"] { background:var(--green); color:white; border-color:transparent }
+  .chat-log { max-height:260px; overflow-y:auto; display:grid; gap:10px; margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:12px; background:#FCFBF8 }
+  .chat-msg { font-size:14px; white-space:pre-wrap }
+  .chat-msg strong { display:block; font-size:12px; color:var(--muted) }
+  .inbox-form { margin-top:12px; display:grid; gap:8px }
+  .inbox-opts { display:flex; flex-wrap:wrap; gap:6px }
+  .inbox-form input { width:100%; padding:9px 11px; border:1px solid #DFBDAE; border-radius:8px; background:var(--white) }
 </style>
 </head>
 <body>
@@ -1205,6 +1416,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <button class="plain" id="btn-refresh" aria-label="Refresh" title="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
       </button>
+      <button id="btn-chat" title="Project Chat (Consult &amp; Plan)">Chat</button>
       <button id="btn-nodes" title="Devices &amp; federated nodes">Nodes</button>
       <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add project</button>
     </div>
@@ -1297,6 +1509,40 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <p id="nodes-error" role="alert" style="color:#993E20;font-size:13px;margin-top:8px"></p>
     <div id="peers-list" style="margin-top:10px"></div>
   </section>
+</dialog>
+<dialog id="chat-modal" aria-labelledby="chat-title">
+  <div class="frame-bar" style="padding:0;height:auto;margin-bottom:10px">
+    <h2 id="chat-title" style="font:normal 26px var(--serif)">Project Chat</h2>
+    <button type="button" class="plain" id="btn-chat-close" aria-label="Close">Close ×</button>
+  </div>
+  <p class="meta" style="margin:0 0 12px">Chat is strictly separated from execution — messages never start runs or approve plans automatically.</p>
+  <div class="chat-tabs" role="tablist">
+    <button type="button" id="tab-consult" role="tab" aria-selected="true">Consult (read-only)</button>
+    <button type="button" id="tab-plan" role="tab" aria-selected="false">Plan (Vision → Draft)</button>
+  </div>
+  <section id="panel-consult">
+    <div id="chat-history" class="chat-log"><p class="meta">Ask about progress, diffs, blockers, or Morning Digest.</p></div>
+    <form id="consult-form" class="row">
+      <input id="inp-consult" placeholder="Ask Nestra about the selected project…" required style="flex:1 1 260px">
+      <button class="primary">Ask</button>
+    </form>
+  </section>
+  <section id="panel-plan" hidden>
+    <form id="draft-form" style="display:grid;gap:10px">
+      <label for="inp-draft-target">Project ID or local folder</label>
+      <input id="inp-draft-target" placeholder="Registered project_id (remote) or /path/to/repo (local)" required>
+      <label for="inp-draft-vision">Vision</label>
+      <textarea id="inp-draft-vision" rows="3" placeholder="Describe what you want Nestra to build and verify…" required></textarea>
+      <button class="primary">Generate immutable draft</button>
+    </form>
+    <div id="draft-preview" hidden style="margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px">
+      <div id="draft-details" style="font-size:13px"></div>
+      <label for="inp-draft-runid" style="display:block;margin-top:10px;font-size:13px;font-weight:600">Project run ID</label>
+      <input id="inp-draft-runid" style="margin-top:4px">
+      <button type="button" id="btn-draft-approve" class="primary" style="width:100%;margin-top:10px">Approve bound plan (decide)</button>
+    </div>
+  </section>
+  <p id="chat-error" role="alert" style="color:#993E20;font-size:13px;margin-top:8px"></p>
 </dialog>
 <script>
 let csrfToken = __CSRF_TOKEN_JSON__;
@@ -1536,6 +1782,20 @@ function renderRuns(list) {
 }
 
 function decision(d, current) {
+  if (d.status === "WAITING_FOR_OWNER" && d.open_question) {
+    const q = d.open_question;
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const optBtns = opts.map(o => `<button type="button" class="inbox-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join("");
+    return `<div class="decision attention" style="display:block">
+      <div class="row">${icon("attention")}<strong>Decision needed</strong></div>
+      <p style="margin-top:8px">${esc(q.prompt || "")}</p>
+      <form class="inbox-form" data-qid="${esc(q.question_id)}" data-seq="${intVal(q.seq)}">
+        ${optBtns ? `<div class="inbox-opts">${optBtns}</div>` : ""}
+        <input class="inbox-answer" placeholder="Type your decision…" required>
+        <div class="actions"><button class="primary">Submit decision &amp; resume</button></div>
+      </form>
+    </div>`;
+  }
   const style = tone(d.status);
   let title = "Needs your decision", text = "", action = "";
   if (d.status === "RUNNING") {
@@ -2389,6 +2649,122 @@ byId("btn-peer-add").onclick = async () => {
   }
 };
 
+root.onsubmit = async event => {
+  const formEl = event.target.closest(".inbox-form");
+  if (!formEl) return;
+  event.preventDefault();
+  const qid = formEl.dataset.qid;
+  const expSeq = intVal(formEl.dataset.seq);
+  const answer = formEl.querySelector(".inbox-answer")?.value.trim() || "";
+  if (!qid || !answer) return;
+  const btn = formEl.querySelector("button.primary");
+  if (btn) btn.disabled = true;
+  try {
+    const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+    const idem = "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+    await apiPost(`/api/v1/runs/${encodeURIComponent(runKey)}/questions/${encodeURIComponent(qid)}/answer`, {
+      answer, expected_state_seq: expSeq, idempotency_key: idem, resume: true
+    }, peerUrl);
+    showToast("Decision queued for Autopilot runner.");
+    await refreshAll();
+  } catch (e) {
+    showToast(e.message || "Could not submit decision.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+root.addEventListener("click", ev => {
+  const opt = ev.target.closest(".inbox-opt");
+  if (!opt) return;
+  const inp = opt.closest(".inbox-form")?.querySelector(".inbox-answer");
+  if (inp) { inp.value = opt.dataset.opt || ""; inp.focus(); }
+});
+
+const chatModal = byId("chat-modal");
+let activeDraft = null;
+function setChatTab(mode) {
+  const isConsult = mode === "consult";
+  byId("tab-consult").setAttribute("aria-selected", String(isConsult));
+  byId("tab-plan").setAttribute("aria-selected", String(!isConsult));
+  byId("panel-consult").hidden = !isConsult;
+  byId("panel-plan").hidden = isConsult;
+  byId("chat-error").textContent = "";
+}
+async function loadChatHistory() {
+  const box = byId("chat-history");
+  if (!selectedKey) { box.innerHTML = '<p class="meta">Select a project first to consult on its status.</p>'; return; }
+  const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+  try {
+    const data = await apiGet(`/api/v1/runs/${encodeURIComponent(runKey)}/chat`, peerUrl);
+    const msgs = Array.isArray(data.messages) ? data.messages : [];
+    box.innerHTML = msgs.map(m =>
+      `<div class="chat-msg"><strong>${esc(m.author || "Owner")}</strong>${esc(m.question)}</div>` +
+      `<div class="chat-msg"><strong>Nestra (Consult · read-only)</strong>${esc(m.reply)}</div>`
+    ).join("") || '<p class="meta">Ask about progress, diffs, blockers, or Morning Digest.</p>';
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    box.innerHTML = `<p class="meta">${esc(e.message || "Chat requires chat scope.")}</p>`;
+  }
+}
+byId("btn-chat").onclick = () => { chatModal.showModal(); setChatTab("consult"); loadChatHistory(); };
+byId("btn-chat-close").onclick = () => chatModal.close();
+byId("tab-consult").onclick = () => { setChatTab("consult"); loadChatHistory(); };
+byId("tab-plan").onclick = () => setChatTab("plan");
+byId("consult-form").onsubmit = async ev => {
+  ev.preventDefault();
+  byId("chat-error").textContent = "";
+  if (!selectedKey) { byId("chat-error").textContent = "Select a project first."; return; }
+  const inp = byId("inp-consult");
+  const msg = inp.value.trim();
+  if (!msg) return;
+  try {
+    const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+    await apiPost(`/api/v1/runs/${encodeURIComponent(runKey)}/chat/consult`, { message: msg }, peerUrl);
+    inp.value = "";
+    await loadChatHistory();
+  } catch (e) { byId("chat-error").textContent = e.message; }
+};
+byId("draft-form").onsubmit = async ev => {
+  ev.preventDefault();
+  byId("chat-error").textContent = "";
+  const target = byId("inp-draft-target").value.trim();
+  const vision = byId("inp-draft-vision").value.trim();
+  if (!target || !vision) return;
+  const body = target.includes("/") ? { repo: target, vision } : { project_id: target, vision };
+  try {
+    const draft = await apiPost("/api/v1/drafts", body);
+    activeDraft = draft;
+    byId("draft-details").innerHTML =
+      `<p><strong>Draft ${esc(draft.draft_id)}</strong> (immutable)</p>` +
+      `<p>Goal: ${esc(draft.goal)}</p>` +
+      `<p>Base commit: <code>${esc((draft.base_commit || "").slice(0, 12))}</code> · Plan hash: <code>${esc((draft.plan_sha256 || "").slice(0, 12))}</code></p>`;
+    byId("inp-draft-runid").value = draft.suggested_run_id || "";
+    byId("draft-preview").hidden = false;
+  } catch (e) { byId("chat-error").textContent = e.message; }
+};
+byId("btn-draft-approve").onclick = async () => {
+  if (!activeDraft) return;
+  byId("chat-error").textContent = "";
+  try {
+    const run_id = byId("inp-draft-runid").value.trim();
+    const res = await apiPost(`/api/v1/drafts/${encodeURIComponent(activeDraft.draft_id)}/approve`, {
+      node_id: activeDraft.node_id,
+      base_commit: activeDraft.base_commit,
+      plan_sha256: activeDraft.plan_sha256,
+      run_id,
+    });
+    activeDraft = null;
+    byId("draft-preview").hidden = true;
+    chatModal.close();
+    showToast("Draft approved and added.");
+    await refreshAll(res.run_key);
+  } catch (e) { byId("chat-error").textContent = e.message; }
+};
+
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
 refreshAll();
 setInterval(() => { if (!refreshing) refreshAll(); }, 2500);
 </script>
@@ -2432,6 +2808,8 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.device_store = na.DeviceStore(resolved_auth_dir)
         self.node_id = self.device_store.get_node_id()
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
+        self.chat_store = nc.ChatAndDraftStore(self.device_store.auth_dir)
+        self.push_manager = np.PushManager(self.device_store.auth_dir)
         self.public_origins = tuple(
             dict.fromkeys(
                 ng.normalize_origin(o, allow_http_loopback=False, reject_loopback=True)
@@ -2564,7 +2942,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "hostname": socket.gethostname().split(".")[0],
             "version": VERSION,
             "api_version": "v1",
-            "capabilities": ["runs", "changes", "digest", "sse_events", "device_pairing", "project_registry"],
+            "capabilities": [
+                "runs", "changes", "digest", "sse_events", "device_pairing", "project_registry",
+                "pwa", "project_chat", "plan_drafts", "decision_inbox", "zero_content_push", "secret_refs",
+            ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "scopes": sorted(principal.scopes) if principal else [],
             "device_id": principal.device_id if principal else None,
@@ -2711,6 +3092,41 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
 
         try:
+            # Static PWA shell assets (never cached with credentials; zero CSRF tokens embedded).
+            if path == "/manifest.webmanifest":
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
+                if ctx is None:
+                    return
+                self._send_bytes(200, PWA_MANIFEST, "application/manifest+json; charset=utf-8", ctx=ctx)
+                return
+
+            if path == "/sw.js":
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
+                if ctx is None:
+                    return
+                self._send_bytes(
+                    200,
+                    PWA_SW_JS,
+                    "application/javascript; charset=utf-8",
+                    extra_headers={"Service-Worker-Allowed": "/"},
+                    ctx=ctx,
+                )
+                return
+
+            if path == "/icon.svg":
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
+                if ctx is None:
+                    return
+                self._send_bytes(200, PWA_ICON_SVG, "image/svg+xml", ctx=ctx)
+                return
+
+            if path == "/icon-192.png":
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
+                if ctx is None:
+                    return
+                self._send_bytes(200, PWA_ICON_PNG, "image/png", ctx=ctx)
+                return
+
             # Static UI shell (never embeds loopback CSRF token on remote public origins!).
             if path == "/" or path == "/index.html":
                 ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
@@ -2752,7 +3168,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     self._send_json(200, _browse(query.get("path", [""])[0]), ctx=ctx)
                 return
 
-            # Admin device listing (loopback owner OR `admin` scope).
+            # Admin device & push subscription listing (loopback owner OR `admin` scope).
             if path == "/api/v1/devices":
                 ctx = self._authorize(method="GET", path=path, required_scope="admin")
                 if ctx is None:
@@ -2762,6 +3178,27 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     {"node_id": self.server.node_id, "devices": self.server.device_store.list_devices()},
                     ctx=ctx,
                 )
+                return
+
+            if path == "/api/v1/push/subscriptions":
+                ctx = self._authorize(method="GET", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                self._send_json(
+                    200,
+                    {"node_id": self.server.node_id, "subscriptions": self.server.push_manager.list_subscriptions()},
+                    ctx=ctx,
+                )
+                return
+
+            # Chat history requires `chat` scope (or loopback owner).
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "chat":
+                ctx = self._authorize(method="GET", path=path, required_scope="chat")
+                if ctx is None:
+                    return
+                resolve_run_dir(self.server.runs_root, parts[3])
+                hist = self.server.chat_store.get_history(f"run:{parts[3]}")
+                self._send_json(200, {"node_id": self.server.node_id, "run_key": parts[3], "messages": hist}, ctx=ctx)
                 return
 
             # All other read endpoints require `read` scope (or loopback owner).
@@ -2784,6 +3221,55 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(
                     200,
                     {"node_id": self.server.node_id, "projects": self.server.project_registry.list_public()},
+                    ctx=ctx,
+                )
+                return
+
+            if path == "/api/v1/inbox":
+                runs = discover_runs(self.server.runs_root)
+                items = []
+                for r in runs:
+                    if r.get("open_question"):
+                        items.append(
+                            {
+                                "node_id": self.server.node_id,
+                                "run_key": r["run_key"],
+                                "run_id": r["run_id"],
+                                "host_name": r["host_name"],
+                                "status": r["status"],
+                                "open_question": r["open_question"],
+                            }
+                        )
+                self._send_json(200, {"node_id": self.server.node_id, "items": items}, ctx=ctx)
+                return
+
+            if path == "/api/v1/drafts":
+                is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                self._send_json(
+                    200,
+                    {"node_id": self.server.node_id, "drafts": self.server.chat_store.list_drafts(include_paths=is_owner)},
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 4 and parts[:3] == ["api", "v1", "drafts"]:
+                is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                draft = self.server.chat_store.get_draft(parts[3])
+                self._send_json(200, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
+                return
+
+            if path == "/api/v1/push/vapid-key":
+                self._send_json(200, self.server.push_manager.ensure_vapid_keys(), ctx=ctx)
+                return
+
+            if path == "/api/v1/secrets/status":
+                provider = ns.get_secret_provider()
+                raw_refs = (query.get("refs", [""])[0] or "").strip()
+                refs = ns.validate_secret_refs([r.strip() for r in raw_refs.split(",") if r.strip()]) if raw_refs else []
+                present = {ref: bool(provider.get_secret(ref)) for ref in refs}
+                self._send_json(
+                    200,
+                    {"provider": provider.name, "available": provider.available(), "refs": present},
                     ctx=ctx,
                 )
                 return
@@ -2962,12 +3448,178 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(201, rec, ctx=ctx)
                 return
 
-            # Decide endpoints: inspect-plan, approve, run actions (start/run/resume/stop).
+            if path == "/api/v1/push/test":
+                ctx = self._authorize(method="POST", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                res = self.server.push_manager.notify_decision_needed()
+                self._send_json(200, res, ctx=ctx)
+                return
+
+            if path == "/api/v1/push/subscribe":
+                ctx = self._authorize(method="POST", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                sub = self.server.push_manager.register_subscription(
+                    endpoint=str(body.get("endpoint") or ""),
+                    device_id=ctx.principal.device_id if ctx.principal else None,
+                    keys=body.get("keys") if isinstance(body.get("keys"), dict) else None,
+                )
+                self._send_json(201, sub, ctx=ctx)
+                return
+
+            # Project Chat (`chat` scope ONLY: read-only Consult + immutable Plan drafts; NEVER executes or approves!).
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "runs"] and parts[4:] == ["chat", "consult"]:
+                ctx = self._authorize(method="POST", path=path, required_scope="chat")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                run_key = parts[3]
+                detail = get_run_detail(self.server.runs_root, run_key)
+                changes = get_run_changes(self.server.runs_root, run_key)
+                entry = self.server.chat_store.append_consult_exchange(
+                    scope_key=f"run:{run_key}",
+                    question=str(body.get("message") or ""),
+                    run_snapshot=detail,
+                    changes=changes,
+                    author=(ctx.principal.label if ctx.principal else "owner"),
+                )
+                self._send_json(200, {"node_id": self.server.node_id, "run_key": run_key, "entry": entry}, ctx=ctx)
+                return
+
+            if path == "/api/v1/drafts":
+                ctx = self._authorize(method="POST", path=path, required_scope="chat")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                repo_str, _ = self._resolve_project_inputs(ctx, body)
+                project_id = str(body.get("project_id") or "").strip() or None
+                draft = self.server.chat_store.create_plan_draft(
+                    node_id=self.server.node_id,
+                    repo_path=Path(repo_str),
+                    project_id=project_id,
+                    vision=str(body.get("vision") or ""),
+                    allowed_scope=body.get("allowed_scope") if isinstance(body.get("allowed_scope"), list) else None,
+                    limits=body.get("limits") if isinstance(body.get("limits"), dict) else None,
+                    secret_refs=body.get("secrets") if isinstance(body.get("secrets"), list) else None,
+                    author=(ctx.principal.label if ctx.principal else "owner"),
+                )
+                is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                self._send_json(201, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
+                return
+
+            # Decide endpoints: inspect-plan, approve, draft approve, decision inbox answer, run actions.
             ctx = self._authorize(method="POST", path=path, required_scope="decide")
             if ctx is None:
                 return
             body = self._read_json_body(ctx)
             if body is None:
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "drafts"] and parts[4] == "approve":
+                # Require explicit binding of node_id, base_commit, plan_sha256, and run_id —
+                # serialized atomically per draft under ChatAndDraftStore lock (prevents parallel double approval!).
+                req_node = str(body.get("node_id") or "").strip()
+                req_base = str(body.get("base_commit") or "").strip()
+                req_sha = str(body.get("plan_sha256") or "").strip()
+                run_id = str(body.get("run_id") or "").strip()
+                if not run_id:
+                    raise ValueError("run_id is required")
+
+                def _do_approve(draft: dict[str, Any]) -> dict[str, Any]:
+                    if req_node != self.server.node_id or draft.get("node_id") != self.server.node_id:
+                        raise ValueError("draft_node_mismatch")
+                    if req_sha != draft.get("plan_sha256") or nr._canonical_hash(draft["plan"]) != draft.get("plan_sha256"):
+                        raise ValueError("draft_plan_sha256_mismatch")
+                    if req_base != draft.get("base_commit"):
+                        raise ValueError("draft_base_commit_mismatch")
+                    repo_path = Path(str(draft["repo_path"]))
+                    # Materialize canonical plan cleanly outside the repo, passing verified `expected_base_sha`
+                    # all the way into `approve_plan()` so worktree creation pins that exact SHA (zero TOCTOU!).
+                    tmp_fd, tmp_plan_name = tempfile.mkstemp(
+                        prefix=".draft-approve-", suffix=".json", dir=str(self.server.device_store.auth_dir)
+                    )
+                    tmp_plan_path = Path(tmp_plan_name)
+                    try:
+                        os.fchmod(tmp_fd, 0o600)
+                        os.write(tmp_fd, json.dumps(draft["plan"], indent=2, ensure_ascii=False).encode("utf-8"))
+                        os.fsync(tmp_fd)
+                        os.close(tmp_fd)
+                        tmp_fd = -1
+                        return approve_via_cockpit(
+                            runs_root=self.server.runs_root,
+                            repo_path=str(repo_path),
+                            plan_path=str(tmp_plan_path),
+                            run_id=run_id,
+                            expected_plan_sha256=draft["plan_sha256"],
+                            expected_base_sha=draft["base_commit"],
+                        )
+                    finally:
+                        if tmp_fd >= 0:
+                            os.close(tmp_fd)
+                        try:
+                            tmp_plan_path.unlink()
+                        except OSError:
+                            pass
+
+                try:
+                    res = self.server.chat_store.approve_draft_atomically(
+                        parts[3], run_id=run_id, approve_fn=_do_approve
+                    )
+                except FileExistsError as exc:
+                    msg = str(exc)
+                    if msg.startswith("draft_already_approved:"):
+                        self._send_json(409, {"error": "draft_already_approved", "run_key": msg.split(":", 1)[1]}, ctx=ctx)
+                        return
+                    raise
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    res.pop("state_dir", None)
+                self._send_json(201, res, ctx=ctx)
+                return
+
+            # Decision Inbox answer: Gateway queues into inbox_queue.jsonl ONLY; runner alone commits under flock!
+            if len(parts) == 7 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "questions" and parts[6] == "answer":
+                run_key = parts[3]
+                question_id = parts[5]
+                st_dir = resolve_run_dir(self.server.runs_root, run_key)
+                queued = nr.enqueue_owner_decision(
+                    st_dir,
+                    question_id=question_id,
+                    answer=str(body.get("answer") or ""),
+                    expected_state_seq=int(body.get("expected_state_seq") or 0),
+                    idempotency_key=str(body.get("idempotency_key") or ""),
+                    answered_by_device_id=ctx.principal.device_id if ctx.principal else None,
+                    answered_by_scopes=sorted(ctx.principal.scopes) if ctx.principal else [],
+                )
+                payload: dict[str, Any] = {"ok": True, "run_key": run_key, **queued}
+                if body.get("resume") is True:
+                    _code, launch_res = launch_detached_run(
+                        self.server.runs_root,
+                        run_key,
+                        force_resume=True,
+                        worker_argv=self.server.worker_argv,
+                        challenge_argv=self.server.challenge_argv,
+                    )
+                    # If a runner is still holding `lock` (e.g. exiting WAITING_FOR_OWNER),
+                    # arm a kernel-blocking `flock(lock)` handoff watcher with no arbitrary timeout!
+                    if _code == 409 and launch_res.get("error") == "already_running":
+                        _schedule_handoff_resume_watcher(
+                            self.server.runs_root,
+                            run_key,
+                            st_dir,
+                            worker_argv=self.server.worker_argv,
+                            challenge_argv=self.server.challenge_argv,
+                        )
+                        launch_res = dict(launch_res, handoff_scheduled=True)
+                    payload["launch"] = launch_res
+                self._send_json(202, payload, ctx=ctx)
                 return
 
             if path in ("/api/inspect-plan", "/api/v1/inspect-plan", "/api/approve", "/api/v1/approve"):
@@ -3269,6 +3921,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_gw.add_argument("--origin", default="", help="Your Tailscale Serve HTTPS origin (e.g. https://host.ts.net).")
     p_gw.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    p_sec = sub.add_parser("secrets", help="Check or store host-local secret references (never prints values).")
+    p_sec.add_argument("action", choices=("check", "set"), help="Sub-action: check or set (reads value from stdin).")
+    p_sec.add_argument("--ref", default="", help="Single secret reference name (for set).")
+    p_sec.add_argument("--refs", default="", help="Comma-separated secret reference names (for check).")
+    p_sec.add_argument("--backend", default="", help="Optional backend override: auto, keychain, secret-tool, op, env.")
+    p_sec.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_push = sub.add_parser("push", help="Manage zero-content WebPush VAPID keys and subscriptions.")
+    p_push.add_argument("action", choices=("vapid-key", "subscriptions", "test"), help="Sub-action.")
+    p_push.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
+    p_push.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     # Delegate core Autopilot commands seamlessly
     for name in ("validate", "approve", "run", "resume", "status"):
         p_del = sub.add_parser(name, add_help=False, help=f"Forward `{name}` directly to nestra_run.py.")
@@ -3358,6 +4022,47 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"removed": removed, "project_id": args.project_id}, indent=2, ensure_ascii=False))
             else:
                 print(f"{'Removed' if removed else 'Not found'}: {args.project_id}")
+            return 0
+
+        if args.command == "secrets":
+            provider = ns.get_secret_provider(args.backend or None)
+            if args.action == "check":
+                refs = ns.validate_secret_refs([r.strip() for r in args.refs.split(",") if r.strip()]) if args.refs else []
+                status = {ref: bool(provider.get_secret(ref)) for ref in refs}
+                out = {"provider": provider.name, "available": provider.available(), "refs": status}
+                if args.json:
+                    print(json.dumps(out, indent=2, ensure_ascii=False))
+                else:
+                    print(f"SecretProvider: {provider.name} (available={provider.available()})")
+                    for r, ok in status.items():
+                        print(f"  {r}: {'PRESENT' if ok else 'MISSING'}")
+                return 0
+            if not args.ref:
+                raise ValueError("--ref is required for `nestra secrets set`")
+            ns.validate_secret_refs([args.ref])
+            val = sys.stdin.read().rstrip("\r\n")
+            if not val:
+                raise ValueError("secret value must be supplied on stdin (never via CLI argv)")
+            provider.set_secret(args.ref, val)
+            if args.json:
+                print(json.dumps({"ok": True, "ref": args.ref, "provider": provider.name}))
+            else:
+                print(f"Stored secret reference '{args.ref}' in {provider.name}.")
+            return 0
+
+        if args.command == "push":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            pm = np.PushManager(ad)
+            if args.action == "vapid-key":
+                keys = pm.ensure_vapid_keys()
+                print(json.dumps(keys, indent=2) if args.json else f"VAPID public key ({keys['alg']}): {keys['public_key']}")
+                return 0
+            if args.action == "subscriptions":
+                subs = pm.list_subscriptions()
+                print(json.dumps({"subscriptions": subs}, indent=2) if args.json else f"Registered push subscriptions: {len(subs)}")
+                return 0
+            res = pm.notify_decision_needed()
+            print(json.dumps(res, indent=2, ensure_ascii=False) if args.json else f"Sent zero-content notification {res['notification_id']} ({res['delivered']}/{res['attempted']}).")
             return 0
 
         if args.command == "gateway":
