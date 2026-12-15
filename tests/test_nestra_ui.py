@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skill" / "scripts"
@@ -21,6 +22,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import nestra_run as nr  # noqa: E402
 import nestra_ui as ui  # noqa: E402
+import verify_delivery as vd  # noqa: E402
+from tests.test_living_eyes import _playwright_chromium_ready  # noqa: E402
 from tests.test_nestra_run import _base_plan, _init_git_repo, _make_worker, _write_plan  # noqa: E402
 
 
@@ -280,6 +283,152 @@ else:
             finally:
                 srv2.shutdown()
                 srv2.server_close()
+
+    def test_owner_priority_and_short_host_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runs"
+            repo = Path(tmp) / "repo"
+            _init_git_repo(repo)
+            plan = _write_plan(repo, _base_plan())
+            decisions = {"STALLED", "BLOCKED", "BUDGET_EXHAUSTED", "INTERRUPTED", "CORRUPT", "READY"}
+            for status in sorted(decisions) + ["RUNNING", "COMPLETED"]:
+                app = ui.approve_via_cockpit(
+                    runs_root=root, repo_path=str(repo), plan_path=str(plan), run_id=status.lower()
+                )
+                state = Path(app["state_dir"])
+                if status == "CORRUPT":
+                    (state / "approval.json").write_text("{", encoding="utf-8")
+                elif status not in {"READY", "RUNNING"}:
+                    nr._append_journal_entry(state / "journal.jsonl", {"event": status})
+
+            with mock.patch.object(ui, "_is_run_lock_held", lambda path: path.name == "running"), \
+                    mock.patch.object(ui.socket, "gethostname", return_value="studio.local"):
+                runs = ui.discover_runs(root)
+                self.assertCountEqual([r["status"] for r in runs[:-2]], decisions)
+                self.assertEqual([r["status"] for r in runs[-2:]], ["RUNNING", "COMPLETED"])
+                self.assertEqual({r["host_name"] for r in runs}, {"studio"})
+                self.assertEqual(ui.get_run_detail(root, runs[-1]["run_key"])["host_name"], "studio")
+
+    def test_owner_screen_in_chromium(self) -> None:
+        """Exercise the real HTTP app, including a poll with the drawer, log and preview open."""
+        if not _playwright_chromium_ready():
+            self.skipTest("Local Playwright Chromium unavailable")
+        playwright, _ = vd._resolve_trusted_playwright_module(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runs"
+            repo = Path(tmp) / "repo"
+            _init_git_repo(repo)
+            plan = _write_plan(repo, _base_plan())
+            for name in ("ready", "working", "blocked", "paused", "budget", "complete", "report"):
+                app = ui.approve_via_cockpit(
+                    runs_root=root, repo_path=str(repo), plan_path=str(plan), run_id="project-" + name
+                )
+                state = Path(app["state_dir"])
+                journal = state / "journal.jsonl"
+                evidence = state / "evidence"
+                if name == "ready":
+                    continue
+                nr._append_journal_entry(journal, {"event": "DONE", "milestone": "M1", "head": "abcdef1234"})
+                if name == "blocked":
+                    nr._append_journal_entry(journal, {"event": "BLOCKED", "note": "challenge_unavailable_rc_75"})
+                elif name == "paused":
+                    nr._append_journal_entry(journal, {"event": "INTERRUPTED", "note": "SIGINT"})
+                elif name == "budget":
+                    nr._append_journal_entry(journal, {"event": "BUDGET_EXHAUSTED", "note": "wall_s exhausted"})
+                elif name in ("complete", "report"):
+                    nr._append_journal_entry(journal, {"event": "DONE", "milestone": "M2"})
+                    nr._append_journal_entry(journal, {"event": "COMPLETED"})
+                    nr._atomic_write_json(evidence / "final_report.json", {"final_verify": {"passed_checks": 2, "total_checks": 2}})
+                if name == "complete":
+                    completed_journal = journal
+                    (evidence / "runner_stdio.log").write_text("Example <output>", encoding="utf-8")
+                    png = base64.b64decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    )
+                    for filename in ("living_eyes_C2.png", "living_eyes_C10.png", "other.png"):
+                        (evidence / filename).write_bytes(png)
+                    os.utime(evidence / "living_eyes_C2.png", (1, 1))
+
+            probe = r"""
+const assert = require("node:assert/strict");
+const [modulePath, url, journal] = process.argv.slice(1);
+(async () => {
+  const browser = await require(modulePath).chromium.launch({headless:true});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+    page.on("response", r => { if (!r.ok()) errors.push(r.url()); });
+    page.on("requestfailed", r => errors.push(r.url()));
+    await page.goto(url);
+    const drawer = page.locator("details.tech-drawer");
+    const hero = page.locator(".hero");
+    const cards = page.locator(".run-card");
+    await cards.first().waitFor();
+    const statuses = await cards.locator(".pill").allTextContents();
+    assert.deepEqual(statuses.slice(0,4).sort(), ["Needs decision","Needs decision","Paused","Ready"]);
+    assert.deepEqual(statuses.slice(4), ["Working","Completed","Completed"]);
+    for (const [name, status, message, action] of [
+      ["Ready", "Ready", "Approved and ready to launch when you are.", "Start Autopilot"],
+      ["Working", "Working", "No decision needed from you right now.", "Pause"],
+      ["Blocked", "Needs decision", "Needs your decision", "Resume"],
+      ["Paused", "Paused", "Needs your decision", "Resume"],
+      ["Budget", "Needs decision", "Needs your decision", ""],
+      ["Report", "Completed", "Project complete — ready for your review.", ""],
+      ["Complete", "Completed", "Project complete — ready for your review.", ""]
+    ]) {
+      await cards.filter({hasText:"Project " + name}).click();
+      await hero.getByRole("heading", {name:"Project " + name, exact:true}).waitFor();
+      assert.equal(await hero.locator(".pill").innerText(), status);
+      assert.equal(await hero.locator(".decision strong").innerText(), message);
+      assert.deepEqual(await hero.locator("button").allTextContents(), action ? [action] : []);
+      assert.equal(await drawer.getAttribute("open"), null);
+      assert.equal(await hero.locator(".steps li").count(), 2);
+      assert.match(await hero.locator(".host").innerText(), /^(Running|Last run) on .+/);
+      if (name === "Blocked") assert.match(await hero.innerText(), /independent review/);
+      if (name === "Working") assert.match(await hero.locator(".decision").innerText(), /Stage 2/);
+      if (name === "Report") assert.match(await page.locator(".report").innerText(), /2 of 2 final checks passed/);
+      const text = await page.locator("body").innerText();
+      assert.doesNotMatch(text, /HEAD Commit|Wall Time|Sessions|SES\b|Worktree|Live Journal|runner_stdio|challenge_|abcdef|BLOCKED|RUNNING|COMPLETED|READY|SIGINT|wall_s/);
+      for (const width of [375,1280]) {
+        await page.setViewportSize({width,height:860});
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflow");
+      }
+    }
+    const preview = page.locator(".hero + .preview .capture img");
+    assert.match(await preview.getAttribute("src"), /living_eyes_C10\.png/);
+    await preview.evaluate(img => img.decode());
+    await drawer.locator("summary").click();
+    assert.match(await drawer.innerText(), /HEAD Commit/);
+    await drawer.getByText("runner_stdio.log").click();
+    await drawer.getByText("Example <output>").waitFor();
+    await preview.click();
+    await page.locator("#lightbox[open] img").evaluate(img => img.decode());
+    require("node:fs").appendFileSync(journal, JSON.stringify({event:"NOTE",note:"Fresh update"}) + "\n");
+    await drawer.locator(".timeline").getByText("Fresh update").waitFor({state:"attached"});
+    assert(await page.locator("#lightbox").isVisible());
+    await page.keyboard.press("Escape");
+    assert(await drawer.evaluate(d => d.open));
+    assert.equal(await drawer.locator(".log-view").innerText(), "Example <output>");
+    assert.equal(await drawer.locator(".log-btn").getAttribute("aria-pressed"), "true");
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+            with mock.patch.object(ui, "_is_run_lock_held", lambda path: path.name == "project-working"):
+                srv, base = ui.start_ui_server(runs_root=root, host="127.0.0.1", port=0)
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+                try:
+                    proc = subprocess.run(
+                        ["node", "-e", probe, playwright, base, str(completed_journal)],
+                        text=True, capture_output=True, timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
 
     def test_living_eyes_visual_gate_on_mission_control_ui(self) -> None:
         """Runs v0.5.2 Living Eyes (real Chromium) directly against Mission Control Web UI if Playwright is available."""

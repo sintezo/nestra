@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.7 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.7.1 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -50,7 +50,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_run as nr  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -219,6 +219,7 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
     _scan(resolved_root, 0)
 
     runs: list[dict[str, Any]] = []
+    host_name = socket.gethostname().split(".")[0]
     for st_dir in candidates:
         key = _run_key_for(resolved_root, st_dir)
         is_running = _is_run_lock_held(st_dir)
@@ -230,6 +231,7 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
             runs.append(
                 {
                     "run_key": key,
+                    "host_name": host_name,
                     "run_id": st["run_id"],
                     "state_dir": str(st_dir),
                     "status": "RUNNING" if is_running else st["status"],
@@ -256,6 +258,7 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
             runs.append(
                 {
                     "run_key": key,
+                    "host_name": host_name,
                     "run_id": st_dir.name,
                     "state_dir": str(st_dir),
                     "status": "CORRUPT",
@@ -275,10 +278,11 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
                 }
             )
 
-    runs.sort(key=lambda r: (0 if r["is_running"] else 1, r.get("approved_at") or "", r["run_key"]), reverse=False)
-    # Put most recently approved runs first within running/not-running groups
-    runs.sort(key=lambda r: r.get("approved_at") or "", reverse=True)
-    runs.sort(key=lambda r: 0 if r["is_running"] else 1)
+    # Stable sorts keep newest approvals first within each group. Anything
+    # inactive and unfinished (including unreadable runs) needs attention.
+    priority = {"RUNNING": 1, "COMPLETED": 2}
+    runs.sort(key=lambda r: r["approved_at"], reverse=True)
+    runs.sort(key=lambda r: priority.get(r["status"], 0))
     return runs
 
 
@@ -308,6 +312,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
 
     ev_dir = st_dir / "evidence"
     images: list[str] = []
+    image_times: dict[str, int] = {}
     challenges: list[str] = []
     worker_logs: list[str] = []
     other_files: list[str] = []
@@ -320,6 +325,10 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
                 continue
             low = p.name.lower()
             if low.endswith(".png"):
+                try:
+                    image_times[p.name] = p.lstat().st_mtime_ns
+                except FileNotFoundError:
+                    continue
                 images.append(p.name)
             elif low.startswith("challenge_"):
                 challenges.append(p.name)
@@ -333,6 +342,8 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
             elif low != "runner_pid.json":
                 other_files.append(p.name)
 
+    # Prefer the newest Living Eyes capture even if other PNGs sort later by name.
+    images.sort(key=lambda name: (not name.lower().startswith("living_eyes_"), -image_times[name]))
     done_map = derived["done_milestones"]
     milestones_view = []
     for m in derived["milestones"]:
@@ -354,6 +365,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
 
     return {
         "run_key": run_key,
+        "host_name": socket.gethostname().split(".")[0],
         "run_id": st["run_id"],
         "state_dir": str(st_dir),
         "status": "RUNNING" if is_running else st["status"],
@@ -381,8 +393,10 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "replan_added": st["replan_added"],
         "journal_truncated_tail": truncated_tail,
         "journal": entries[-120:],
+        "journal_entries": len(entries),
         "evidence": {
             "images": images,
+            "image_times": image_times,
             "challenges": challenges,
             "worker_logs": worker_logs,
             "other": other_files,
@@ -622,251 +636,216 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nestra v0.7 · Mission Control</title>
+<title>Nestra · Mission Control</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
-    --bg: #FAF7F2;
-    --surface: #FFFFFF;
-    --surface-soft: #F3EEE5;
-    --ink: #1A1D1A;
-    --muted: #5C635D;
-    --border: #E2DACB;
-    --emerald: #0F766E;
-    --emerald-soft: #E6F4F1;
-    --terra: #C85A32;
-    --terra-soft: #FCECE6;
-    --amber: #B45309;
-    --amber-soft: #FEF3C7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif;
+    --paper:#FAF7F2; --white:#FFFFFF; --ink:#1A1D1A; --muted:#626963; --line:#E4E2DA;
+    --green:#0F766E; --terra:#C85A32; --serif:Georgia, "Times New Roman", serif;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: var(--sans);
-    line-height: 1.45;
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere }
+  h1,h2,h3,p,ol,dl,dd { margin:0 }
+  button,input { font:inherit; color:inherit }
+  button,summary { cursor:pointer }
+  button { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:10px 16px; border:1px solid #D6D7CF; border-radius:9px; background:white; font-size:14px; font-weight:550 }
+  button:hover { border-color:var(--green); color:var(--green) }
+  button:disabled { opacity:.6; cursor:wait }
+  :focus-visible { outline:3px solid #428F89; outline-offset:3px }
+  svg { width:17px; height:17px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+  .primary { color:white; background:var(--green); border-color:transparent; flex:none }
+  .primary:hover { color:white; background:#0B5F59 }
+  .plain { background:none; border-color:transparent; padding:8px; color:var(--muted) }
+  header { border-bottom:1px solid var(--line) }
+  .wrap { width:min(1220px,92%); margin:auto }
+  .masthead,.row,.actions,.brand,.host,.step-label,.meta,.frame-bar,summary { display:flex; align-items:center; gap:12px }
+  .masthead,.step-label,.meta,.frame-bar { justify-content:space-between }
+  .masthead { min-height:86px }
+  h1 { font: bold 31px var(--serif); letter-spacing:-1.3px }
+  .mark { width:35px; height:35px; color:var(--green); stroke-width:3 }
+  .brand span { border-left:1px solid #D3D3CA; padding-left:18px; margin-left:6px; color:var(--muted); font-size:15px }
+  #poll-indicator { display:flex; gap:8px; align-items:center; color:var(--muted); font-size:13px }
+  #poll-indicator::before,.pill::before { content:""; width:7px; height:7px; background:currentColor; border-radius:50%; flex:none }
+  #poll-indicator::before { background:var(--green) }
+  #poll-indicator.offline::before { background:var(--terra) }
+  main.wrap { display:grid; grid-template-columns: minmax(290px,28%) minmax(0,1fr); gap:clamp(24px,3.8vw,60px); padding:40px 0 64px }
+  aside,.stage,.row > * { min-width:0 }
+  aside h2 { font:normal 26px var(--serif); letter-spacing:-.7px; margin:4px 0 18px 4px }
+  #runs-list,#detail-root { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+  #detail-root { gap:22px }
+  .run-card { display:block; text-align:left; background:transparent; border:1px solid transparent; padding:18px; border-radius:14px; font-weight:400 }
+  .run-card:hover { background:#FFFFFF80; border-color:var(--line) }
+  .run-card.active { background:var(--white); border-color:#84B4AC; box-shadow:0 2px 6px #17372A08 }
+  .row { flex-wrap:wrap }
+  .run-card .row { justify-content:space-between; gap:8px }
+  .run-name { font-size:16px; font-weight:600; letter-spacing:-.25px; flex:1 1 100px }
+  .meta,.host { color:var(--muted); font-size:13px; font-weight:400 }
+  .meta { margin-top:10px; align-items:baseline; flex-wrap:wrap; gap:4px 10px }
+  .host { gap:6px; margin-top:7px }
+  .host svg { width:15px }
+  .good { --tone:#0C685F; --tint:#E7F5F0; --dot:var(--green) }
+  .ready { --tone:#885408; --tint:#FFF3D9; --dot:#CE8618 }
+  .attention { --tone:#993E20; --tint:#FCEDE5; --dot:var(--terra) }
+  .pill { display:inline-flex; align-items:center; gap:6px; background:var(--tint); color:var(--tone); font-size:12px; font-weight:600; letter-spacing:0; padding:4px 10px; border-radius:99px; white-space:nowrap }
+  .pill::before { background:var(--dot) }
+  .panel,.tech-drawer,dialog { background:var(--white); border:1px solid var(--line); border-radius:18px; box-shadow:0 3px 8px #463B2105 }
+  .hero,.report,.empty { padding:clamp(22px,3vw,40px) }
+  .hero h2,.empty h2 { font:normal clamp(32px,3.3vw,48px)/1.07 var(--serif); letter-spacing:-.04em }
+  .hero .row { gap:10px 18px }
+  .goal { color:#454A46; font-size:17px; line-height:1.55; margin:18px 0 24px; max-width:68ch }
+  .decision { display:flex; align-items:center; gap:14px; padding:17px 20px; background:var(--tint); color:var(--tone); border-radius:12px }
+  .decision > svg { width:22px; height:22px }
+  .decision > div { flex:1 }
+  .decision p { margin-top:3px; font-size:14px }
+  .step-label { font-weight:600; margin:27px 0 10px; font-size:14px }
+  .step-label span { color:var(--green); font-variant-numeric:tabular-nums }
+  progress { appearance:none; border:0; display:block; width:100%; height:7px; border-radius:6px; overflow:hidden; background:#EEEFEA; accent-color:var(--green) }
+  progress::-webkit-progress-bar { background:#EEEFEA }
+  progress::-webkit-progress-value { background:var(--green); border-radius:6px }
+  progress::-moz-progress-bar { background:var(--green) }
+  .steps { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 28px; padding:0; margin-top:22px; list-style:none; font-size:14px }
+  .steps li { display:flex; align-items:baseline; gap:10px }
+  .steps i { flex:none; width:17px; height:17px; border:1.5px solid #C7CCC6; border-radius:50%; align-self:flex-start; margin-top:2px }
+  .steps .done i { border:none; background:var(--green); display:grid; place-items:center; color:white }
+  .done svg { width:13px; height:13px; stroke-width:2.5 }
+  .current { font-weight:600 }
+  .current i { background:var(--dot); border:4px solid white; box-shadow:0 0 0 1.5px var(--dot) }
+  .upcoming { color:var(--muted) }
+  .preview { overflow:hidden }
+  .frame-bar { padding:0 16px 0 24px; height:54px; color:var(--muted) }
+  .frame-bar h3,.tech-drawer h3 { font-size:14px; font-weight:600; color:var(--ink) }
+  .dots { width:8px; height:8px; border-radius:50%; margin:0 14px; background:#D7D6CF; box-shadow:-14px 0 #D7D6CF,14px 0 #D7D6CF }
+  .capture { display:block; width:100%; padding:0; border:none; border-top:1px solid var(--line); border-radius:0; cursor:zoom-in }
+  .capture img,.thumb img,#lightbox img { width:100%; display:block }
+  .capture img { max-height:540px; object-fit:cover; object-position:top }
+  .thumbs { display:flex; gap:12px; padding:14px 20px; overflow-x:auto; border-top:1px solid var(--line) }
+  .thumb { padding:3px; width:96px; flex:none }
+  .thumb img { height:54px; object-fit:cover; object-position:top; border-radius:6px }
+  .report h3,dialog h2 { font:normal 26px var(--serif); margin-bottom:12px }
+  .tech-drawer { border-radius:13px; font-size:14px }
+  summary { padding:18px 22px; list-style:none; font-weight:550; color:#525A54 }
+  summary::-webkit-details-marker { display:none }
+  summary small { margin-left:auto; font-size:12px; color:var(--muted); font-weight:400; text-align:right }
+  summary svg { transition:transform .15s }
+  details[open] summary svg { transform:rotate(90deg) }
+  .diagnostics { border-top:1px solid var(--line); padding:22px }
+  .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:14px }
+  dt,.record small,.event time { color:var(--muted) }
+  dd,.event,.log-btn,pre { font:13px/1.6 ui-monospace,Menlo,monospace }
+  .tech-drawer h3 { margin:22px 0 10px }
+  .record,.event { border-top:1px solid var(--line); padding:10px 0 }
+  .record small { display:block; font-size:13px }
+  .timeline,pre { max-height:320px; overflow:auto }
+  .log-btn { padding:6px 10px; max-width:100%; display:inline-block; white-space:normal }
+  .log-btn[aria-pressed=true] { border-color:var(--green); color:var(--green) }
+  pre { background:var(--paper); padding:16px; white-space:pre-wrap; border-radius:8px }
+  dialog { color:var(--ink); width:min(94vw,480px); padding:28px; max-height:92dvh }
+  dialog::backdrop { background:#161F1C88 }
+  label { display:block; margin:16px 0 6px; font-size:14px; font-weight:550 }
+  input { width:100%; padding:10px; border:1px solid #C8CBC4; border-radius:8px }
+  form .actions { justify-content:flex-end; margin-top:24px; flex-wrap:wrap }
+  #approve-error { color:#993E20 }
+  #lightbox { padding:0; width:min(95vw,1600px) }
+  #lightbox .frame-bar { position:sticky; top:0; background:white; border-bottom:1px solid var(--line) }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--ink); color:white; border-radius:10px; padding:14px 20px; width:max-content; max-width:92vw; z-index:1 }
+  #toast:empty { display:none }
+  @media(max-width:980px) {
+    main.wrap { grid-template-columns:260px minmax(0,1fr); gap:20px }
+    .run-card { padding:14px }
+    .steps { grid-template-columns:1fr }
+    .decision { flex-wrap:wrap }
+    .decision > div { flex-basis:65% }
   }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 24px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-    gap: 16px;
-    flex-wrap: wrap;
+  @media(max-width:760px) {
+    main.wrap { display:block; padding-top:20px }
+    .brand span,#poll-indicator,.dots,summary small { display:none }
+    .masthead { min-height:68px }
+    .brand,.actions { gap:5px }
+    h1 { font-size:25px }
+    .mark { width:28px }
+    #btn-new-approve { padding:8px 10px; gap:4px; font-size:13px }
+    aside h2 { font-size:21px; margin:0 0 8px }
+    #runs-list { display:flex; overflow-x:auto; padding:4px; margin:0 -4px 16px; scroll-snap-type:x proximity }
+    .run-card { flex:0 0 min(82vw,300px); scroll-snap-align:center; border-color:var(--line) }
+    .goal { margin:14px 0 18px; font-size:16px }
+    .decision { padding:14px; gap:10px }
+    .decision button { width:100% }
+    .step-label { margin-top:20px }
+    .steps { margin-top:16px; gap:10px }
+    #detail-root { gap:16px }
+    summary,.diagnostics { padding:16px }
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .logo-box {
-    width: 30px; height: 30px; border-radius: 7px;
-    background: var(--ink); color: var(--bg);
-    display: grid; place-items: center; font-weight: 800; font-size: 16px;
-  }
-  .brand h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; }
-  .badge {
-    font-family: var(--mono); font-size: 11px; font-weight: 600;
-    padding: 3px 8px; border-radius: 999px;
-    background: var(--emerald-soft); color: var(--emerald);
-  }
-  .badge.terra { background: var(--terra-soft); color: var(--terra); }
-  .badge.amber { background: var(--amber-soft); color: var(--amber); }
-  .badge.neutral { background: var(--surface-soft); color: var(--muted); }
-  .hdr-actions { display: flex; align-items: center; gap: 10px; }
-  button {
-    font-family: inherit; font-size: 13px; font-weight: 600;
-    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--ink); cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
-  }
-  button:hover:not(:disabled) { background: var(--surface-soft); }
-  button.primary { background: var(--emerald); color: #fff; border-color: var(--emerald); }
-  button.primary:hover:not(:disabled) { background: #0C605A; }
-  button.danger { background: var(--terra-soft); color: var(--terra); border-color: #F3C7B8; }
-  button.danger:hover:not(:disabled) { background: #F9DDD3; }
-  button:disabled { opacity: 0.45; cursor: not-allowed; }
-  main {
-    display: grid;
-    grid-template-columns: 310px 1fr;
-    min-height: calc(100vh - 61px);
-  }
-  @media (max-width: 860px) {
-    main { grid-template-columns: 1fr; }
-    aside { border-right: none; border-bottom: 1px solid var(--border); }
-  }
-  aside {
-    background: var(--surface);
-    border-right: 1px solid var(--border);
-    padding: 16px;
-    overflow-y: auto;
-  }
-  .section-title {
-    font-family: var(--mono); font-size: 11px; text-transform: uppercase;
-    letter-spacing: 0.08em; color: var(--muted); margin: 0 0 10px;
-  }
-  .run-card {
-    border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-    margin-bottom: 10px; cursor: pointer; background: var(--bg);
-    transition: border-color 0.15s, background 0.15s;
-  }
-  .run-card:hover { border-color: var(--emerald); }
-  .run-card.active { background: var(--emerald-soft); border-color: var(--emerald); }
-  .run-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .run-id { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .run-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
-  .content { padding: 22px 26px; overflow-y: auto; max-width: 1120px; }
-  .panel {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 12px; padding: 18px 20px; margin-bottom: 16px;
-  }
-  .hero-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-  .goal-text { margin: 8px 0 0; color: var(--muted); font-size: 14px; max-width: 72ch; }
-  .controls { display: flex; gap: 8px; flex-wrap: wrap; }
-  .kpis {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 12px; margin-top: 16px;
-  }
-  .kpi { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-  .kpi-label { font-family: var(--mono); font-size: 11px; color: var(--muted); text-transform: uppercase; }
-  .kpi-val { font-size: 19px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
-  .ms-list { display: grid; gap: 10px; }
-  .ms-item {
-    border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
-    background: var(--bg);
-  }
-  .ms-item.done { border-left: 4px solid var(--emerald); }
-  .ms-item.pending { border-left: 4px solid var(--border); }
-  .ms-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .ms-title { font-weight: 700; font-size: 14px; }
-  .ms-task { font-size: 13px; color: var(--muted); margin-top: 6px; }
-  .ms-err { font-family: var(--mono); font-size: 12px; color: var(--terra); margin-top: 6px; background: var(--terra-soft); padding: 6px 8px; border-radius: 6px; }
-  .timeline { font-family: var(--mono); font-size: 12px; max-height: 290px; overflow-y: auto; display: grid; gap: 6px; }
-  .ev-row {
-    display: grid; grid-template-columns: 42px 72px 140px 54px 1fr;
-    gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--bg); align-items: baseline;
-  }
-  @media (max-width: 700px) { .ev-row { grid-template-columns: 1fr; } }
-  .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-  .shot-card { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
-  .shot-card img { display: block; width: 100%; height: auto; border-bottom: 1px solid var(--border); }
-  .shot-cap { padding: 8px 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
-  .ev-links { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-  pre.log-view {
-    background: #171A18; color: #E8ECE8; padding: 14px; border-radius: 10px;
-    font-family: var(--mono); font-size: 12px; overflow-x: auto; max-height: 320px; white-space: pre-wrap;
-  }
-  .banner {
-    padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px;
-    background: var(--emerald-soft); color: var(--emerald); border: 1px solid #BCE3DC; display: none;
-  }
-  .banner.err { background: var(--terra-soft); color: var(--terra); border-color: #F3C7B8; }
-  .modal-bg {
-    position: fixed; inset: 0; background: rgba(20, 24, 20, 0.45);
-    display: none; place-items: center; padding: 16px; z-index: 40;
-  }
-  .modal-bg.open { display: grid; }
-  .modal {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-    padding: 20px; width: 100%; max-width: 480px;
-  }
-  .field { margin-bottom: 12px; }
-  .field label { display: block; font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
-  .field input {
-    width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border);
-    font-family: var(--mono); font-size: 13px; background: var(--bg);
-  }
-  .empty-state { padding: 48px 24px; text-align: center; color: var(--muted); }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">
-    <div class="logo-box">N</div>
-    <h1>Nestra Mission Control</h1>
-    <span class="badge">v0.7.0 · LOOPBACK ONLY</span>
-  </div>
-  <div class="hdr-actions">
-    <span id="poll-indicator" class="badge neutral">Syncing...</span>
-    <button id="btn-new-approve" class="primary">+ Approve Plan</button>
-    <button id="btn-refresh">Refresh</button>
+  <div class="wrap masthead">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 36 36" aria-hidden="true"><path d="M4 29V7l22 22V7M10 29V17l12 12M14 7l6 6V7M32 7v22"/></svg>
+      <h1>Nestra</h1><span>Mission Control</span>
+    </div>
+    <div class="actions">
+      <span id="poll-indicator">Connecting</span>
+      <button class="plain" id="btn-refresh" aria-label="Refresh" title="Refresh">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
+      </button>
+      <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Approve plan</button>
+    </div>
   </div>
 </header>
-<main>
-  <aside>
-    <h2 class="section-title">Autopilot Runs</h2>
-    <div id="runs-list"></div>
-  </aside>
-  <section class="content">
-    <div id="toast" class="banner"></div>
-    <div id="detail-root">
-      <div class="panel empty-state">
-        <h2>No Autopilot run selected</h2>
-        <p>Approve an existing <code>.nestra/plan.json</code> or select a run on the left to inspect live milestones, <code>CHALLENGE</code> reviews, and <code>Living Eyes</code> screenshots.</p>
-      </div>
-    </div>
+<main class="wrap">
+  <aside><h2>Projects</h2><nav id="runs-list" aria-label="Projects"></nav></aside>
+  <section class="stage">
+    <div id="toast" role="status"></div>
+    <div id="detail-root"></div>
   </section>
 </main>
-
-<div id="approve-modal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Approve Plan">
-  <div class="modal">
-    <h2 style="margin-top:0;font-size:17px;">Approve Existing Plan</h2>
-    <div class="field">
-      <label for="inp-repo">Git Repository Path</label>
-      <input id="inp-repo" placeholder="/path/to/repo">
-    </div>
-    <div class="field">
-      <label for="inp-plan">Plan JSON Path</label>
-      <input id="inp-plan" placeholder="/path/to/repo/.nestra/plan.json">
-    </div>
-    <div class="field">
-      <label for="inp-runid">Run ID (alphanumeric/._-)</label>
-      <input id="inp-runid" placeholder="project-v1">
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-      <button id="btn-modal-cancel">Cancel</button>
+<dialog id="approve-modal" aria-labelledby="approve-title">
+  <form>
+    <h2 id="approve-title">Approve Existing Plan</h2>
+    <label for="inp-repo">Git repository path</label>
+    <input required id="inp-repo" placeholder="/path/to/repo">
+    <label for="inp-plan">Plan JSON path</label>
+    <input required id="inp-plan" placeholder="/path/to/repo/.nestra/plan.json">
+    <label for="inp-runid">Run ID (letters, numbers, . _ -)</label>
+    <input required id="inp-runid" placeholder="project-v1">
+    <p id="approve-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="btn-modal-cancel">Cancel</button>
       <button id="btn-modal-submit" class="primary">Approve &amp; Create Worktree</button>
     </div>
-  </div>
-</div>
-
+  </form>
+</dialog>
+<dialog id="lightbox" aria-label="Full screenshot">
+  <div class="frame-bar"><h3>Living Eyes</h3><button class="plain" aria-label="Close preview" autofocus>Close ×</button></div>
+  <img alt="Full project preview">
+</dialog>
 <script>
 const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
-let runsCache = [];
+const byId = id => document.getElementById(id);
+const root = byId("detail-root");
+const lightbox = byId("lightbox");
+const modal = byId("approve-modal");
+let runs = [];
 let selectedKey = null;
-let selectedDetail = null;
-let logContent = "";
+let techDrawerOpen = false;
 let activeLogName = "";
+let detailRequest = 0;
+let listRequest = 0;
+let refreshing = false;
+let toastTimer;
 
 function esc(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
-
-function badgeClass(status) {
-  if (status === "COMPLETED" || status === "DONE" || status === "RUNNING") return "badge";
-  if (status === "STALLED" || status === "INTERRUPTED" || status === "READY") return "badge amber";
-  if (status === "BLOCKED" || status === "BUDGET_EXHAUSTED" || status === "CORRUPT") return "badge terra";
-  return "badge neutral";
-}
-
-function showToast(msg, isErr) {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.className = isErr ? "banner err" : "banner";
-  el.style.display = "block";
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { el.style.display = "none"; }, 4500);
-}
-
 async function apiGet(path) {
   const res = await fetch(path, { headers: { "Accept": "application/json" } });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
   return data;
 }
-
 async function apiPost(path, body) {
   const res = await fetch(path, {
     method: "POST",
@@ -881,214 +860,311 @@ async function apiPost(path, body) {
   return data;
 }
 
-function renderRuns() {
-  const root = document.getElementById("runs-list");
-  if (!runsCache.length) {
-    root.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 2px;">No approved runs yet. Click <strong>+ Approve Plan</strong> to start.</div>';
-    return;
-  }
-  root.innerHTML = runsCache.map(r => `
-    <div class="run-card ${r.run_key === selectedKey ? 'active' : ''}" data-key="${esc(r.run_key)}">
-      <div class="run-card-top">
-        <span class="run-id">${esc(r.run_id)}</span>
-        <span class="${badgeClass(r.status)}">${esc(r.status)}</span>
-      </div>
-      <div class="run-meta">
-        <span>MS ${r.milestones_done}/${r.milestones_total}</span>
-        <span>SES ${r.sessions_used}/${r.sessions_limit}</span>
-        <span>${Number(r.wall_used_s || 0).toFixed(1)}s</span>
-      </div>
-    </div>
-  `).join("");
-  root.querySelectorAll(".run-card").forEach(card => {
-    card.addEventListener("click", () => {
-      selectedKey = card.dataset.key;
-      activeLogName = "";
-      logContent = "";
-      renderRuns();
-      loadDetail();
-    });
-  });
+function showToast(message) {
+  byId("toast").textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { byId("toast").textContent = ""; }, 4500);
 }
 
-function renderDetail() {
-  const root = document.getElementById("detail-root");
-  if (!selectedDetail) {
-    root.innerHTML = `<div class="panel empty-state"><h2>No Autopilot run selected</h2><p>Approve an existing <code>.nestra/plan.json</code> or pick a run on the left.</p></div>`;
-    return;
+const icons = {
+  host:"M3 4h18v13H3zM12 17v3M8 20h8",
+  check:"M5 12l5 5L19 7",
+  good:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12l3 3 5-6",
+  ready:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2",
+  attention:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 7v6M12 17h.01",
+  expand:"M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6",
+  arrow:"M9 5l7 7-7 7"
+};
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+}
+function projectName(d) {
+  return esc(d.run_id.replace(/[-_]+/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase()));
+}
+function tone(status) {
+  if (status === "COMPLETED" || status === "RUNNING") return "good";
+  return status === "READY" ? "ready" : "attention";
+}
+function pill(status) {
+  const labels = {RUNNING:"Working", READY:"Ready", COMPLETED:"Completed", INTERRUPTED:"Paused", IN_PROGRESS:"Paused"};
+  return `<span class="pill ${tone(status)}">${labels[status] || "Needs decision"}</span>`;
+}
+function reason(d) {
+  switch (d.status) {
+    case "INTERRUPTED": case "IN_PROGRESS": return "Work paused before it finished. Resume when you’re ready.";
+    case "CORRUPT": return "The saved project could not be read. Check the project files before continuing.";
+    case "BUDGET_EXHAUSTED": return /wall_s|timed out/.test(d.reason)
+      ? "The approved time has run out. Review the plan before allowing more time."
+      : "The project has used its approved budget. Review the plan before continuing.";
+    case "STALLED": return "Repeated attempts made no progress. Review the current step before trying again.";
   }
-  const d = selectedDetail;
-  const canStart = !d.is_running && d.persisted_status !== "COMPLETED";
-  const canStop = d.is_running;
-  const startLabel = d.sessions_used > 0 ? "Resume Autopilot" : "Run Autopilot";
-
-  const msHtml = (d.milestones || []).map(m => `
-    <div class="ms-item ${m.status === 'DONE' ? 'done' : 'pending'}">
-      <div class="ms-head">
-        <span class="ms-title">${esc(m.id)} · ${esc(m.title)}</span>
-        <span class="${badgeClass(m.status)}">${esc(m.status)}${m.commit_sha ? ' · ' + esc(m.commit_sha.slice(0, 8)) : ''}</span>
-      </div>
-      <div class="ms-task">${esc(m.task)}</div>
-      ${m.last_error ? `<div class="ms-err">${esc(m.last_error)}</div>` : ''}
-    </div>
-  `).join("");
-
-  const evHtml = (d.journal || []).slice().reverse().map(e => `
-    <div class="ev-row">
-      <span>#${esc(e.seq)}</span>
-      <span>${esc((e.ts || '').slice(11, 19))}</span>
-      <strong>${esc(e.event)}</strong>
-      <span>${esc(e.milestone || '—')}</span>
-      <span>${esc(e.note || '')}</span>
-    </div>
-  `).join("");
-
-  const imgs = (d.evidence && d.evidence.images) || [];
-  const imgHtml = imgs.length ? `
-    <div class="panel">
-      <h3 class="section-title">Living Eyes Visual Evidence</h3>
-      <div class="gallery">
-        ${imgs.map(fn => `
-          <div class="shot-card">
-            <img src="/api/runs/${encodeURIComponent(d.run_key)}/evidence/${encodeURIComponent(fn)}" alt="${esc(fn)}">
-            <div class="shot-cap">${esc(fn)}</div>
-          </div>
-        `).join("")}
-      </div>
-    </div>
-  ` : "";
-
-  const textLogs = [...((d.evidence && d.evidence.challenges) || []), ...((d.evidence && d.evidence.worker_logs) || [])];
-  const logsHtml = textLogs.length ? `
-    <div class="panel">
-      <h3 class="section-title">CHALLENGE &amp; Worker Logs</h3>
-      <div class="ev-links">
-        ${textLogs.map(fn => `<button class="log-btn" data-fn="${esc(fn)}">${esc(fn)}</button>`).join("")}
-      </div>
-      ${activeLogName ? `<pre class="log-view">${esc(logContent)}</pre>` : '<div style="font-size:13px;color:var(--muted);">Select a log file above to inspect it read-only.</div>'}
-    </div>
-  ` : "";
-
-  root.innerHTML = `
-    <div class="panel">
-      <div class="hero-row">
-        <div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <h2 style="margin:0;font-size:20px;">${esc(d.run_id)}</h2>
-            <span class="${badgeClass(d.status)}">${esc(d.status)}</span>
-            <span class="badge neutral">${esc(d.branch)}</span>
-          </div>
-          <p class="goal-text">${esc(d.goal)}</p>
-          ${d.reason ? `<div class="ms-err" style="margin-top:10px;">Stop / Status reason: ${esc(d.reason)}</div>` : ''}
-        </div>
-        <div class="controls">
-          <button id="btn-run-start" class="primary" ${canStart ? '' : 'disabled'}>${esc(startLabel)}</button>
-          <button id="btn-run-stop" class="danger" ${canStop ? '' : 'disabled'}>Stop (SIGINT)</button>
-        </div>
-      </div>
-      <div class="kpis">
-        <div class="kpi"><div class="kpi-label">Milestones</div><div class="kpi-val">${d.milestones_done} / ${d.milestones_total}</div></div>
-        <div class="kpi"><div class="kpi-label">Sessions</div><div class="kpi-val">${d.sessions_used} / ${d.sessions_limit}</div></div>
-        <div class="kpi"><div class="kpi-label">Wall Time</div><div class="kpi-val">${Number(d.wall_used_s || 0).toFixed(1)}s / ${d.wall_limit_s}s</div></div>
-        <div class="kpi"><div class="kpi-label">HEAD Commit</div><div class="kpi-val">${esc((d.worktree_head || '—').slice(0, 8))}</div></div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h3 class="section-title">Milestones (${d.milestones_done}/${d.milestones_total})</h3>
-      <div class="ms-list">${msHtml}</div>
-    </div>
-
-    ${imgHtml}
-
-    <div class="panel">
-      <h3 class="section-title">Live Journal Timeline (${(d.journal || []).length} events)</h3>
-      <div class="timeline">${evHtml || '<div style="color:var(--muted);">No events yet.</div>'}</div>
-    </div>
-
-    ${logsHtml}
-  `;
-
-  const btnStart = document.getElementById("btn-run-start");
-  if (btnStart) {
-    btnStart.addEventListener("click", async () => {
-      try {
-        const res = await apiPost(`/api/runs/${encodeURIComponent(d.run_key)}/start`, {});
-        showToast(res.noop ? res.message : `Started detached Autopilot (PID ${res.pid}). Safe to close browser.`, false);
-        await refreshAll();
-      } catch (e) { showToast(e.message, true); }
-    });
-  }
-  const btnStop = document.getElementById("btn-run-stop");
-  if (btnStop) {
-    btnStop.addEventListener("click", async () => {
-      try {
-        const res = await apiPost(`/api/runs/${encodeURIComponent(d.run_key)}/stop`, {});
-        showToast(res.stopped ? `Sent graceful SIGINT to PID ${res.pid}.` : res.message, false);
-        await refreshAll();
-      } catch (e) { showToast(e.message, true); }
-    });
-  }
-  root.querySelectorAll(".log-btn").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      try {
-        const fn = btn.dataset.fn;
-        const r = await fetch(`/api/runs/${encodeURIComponent(d.run_key)}/evidence/${encodeURIComponent(fn)}`);
-        activeLogName = fn;
-        logContent = await r.text();
-        renderDetail();
-      } catch (e) { showToast(e.message, true); }
-    });
-  });
+  if (/challenge/i.test(d.reason)) return "The independent review could not finish. Try again when the reviewer is available.";
+  if (/branch_mismatch|plan_tamper/.test(d.reason)) return "The project no longer matches the approved plan. Review the changes before resuming.";
+  if (/scope_violation/.test(d.reason)) return "Changes went beyond the approved scope. Review them before resuming.";
+  if (/verification failed|Living Eyes failed/i.test(d.reason)) return "The result failed a final check. Review the result before continuing.";
+  if (/codex_binary_unavailable/.test(d.reason)) return "Autopilot is unavailable on this computer. Check the installation before resuming.";
+  return "Autopilot could not continue safely. Review the issue before resuming.";
 }
 
-async function loadDetail() {
-  if (!selectedKey) { selectedDetail = null; renderDetail(); return; }
+function renderRuns(runs) {
+  const html = runs.map(r => `
+    <button class="run-card ${r.run_key === selectedKey ? 'active' : ''}" data-key="${esc(r.run_key)}"
+            aria-current="${r.run_key === selectedKey}">
+      <span class="row"><span class="run-name">${projectName(r)}</span>${pill(r.status)}</span>
+      <span class="meta"><span>${r.milestones_done} / ${r.milestones_total} steps</span><span>on ${esc(r.host_name)}</span></span>
+    </button>`).join("") || "<p>No approved projects yet.</p>";
+  update(byId("runs-list"), html);
+}
+
+function decision(d, current) {
+  const style = tone(d.status);
+  let title = "Needs your decision", text = "", action = "";
+  if (d.status === "RUNNING") {
+    title = "No decision needed from you right now.";
+    text = current ? "Now working on “" + current.title + "”." : "Checking the final result.";
+    action = "Pause";
+  } else if (d.status === "COMPLETED") {
+    title = "Project complete — ready for your review.";
+  } else if (d.status === "READY") {
+    title = "Approved and ready to launch when you are.";
+    action = "Start Autopilot";
+  } else {
+    text = reason(d);
+    const outOfRetries = current && current.attempt >= d.limits?.retries;
+    if (["INTERRUPTED","IN_PROGRESS","BLOCKED","STALLED"].includes(d.status) && !outOfRetries) action = "Resume";
+  }
+  const command = d.is_running ? "stop" : d.status === "READY" ? "start" : "resume";
+  const id = d.is_running ? "btn-run-stop" : "btn-run-start";
+  return `<div class="decision ${style}">${icon(style)}
+    <div><strong>${title}</strong>${text ? `<p>${esc(text)}</p>` : ""}</div>
+    ${action ? `<button id="${id}" class="primary" data-command="${command}">${action}</button>` : ""}
+  </div>`;
+}
+
+function hero(d) {
+  const steps = d.milestones || [];
+  const current = steps.find(m => m.status !== "DONE");
+  const done = d.milestones_done, total = d.milestones_total;
+  const checklist = steps.map(m => {
+    const state = m.status === "DONE" ? "done" : m === current ? "current" : "upcoming";
+    return `<li class="${state}"><i role="img" aria-label="${state}">${state === "done" ? icon("check") : ""}</i>${esc(m.title)}</li>`;
+  }).join("");
+  const goal = d.goal.trim().split(/(?<=[.!?])\s+|\n/)[0];
+  return `<div class="row"><h2>${projectName(d)}</h2>${pill(d.status)}</div>
+    <p class="host">${icon("host")} ${d.is_running ? "Running" : "Last run"} on ${esc(d.host_name)}</p>
+    <p class="goal">${esc(goal)}</p>
+    ${decision(d, current)}
+    ${total ? `<div class="step-label">${done} of ${total} steps complete<span>${Math.round(100*done/total)}%</span></div>
+      <progress aria-label="Steps complete" value="${done}" max="${total}"></progress>
+      <ol class="steps ${tone(d.status)}">${checklist}</ol>` : ""}`;
+}
+
+function evidenceUrl(name) {
+  return `/api/runs/${encodeURIComponent(selectedKey)}/evidence/${encodeURIComponent(name)}`;
+}
+function result(d) {
+  const images = d.evidence?.images || [];
+  if (images.length) {
+    const url = name => evidenceUrl(name) + "?v=" + encodeURIComponent(d.evidence.image_times?.[name] || "");
+    const thumbs = images.length > 1 ? images.map((name,i) => `
+      <button class="thumb" data-preview="${url(name)}"><img loading="lazy" src="${url(name)}" alt="View screenshot ${i+1}"></button>`).join("") : "";
+    return `<section class="panel preview">
+      <div class="frame-bar"><span class="dots"></span><h3>Living Eyes</h3>
+        <button class="plain" aria-label="Expand preview" data-preview="${url(images[0])}">${icon("expand")}</button>
+      </div>
+      <button class="capture" data-preview="${url(images[0])}"><img src="${url(images[0])}" alt="Latest project preview"></button>
+      ${thumbs ? `<div class="thumbs">${thumbs}</div>` : ""}
+    </section>`;
+  }
+  if (!d.final_report) return "";
+  const checks = d.final_report.final_verify;
+  const summary = checks?.total_checks != null
+    ? `${esc(checks.passed_checks)} of ${esc(checks.total_checks)} final checks passed.`
+    : esc(d.final_report.summary || "The final report is available for review.");
+  return `<section class="panel report"><h3>Final report</h3><p>${summary}</p></section>`;
+}
+
+function diagnostics(d) {
+  const worktree = !d.worktree_head ? "Unavailable" : d.worktree_dirty ? "Uncommitted changes" : "Clean";
+  const facts = {
+    "Run ID":d.run_id, "Branch":d.branch, "Current branch":d.current_branch,
+    "HEAD Commit":d.worktree_head, "Worktree status":worktree,
+    "Sessions":`${d.sessions_used} / ${d.sessions_limit}`,
+    "Wall Time":`${Number(d.wall_used_s).toFixed(1)}s / ${d.wall_limit_s}s`
+  };
+  return `<dl class="facts">${Object.entries(facts).map(([k,v]) => `<div><dt>${k}</dt><dd>${esc(v || "—")}</dd></div>`).join("")}</dl>
+    ${d.reason ? `<p class="record">${esc(d.reason)}</p>` : ""}
+    ${d.goal ? `<h3>Full goal</h3><p>${esc(d.goal)}</p>` : ""}
+    ${d.milestones ? "<h3>Milestones</h3>" : ""}
+    ${(d.milestones || []).map(m => `<div class="record"><strong>${esc(m.id)} · ${esc(m.title)}</strong>
+      <small>${esc(m.status)} · Attempts ${esc(m.attempt)} · ${esc(m.commit_sha || "No commit")}</small>
+      ${esc(m.task)}<p>${esc(m.last_error)}</p></div>`).join("")}`;
+}
+
+// Keep live DOM (focus, scroll positions and loaded screenshots) when data is unchanged.
+function update(node, html) {
+  if (node.rendered === html) return;
+  node.innerHTML = html;
+  node.rendered = html;
+}
+function renderDetail(d) {
+  if (!root.querySelector(".hero")) {
+    root.innerHTML = `<section class="panel hero"></section>
+      <details class="tech-drawer">
+        <summary>${icon("arrow")} Technical details &amp; diagnostics<small></small></summary>
+        <div class="diagnostics">
+          <div class="metadata"></div>
+          <h3>Live Journal Timeline</h3><div class="timeline"></div>
+          <h3>CHALLENGE &amp; Worker Logs</h3><div class="row logs"></div>
+          <pre class="log-view" hidden></pre>
+        </div>
+      </details>`;
+    const drawer = root.querySelector("details");
+    drawer.open = techDrawerOpen;
+    drawer.ontoggle = () => { if (drawer.isConnected) techDrawerOpen = drawer.open; };
+  }
+  update(root.querySelector(".hero"), hero(d));
+  const drawer = root.querySelector("details");
+  const preview = result(d);
+  if (drawer.preview !== preview) {
+    root.querySelector(".preview,.report")?.remove();
+    drawer.insertAdjacentHTML("beforebegin", preview);
+    drawer.preview = preview;
+  }
+  drawer.querySelector("small").textContent = `${d.journal_entries} events`;
+  update(drawer.querySelector(".metadata"), diagnostics(d));
+  const events = (d.journal || []).slice().reverse().map(e => `
+    <div class="event"><time>#${esc(e.seq)} · ${esc((e.ts || "").slice(11,19))}</time>
+      <strong>${esc(e.event)}</strong> ${esc(e.milestone)} ${esc(e.note)}</div>`).join("");
+  update(drawer.querySelector(".timeline"), events || "No events yet.");
+  const logs = [...(d.evidence?.challenges || []), ...(d.evidence?.worker_logs || [])];
+  update(drawer.querySelector(".logs"), logs.map(name =>
+    `<button class="log-btn" aria-pressed="${activeLogName === name}" data-log="${esc(name)}">${esc(name)}</button>`
+  ).join("") || "No logs yet.");
+}
+
+async function chooseProject(key) {
+  const request = ++detailRequest;
+  if (key !== selectedKey) {
+    selectedKey = key;
+    activeLogName = "";
+    techDrawerOpen = false;
+    lightbox.close();
+    root.replaceChildren();
+  }
+  if (!key) {
+    root.innerHTML = '<section class="panel empty"><h2>Start your first project</h2><p class="goal">Approve an existing plan to begin.</p></section>';
+    return;
+  }
   try {
-    selectedDetail = await apiGet(`/api/runs/${encodeURIComponent(selectedKey)}`);
-    renderDetail();
+    const run = runs.find(r => r.run_key === key);
+    const detail = run.status === "CORRUPT" ? run : await apiGet("/api/runs/" + encodeURIComponent(key));
+    if (request === detailRequest) renderDetail(detail);
   } catch (e) {
-    showToast(e.message, true);
+    if (request === detailRequest) showToast("Could not update this project. Try refreshing.");
   }
 }
 
-async function refreshAll() {
+async function refreshAll(preferredKey) {
+  const request = ++listRequest;
+  refreshing = true;
+  const indicator = byId("poll-indicator");
   try {
     const data = await apiGet("/api/runs");
-    runsCache = data.runs || [];
-    if (!selectedKey && runsCache.length) selectedKey = runsCache[0].run_key;
-    if (selectedKey && !runsCache.some(r => r.run_key === selectedKey)) {
-      selectedKey = runsCache.length ? runsCache[0].run_key : null;
-    }
-    renderRuns();
-    await loadDetail();
-    document.getElementById("poll-indicator").textContent = "Live · " + new Date().toLocaleTimeString();
+    if (request !== listRequest) return;
+    runs = data.runs;
+    const preferred = preferredKey || selectedKey;
+    const key = runs.some(r => r.run_key === preferred) ? preferred : runs[0]?.run_key;
+    const pending = chooseProject(key);
+    renderRuns(runs);
+    await pending;
+    if (request !== listRequest) return;
+    indicator.textContent = "Live";
+    indicator.className = "";
   } catch (e) {
-    document.getElementById("poll-indicator").textContent = "Offline";
+    if (request !== listRequest) return;
+    indicator.textContent = "Offline";
+    indicator.className = "offline";
+  } finally {
+    if (request === listRequest) refreshing = false;
   }
 }
 
-const modal = document.getElementById("approve-modal");
-document.getElementById("btn-new-approve").addEventListener("click", () => modal.classList.add("open"));
-document.getElementById("btn-modal-cancel").addEventListener("click", () => modal.classList.remove("open"));
-document.getElementById("btn-refresh").addEventListener("click", () => refreshAll());
-document.getElementById("btn-modal-submit").addEventListener("click", async () => {
+byId("runs-list").onclick = event => {
+  const card = event.target.closest("[data-key]");
+  if (!card || card.dataset.key === selectedKey) return;
+  chooseProject(card.dataset.key);
+  renderRuns(runs);
+};
+root.onclick = async event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.preview) {
+    lightbox.querySelector("img").src = button.dataset.preview;
+    lightbox.showModal();
+    lightbox.scrollTop = 0;
+    return;
+  }
+  const key = selectedKey;
+  if (button.dataset.log) {
+    const name = activeLogName = button.dataset.log;
+    root.querySelectorAll(".log-btn").forEach(b => b.setAttribute("aria-pressed", b === button));
+    const viewer = root.querySelector(".log-view");
+    viewer.hidden = false;
+    viewer.textContent = "Loading…";
+    try {
+      const response = await fetch(evidenceUrl(name));
+      if (!response.ok) throw new Error();
+      const text = await response.text();
+      if (key === selectedKey && name === activeLogName) viewer.textContent = text;
+    } catch (e) {
+      if (name === activeLogName) viewer.textContent = "Unable to open this log.";
+    }
+    return;
+  }
+  const command = button.dataset.command;
+  if (!command) return;
+  button.disabled = true;
   try {
-    const repo = document.getElementById("inp-repo").value.trim();
-    const plan = document.getElementById("inp-plan").value.trim();
-    const run_id = document.getElementById("inp-runid").value.trim();
-    const res = await apiPost("/api/approve", { repo, plan, run_id });
-    modal.classList.remove("open");
-    selectedKey = res.run_key;
-    showToast(`Approved '${res.run_id}' on branch ${res.branch}.`, false);
+    const res = await apiPost(`/api/runs/${encodeURIComponent(key)}/${command}`, {});
+    if (command === "stop") showToast(res.stopped ? "Pause requested." : "Autopilot is already stopped.");
+    else showToast(res.noop ? "Project already complete." : "Autopilot started. You can close this window.");
     await refreshAll();
   } catch (e) {
-    showToast(e.message, true);
+    showToast(e.message === "runner_pid_unknown" ? "Pause this project where it was started."
+      : "Could not " + (command === "stop" ? "pause" : command) + " Autopilot. Refresh and try again.");
+  } finally {
+    button.disabled = false;
   }
-});
+};
+
+lightbox.querySelector("button").onclick = () => lightbox.close();
+byId("btn-refresh").onclick = () => refreshAll();
+byId("btn-new-approve").onclick = () => {
+  byId("approve-error").textContent = "";
+  modal.showModal();
+};
+byId("btn-modal-cancel").onclick = () => modal.close();
+modal.querySelector("form").onsubmit = async event => {
+  event.preventDefault();
+  byId("btn-modal-submit").disabled = true;
+  try {
+    const repo = byId("inp-repo").value.trim();
+    const plan = byId("inp-plan").value.trim();
+    const run_id = byId("inp-runid").value.trim();
+    const res = await apiPost("/api/approve", { repo, plan, run_id });
+    modal.close();
+    showToast("Plan approved.");
+    await refreshAll(res.run_key);
+  } catch (e) {
+    byId("approve-error").textContent = e.message;
+  } finally {
+    byId("btn-modal-submit").disabled = false;
+  }
+};
 
 refreshAll();
-setInterval(refreshAll, 2500);
+setInterval(() => { if (!refreshing) refreshAll(); }, 2500);
 </script>
 </body>
 </html>
