@@ -1150,6 +1150,234 @@ for i in range(3):
             self.assertIsNone(res.timeout_kind)
             self.assertGreater(res.elapsed_s, 0.60)
 
+    def test_challenge_full_feedback_and_diff_based_stagnation_v076(self) -> None:
+        """v0.7.6: full CHALLENGE findings reach retries; code edits allow retries=3 without false 1->1 stall; identical diff stalls; resume loads full findings."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+
+            # 1) Full >3000-char CHALLENGE feedback preserved AND 3 attempts with code progress COMPLETE!
+            r1 = t / "r1"
+            _init_git_repo(r1)
+            plan1 = _base_plan(m1_risk=["security"], retries=3, sessions=6)
+            plan1["criteria"] = [plan1["criteria"][0]]
+            plan1["milestones"] = [plan1["milestones"][0]]
+            p1 = _write_plan(r1, plan1)
+            s1 = t / "s1"
+            nr.approve_plan(repo_path=r1, plan_path=p1, run_id="v076_prog", state_dir=s1)
+            seen_prompts = t / "seen_prompts.json"
+            w1 = _make_worker(
+                t,
+                f"""
+import json, os
+from pathlib import Path
+att = int(os.environ["NESTRA_ATTEMPT"])
+prompt = Path(os.environ["NESTRA_PROMPT_FILE"]).read_text(encoding="utf-8")
+log_p = Path({str(seen_prompts)!r})
+items = json.loads(log_p.read_text()) if log_p.is_file() else []
+items.append({{"attempt": att, "prompt": prompt}})
+log_p.write_text(json.dumps(items), encoding="utf-8")
+Path("m1.txt").write_text("OK1")
+Path("fix_iter.txt").write_text(f"iteration={{att}}\\n")
+""",
+                "w_v076_1.py",
+            )
+            ch_count_file = t / "ch1_count.txt"
+            ch1 = _make_worker(
+                t,
+                f"""
+from pathlib import Path
+cf = Path({str(ch_count_file)!r})
+n = int(cf.read_text()) + 1 if cf.is_file() else 1
+cf.write_text(str(n))
+if n < 3:
+    print("[Neon] progress: response 1")
+    print("=== NEON RESPONSE ===")
+    print(f"### Finding 1 (round {{n}}): UNIQUE_TOP_FINDING_MARKER_{{n}}")
+    print("padding " * 450)
+    print("CHALLENGE_VERDICT: FIX_REQUIRED")
+    print("=== END NEON RESPONSE ===")
+else:
+    print("=== NEON RESPONSE ===")
+    print("CHALLENGE_VERDICT: APPROVE")
+    print("=== END NEON RESPONSE ===")
+""",
+                "ch_v076_1.py",
+            )
+            rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w1, challenge_argv=ch1)
+            self.assertEqual(rc1, nr.EXIT_OK, res1)
+            self.assertEqual(res1["status"], "COMPLETED")
+            prompts = json.loads(seen_prompts.read_text())
+            self.assertEqual(len(prompts), 3)
+            # Finding #1 (way earlier than last 500 chars!) MUST be present in attempt 2 & 3 prompts!
+            self.assertIn("UNIQUE_TOP_FINDING_MARKER_1", prompts[1]["prompt"])
+            self.assertIn("UNIQUE_TOP_FINDING_MARKER_2", prompts[2]["prompt"])
+            self.assertNotIn("[Neon] progress: response 1", prompts[1]["prompt"])
+
+            # 2) Identical worktree diff across 2 consecutive CHALLENGE_FAILs -> real STALLED!
+            r2 = t / "r2"
+            _init_git_repo(r2)
+            p2 = _write_plan(r2, plan1)
+            s2 = t / "s2"
+            nr.approve_plan(repo_path=r2, plan_path=p2, run_id="v076_stall", state_dir=s2)
+            w_same = _make_worker(t, 'from pathlib import Path; Path("m1.txt").write_text("OK1")', "w_v076_same.py")
+            ch_fail = _make_worker(t, 'print("=== NEON RESPONSE ===\\nFinding X\\nCHALLENGE_VERDICT: FIX_REQUIRED\\n=== END NEON RESPONSE ===")', "ch_v076_fail.py")
+            rc2, res2 = nr.execute_run(state_dir=s2, is_resume=False, worker_argv=w_same, challenge_argv=ch_fail)
+            self.assertEqual(rc2, nr.EXIT_STALLED, res2)
+            self.assertEqual(res2["reason"], "stagnation")
+
+            # 3) Resume after legacy CHALLENGE_FAIL (no feedback/diff_sha in journal) loads full evidence_file & skips redundant recovery CHALLENGE!
+            r3 = t / "r3"
+            _init_git_repo(r3)
+            p3 = _write_plan(r3, plan1)
+            s3 = t / "s3"
+            app3 = nr.approve_plan(repo_path=r3, plan_path=p3, run_id="v076_resume", state_dir=s3)
+            wt3 = Path(app3["worktree_path"])
+            (wt3 / "m1.txt").write_text("OK1")
+            ev3 = s3 / "evidence" / "challenge_M1_legacy.txt"
+            ev3.parent.mkdir(parents=True, exist_ok=True)
+            ev3.write_text(
+                "RC=0\nSTDOUT:\n=== NEON RESPONSE ===\nFinding 1: LEGACY_TOP_FINDING_42\n"
+                + ("detail " * 400)
+                + "\nCHALLENGE_VERDICT: FIX_REQUIRED\n=== END NEON RESPONSE ===\n",
+                encoding="utf-8",
+            )
+            jp3 = s3 / "journal.jsonl"
+            nr._append_journal_entry(jp3, {"seq": 2, "ts": nr._utc_now(), "event": "START", "milestone": "M1", "attempt": 1, "head": app3["base_sha"], "tree": "", "rc": None, "elapsed_s": 0.0, "evidence": None, "replan": None, "note": ""})
+            nr._append_journal_entry(jp3, {"seq": 3, "ts": nr._utc_now(), "event": "CHALLENGE_FAIL", "milestone": "M1", "attempt": 1, "head": app3["base_sha"], "tree": "", "rc": 1, "elapsed_s": 1.0, "evidence": {"ok": False, "evidence_file": str(ev3), "output_tail": "short tail", "passed_checks": 1}, "replan": None, "note": "challenge_fix_required_rc_0"})
+            resume_prompt_out = t / "resume_prompt.txt"
+            w3 = _make_worker(
+                t,
+                f"""
+import os
+from pathlib import Path
+Path({str(resume_prompt_out)!r}).write_text(Path(os.environ["NESTRA_PROMPT_FILE"]).read_text(encoding="utf-8"), encoding="utf-8")
+Path("fixed.txt").write_text("yes\\n")
+""",
+                "w_v076_3.py",
+            )
+            ch3_calls = t / "ch3_calls.txt"
+            ch3 = _make_worker(
+                t,
+                f"""
+from pathlib import Path
+cf = Path({str(ch3_calls)!r})
+cf.write_text(str((int(cf.read_text()) if cf.is_file() else 0) + 1))
+print("=== NEON RESPONSE ===\\nCHALLENGE_VERDICT: APPROVE\\n=== END NEON RESPONSE ===")
+""",
+                "ch_v076_3.py",
+            )
+            rc3, res3 = nr.execute_run(state_dir=s3, is_resume=True, worker_argv=w3, challenge_argv=ch3)
+            self.assertEqual(rc3, nr.EXIT_OK, res3)
+            self.assertEqual(int(ch3_calls.read_text()), 1, "Must skip redundant recovery CHALLENGE on unchanged failed worktree")
+            self.assertIn("LEGACY_TOP_FINDING_42", resume_prompt_out.read_text(encoding="utf-8"))
+
+            # 4) Lock all 5 blind CHALLENGE P1 fixes:
+            # 4a) Symlinked evidence dir must NEVER leak external file into feedback
+            ext_dir = t / "external_ev"
+            ext_dir.mkdir()
+            (ext_dir / "leak.txt").write_text("TOP_SECRET_LEAK\n", encoding="utf-8")
+            fake_st = t / "fake_st"
+            fake_st.mkdir()
+            (fake_st / "evidence").symlink_to(ext_dir)
+            leaked = nr._load_challenge_feedback_from_evidence(
+                {"evidence_file": str(fake_st / "evidence" / "leak.txt"), "output_tail": "safe_tail"},
+                fake_st,
+            )
+            self.assertEqual(leaked, "safe_tail")
+
+            # 4b) Non-ASCII untracked file (`żółć.py`), >2 MiB edits, and symlink target edits all change `_worktree_diff_sha`
+            r4 = t / "r4"
+            _init_git_repo(r4)
+            p4 = _write_plan(r4, plan1)
+            s4 = t / "s4"
+            app4 = nr.approve_plan(repo_path=r4, plan_path=p4, run_id="v076_sha", state_dir=s4)
+            wt4 = Path(app4["worktree_path"])
+            (wt4 / "żółć.py").write_text("v = 1\n", encoding="utf-8")
+            h_u1 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            (wt4 / "żółć.py").write_text("v = 2\n", encoding="utf-8")
+            h_u2 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            self.assertNotEqual(h_u1, h_u2)
+            big = wt4 / "big.bin"
+            big.write_bytes((b"A" * (2 * 1024 * 1024 + 16)) + b"1")
+            h_b1 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            big.write_bytes((b"A" * (2 * 1024 * 1024 + 16)) + b"2")
+            h_b2 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            self.assertNotEqual(h_b1, h_b2)
+            sym = wt4 / "link_target"
+            sym.symlink_to("target_a")
+            h_s1 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            sym.unlink()
+            sym.symlink_to("target_b")
+            h_s2 = nr._worktree_diff_sha(wt4, app4["base_sha"])
+            self.assertNotEqual(h_s1, h_s2)
+
+            # 4c) U+2028 inside JSONL feedback must NEVER corrupt `_read_journal`
+            jp_u = t / "unicode_journal.jsonl"
+            nr._append_journal_entry(jp_u, {"seq": 1, "event": "CHALLENGE_FAIL", "evidence": {"feedback": "line1\u2028line2 " + ("x" * 900)}})
+            nr._append_journal_entry(jp_u, {"seq": 2, "event": "START"})
+            parsed_u, trunc_u = nr._read_journal(jp_u)
+            self.assertFalse(trunc_u)
+            self.assertEqual(len(parsed_u), 2)
+            self.assertIn("\u2028", parsed_u[0]["evidence"]["feedback"])
+
+            # 4d) Legacy CHALLENGE_FAIL with retries exhausted still runs recovery verify+CHALLENGE on manually fixed worktree
+            r5 = t / "r5"
+            _init_git_repo(r5)
+            plan_1r = _base_plan(m1_risk=["security"], retries=1, sessions=4)
+            plan_1r["criteria"] = [plan_1r["criteria"][0]]
+            plan_1r["milestones"] = [plan_1r["milestones"][0]]
+            p5 = _write_plan(r5, plan_1r)
+            s5 = t / "s5"
+            app5 = nr.approve_plan(repo_path=r5, plan_path=p5, run_id="v076_leg", state_dir=s5)
+            wt5 = Path(app5["worktree_path"])
+            (wt5 / "m1.txt").write_text("OK1")
+            jp5 = s5 / "journal.jsonl"
+            nr._append_journal_entry(jp5, {"seq": 2, "ts": nr._utc_now(), "event": "START", "milestone": "M1", "attempt": 1, "head": app5["base_sha"], "tree": "", "rc": None, "elapsed_s": 0.0, "evidence": None, "replan": None, "note": ""})
+            nr._append_journal_entry(jp5, {"seq": 3, "ts": nr._utc_now(), "event": "CHALLENGE_FAIL", "milestone": "M1", "attempt": 1, "head": app5["base_sha"], "tree": "", "rc": 1, "elapsed_s": 1.0, "evidence": {"ok": False, "output_tail": "fix", "passed_checks": 1}, "replan": None, "note": "challenge_fix_required_rc_0"})
+            rc5, res5 = nr.execute_run(state_dir=s5, is_resume=True, worker_argv=_make_worker(t, "pass", "noop5.py"), challenge_argv=_make_worker(t, 'print("CHALLENGE_VERDICT: APPROVE")', "ch5_ok.py"))
+            self.assertEqual(rc5, nr.EXIT_OK, res5)
+
+            # 4e) Nonconsecutive CHALLENGE_FAIL(A) -> VERIFY_FAIL(B) -> CHALLENGE_FAIL(A) resets opposing history cleanly
+            st_nc = nr._derive_state(
+                app5,
+                [
+                    {"seq": 2, "event": "CHALLENGE_FAIL", "milestone": "M1", "attempt": 1, "evidence": {"diff_sha": "aaa"}},
+                    {"seq": 3, "event": "VERIFY_FAIL", "milestone": "M1", "attempt": 2, "evidence": {"passed_checks": 0}},
+                    {"seq": 4, "event": "CHALLENGE_FAIL", "milestone": "M1", "attempt": 3, "evidence": {"diff_sha": "aaa"}},
+                ],
+            )
+            self.assertEqual(st_nc["challenge_diff_history_by_ms"]["M1"], ["aaa"])
+            self.assertNotIn("M1", st_nc["passed_history_by_ms"])
+
+            # 4f) Live resume: CHALLENGE_FAIL(A) -> recovery VERIFY_FAIL -> CHALLENGE_FAIL(A) -> attempt 3 APPROVE completes!
+            r6 = t / "r6"
+            _init_git_repo(r6)
+            p6 = _write_plan(r6, plan1)
+            s6 = t / "s6"
+            app6 = nr.approve_plan(repo_path=r6, plan_path=p6, run_id="v076_nc_live", state_dir=s6)
+            wt6 = Path(app6["worktree_path"])
+            (wt6 / "m1.txt").write_text("OK1")
+            sha_a = nr._worktree_diff_sha(wt6, app6["base_sha"])
+            # Now break m1.txt so recovery triggers VERIFY_FAIL before attempt 2 recreates sha_a
+            (wt6 / "m1.txt").write_text("BROKEN")
+            jp6 = s6 / "journal.jsonl"
+            nr._append_journal_entry(jp6, {"seq": 2, "ts": nr._utc_now(), "event": "START", "milestone": "M1", "attempt": 1, "head": app6["base_sha"], "tree": "", "rc": None, "elapsed_s": 0.0, "evidence": None, "replan": None, "note": ""})
+            nr._append_journal_entry(jp6, {"seq": 3, "ts": nr._utc_now(), "event": "CHALLENGE_FAIL", "milestone": "M1", "attempt": 1, "head": app6["base_sha"], "tree": "", "rc": 1, "elapsed_s": 1.0, "evidence": {"ok": False, "diff_sha": sha_a, "feedback": "fix"}, "replan": None, "note": "challenge_fix_required_rc_0"})
+            w6 = _make_worker(
+                t,
+                'import os\nfrom pathlib import Path\natt = int(os.environ["NESTRA_ATTEMPT"])\nPath("m1.txt").write_text("OK1")\nif att >= 3: Path("ok3.txt").write_text("done")\n',
+                "w_v076_6.py",
+            )
+            ch6_cnt = t / "ch6_cnt.txt"
+            ch6 = _make_worker(
+                t,
+                f'from pathlib import Path\ncf = Path({str(ch6_cnt)!r})\nn = (int(cf.read_text()) if cf.is_file() else 0) + 1\ncf.write_text(str(n))\nprint("CHALLENGE_VERDICT: FIX_REQUIRED" if n == 1 else "CHALLENGE_VERDICT: APPROVE")\n',
+                "ch_v076_6.py",
+            )
+            rc6, res6 = nr.execute_run(state_dir=s6, is_resume=True, worker_argv=w6, challenge_argv=ch6)
+            self.assertEqual(rc6, nr.EXIT_OK, res6)
+            self.assertEqual(res6["status"], "COMPLETED")
+
 
 if __name__ == "__main__":
     unittest.main()
