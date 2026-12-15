@@ -167,6 +167,155 @@ class TestNestraMissionControl(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def _project_server(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        repo = root / ".Sample Project"
+        _init_git_repo(repo)
+        _write_plan(repo, _base_plan(m1_risk=["logic"]))
+        srv, url = ui.start_ui_server(runs_root=root / "runs", host="127.0.0.1", port=0)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return repo, url, {"Origin": url.rstrip("/"), "X-Nestra-CSRF": srv.csrf_token}
+
+    def test_inspect_plan_read_only_and_approve_default(self) -> None:
+        repo, url, headers = self._project_server()
+        endpoint = url + "api/inspect-plan"
+        plan = repo / ".nestra" / "plan.json"
+        explicit = repo.parent / "custom.json"
+        explicit.write_text(json.dumps(dict(_base_plan(), goal="Custom goal.")))
+        normalized = nr.normalize_and_validate_plan(json.loads(plan.read_text()))
+
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in repo.parent.rglob("*")}
+
+        before = snapshot()
+        for extra in ({}, {"plan": ""}, {"plan": str(explicit)}):
+            st, raw, _ = _http_req(endpoint, method="POST", headers=headers, body={"repo": str(repo), **extra})
+            self.assertEqual(st, 200, raw)
+            preview = json.loads(raw)
+            self.assertTrue(preview["valid"])
+            self.assertEqual(preview["repo"], str(repo))
+            self.assertEqual(preview["suggested_run_id"], "Sample-Project")
+            self.assertEqual(preview["plan_path"], extra.get("plan") or str(plan))
+            if extra.get("plan"):
+                self.assertEqual(preview["goal"], "Custom goal.")
+            else:
+                self.assertEqual(preview["plan_sha256"], nr._canonical_hash(normalized))
+                for key in ("goal", "limits", "permissions", "milestones"):
+                    self.assertEqual(preview[key], normalized[key])
+                self.assertEqual(preview["criteria"], [{"id": c["id"], "text": c["text"]} for c in normalized["criteria"]])
+        self.assertEqual(before, snapshot())
+        body = {"repo": str(repo), "run_id": "sample"}
+        st, raw, _ = _http_req(url + "api/approve", method="POST", headers=headers,
+                               body=dict(body, plan_sha256=preview["plan_sha256"]))
+        self.assertEqual(st, 400, raw)
+        self.assertIn("changed", json.loads(raw)["error"])
+        self.assertEqual(before, snapshot())
+        st, raw, _ = _http_req(url + "api/approve", method="POST", headers=headers, body=body)
+        self.assertEqual(st, 201, raw)
+        _, approval = nr._load_and_verify_approval(Path(json.loads(raw)["state_dir"]))
+        self.assertEqual(approval["plan_sha256"], nr._canonical_hash(normalized))
+
+    def test_inspect_plan_guards_and_invalid_inputs(self) -> None:
+        repo, url, headers = self._project_server()
+        endpoint = url + "api/inspect-plan"
+        for missing in headers:
+            partial = {k: v for k, v in headers.items() if k != missing}
+            st, _, _ = _http_req(endpoint, method="POST", headers=partial, body={"repo": str(repo)})
+            self.assertEqual(st, 403)
+        invalid = repo.parent / "invalid.json"
+        invalid.write_text(json.dumps(dict(_base_plan(), milestones=[])))
+        alias = repo.parent / "alias"
+        alias.symlink_to(repo)
+        for payload, expected in (
+            ({}, 400), ({"repo": str(repo.parent), "plan": str(invalid)}, 400),
+            ({"repo": str(repo), "plan": str(invalid)}, 400),
+            ({"repo": str(repo), "plan": str(repo / "missing")}, 404),
+            ({"repo": str(repo / "missing")}, 404), ({"repo": str(alias)}, 400),
+            ({"repo": str(repo), "plan": str(alias / ".nestra" / "plan.json")}, 400),
+        ):
+            st, raw, _ = _http_req(endpoint, method="POST", headers=headers, body=payload)
+            self.assertEqual(st, expected, raw)
+            self.assertTrue(json.loads(raw)["error"])
+        plan = repo / ".nestra" / "plan.json"
+        original = plan.rename(repo.parent / "original.json")
+        plan.symlink_to(original)
+        for action in ("inspect-plan", "approve"):
+            st, raw, _ = _http_req(url + "api/" + action, method="POST", headers=headers,
+                                   body={"repo": str(repo), "run_id": "sample"})
+            self.assertEqual(st, 400, raw)
+            self.assertIn("symlink", json.loads(raw)["error"])
+
+    def test_changes_read_only_git_and_unavailable_worktree(self) -> None:
+        repo, url, _ = self._project_server()
+        app = ui.approve_via_cockpit(runs_root=repo.parent / "runs", repo_path=str(repo), run_id="changes")
+        state = Path(app["state_dir"])
+        _, approval = nr._load_and_verify_approval(state)
+        wt = Path(approval["worktree_path"])
+        endpoint = url + "api/runs/" + app["run_key"] + "/changes"
+        self.assertEqual(_http_req(endpoint, headers={"Host": "invalid.example:80"})[0], 403)
+        self.assertEqual(_http_req(url + "api/runs/../changes")[0], 400)
+
+        def changes():
+            with mock.patch.object(ui.fcntl, "flock", side_effect=AssertionError("unexpected flock")):
+                st, raw, _ = _http_req(endpoint)
+            self.assertEqual(st, 200, raw)
+            return json.loads(raw)
+
+        empty = changes()
+        self.assertTrue(empty["available"])
+        self.assertEqual(empty["base_sha"], approval["base_sha"])
+        self.assertEqual(empty["files"], [])
+        (wt / "README.md").write_text("one\ntwo\n")
+        (wt / "binary").write_bytes(b"\0binary")
+        (wt / "text\tfile").write_text("x" * 80000 + "\n")
+        nr._git(wt, ["add", "."])
+        nr._git(wt, ["commit", "-m", "Update the module"])
+        head = nr._git_head(wt)
+        for n in range(55):
+            (wt / f"dirty {n:02}").touch()
+        os.utime(wt / "README.md", (1, 1))
+        index = Path(nr._git(wt, ["rev-parse", "--absolute-git-dir"]).stdout.strip()) / "index"
+        before = index.stat()
+        data = changes()
+        after = index.stat()
+        self.assertEqual((before.st_mtime_ns, before.st_size), (after.st_mtime_ns, after.st_size))
+        self.assertEqual(list(repo.parent.rglob("*.lock")), [])
+        self.assertFalse((state / "lock").exists())
+        self.assertEqual(data["head_sha"], head)
+        self.assertEqual(data["commits"], [{"sha": head, "short_sha": head[:7], "subject": "Update the module"}])
+        self.assertEqual(data["files"], [
+            {"path": "README.md", "insertions": 2, "deletions": 1, "binary": False},
+            {"path": "binary", "insertions": 0, "deletions": 0, "binary": True},
+            {"path": "text\tfile", "insertions": 1, "deletions": 0, "binary": False},
+        ])
+        self.assertEqual((data["total_insertions"], data["total_deletions"]), (3, 1))
+        self.assertEqual(data["dirty_files"], [f"dirty {n:02}" for n in range(50)])
+        self.assertTrue(data["diff_truncated"])
+        self.assertEqual(len(data["diff_preview"].encode()), 65536)
+        self.assertIn("+one\n+two", data["diff_preview"])
+        moved = wt.rename(state / "saved")
+        unavailable = dict(empty, available=False, reason="worktree_unavailable", head_sha="")
+        self.assertEqual(changes(), unavailable)
+        wt.symlink_to(moved)
+        self.assertEqual(changes(), unavailable)
+        wt.unlink()
+        wt.mkdir()
+        self.assertEqual(changes(), unavailable)
+
+    def test_plan_inspector_and_changes_html_contract(self) -> None:
+        for element in ("approve-modal", "inp-repo", "inp-plan", "inp-runid", "approve-error",
+                        "btn-modal-cancel", "btn-modal-submit", "btn-modal-back", "plan-preview", "btn-brainstorm"):
+            self.assertIn(f'id="{element}"', ui.HTML_TEMPLATE)
+        for text in ("Add project", "Add a project", "Review plan", "Leave blank to use .nestra/plan.json",
+                     "/api/inspect-plan", "Review project plan", "Confirm & add project",
+                     "What changed", "View full diff", "diff-drawer",
+                     "Copy brainstorm prompt", "Copied NEGOTIATE prompt."):
+            self.assertIn(text, ui.HTML_TEMPLATE)
+
     def test_detached_runner_survives_ui_restart_blocks_double_start_and_matches_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -341,6 +490,12 @@ else:
                     nr._atomic_write_json(evidence / "final_report.json", {"final_verify": {"passed_checks": 2, "total_checks": 2}})
                 if name == "complete":
                     completed_journal = journal
+                    _, approval = nr._load_and_verify_approval(state)
+                    wt = Path(approval["worktree_path"])
+                    for i in range(9):
+                        (wt / f"part-{i}.txt").write_text("<script>throw 1</script>\n", encoding="utf-8")
+                    nr._git(wt, ["add", "."])
+                    nr._git(wt, ["commit", "-m", "Add examples"])
                     (evidence / "runner_stdio.log").write_text("Example <output>", encoding="utf-8")
                     png = base64.b64decode(
                         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -351,13 +506,15 @@ else:
 
             probe = r"""
 const assert = require("node:assert/strict");
-const [modulePath, url, journal] = process.argv.slice(1);
+const [modulePath, url, journal, repo] = process.argv.slice(1);
 (async () => {
   const browser = await require(modulePath).chromium.launch({headless:true});
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     const errors = [];
+    let changesRequests = 0;
+    page.on("request", r => { if (r.url().endsWith("/changes")) changesRequests++; });
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
     page.on("response", r => { if (!r.ok()) errors.push(r.url()); });
@@ -383,7 +540,9 @@ const [modulePath, url, journal] = process.argv.slice(1);
       await hero.getByRole("heading", {name:"Project " + name, exact:true}).waitFor();
       assert.equal(await hero.locator(".pill").innerText(), status);
       assert.equal(await hero.locator(".decision strong").innerText(), message);
-      assert.deepEqual(await hero.locator("button").allTextContents(), action ? [action] : []);
+      const expected = action ? [action] : [];
+      if (["Blocked", "Paused", "Budget"].includes(name)) expected.push("Copy brainstorm prompt");
+      assert.deepEqual(await hero.locator("button").allTextContents(), expected);
       assert.equal(await drawer.getAttribute("open"), null);
       assert.equal(await hero.locator(".steps li").count(), 2);
       assert.match(await hero.locator(".host").innerText(), /^(Running|Last run) on .+/);
@@ -400,6 +559,17 @@ const [modulePath, url, journal] = process.argv.slice(1);
     const preview = page.locator(".hero + .preview .capture img");
     assert.match(await preview.getAttribute("src"), /living_eyes_C10\.png/);
     await preview.evaluate(img => img.decode());
+    const changes = page.locator(".preview + .changes");
+    await changes.waitFor();
+    assert.equal(await changes.locator(".file:visible").count(), 8);
+    await changes.getByText("Show all 9 files").click();
+    const diff = changes.locator(".diff-drawer");
+    assert.equal(await diff.evaluate(d => d.open), false);
+    await diff.locator("summary").click();
+    await diff.locator("pre .added").first().waitFor();
+    assert.match(await diff.innerText(), /<script>throw 1/);
+    assert.equal(await diff.locator("script").count(), 0);
+    const beforePoll = changesRequests;
     await drawer.locator("summary").click();
     assert.match(await drawer.innerText(), /HEAD Commit/);
     await drawer.getByText("runner_stdio.log").click();
@@ -413,6 +583,23 @@ const [modulePath, url, journal] = process.argv.slice(1);
     assert(await drawer.evaluate(d => d.open));
     assert.equal(await drawer.locator(".log-view").innerText(), "Example <output>");
     assert.equal(await drawer.locator(".log-btn").getAttribute("aria-pressed"), "true");
+    assert.equal(changesRequests, beforePoll);
+    assert(await diff.evaluate(d => d.open));
+    assert.equal(await changes.locator(".file:visible").count(), 9);
+    await page.click("#btn-new-approve");
+    await page.fill("#inp-repo", repo);
+    await page.click("#btn-modal-submit");
+    await page.locator("#plan-preview").getByText("Stage 1").waitFor();
+    assert.equal(await page.inputValue("#inp-runid"), "repo");
+    await page.click("#btn-modal-back");
+    assert.equal(await page.inputValue("#inp-repo"), repo);
+    await page.click("#btn-modal-submit");
+    await page.locator("#inp-runid").waitFor();
+    await page.click("#btn-modal-cancel");
+    await page.click("#btn-new-approve");
+    assert.equal(await page.inputValue("#inp-repo"), "");
+    assert.equal(await page.textContent("#plan-preview"), "");
+    assert.equal(await page.textContent("#btn-modal-submit"), "Review plan");
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
@@ -422,7 +609,7 @@ const [modulePath, url, journal] = process.argv.slice(1);
                 threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
                 try:
                     proc = subprocess.run(
-                        ["node", "-e", probe, playwright, base, str(completed_journal)],
+                        ["node", "-e", probe, playwright, base, str(completed_journal), str(repo)],
                         text=True, capture_output=True, timeout=30,
                     )
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -456,7 +643,7 @@ const [modulePath, url, journal] = process.argv.slice(1);
                         "--action-click",
                         "#btn-new-approve",
                         "--expect-text",
-                        "Approve Existing Plan",
+                        "Add a project",
                         "--screenshot",
                         str(shot),
                         "--json",

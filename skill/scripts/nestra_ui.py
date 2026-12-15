@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.7.1 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.7.2 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -8,7 +8,7 @@ of T3 Code while remaining 100% compatible with T3 Code sessions.
 Key guarantees:
 - Strictly loopback-only HTTP server (`127.0.0.1` / `localhost` / `::1`).
 - Per-launch cryptographic CSRF token + Host/Origin validation on all POST actions.
-- Strictly read-only GET endpoints & read-only lock inspection (`O_RDONLY` + `LOCK_SH`).
+- Strictly read-only GET endpoints & non-locking active-runner inspection.
 - Symlink refusal & strict directory containment on every run & evidence file.
 - Detached background execution (`start_new_session=True`): closing the browser
   or pressing `q` in terminal `watch` leaves Autopilot running undisturbed.
@@ -33,6 +33,7 @@ import shlex
 import signal
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import termios
@@ -50,7 +51,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_run as nr  # noqa: E402
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -462,16 +463,132 @@ def read_evidence_file(runs_root: Path, run_key: str, filename: str) -> tuple[by
     return data, ctype
 
 
+def _read_git(repo: Path, *args: str, limit: int | None = None) -> bytes:
+    """Read Git output without refreshing the index or buffering an unbounded patch."""
+    cmd = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args]
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    with subprocess.Popen(cmd, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        assert proc.stdout is not None
+        data = proc.stdout.read(-1 if limit is None else limit + 1)
+        if limit is not None and len(data) > limit:
+            proc.kill()
+        elif proc.wait():
+            raise ValueError(f"Git could not read {repo}")
+        return data
+
+
+def _plan_paths(repo_path: str, plan_path: str) -> tuple[Path, Path]:
+    repo = Path(repo_path).expanduser()
+    plan = Path(plan_path).expanduser() if plan_path else repo / ".nestra" / "plan.json"
+    _reject_symlink_chain(repo, stop_at=None, label="repository")
+    _reject_symlink_chain(plan, stop_at=None, label="plan")
+    if not repo.is_dir():
+        raise FileNotFoundError(f"Repository directory not found: {repo}")
+    if not plan.is_file():
+        if not plan_path:
+            raise FileNotFoundError(
+                f"No Nestra plan found in {repo} (.nestra/plan.json). "
+                "Ask Nestra in chat to turn your vision into a plan first, or specify a custom plan file."
+            )
+        raise FileNotFoundError(f"Plan file not found: {plan}")
+    return repo.resolve(), plan.resolve()
+
+
+def inspect_plan(repo_path: str, plan_path: str = "") -> dict[str, Any]:
+    repo, path = _plan_paths(repo_path, plan_path)
+    top = _read_git(repo, "rev-parse", "--show-toplevel")
+    if Path(os.fsdecode(top.rstrip(b"\n"))).resolve() != repo:
+        raise ValueError("Choose the root directory of the Git repository.")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as source:
+        st_info = os.fstat(source.fileno())
+        if not stat.S_ISREG(st_info.st_mode):
+            raise ValueError("Plan must be a regular file.")
+        if st_info.st_size > 2 * 1024 * 1024:
+            raise ValueError("Plan file exceeds 2MB size limit.")
+        plan = nr.normalize_and_validate_plan(json.load(source))
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", repo.name).strip("._-")[:64].rstrip(".")
+    slug = re.sub(r"\.{2,}", ".", slug).removesuffix(".lock")
+    return {
+        "valid": True, "repo": str(repo), "plan_path": str(path),
+        "plan_sha256": nr._canonical_hash(plan), "suggested_run_id": slug or "project",
+        "goal": plan["goal"], "limits": plan["limits"], "permissions": plan["permissions"],
+        "milestones": [{k: m[k] for k in ("id", "title", "task", "covers", "risk")} for m in plan["milestones"]],
+        "criteria": [{"id": c["id"], "text": c["text"]} for c in plan["criteria"]],
+    }
+
+
+_DIFF_LIMIT = 65536
+
+
+def get_run_changes(runs_root: Path, run_key: str) -> dict[str, Any]:
+    """Read one committed range and list dirty paths separately, without taking a run lock."""
+    st_dir = resolve_run_dir(runs_root, run_key)
+    _, approval = nr._load_and_verify_approval(st_dir)
+    base = approval["base_sha"]
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base):
+        raise ValueError("Invalid approval base SHA.")
+    unavailable = {
+        "available": False, "reason": "worktree_unavailable", "base_sha": base, "head_sha": "",
+        "commits": [], "files": [], "total_insertions": 0, "total_deletions": 0,
+        "dirty_files": [], "diff_preview": "", "diff_truncated": False,
+    }
+    wt = Path(approval["worktree_path"])
+    try:
+        _reject_symlink_chain(wt, stop_at=None, label="worktree")
+        if not wt.is_dir() or not (wt / ".git").exists() or (wt / ".git").is_symlink():
+            return unavailable
+        head = _read_git(wt, "rev-parse", "HEAD").decode("ascii").strip()
+        # Pin HEAD once so an active runner cannot split the log and diff across commits.
+        rev = f"{base}..{head}"
+        log = _read_git(wt, "log", "--format=%H%x1f%s", "--max-count=30", rev, "--")
+        diff = ("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+        stats = _read_git(wt, *diff, "--numstat", "-z", rev, "--")
+        status = _read_git(wt, "status", "--porcelain", "--untracked-files=normal", "-z")
+        patch = _read_git(wt, *diff, "--unified=2", rev, "--", limit=_DIFF_LIMIT)
+    except (OSError, ValueError):
+        return unavailable
+
+    commits = []
+    for line in log.decode("utf-8", "replace").split("\n"):
+        sha, sep, subject = line.partition("\x1f")
+        if sep:
+            commits.append({"sha": sha, "short_sha": sha[:7], "subject": subject})
+    files = []
+    for record in stats.decode("utf-8", "replace").split("\0"):
+        if not record:
+            continue
+        added, removed, path = record.split("\t", 2)
+        binary = added == "-"
+        files.append({"path": path, "insertions": 0 if binary else int(added),
+                      "deletions": 0 if binary else int(removed), "binary": binary})
+    dirty = []
+    records = iter(status.decode("utf-8", "replace").split("\0"))
+    for record in records:
+        if not record or len(dirty) == 50:
+            break
+        dirty.append(record[3:])
+        if "R" in record[:2] or "C" in record[:2]:
+            next(records, None)  # porcelain -z includes the original name after a rename/copy
+    return {
+        "available": True, "base_sha": base, "head_sha": head, "commits": commits, "files": files,
+        "total_insertions": sum(f["insertions"] for f in files),
+        "total_deletions": sum(f["deletions"] for f in files),
+        "dirty_files": dirty, "diff_preview": patch[:_DIFF_LIMIT].decode("utf-8", "replace"),
+        "diff_truncated": len(patch) > _DIFF_LIMIT,
+    }
+
+
 def approve_via_cockpit(
     *,
     runs_root: Path,
     repo_path: str,
-    plan_path: str,
+    plan_path: str = "",
     run_id: str,
+    expected_plan_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
     resolved_root = _validate_runs_root(runs_root)
-    resolved_repo = Path(repo_path).expanduser().resolve()
+    resolved_repo, resolved_plan = _plan_paths(repo_path, plan_path)
     repo_hash = hashlib.sha256(str(resolved_repo).encode("utf-8")).hexdigest()[:12]
     repo_hash_dir = resolved_root / repo_hash
     nr._reject_symlink(repo_hash_dir, "repo_hash dir")
@@ -483,7 +600,8 @@ def approve_via_cockpit(
 
     approval = nr.approve_plan(
         repo_path=resolved_repo,
-        plan_path=Path(plan_path).expanduser(),
+        plan_path=resolved_plan,
+        expected_plan_sha256=expected_plan_sha256,
         run_id=run_id,
         state_dir=state_dir,
     )
@@ -695,7 +813,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .goal { color:#454A46; font-size:17px; line-height:1.55; margin:18px 0 24px; max-width:68ch }
   .decision { display:flex; align-items:center; gap:14px; padding:17px 20px; background:var(--tint); color:var(--tone); border-radius:12px }
   .decision > svg { width:22px; height:22px }
-  .decision > div { flex:1 }
+  .decision > div { flex:1; min-width:0 }
+  .decision.attention { flex-wrap:wrap }
+  .decision.attention > div { flex-basis:210px }
+  .decision .actions { margin-left:auto; flex-wrap:wrap; gap:8px }
+  #btn-brainstorm { background:transparent; color:var(--ink); border-color:#DFBDAE; font-size:13px }
+  #btn-brainstorm:hover { background:#FFFFFF80 }
   .decision p { margin-top:3px; font-size:14px }
   .step-label { font-weight:600; margin:27px 0 10px; font-size:14px }
   .step-label span { color:var(--green); font-variant-numeric:tabular-nums }
@@ -722,6 +845,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .thumb { padding:3px; width:96px; flex:none }
   .thumb img { height:54px; object-fit:cover; object-position:top; border-radius:6px }
   .report h3,dialog h2 { font:normal 26px var(--serif); margin-bottom:12px }
+  .changes { padding:24px clamp(22px,3vw,40px) 0; font-size:14px }
+  .changes h3 { font:normal 26px var(--serif) }
+  .changes .row { justify-content:space-between; gap:6px; margin-bottom:15px }
+  .changes small,.plan-facts { color:var(--muted); font-size:13px }
+  .file { display:flex; gap:6px; align-items:baseline; padding:9px 0; border-top:1px solid var(--line) }
+  .file code { flex:1; min-width:0; font:13px/1.5 ui-monospace,Menlo,monospace }
+  .file span { border-radius:5px; padding:1px 6px; font-size:12px; font-variant-numeric:tabular-nums }
+  .added { color:#0C685F; background:#E7F5F0 }
+  .removed { color:#993E20; background:#FCEDE5 }
+  .hunk { color:#465E7B; background:#E9EFF6 }
+  .diff-drawer { border-top:1px solid var(--line); margin-top:6px }
+  .diff-drawer summary { padding:16px 0 }
+  .diff-drawer pre { padding:12px 0; margin:0 0 20px; white-space:pre }
+  .diff-drawer pre span { display:block; min-width:100%; width:max-content; padding:0 12px }
   .tech-drawer { border-radius:13px; font-size:14px }
   summary { padding:18px 22px; list-style:none; font-weight:550; color:#525A54 }
   summary::-webkit-details-marker { display:none }
@@ -744,7 +881,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   label { display:block; margin:16px 0 6px; font-size:14px; font-weight:550 }
   input { width:100%; padding:10px; border:1px solid #C8CBC4; border-radius:8px }
   form .actions { justify-content:flex-end; margin-top:24px; flex-wrap:wrap }
-  #approve-error { color:#993E20 }
+  #approve-modal { width:min(94vw,540px) }
+  #approve-modal [hidden] { display:none }
+  #approve-modal fieldset { border:none; margin:0; padding:0; min-width:0 }
+  #approve-modal .plain { margin-right:auto }
+  .plan-steps { margin:16px 0; padding-left:22px; font-size:14px }
+  .plan-steps li { padding:4px 0 4px 4px }
+  .plan-steps li::marker { color:var(--muted) }
+  .challenge-tag { color:var(--green); background:#E7F5F0; padding:3px 6px; margin-left:8px; border-radius:5px; font-size:10px; font-weight:600; letter-spacing:.04em }
+  .plan-facts { border-block:1px solid var(--line); padding:12px 0; line-height:1.75 }
+  .modal-hint { color:var(--muted); font-size:14px; line-height:1.5; margin-bottom:4px }
+  #approve-error { color:#993E20; margin-top:10px }
   #lightbox { padding:0; width:min(95vw,1600px) }
   #lightbox .frame-bar { position:sticky; top:0; background:white; border-bottom:1px solid var(--line) }
   #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--ink); color:white; border-radius:10px; padding:14px 20px; width:max-content; max-width:92vw; z-index:1 }
@@ -769,7 +916,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .run-card { flex:0 0 min(82vw,300px); scroll-snap-align:center; border-color:var(--line) }
     .goal { margin:14px 0 18px; font-size:16px }
     .decision { padding:14px; gap:10px }
-    .decision button { width:100% }
+    .decision .actions,.decision button { width:100% }
+    #approve-modal { padding:22px }
+    #approve-modal .primary { width:100% }
     .step-label { margin-top:20px }
     .steps { margin-top:16px; gap:10px }
     #detail-root { gap:16px }
@@ -789,7 +938,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <button class="plain" id="btn-refresh" aria-label="Refresh" title="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
       </button>
-      <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Approve plan</button>
+      <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add project</button>
     </div>
   </div>
 </header>
@@ -802,17 +951,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </main>
 <dialog id="approve-modal" aria-labelledby="approve-title">
   <form>
-    <h2 id="approve-title">Approve Existing Plan</h2>
-    <label for="inp-repo">Git repository path</label>
-    <input required id="inp-repo" placeholder="/path/to/repo">
-    <label for="inp-plan">Plan JSON path</label>
-    <input required id="inp-plan" placeholder="/path/to/repo/.nestra/plan.json">
-    <label for="inp-runid">Run ID (letters, numbers, . _ -)</label>
-    <input required id="inp-runid" placeholder="project-v1">
+    <h2 id="approve-title">Add a project</h2>
+    <fieldset id="plan-paths">
+      <p class="modal-hint">Select a project folder where Nestra prepared a plan. You’ll review the goal, steps, and limits before confirming.</p>
+      <label for="inp-repo">Project folder</label>
+      <input required id="inp-repo" placeholder="/path/to/project">
+      <label for="inp-plan">Custom plan file <span class="upcoming">(optional)</span></label>
+      <input id="inp-plan" placeholder="Leave blank to use .nestra/plan.json">
+    </fieldset>
+    <fieldset id="plan-review" hidden disabled>
+      <div id="plan-preview"></div>
+      <label for="inp-runid">Project name (ID)</label>
+      <input required id="inp-runid" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" title="Start with a letter or number. Letters, numbers, dots, underscores and hyphens only.">
+    </fieldset>
     <p id="approve-error" role="alert"></p>
     <div class="actions">
-      <button type="button" id="btn-modal-cancel">Cancel</button>
-      <button id="btn-modal-submit" class="primary">Approve &amp; Create Worktree</button>
+      <button type="button" class="plain" id="btn-modal-cancel">Cancel</button>
+      <button type="button" id="btn-modal-back" hidden>Back</button>
+      <button id="btn-modal-submit" class="primary">Review plan</button>
     </div>
   </form>
 </dialog>
@@ -829,6 +985,9 @@ const modal = byId("approve-modal");
 let runs = [];
 let selectedKey = null;
 let techDrawerOpen = false;
+let diffDrawerOpen = false;
+let changesCache = null;
+let currentDetail = null;
 let activeLogName = "";
 let detailRequest = 0;
 let listRequest = 0;
@@ -935,10 +1094,44 @@ function decision(d, current) {
   }
   const command = d.is_running ? "stop" : d.status === "READY" ? "start" : "resume";
   const id = d.is_running ? "btn-run-stop" : "btn-run-start";
+  const brainstorm = ["STALLED","BLOCKED","BUDGET_EXHAUSTED","INTERRUPTED","IN_PROGRESS"].includes(d.status);
   return `<div class="decision ${style}">${icon(style)}
     <div><strong>${title}</strong>${text ? `<p>${esc(text)}</p>` : ""}</div>
-    ${action ? `<button id="${id}" class="primary" data-command="${command}">${action}</button>` : ""}
+    ${action || brainstorm ? `<span class="actions">
+      ${action ? `<button id="${id}" class="primary" data-command="${command}">${action}</button>` : ""}
+      ${brainstorm ? '<button id="btn-brainstorm">Copy brainstorm prompt</button>' : ""}
+    </span>` : ""}
   </div>`;
+}
+
+async function copyBrainstorm(d) {
+  const step = d.milestones?.find(m => m.status !== "DONE");
+  const prompt = [
+    "NEGOTIATE a safe next step for this paused project. Compare options and recommend a decision before resuming.",
+    "Run: " + d.run_id, "Goal: " + d.goal, "Status: " + d.status,
+    step && `Current step: ${step.id} — ${step.title}`,
+    "Reason: " + (d.reason || reason(d))
+  ].filter(Boolean).join("\n");
+  try {
+    await navigator.clipboard.writeText(prompt);
+  } catch {
+    const field = document.createElement("textarea");
+    field.value = prompt;
+    field.readOnly = true;
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(field);
+    try {
+      field.select();
+      if (!document.execCommand("copy")) throw new Error();
+    } catch {
+      showToast("Clipboard unavailable. Allow clipboard access and try again.");
+      return;
+    } finally {
+      field.remove();
+      byId("btn-brainstorm")?.focus({preventScroll:true});
+    }
+  }
+  showToast("Copied NEGOTIATE prompt.");
 }
 
 function hero(d) {
@@ -984,6 +1177,73 @@ function result(d) {
   return `<section class="panel report"><h3>Final report</h3><p>${summary}</p></section>`;
 }
 
+function renderChanges(card, data) {
+  const {files, commits, dirty_files, total_insertions, total_deletions} = data;
+  card.hidden = !data.available || !(files.length || commits.length || dirty_files.length);
+  if (card.hidden) return;
+  const rows = files.map(f => `<div class="file"><code>${esc(f.path)}</code>${f.binary
+    ? "<small>Binary</small>"
+    : `<span class="added">+${f.insertions}</span><span class="removed">-${f.deletions}</span>`}</div>`);
+  for (const path of dirty_files) rows.push(`<div class="file"><code>${esc(path)}</code><small>Uncommitted</small></div>`);
+  const count = commits.length;
+  const summary = `${files.length} file${files.length === 1 ? "" : "s"} · +${total_insertions} / -${total_deletions} · ${count}${count === 30 ? "+" : ""} commit${count === 1 ? "" : "s"}`;
+  card.innerHTML = `<div class="row"><h3>What changed</h3><small>${summary}</small></div>
+    ${rows.slice(0,8).join("")}
+    ${rows.length > 8 ? `<div id="more-files" hidden>${rows.slice(8).join("")}</div>
+      <button class="plain" aria-controls="more-files" aria-expanded="false">Show all ${rows.length} files</button>` : ""}
+    ${data.diff_preview ? `<details class="diff-drawer">
+      <summary>${icon("arrow")} View full diff${data.diff_truncated ? " <span>· First 64 KiB</span>" : ""}</summary>
+      <pre></pre></details>` : ""}`;
+  const toggle = card.querySelector("button");
+  if (toggle) toggle.onclick = () => {
+    const more = byId("more-files");
+    more.hidden = !more.hidden;
+    toggle.setAttribute("aria-expanded", String(!more.hidden));
+    toggle.textContent = more.hidden ? `Show all ${rows.length} files` : "Show fewer files";
+  };
+  const drawer = card.querySelector(".diff-drawer");
+  if (!drawer) return;
+  const showDiff = () => {
+    const pre = drawer.querySelector("pre");
+    if (!drawer.open || pre.hasChildNodes()) return;
+    pre.innerHTML = data.diff_preview.split("\n").map(line => {
+      const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "";
+      return `<span class="${cls}">${esc(line)}</span>`;
+    }).join("");
+  };
+  drawer.open = diffDrawerOpen;
+  showDiff();
+  drawer.ontoggle = () => {
+    if (!drawer.isConnected) return;
+    diffDrawerOpen = drawer.open;
+    showDiff();
+  };
+}
+
+async function loadChanges(d, request) {
+  const card = root.querySelector(".changes");
+  if (d.status === "CORRUPT") {
+    card.hidden = true;
+    changesCache = null;
+    return;
+  }
+  const key = JSON.stringify([selectedKey,d.worktree_head,d.worktree_dirty]);
+  if (changesCache?.key !== key) {
+    card.hidden = true;
+    changesCache = {key, pending:apiGet(`/api/runs/${encodeURIComponent(selectedKey)}/changes`)};
+  }
+  const cache = changesCache;
+  if (cache.rendered) return;
+  try {
+    const data = await cache.pending;
+    if (request !== detailRequest || cache !== changesCache) return;
+    renderChanges(card, data);
+    cache.rendered = true;
+  } catch {
+    if (cache === changesCache) changesCache = null;
+  }
+}
+
 function diagnostics(d) {
   const worktree = !d.worktree_head ? "Unavailable" : d.worktree_dirty ? "Uncommitted changes" : "Clean";
   const facts = {
@@ -1008,8 +1268,10 @@ function update(node, html) {
   node.rendered = html;
 }
 function renderDetail(d) {
+  currentDetail = d;
   if (!root.querySelector(".hero")) {
     root.innerHTML = `<section class="panel hero"></section>
+      <section class="panel changes" hidden></section>
       <details class="tech-drawer">
         <summary>${icon("arrow")} Technical details &amp; diagnostics<small></small></summary>
         <div class="diagnostics">
@@ -1019,16 +1281,16 @@ function renderDetail(d) {
           <pre class="log-view" hidden></pre>
         </div>
       </details>`;
-    const drawer = root.querySelector("details");
+    const drawer = root.querySelector(".tech-drawer");
     drawer.open = techDrawerOpen;
     drawer.ontoggle = () => { if (drawer.isConnected) techDrawerOpen = drawer.open; };
   }
   update(root.querySelector(".hero"), hero(d));
-  const drawer = root.querySelector("details");
+  const drawer = root.querySelector(".tech-drawer");
   const preview = result(d);
   if (drawer.preview !== preview) {
     root.querySelector(".preview,.report")?.remove();
-    drawer.insertAdjacentHTML("beforebegin", preview);
+    root.querySelector(".changes").insertAdjacentHTML("beforebegin", preview);
     drawer.preview = preview;
   }
   drawer.querySelector("small").textContent = `${d.journal_entries} events`;
@@ -1049,17 +1311,22 @@ async function chooseProject(key) {
     selectedKey = key;
     activeLogName = "";
     techDrawerOpen = false;
+    diffDrawerOpen = false;
+    changesCache = null;
     lightbox.close();
     root.replaceChildren();
   }
   if (!key) {
-    root.innerHTML = '<section class="panel empty"><h2>Start your first project</h2><p class="goal">Approve an existing plan to begin.</p></section>';
+    root.innerHTML = '<section class="panel empty"><h2>Start your first project</h2><p class="goal">Add a project prepared with Nestra to begin.</p></section>';
     return;
   }
   try {
     const run = runs.find(r => r.run_key === key);
     const detail = run.status === "CORRUPT" ? run : await apiGet("/api/runs/" + encodeURIComponent(key));
-    if (request === detailRequest) renderDetail(detail);
+    if (request === detailRequest) {
+      renderDetail(detail);
+      loadChanges(detail, request);
+    }
   } catch (e) {
     if (request === detailRequest) showToast("Could not update this project. Try refreshing.");
   }
@@ -1099,6 +1366,7 @@ byId("runs-list").onclick = event => {
 root.onclick = async event => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.id === "btn-brainstorm") return copyBrainstorm(currentDetail);
   if (button.dataset.preview) {
     lightbox.querySelector("img").src = button.dataset.preview;
     lightbox.showModal();
@@ -1139,27 +1407,79 @@ root.onclick = async event => {
 };
 
 lightbox.querySelector("button").onclick = () => lightbox.close();
-byId("btn-refresh").onclick = () => refreshAll();
-byId("btn-new-approve").onclick = () => {
+byId("btn-refresh").onclick = () => {
+  changesCache = null;
+  refreshAll();
+};
+
+const form = modal.querySelector("form");
+const submit = byId("btn-modal-submit");
+const back = byId("btn-modal-back");
+let inspection = null;
+let modalRequest = 0;
+
+function showPlanStep(plan) {
+  inspection = plan;
   byId("approve-error").textContent = "";
+  byId("approve-title").textContent = plan ? "Review project plan" : "Add a project";
+  const paths = byId("plan-paths"), review = byId("plan-review");
+  paths.hidden = paths.disabled = !!plan;
+  review.hidden = review.disabled = back.hidden = !plan;
+  submit.textContent = plan ? "Confirm & add project" : "Review plan";
+  byId("inp-runid").value = plan?.suggested_run_id || "";
+  const preview = byId("plan-preview");
+  preview.replaceChildren();
+  if (plan) {
+    const {wall_s, sessions, retries} = plan.limits;
+    const scope = plan.permissions.allowed_scope;
+    const access = scope.includes("worktree") ? "Unrestricted" : scope.length <= 2
+      ? esc(scope.join(", ")) : `${scope.length} allowed paths`;
+    preview.innerHTML = `<p>${esc(plan.goal)}</p>
+      <ol class="plan-steps">${plan.milestones.map(m => `<li>${esc(m.title)}
+        ${m.risk.length ? '<span class="challenge-tag">CHALLENGE</span>' : ""}</li>`).join("")}</ol>
+      <p class="plan-facts">${plan.criteria.length} ${plan.criteria.length === 1 ? "criterion" : "criteria"} · ${wall_s}s · ${sessions} session${sessions === 1 ? "" : "s"} · ${retries} ${retries === 1 ? "retry" : "retries"}
+        <br>Scope · ${access}</p>`;
+  }
+  if (modal.open) byId(plan ? "inp-runid" : "inp-repo").focus();
+  modal.scrollTop = 0;
+}
+function resetModal() {
+  ++modalRequest;
+  form.reset();
+  back.disabled = submit.disabled = false;
+  showPlanStep(null);
+}
+byId("btn-new-approve").onclick = () => {
+  resetModal();
   modal.showModal();
 };
+modal.onclose = () => { if (!modal.open) resetModal(); };
 byId("btn-modal-cancel").onclick = () => modal.close();
-modal.querySelector("form").onsubmit = async event => {
+back.onclick = () => showPlanStep(null);
+form.onsubmit = async event => {
   event.preventDefault();
-  byId("btn-modal-submit").disabled = true;
+  if (submit.disabled) return;
+  const request = ++modalRequest;
+  back.disabled = submit.disabled = true;
+  byId("approve-error").textContent = "";
   try {
-    const repo = byId("inp-repo").value.trim();
-    const plan = byId("inp-plan").value.trim();
+    if (!inspection) {
+      const repo = byId("inp-repo").value.trim();
+      const plan = byId("inp-plan").value.trim();
+      const preview = await apiPost("/api/inspect-plan", {repo, plan});
+      if (request === modalRequest && modal.open) showPlanStep(preview);
+      return;
+    }
+    const {repo, plan_path, plan_sha256} = inspection;
     const run_id = byId("inp-runid").value.trim();
-    const res = await apiPost("/api/approve", { repo, plan, run_id });
-    modal.close();
-    showToast("Plan approved.");
+    const res = await apiPost("/api/approve", {repo, plan:plan_path, plan_sha256, run_id});
+    if (request === modalRequest) modal.close();
+    showToast("Project added.");
     await refreshAll(res.run_key);
   } catch (e) {
-    byId("approve-error").textContent = e.message;
+    if (request === modalRequest) byId("approve-error").textContent = e.message;
   } finally {
-    byId("btn-modal-submit").disabled = false;
+    if (request === modalRequest) back.disabled = submit.disabled = false;
   }
 };
 
@@ -1322,6 +1642,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, detail)
                 return
 
+            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "changes":
+                self._send_json(200, get_run_changes(self.server.runs_root, parts[2]))
+                return
+
             if len(parts) == 5 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "evidence":
                 raw, ctype = read_evidence_file(self.server.runs_root, parts[2], parts[4])
                 self._send_bytes(
@@ -1359,14 +1683,27 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return
 
         try:
-            if path == "/api/approve":
-                repo = str(body.get("repo") or "").strip()
-                plan = str(body.get("plan") or "").strip()
-                run_id = str(body.get("run_id") or "").strip()
-                if not repo or not plan or not run_id:
-                    self._send_json(400, {"error": "repo, plan, and run_id are required"})
+            if path in ("/api/inspect-plan", "/api/approve"):
+                repo = body.get("repo")
+                plan = body.get("plan", "")
+                if not isinstance(repo, str) or not repo.strip() or not isinstance(plan, str):
+                    raise ValueError("A repository path is required. Plan must be a path if supplied.")
+                if path == "/api/inspect-plan":
+                    try:
+                        preview = inspect_plan(repo.strip(), plan.strip())
+                    except FileNotFoundError:
+                        raise
+                    except (OSError, OverflowError, RecursionError) as exc:
+                        raise ValueError(f"Unable to inspect plan: {exc}") from exc
+                    self._send_json(200, preview)
                     return
-                res = approve_via_cockpit(runs_root=self.server.runs_root, repo_path=repo, plan_path=plan, run_id=run_id)
+                run_id = str(body.get("run_id") or "").strip()
+                if not run_id:
+                    raise ValueError("run_id is required")
+                res = approve_via_cockpit(
+                    runs_root=self.server.runs_root, repo_path=repo.strip(), plan_path=plan.strip(),
+                    run_id=run_id, expected_plan_sha256=body.get("plan_sha256"),
+                )
                 self._send_json(201, res)
                 return
 
