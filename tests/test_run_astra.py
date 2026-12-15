@@ -39,6 +39,56 @@ item('completed', 'agent_message', text='done')
                 capture_output=True, text=True, timeout=5, env=env,
             )
 
+    def test_live_event_log_and_work_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "events.jsonl"
+            proc = self._watch("""
+print('noise')
+print('{broken')
+print('{"type":"unknown"}')
+print('{"type":"thread.started","thread_id":"abc"}')
+print('{"type":"turn.started"}')
+item('started', 'web_search', query='nestra')
+item('completed', 'file_change', changes=[dict(kind='add', path='żółć.py')])
+item('started', 'mcp_tool_call', server='m', tool='lookup', arguments={'id':1})
+item('completed', 'mcp_tool_call', server='m', tool='lookup', result={'content':'found'})
+item('completed', 'mcp_tool_call', tool='other', error={'message':'denied'})
+item('completed', 'reasoning', summary=[dict(text='checking')])
+item('completed', 'agent_message', phase='commentary', text='working' + chr(8232) + 'now')
+item('completed', 'agent_message', phase='final_answer', text='complete')
+item('completed', 'agent_message', text='   ')
+item('started', 'command_execution', command='')
+for i in range(4):
+    item('started', 'command_execution', id=str(i), command='read file')
+    item('completed', 'command_execution', id=str(i), command='read file',
+         exit_code=i, aggregated_output='preview' + str(i) + 'z'*900)
+print('{"type":"turn.completed"}')
+""", "--event-log", str(log))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertTrue(all(len(r["summary"]) <= 400 and r["ts"] and
+                                isinstance(r["credited_progress"], bool) and r["credit_reason"] for r in rows))
+            self.assertEqual([r["credit_reason"] for r in rows[:3]], ["unstructured_log"] * 3)
+            self.assertTrue(all(r["credited_progress"] for r in rows[3:13]))
+            self.assertEqual([r["phase"] for r in rows[11:13]], ["commentary", "final_answer"])
+            self.assertEqual([r["credit_reason"] for r in rows[13:15]], ["empty_payload"] * 2)
+            self.assertEqual([r["credit_reason"] for r in rows[15:23]], ["accepted"] * 6 + ["duplicate_loop"] * 2)
+            self.assertEqual(rows[23]["kind"], "turn.completed")
+            for text in ("web_search", "add żółć.py", "lookup", "found", "denied", "checking",
+                         "commentary", "working now", "final_answer", "exit_code=3", "preview3"):
+                self.assertIn(text, proc.stdout)
+                self.assertTrue(any(text in r["summary"] for r in rows), text)
+
+    def test_event_log_refuses_symlink_before_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target"
+            link = Path(tmp) / "link"
+            link.symlink_to(target)
+            proc = self._watch("raise AssertionError()", "--event-log", str(link))
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("symlink", proc.stdout)
+            self.assertFalse(target.exists())
+
     def test_idle_default_and_disabled(self) -> None:
         sys.path.insert(0, str(RUN_ASTRA.parent))
         self.addCleanup(sys.path.pop, 0)

@@ -47,8 +47,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
 
-from nestra_common import DEFAULT_IDLE_TIMEOUT_SECONDS, ProgressWatchdog, timeout_seconds
-from run_astra import CodexProgress
+from nestra_common import (
+    DEFAULT_IDLE_TIMEOUT_SECONDS, UNSTRUCTURED_WARNING, ProgressWatchdog, RuntimeEvents,
+    classify_runtime_line, empty_telemetry, open_event_log, timeout_seconds,
+)
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -612,7 +614,7 @@ def _kill_process_group(pgid: int, proc: subprocess.Popen[str]) -> None:
         pass
 
 
-class BoundedResult(NamedTuple):
+class _BoundedFields(NamedTuple):
     rc: int | None
     stdout: str
     stderr: str
@@ -620,6 +622,13 @@ class BoundedResult(NamedTuple):
     timeout_kind: str | None
     interrupted: bool
     launch_error: str | None
+
+
+class BoundedResult(_BoundedFields):
+    """Keep tuple indexing, seven-value unpacking and the original named fields."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        self.telemetry = empty_telemetry()
 
     @property
     def idle_timed_out(self) -> bool:
@@ -629,43 +638,29 @@ class BoundedResult(NamedTuple):
     def wall_timed_out(self) -> bool:
         return self.timeout_kind == "wall"
 
+    @property
+    def unstructured(self) -> bool:
+        return bool(self.telemetry["unstructured_warning_emitted"] and not self.telemetry["structured_events_seen"])
 
-def _progress_lines(*, codex: bool = False, neon: bool = False) -> Callable[[str], tuple[str, str] | None]:
-    """Accept only native bridge markers or the explicit custom runner protocol.
+    def diagnostics(self) -> str:
+        t = self.telemetry
+        warning = f"WARNING={UNSTRUCTURED_WARNING}\n" if self.unstructured else ""
+        return (f"{warning}RAW_LINES={t['raw_lines_seen']} STRUCTURED_EVENTS={t['structured_events_seen']} "
+                f"CREDITED_PROGRESS={t['credited_progress_events']}\n")
 
-    Returns `(channel, fingerprint)` so `ProgressWatchdog` applies per-channel anti-loop
-    tracking once (preventing `item.started`/`item.completed` pairs from double-counting).
-    """
-    items = CodexProgress()
-    session_seen = False
+    def idle_diagnostic(self, idle: float) -> dict[str, Any]:
+        if not (self.idle_timed_out and self.unstructured):
+            return {}
+        message = (f"{UNSTRUCTURED_WARNING}: Custom launcher emitted {self.telemetry['raw_lines_seen']} "
+                   "raw lines but 0 structured runtime/progress events. Run Codex with `--json`, "
+                   'agy with `--output-format stream-json`, or emit `{"nestra_progress": ...}` '
+                   f"so the {idle:g}s idle watchdog can observe active work.")
+        return dict(warning=UNSTRUCTURED_WARNING, diagnostic=message, **self.telemetry)
 
-    def classify(line: str) -> tuple[str, str] | None:
-        nonlocal session_seen
-        line = line.strip()
-        if neon:
-            m = re.fullmatch(r"\[Neon\] progress: (session|tool-ACTIVE|tool-DONE|response(?:-done)?|result) ([0-9]+)", line)
-            return (m.group(1), line) if m else None
-        if not codex and line.startswith("[Neon] session ") and not session_seen:
-            session_seen = True
-            return ("session", "session")
-        if not codex and re.fullmatch(r"\[Neon\] (?:tool(?: done)?|progress): \S.*", line):
-            marker = re.sub(r" \([0-9.]+s\)$", "", line)
-            return (marker.split(":", 1)[0], marker)
-        try:
-            event = json.loads(line)
-        except (ValueError, RecursionError):
-            return None
-        if not isinstance(event, dict):
-            return None
-        if codex:
-            marker = items.fingerprint(event)
-            return (str(event["type"]), marker) if marker else None
-        value = event.get("nestra_progress")
-        if isinstance(value, str) and value.strip():
-            return ("custom", value.strip())
-        return None
 
-    return classify
+def _progress_lines(*, codex: bool = False, neon: bool = False) -> Callable:
+    """Legacy selectors now use automatic detection on every stdout line."""
+    return classify_runtime_line
 
 
 def _run_bounded_argv(
@@ -675,7 +670,9 @@ def _run_bounded_argv(
     env: dict[str, str],
     timeout_seconds: float,
     idle_timeout_seconds: float | None = None,
-    progress_line_predicate: Callable[[str], tuple[str, str] | None] | None = None,
+    progress_line_predicate: Callable | None = None,
+    event_log_path: Path | None = None,
+    custom_launcher: bool = False,
     stdin_text: str | None = None,
     interrupt_flag: list[bool] | None = None,
     active_worker_tracker: tuple[Path, str, int] | None = None,
@@ -687,6 +684,11 @@ def _run_bounded_argv(
     if timeout_seconds <= 0:
         return BoundedResult(124, "", "", 0.0, "wall", False, None)
     watch = ProgressWatchdog(t0, timeout_seconds, idle_timeout_seconds or 0.0)
+    log = open_event_log(event_log_path)
+    observe = log is not None or progress_line_predicate or idle_timeout_seconds is not None or custom_launcher
+    events = RuntimeEvents(watch, log, custom_launcher)
+    if observe:
+        env = dict(env, NESTRA_RUNTIME_RELAY="1")
     try:
         proc = subprocess.Popen(
             argv,
@@ -700,6 +702,8 @@ def _run_bounded_argv(
             start_new_session=True,
         )
     except OSError as exc:
+        if log:
+            log.close()
         return BoundedResult(None, "", "", round(time.monotonic() - t0, 3), None, False, f"launch_error: {exc}")
 
     pgid = proc.pid
@@ -710,25 +714,24 @@ def _run_bounded_argv(
     out_chunks: list[str] = []
     err_chunks: list[str] = []
 
+    read_errors: list[str] = []
+
     def _drain(stream: Any, bucket: list[str]) -> None:
         if stream is None:
             return
         try:
-            if stream is proc.stdout and progress_line_predicate:
+            if observe:
                 for line in stream:
                     bucket.append(line)
-                    classified = progress_line_predicate(line)
-                    if classified:
-                        channel, fingerprint = classified
-                        watch.mark(fingerprint, channel)
+                    events.observe(line, progress_line_predicate or classify_runtime_line, stderr=stream is proc.stderr)
                 return
             while True:
                 chunk = stream.read(8192)
                 if not chunk:
                     break
                 bucket.append(chunk)
-        except Exception:
-            pass
+        except Exception as exc:
+            read_errors.append(f"runtime stream error: {exc}")
         finally:
             try:
                 stream.close()
@@ -766,6 +769,9 @@ def _run_bounded_argv(
                 interrupted = True
                 _kill_process_group(pgid, proc)
                 break
+            if read_errors:
+                _kill_process_group(pgid, proc)
+                break
             timeout_kind, delay = watch.check()
             if timeout_kind:
                 _kill_process_group(pgid, proc)
@@ -783,6 +789,7 @@ def _run_bounded_argv(
         if t_in is not None:
             t_in.join(timeout=1.0)
     finally:
+        events.close()
         if active_worker_tracker is not None:
             _clear_active_worker(active_worker_tracker[0])
 
@@ -794,7 +801,9 @@ def _run_bounded_argv(
         rc = 124
     elif interrupted:
         rc = 130
-    return BoundedResult(rc, out, err, elapsed, timeout_kind, interrupted, None)
+    result = BoundedResult(rc, out, err, elapsed, timeout_kind, interrupted, next(iter(read_errors), None))
+    result.telemetry = events.telemetry
+    return result
 
 
 def _default_state_dir(repo_root: Path, run_id: str) -> Path:
@@ -1464,24 +1473,29 @@ def _run_challenge_gate(
         else:
             env["NESTRA_DEPTH"] = "1"
             cmd = hook
+        suffix = f"{ms['id']}_{stage}_{time.time_ns()}"
+        event_path = state_dir / "evidence" / f"events_{suffix}.jsonl"
         result = _run_bounded_argv(
             cmd, cwd=wt, env=env, timeout_seconds=min(cap, left()),
             idle_timeout_seconds=idle if review else None,
-            progress_line_predicate=_progress_lines(neon=hook is None) if review else None,
+            event_log_path=event_path, custom_launcher=review and hook is not None,
             stdin_text=prompt or None, interrupt_flag=interrupt_flag,
         )
-        path = state_dir / "evidence" / f"challenge_{ms['id']}_{stage}_{time.time_ns()}.txt"
+        path = state_dir / "evidence" / f"challenge_{suffix}.txt"
         _atomic_write_text(path, (
             f"RC={result.rc} TIMEOUT={result.timeout_kind} IDLE_S={idle} WALL_S={cap}\n"
+            f"{result.diagnostics()}EVENT_LOG={event_path}\n"
             f"RISKS={risk_reasons}\n{result.launch_error or ''}\n"
             f"STDOUT:\n{result.stdout}\n\nSTDERR:\n{result.stderr}\n"
         ))
         return result, str(path)
 
+    diagnostic: dict[str, Any] = {}
+
     def failure(reason: str, evidence: str = "", *, budget: bool = False, idle: bool = False) -> dict[str, Any]:
         return {
             "ok": False, "unavailable": True, "interrupted": interrupt_flag[0],
-            "budget_exhausted": budget, "timed_out": idle or budget,
+            "budget_exhausted": budget, "timed_out": idle or budget, **diagnostic,
             "elapsed_s": elapsed(), "evidence_file": evidence, "reason": reason,
         }
 
@@ -1492,6 +1506,7 @@ def _run_challenge_gate(
     stage = "review"
     while True:
         result, evidence = invoke(stage, challenge_argv, prompt, idle)
+        diagnostic = result.idle_diagnostic(idle)
         if result.interrupted or interrupt_flag[0]:
             return failure("challenge_interrupted", evidence)
         last_stdout_line = next((ln.strip() for ln in reversed(result.stdout.splitlines()) if ln.strip()), "")
@@ -1510,14 +1525,14 @@ def _run_challenge_gate(
                 "ok": False, "unavailable": False, "interrupted": False,
                 "budget_exhausted": False, "timed_out": True,
                 "elapsed_s": elapsed(), "evidence_file": evidence,
-                "reason": "challenge_fix_required_rc_124",
+                "reason": "challenge_fix_required_rc_124", **diagnostic,
                 "feedback": fb,
                 "output_tail": fb[-500:],
             }
         if extended_retry_used:
             return failure("challenge_extended_retry_idle_timed_out_rc_124", evidence, idle=True)
 
-        persist("CHALLENGE_IDLE_TIMEOUT", {"evidence_file": evidence, "idle_s": idle}, 124)
+        persist("CHALLENGE_IDLE_TIMEOUT", {"evidence_file": evidence, "idle_s": idle, **diagnostic}, 124)
         context = f"Milestone {ms['id']} ({ms['title']}), task {ms['task']}, risks {risk_reasons}."
         decision = {"evidence_file": evidence, "requested_idle_s": None, "reason": ""}
         approved = False
@@ -1913,7 +1928,8 @@ def execute_run(
 
                 def checkpoint(event: str, *, evidence: dict[str, Any], rc: int | None, elapsed_s: float) -> None:
                     nonlocal wall_used_s
-                    record(event, milestone=key[0], attempt=attempt, rc=rc, elapsed_s=elapsed_s, evidence=evidence)
+                    record(event, milestone=key[0], attempt=attempt, rc=rc, elapsed_s=elapsed_s,
+                           evidence=evidence, note=evidence.get("diagnostic", ""))
                     wall_used_s = round(wall_used_s + elapsed_s, 3)
                     if event == "CHALLENGE_RETRY_APPROVED":
                         used_extensions.add(key)
@@ -2146,11 +2162,11 @@ def execute_run(
                                 record("INTERRUPTED", milestone=mid, elapsed_s=ch["elapsed_s"], note="SIGINT during recovery CHALLENGE")
                                 return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                             if ch.get("budget_exhausted"):
-                                record("BUDGET_EXHAUSTED", milestone=mid, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch["reason"])
+                                record("BUDGET_EXHAUSTED", milestone=mid, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch.get("diagnostic", ch["reason"]))
                                 return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "milestone": mid, "reason": "wall_s_exhausted"}
                             if not ch["ok"]:
                                 if ch.get("unavailable"):
-                                    record("BLOCKED", milestone=mid, attempt=att_num, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch["reason"])
+                                    record("BLOCKED", milestone=mid, attempt=att_num, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch.get("diagnostic", ch["reason"]))
                                     return EXIT_BLOCKED, {
                                         "status": "BLOCKED",
                                         "run_id": run_id,
@@ -2311,23 +2327,27 @@ def execute_run(
                         stdin_text = prompt_text
 
                     worker_budget = min(limits["session_s"], remaining_wall())
-                    rc, stdout, stderr, w_dur, timeout_kind, interrupted, launch_err = _run_bounded_argv(
+                    event_path = resolved_state / "evidence" / f"events_{mid}_a{attempt_num}.jsonl"
+                    worker = _run_bounded_argv(
                         cmd,
                         cwd=wt,
                         env=env,
                         timeout_seconds=worker_budget,
                         idle_timeout_seconds=idle_timeout_seconds,
-                        progress_line_predicate=_progress_lines(codex=worker_argv is None),
+                        event_log_path=event_path,
+                        custom_launcher=worker_argv is not None,
                         stdin_text=stdin_text,
                         interrupt_flag=interrupt_flag,
                         active_worker_tracker=(resolved_state, mid, attempt_num),
                     )
+                    rc, stdout, stderr, w_dur, timeout_kind, interrupted, launch_err = worker
                     wall_used_s = round(wall_used_s + w_dur, 3)
 
                     ev_log = resolved_state / "evidence" / f"worker_{mid}_a{attempt_num}.log"
                     _atomic_write_text(
                         ev_log,
                         f"RC={rc} TIMED_OUT={bool(timeout_kind)} TIMEOUT_KIND={timeout_kind} INTERRUPTED={interrupted} ELAPSED={w_dur}s\n\n"
+                        f"{worker.diagnostics()}EVENT_LOG={event_path}\n"
                         f"STDOUT:\n{stdout[-4000:]}\n\nSTDERR:\n{stderr[-4000:]}\n",
                     )
 
@@ -2375,14 +2395,16 @@ def execute_run(
                         }
 
                     if timeout_kind or rc == 124:
+                        diagnostic = worker.idle_diagnostic(idle_timeout_seconds)
                         record(
                             "TIMEOUT",
                             milestone=mid,
                             attempt=attempt_num,
                             rc=124,
                             elapsed_s=w_dur,
-                            evidence={"log": str(ev_log)},
-                            note=f"Worker timed out after {w_dur:.1f}s (rc=124); checking recovered work before continuing",
+                            evidence={"log": str(ev_log), "event_log": str(event_path), **diagnostic},
+                            note=(diagnostic.get("diagnostic") or
+                                  f"Worker timed out after {w_dur:.1f}s (rc=124); checking recovered work before continuing"),
                         )
                         last_error_by_ms[mid] = f"Previous attempt timed out (rc=124) after {w_dur:.1f}s"
                         if remaining_wall() <= 0.05:
@@ -2549,7 +2571,7 @@ def execute_run(
                             record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], note="SIGINT during CHALLENGE")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                         if ch_res.get("budget_exhausted"):
-                            record("BUDGET_EXHAUSTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res["reason"])
+                            record("BUDGET_EXHAUSTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res.get("diagnostic", ch_res["reason"]))
                             return EXIT_BUDGET, {
                                 "status": "BUDGET_EXHAUSTED",
                                 "run_id": run_id,
@@ -2560,7 +2582,7 @@ def execute_run(
                             }
                         if not ch_res["ok"]:
                             if ch_res.get("unavailable"):
-                                record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res["reason"])
+                                record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res.get("diagnostic", ch_res["reason"]))
                                 return EXIT_BLOCKED, {
                                     "status": "BLOCKED",
                                     "run_id": run_id,
