@@ -269,6 +269,98 @@ print('{"nestra_progress":"stderr"}', file=sys.stderr)
         self.assertFalse(target.exists())
 
 
+class TestMorningDigest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.evidence = self.state / "evidence"
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        plan = _base_plan(m1_risk=["security"])
+        plan["milestones"].pop()
+        plan["criteria"].pop()
+        self.approval = nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan),
+                                        run_id="morning", state_dir=self.state)
+        self.worker = _make_worker(self.root, 'from pathlib import Path; Path("m1.txt").write_text("OK1")')
+
+    def _read(self, status: str) -> dict:
+        digest = json.loads((self.evidence / "digest.json").read_text())
+        current = nr.get_status(self.state)
+        self.assertEqual(digest["status"], status)
+        for key in ("run_id", "branch", "status", "sessions_used", "wall_used_s"):
+            self.assertEqual(digest[key], current[key])
+        self.assertEqual(digest["blockers"], [] if status == "COMPLETED" else [current["reason"]])
+        self.assertTrue(digest["next_decision"])
+        for suffix in ("md", "html"):
+            body = (self.evidence / f"digest.{suffix}").read_text()
+            for value in ("Morning Digest", status, digest["branch"], digest["next_decision"], *digest["commits"].values()):
+                self.assertIn(value, body)
+        return digest
+
+    def test_blocked_review_then_completion_refreshes_all_formats_and_noop_is_read_only(self) -> None:
+        self.assertFalse(list(self.evidence.glob("digest.*")))
+        rc, _ = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker,
+                               challenge_argv=[sys.executable, "-c", "raise SystemExit(75)"])
+        self.assertEqual(rc, nr.EXIT_BLOCKED)
+        blocked = self._read("BLOCKED")
+        self.assertEqual(blocked["commits"], {})
+        self.assertEqual(blocked["challenge"][0]["reason"], "challenge_unavailable_rc_75")
+
+        image = """living_eyes_<img src=x onerror="alert('x')">&.png"""
+        (self.evidence / image).touch()
+        (self.evidence / "living_eyes_link.png").symlink_to(self.root / "worker.py")
+        (self.evidence / "living_eyes_dir.png").mkdir()
+        (self.evidence / "unrelated.png").touch()
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.worker,
+                                    challenge_argv=[sys.executable, "-c", "print('CHALLENGE_VERDICT: APPROVE')"])
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        done = self._read("COMPLETED")
+        self.assertEqual(done["commits"], {"M1": result["final_commit_sha"]})
+        self.assertEqual(done["tests"][-1]["event"], "FINAL_VERIFY_PASS")
+        self.assertEqual(done["tests"][-1]["passed_checks"], 1)
+        self.assertEqual(done["challenge"][-1]["event"], "CHALLENGE_PASS")
+        self.assertEqual(done["living_eyes"], [image])
+        page = (self.evidence / "digest.html").read_text()
+        self.assertNotIn("<img", page)
+        self.assertIn("&lt;img src=x onerror=&quot;alert(&#x27;x&#x27;)&quot;&gt;&amp;.png", page)
+        with mock.patch.object(nr, "_write_morning_digest") as writer:
+            self.assertTrue(nr.execute_run(state_dir=self.state, is_resume=True)[1]["noop"])
+            writer.assert_not_called()
+
+    def test_refuses_symlinks_without_publishing_partial_digest(self) -> None:
+        external = self.root / "outside"
+        external.mkdir()
+        target = external / "keep"
+        target.write_text("unchanged")
+        entries = [{"event": "BLOCKED", "note": "stop"}]
+        for name in ("digest.json", "digest.md", "digest.html"):
+            with self.subTest(name=name):
+                link = self.evidence / name
+                link.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    nr._write_morning_digest(self.state, self.approval, entries)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(target.read_text(), "unchanged")
+                link.unlink()
+                self.assertEqual(list(self.evidence.iterdir()), [])
+        self.evidence.rmdir()
+        self.evidence.symlink_to(external)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            nr._write_morning_digest(self.state, self.approval, entries)
+        self.assertEqual(list(external.iterdir()), [target])
+
+    def test_staging_failure_preserves_previous_digest(self) -> None:
+        previous = [{"event": "INTERRUPTED", "note": "SIGINT"}]
+        nr._write_morning_digest(self.state, self.approval, previous)
+        before = {p.name: p.read_bytes() for p in self.evidence.iterdir()}
+        with mock.patch.object(nr.os, "fsync", side_effect=[None, None, OSError("disk full")]):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                nr._write_morning_digest(self.state, self.approval, previous + [{"event": "COMPLETED"}])
+        self.assertEqual({p.name: p.read_bytes() for p in self.evidence.iterdir()}, before)
+
+
 class TestAbsoluteDeadline(unittest.TestCase):
     deadline = "2030-01-01T00:00:00Z"
     cutoff = datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp()
@@ -1034,6 +1126,10 @@ elif ms == "M2":
             proc.send_signal(signal.SIGINT)
             out, err = proc.communicate(timeout=10.0)
             self.assertEqual(proc.returncode, nr.EXIT_INTERRUPTED, out + err)
+            digest = json.loads((state / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "INTERRUPTED")
+            self.assertIn("SIGINT", digest["blockers"][0])
+            self.assertIn("resume", digest["next_decision"])
 
             # Now resume: should verify recovered M1 passing work FIRST without spawning M1 attempt 2, then run M2!
             rc2, res2 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
@@ -1110,6 +1206,10 @@ if ms == "M2":
             rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w_good)
             self.assertEqual(rc1, nr.EXIT_BUDGET)
             self.assertEqual(res1["reason"], "sessions_exhausted")
+            digest = json.loads((s1 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "BUDGET_EXHAUSTED")
+            self.assertEqual(list(digest["commits"]), ["M1"])
+            self.assertIn("sessions", digest["blockers"][0])
 
             # 2) stagnation (2 consecutive failures with no test progress -> STALLED + offer_negotiate)
             repo2 = t / "repo2"
@@ -1122,6 +1222,10 @@ if ms == "M2":
             self.assertEqual(rc2, nr.EXIT_STALLED)
             self.assertEqual(res2["reason"], "stagnation")
             self.assertTrue(res2["offer_negotiate"])
+            digest = json.loads((s2 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "STALLED")
+            self.assertEqual(digest["tests"][-1]["failed"], ["criterion:C1"])
+            self.assertIn("NEGOTIATE", digest["next_decision"])
             st2 = nr.get_status(s2)
             self.assertEqual(st2["sessions_used"], 2)  # stopped after 2 stagnant attempts, not 4!
 
@@ -1293,9 +1397,14 @@ else:
             app_data = json.loads(app_path.read_text())
             app_data["plan_snapshot"]["criteria"][0]["check"] = ["true"]
             app_path.write_text(json.dumps(app_data))
+            journal_before = (s1 / "journal.jsonl").read_bytes()
             rc, res = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=_make_worker(t, "pass", "noop.py"))
             self.assertEqual(rc, nr.EXIT_BLOCKED)
             self.assertIn("approval_integrity_error", res["reason"])
+            digest = json.loads((s1 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "BLOCKED")
+            self.assertEqual(digest["blockers"], [res["reason"]])
+            self.assertEqual((s1 / "journal.jsonl").read_bytes(), journal_before)
 
             # P1.5: removing a milestone check in worktree .nestra/plan.json -> BLOCKED
             repo2 = t / "repo2"
