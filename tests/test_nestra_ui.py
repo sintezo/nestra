@@ -564,6 +564,16 @@ else:
                 r_portless.read()
                 conn.close()
 
+                # Forwarded loopback port (e.g. SSH/T3 port-forward localhost:59938 -> 127.0.0.1:<port>) works cleanly
+                conn2 = http.client.HTTPConnection("127.0.0.1", srv_h.server_port, timeout=5)
+                conn2.putrequest("GET", "/api/health", skip_host=True)
+                conn2.putheader("Host", "localhost:59938")
+                conn2.endheaders()
+                r_fwd = conn2.getresponse()
+                self.assertEqual(r_fwd.status, 200)
+                r_fwd.read()
+                conn2.close()
+
                 st_opath, _, _ = _http_req(
                     f"{base_h}api/approve",
                     method="POST",

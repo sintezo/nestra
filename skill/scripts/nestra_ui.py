@@ -1180,8 +1180,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         if not hostname or hostname not in LOOPBACK_HOSTS:
             self._send_json(403, {"error": "forbidden_host"})
             return False
+        # Require an explicit port unless serving on default port 80; allow any valid loopback port
+        # so SSH/IDE port-forwarding (e.g. localhost:59938 -> 127.0.0.1:8787) works seamlessly.
+        if host_port is None and expected_port != 80:
+            self._send_json(403, {"error": "forbidden_host_port"})
+            return False
         effective_host_port = host_port if host_port is not None else 80
-        if effective_host_port != expected_port:
+        if not (1 <= effective_host_port <= 65535):
             self._send_json(403, {"error": "forbidden_host_port"})
             return False
 
@@ -1194,10 +1199,11 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             o_scheme = (parsed.scheme or "").lower()
             o_host = (parsed.hostname or "").lower()
             o_port = parsed.port if parsed.port is not None else (80 if o_scheme == "http" else 443)
+            # Match Origin port strictly against the request's Host port (blocks cross-port localhost CSRF while supporting port-forwarding).
             if (
                 o_scheme != "http"
                 or o_host not in LOOPBACK_HOSTS
-                or o_port != expected_port
+                or o_port != effective_host_port
                 or parsed.path
                 or parsed.params
                 or parsed.query
