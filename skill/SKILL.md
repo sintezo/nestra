@@ -215,7 +215,11 @@ Empirically validated across a 12-task paired blind pilot (`v0.4` vs `v0.5` on `
    - **`PASS`** — ONLY when the runtime probe actually executed within budget and confirmed the expected outcome.
    - **`FAIL`** — the runtime probe observed a concrete defect or non-zero exit.
    - **`UNVERIFIED`** — runtime execution was unavailable (e.g., no local Playwright/browser), timed out, or hit the attempt/budget cap. Static checks **never** produce `PASS`.
-5. **Human-First Handover:** Put the launch link or run command FIRST, followed by 1 plain sentence stating what was actually verified (or honestly stating what could not be verified when `UNVERIFIED`). Optionally pass `--delivery-report-file <session-dir>/last_report.json` when `CHALLENGE` runs.
+5. **Living Eyes (`v0.5.2` — Web/UI deliverables only; `0%` overhead on backend/CLI):**
+   - Before handing off any web app or UI feature, run `verify_delivery.py eyes --url <exact-owner-url> --screenshot <outside-dir>/living_eyes.png` (or `--target <dir>` for static files; optionally add `--action-click <selector> --expect-text <text>` for the core interaction) against the **exact URL** you give the user — never only `127.0.0.1` if handing over `localhost` or a LAN/Tailscale URL.
+   - Visually inspect the saved PNG screenshot (`read_file`) to confirm the screen is readable and matches intent; fix any detected `http_error`, `unreachable`, `blank_page`, `page_error`, `console_error`, `failed_asset`, `horizontal_overflow`, or `action_failed`/`expect_text_missing` fault before handoff.
+   - Skip `eyes` completely on backend, library, or CLI tasks (`0%` overhead).
+6. **Human-First Handover:** Put the verified launch link or run command FIRST, followed by 1 plain sentence stating what was actually verified (or honestly stating what could not be verified when `UNVERIFIED`). Optionally pass `--delivery-report-file <session-dir>/last_report.json` when `CHALLENGE` runs.
 
 ## 4. Evidence Format & Stop-Rule
 
