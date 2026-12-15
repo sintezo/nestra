@@ -187,13 +187,15 @@ install_target() {
     cp "$SKILL_SRC/scripts/intent_fidelity.py" "$skill_dir/scripts/intent_fidelity.py"
     cp "$SKILL_SRC/scripts/verify_delivery.py" "$skill_dir/scripts/verify_delivery.py"
     cp "$SKILL_SRC/scripts/nestra_run.py" "$skill_dir/scripts/nestra_run.py"
+    cp "$SKILL_SRC/scripts/nestra_ui.py" "$skill_dir/scripts/nestra_ui.py"
     chmod +x \
       "$skill_dir/scripts/run_neon.py" \
       "$skill_dir/scripts/run_astra.py" \
       "$skill_dir/scripts/calibrate.py" \
       "$skill_dir/scripts/intent_fidelity.py" \
       "$skill_dir/scripts/verify_delivery.py" \
-      "$skill_dir/scripts/nestra_run.py"
+      "$skill_dir/scripts/nestra_run.py" \
+      "$skill_dir/scripts/nestra_ui.py"
     log "  [ok] installed skill & scripts to $skill_dir"
   fi
 
@@ -216,12 +218,43 @@ if [[ "$TARGET" == "all" || "$TARGET" == "antigravity" ]]; then
   install_target "Antigravity / Gemini (~/.gemini/config)" "$HOME/.gemini/config/skills/nestra" "$HOME/.gemini/config/AGENTS.md"
 fi
 
+WRAPPER_MARKER="# nestra-managed-cli-wrapper"
+
+is_managed_wrapper() {
+  local f="$1"
+  [[ ! -L "$f" && -f "$f" ]] || return 1
+  local l1 l2
+  l1="$(sed -n '1p' "$f" 2>/dev/null || true)"
+  l2="$(sed -n '2p' "$f" 2>/dev/null || true)"
+  [[ "$l1" == "#!/usr/bin/env bash" && "$l2" == "$WRAPPER_MARKER" ]]
+}
+
 if [[ "$UNINSTALL" -eq 0 ]]; then
+  CLI_WRAPPER="$HOME/.local/bin/nestra"
+  CLI_TARGET="$HOME/.codex/skills/nestra/scripts/nestra_ui.py"
+  if [[ "$TARGET" == "antigravity" ]]; then
+    CLI_TARGET="$HOME/.gemini/config/skills/nestra/scripts/nestra_ui.py"
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log ""
     log "  [dry-run] would ensure calibration directory $HOME/.nestra exists"
+    log "  [dry-run] would install CLI wrapper $CLI_WRAPPER -> $CLI_TARGET"
   else
-    mkdir -p "$HOME/.nestra"
+    mkdir -p "$HOME/.nestra" "$HOME/.local/bin"
+    if [[ -L "$CLI_WRAPPER" ]]; then
+      log "  [skip] $CLI_WRAPPER is a symlink; refusing to overwrite symlink target"
+    elif [[ -e "$CLI_WRAPPER" ]] && ! is_managed_wrapper "$CLI_WRAPPER"; then
+      log "  [skip] $CLI_WRAPPER exists and is not Nestra-managed; leaving untouched"
+    else
+      cat >"$CLI_WRAPPER" <<EOF
+#!/usr/bin/env bash
+$WRAPPER_MARKER
+exec python3 "$CLI_TARGET" "\$@"
+EOF
+      chmod +x "$CLI_WRAPPER"
+      log ""
+      log "  [ok] installed CLI wrapper $CLI_WRAPPER"
+    fi
   fi
 
   log ""
@@ -238,8 +271,37 @@ if [[ "$UNINSTALL" -eq 0 ]]; then
 
   log ""
   log "Done! Start a new T3 Code, Codex, or Antigravity session to use Nestra."
-  log "Tip: steer any prompt with a single word: auto | solo | challenge | negotiate | blind | split | astra | neon"
+  log "Tip: run 'nestra ui' or 'nestra watch' for Mission Control, or steer any prompt with: auto | solo | challenge | negotiate | blind | split | astra | neon"
 else
+  CLI_WRAPPER="$HOME/.local/bin/nestra"
+  if is_managed_wrapper "$CLI_WRAPPER"; then
+    REMAINING_TARGET=""
+    if [[ -f "$HOME/.codex/skills/nestra/scripts/nestra_ui.py" ]]; then
+      REMAINING_TARGET="$HOME/.codex/skills/nestra/scripts/nestra_ui.py"
+    elif [[ -f "$HOME/.gemini/config/skills/nestra/scripts/nestra_ui.py" ]]; then
+      REMAINING_TARGET="$HOME/.gemini/config/skills/nestra/scripts/nestra_ui.py"
+    fi
+    if [[ -n "$REMAINING_TARGET" ]]; then
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "  [dry-run] would repoint CLI wrapper $CLI_WRAPPER -> $REMAINING_TARGET"
+      else
+        cat >"$CLI_WRAPPER" <<EOF
+#!/usr/bin/env bash
+$WRAPPER_MARKER
+exec python3 "$REMAINING_TARGET" "\$@"
+EOF
+        chmod +x "$CLI_WRAPPER"
+        log "  [ok] repointed CLI wrapper $CLI_WRAPPER -> $REMAINING_TARGET"
+      fi
+    else
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "  [dry-run] would remove CLI wrapper $CLI_WRAPPER"
+      else
+        rm -f "$CLI_WRAPPER"
+        log "  [ok] removed CLI wrapper $CLI_WRAPPER"
+      fi
+    fi
+  fi
   log ""
   log "Uninstall complete. (Optional calibration log at ~/.nestra/log.jsonl was left untouched.)"
 fi

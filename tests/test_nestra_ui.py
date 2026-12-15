@@ -1,0 +1,580 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "skill" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import nestra_run as nr  # noqa: E402
+import nestra_ui as ui  # noqa: E402
+from tests.test_nestra_run import _base_plan, _init_git_repo, _make_worker, _write_plan  # noqa: E402
+
+
+def _http_req(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: dict | None = None,
+) -> tuple[int, bytes, str]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    hdrs = dict(headers or {})
+    if data is not None and "Content-Type" not in hdrs:
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return resp.status, resp.read(), resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, exc.read(), exc.headers.get("Content-Type", "")
+        finally:
+            exc.close()
+
+
+class TestNestraMissionControl(unittest.TestCase):
+    def test_loopback_only_and_symlink_runs_root_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            with self.assertRaises(ValueError):
+                ui.start_ui_server(runs_root=t / "runs", host="0.0.0.0", port=0)
+            with self.assertRaises(ValueError):
+                ui.start_ui_server(runs_root=t / "runs", host="192.168.1.5", port=0)
+
+            real_runs = t / "real_runs"
+            real_runs.mkdir()
+            sym_runs = t / "sym_runs"
+            sym_runs.symlink_to(real_runs)
+            with self.assertRaises(ValueError):
+                ui.start_ui_server(runs_root=sym_runs, host="127.0.0.1", port=0)
+            with self.assertRaises(ValueError):
+                ui.discover_runs(sym_runs)
+
+    def test_csrf_origin_traversal_symlink_and_readonly_get_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            runs_root = t / "runs"
+            runs_root.mkdir()
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+
+            srv, base = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                # 1) POST without CSRF -> 403
+                st, raw, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"Origin": base.rstrip("/")},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "ui1"},
+                )
+                self.assertEqual(st, 403, raw)
+
+                # 2) POST without Origin OR wrong localhost port -> 403 (locks P1.5)
+                st_no_orig, _, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "ui1"},
+                )
+                self.assertEqual(st_no_orig, 403)
+                st_bad_port, _, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": "http://127.0.0.1:9"},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "ui1"},
+                )
+                self.assertEqual(st_bad_port, 403)
+
+                # 2b) POST with bad Origin -> 403
+                st, raw, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": "https://evil.example"},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "ui1"},
+                )
+                self.assertEqual(st, 403, raw)
+
+                # 3) Valid CSRF POST approve -> 201
+                st, raw, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": base.rstrip("/")},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "ui1"},
+                )
+                self.assertEqual(st, 201, raw)
+                app_res = json.loads(raw)
+                run_key = app_res["run_key"]
+                st_dir = Path(app_res["state_dir"])
+
+                # 4) Verify GET /api/runs and GET /api/runs/<key> are strictly read-only (no lock created, .git/index unchanged!)
+                wt = Path(json.loads((st_dir / "approval.json").read_text())["worktree_path"])
+                readme = wt / "README.md"
+                os.utime(readme, (time.time() + 20, time.time() + 20))
+                git_dir = Path(
+                    subprocess.run(["git", "rev-parse", "--git-dir"], cwd=str(wt), capture_output=True, text=True, check=True).stdout.strip()
+                )
+                if not git_dir.is_absolute():
+                    git_dir = (wt / git_dir).resolve()
+                idx_before = hashlib.sha256((git_dir / "index").read_bytes()).hexdigest()
+                self.assertFalse((st_dir / "lock").exists())
+
+                st_l, raw_l, _ = _http_req(f"{base}api/runs")
+                self.assertEqual(st_l, 200)
+                runs = json.loads(raw_l)["runs"]
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0]["status"], "READY")
+
+                st_d, raw_d, _ = _http_req(f"{base}api/runs/{run_key}")
+                self.assertEqual(st_d, 200)
+                detail = json.loads(raw_d)
+                self.assertEqual(detail["run_id"], "ui1")
+                self.assertFalse((st_dir / "lock").exists())
+                self.assertEqual(hashlib.sha256((git_dir / "index").read_bytes()).hexdigest(), idx_before)
+
+                # 5) Evidence path traversal, symlink escape, and HTML active-content neutralization (locks P1.6)
+                secret = t / "secret.txt"
+                secret.write_text("TOP_SECRET", encoding="utf-8")
+                (st_dir / "evidence" / "leak.txt").symlink_to(secret)
+                st_sym, _, _ = _http_req(f"{base}api/runs/{run_key}/evidence/leak.txt")
+                self.assertEqual(st_sym, 404)
+                st_trav, _, _ = _http_req(f"{base}api/runs/{run_key}/evidence/..%2Fapproval.json")
+                self.assertEqual(st_trav, 400)
+                (st_dir / "evidence" / "report.html").write_text("<script>alert(1)</script>", encoding="utf-8")
+                st_html, _, ct_html = _http_req(f"{base}api/runs/{run_key}/evidence/report.html")
+                self.assertEqual(st_html, 200)
+                self.assertTrue(ct_html.startswith("text/plain"), ct_html)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_detached_runner_survives_ui_restart_blocks_double_start_and_matches_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            runs_root = t / "runs"
+            runs_root.mkdir()
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+
+            # Slow worker (1.2s on M1) so we can verify UI close mid-run, double-start 409, and reopen!
+            w_slow = _make_worker(
+                t,
+                """
+import os, time
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+if ms == "M1":
+    time.sleep(1.2)
+    Path("m1.txt").write_text("OK1", encoding="utf-8")
+else:
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+                "w_slow.py",
+            )
+
+            # Start UI instance #1
+            srv1, base1 = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0, worker_argv=w_slow)
+            th1 = threading.Thread(target=srv1.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th1.start()
+            try:
+                st, raw, _ = _http_req(
+                    f"{base1}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv1.csrf_token, "Origin": base1.rstrip("/")},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "detach1"},
+                )
+                self.assertEqual(st, 201, raw)
+                app_res = json.loads(raw)
+                run_key = app_res["run_key"]
+                st_dir = Path(app_res["state_dir"])
+
+                # Launch detached run
+                st_go, raw_go, _ = _http_req(
+                    f"{base1}api/runs/{run_key}/start",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv1.csrf_token, "Origin": base1.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_go, 202, raw_go)
+
+                # Wait briefly until active runner is visible, then verify parallel resume returns 409 already_running!
+                locked_seen = False
+                for _ in range(30):
+                    if ui._is_run_lock_held(st_dir):
+                        locked_seen = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(locked_seen, "detached runner should be active")
+
+                st_dup, raw_dup, _ = _http_req(
+                    f"{base1}api/runs/{run_key}/resume",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv1.csrf_token, "Origin": base1.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_dup, 409, raw_dup)
+                self.assertEqual(json.loads(raw_dup)["error"], "already_running")
+            finally:
+                # CLOSE UI #1 COMPLETELY while runner is mid-flight!
+                srv1.shutdown()
+                srv1.server_close()
+
+            # Wait for detached runner to finish completely without ANY UI running!
+            for _ in range(100):
+                if not ui._is_run_lock_held(st_dir) and nr.get_status(st_dir)["status"] == "COMPLETED":
+                    break
+                time.sleep(0.1)
+            cli_status = nr.get_status(st_dir)
+            self.assertEqual(cli_status["status"], "COMPLETED")
+            self.assertEqual(cli_status["milestones_done"], 2)
+
+            # Reopen fresh UI instance #2 -> must match CLI status & return strict no-op on resume!
+            srv2, base2 = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0, worker_argv=w_slow)
+            th2 = threading.Thread(target=srv2.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th2.start()
+            try:
+                st_d, raw_d, _ = _http_req(f"{base2}api/runs/{run_key}")
+                self.assertEqual(st_d, 200)
+                detail = json.loads(raw_d)
+                self.assertEqual(detail["status"], cli_status["status"])
+                self.assertEqual(detail["milestones_done"], cli_status["milestones_done"])
+                self.assertEqual(detail["sessions_used"], cli_status["sessions_used"])
+
+                # Strict no-op on completed run
+                st_noop, raw_noop, _ = _http_req(
+                    f"{base2}api/runs/{run_key}/resume",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv2.csrf_token, "Origin": base2.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_noop, 200, raw_noop)
+                self.assertTrue(json.loads(raw_noop)["noop"])
+
+                # Terminal watch --json matches Web UI & CLI!
+                p_watch = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "nestra_ui.py"), "watch", "--runs-root", str(runs_root), "--json"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                w_data = json.loads(p_watch.stdout)
+                self.assertEqual(w_data["runs"][0]["status"], "COMPLETED")
+                self.assertEqual(w_data["runs"][0]["sessions_used"], cli_status["sessions_used"])
+            finally:
+                srv2.shutdown()
+                srv2.server_close()
+
+    def test_living_eyes_visual_gate_on_mission_control_ui(self) -> None:
+        """Runs v0.5.2 Living Eyes (real Chromium) directly against Mission Control Web UI if Playwright is available."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            runs_root = t / "runs"
+            runs_root.mkdir()
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+            app = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_path), run_id="eyes-demo")
+
+            srv, base = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                shot = t / "mission_control_eyes.png"
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS_DIR / "verify_delivery.py"),
+                        "eyes",
+                        "--url",
+                        base,
+                        "--action-click",
+                        "#btn-new-approve",
+                        "--expect-text",
+                        "Approve Existing Plan",
+                        "--screenshot",
+                        str(shot),
+                        "--json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=35,
+                )
+                rep = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+                if rep.get("verdict") == "UNVERIFIED" and "playwright" in str(rep.get("reason", "")).lower():
+                    self.skipTest("Playwright not installed in this environment")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(rep.get("verdict"), "PASS", rep)
+                self.assertEqual(rep.get("console_errors"), [])
+                self.assertEqual(rep.get("page_errors"), [])
+                self.assertTrue(rep.get("action_executed"))
+                self.assertTrue(shot.is_file() and shot.stat().st_size > 2000)
+                self.assertTrue(app["approved"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_graceful_stop_sigint_preserves_worktree_and_resumes_to_completed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            runs_root = t / "runs"
+            runs_root.mkdir()
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+
+            w_sig = _make_worker(
+                t,
+                """
+import os, time
+from pathlib import Path
+ms = os.environ["NESTRA_MILESTONE_ID"]
+att = int(os.environ["NESTRA_ATTEMPT"])
+if ms == "M1" and att == 1:
+    Path("partial_keep.txt").write_text("KEEP", encoding="utf-8")
+    time.sleep(10.0)
+elif ms == "M1":
+    assert Path("partial_keep.txt").read_text(encoding="utf-8") == "KEEP"
+    Path("m1.txt").write_text("OK1", encoding="utf-8")
+else:
+    Path("m2.txt").write_text("OK2", encoding="utf-8")
+""",
+                "w_sig.py",
+            )
+
+            srv, base = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0, worker_argv=w_sig)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                st, raw, _ = _http_req(
+                    f"{base}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": base.rstrip("/")},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "stop1"},
+                )
+                self.assertEqual(st, 201, raw)
+                app_res = json.loads(raw)
+                run_key = app_res["run_key"]
+                st_dir = Path(app_res["state_dir"])
+                wt = Path(json.loads((st_dir / "approval.json").read_text())["worktree_path"])
+
+                st_go, _, _ = _http_req(
+                    f"{base}api/runs/{run_key}/start",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": base.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_go, 202)
+                for _ in range(50):
+                    if (wt / "partial_keep.txt").is_file() and ui._is_run_lock_held(st_dir):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue((wt / "partial_keep.txt").is_file())
+
+                st_stop, raw_stop, _ = _http_req(
+                    f"{base}api/runs/{run_key}/stop",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": base.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_stop, 202, raw_stop)
+                self.assertTrue(json.loads(raw_stop)["stopped"])
+
+                for _ in range(80):
+                    if not ui._is_run_lock_held(st_dir) and nr.get_status(st_dir)["status"] == "INTERRUPTED":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(nr.get_status(st_dir)["status"], "INTERRUPTED")
+                self.assertTrue((wt / "partial_keep.txt").is_file())
+
+                # Resume via UI -> finishes cleanly preserving partial_keep.txt!
+                st_res, _, _ = _http_req(
+                    f"{base}api/runs/{run_key}/resume",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv.csrf_token, "Origin": base.rstrip("/")},
+                    body={},
+                )
+                self.assertEqual(st_res, 202)
+                for _ in range(100):
+                    if not ui._is_run_lock_held(st_dir) and nr.get_status(st_dir)["status"] == "COMPLETED":
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(nr.get_status(st_dir)["status"], "COMPLETED")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_challenge_p1_p2_races_symlinks_exact_pid_ipv6_underscore_and_corrupt_watch(self) -> None:
+        """Locks P1.1, P1.2, P1.3, P1.7, P1.8, P1.9, P2.1, P2.2, P2.4."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            runs_root = t / "runs"
+            runs_root.mkdir()
+            repo = t / "repo"
+            _init_git_repo(repo)
+            plan_path = _write_plan(repo, _base_plan())
+
+            # P1.2: symlinked repo_hash subdir inside runs_root rejected BEFORE writing anything outside!
+            outside = t / "outside"
+            outside.mkdir()
+            repo_hash = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[:12]
+            (runs_root / repo_hash).symlink_to(outside)
+            with self.assertRaises(ValueError):
+                ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_path), run_id="esc1")
+            self.assertEqual(list(outside.iterdir()), [])
+            (runs_root / repo_hash).unlink()
+
+            # P2.1: run_id containing `__` round-trips cleanly through run_key and watch --once!
+            app_u = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_path), run_id="a__b")
+            self.assertEqual(ui.get_run_detail(runs_root, app_u["run_key"])["run_id"], "a__b")
+
+            # P1.3: exact argv matching rejects `example-2` for `example`
+            self.assertFalse(ui._cmdline_matches_run("python3 /x/nestra_run.py run --state-dir /tmp/example-2 --json", Path("/tmp/example")))
+            self.assertTrue(ui._cmdline_matches_run("python3 /x/nestra_run.py run --state-dir /tmp/example --json", Path("/tmp/example")))
+
+            # P1.7: symlinked runner_pid.json rejected BEFORE spawning child!
+            st_u = Path(app_u["state_dir"])
+            (st_u / "evidence" / "runner_pid.json").symlink_to(outside / "pid.json")
+            with self.assertRaises(ValueError):
+                ui.launch_detached_run(runs_root, app_u["run_key"], worker_argv=_make_worker(t, "pass", "noop_u.py"))
+            self.assertFalse(ui._is_run_lock_held(st_u))
+            (st_u / "evidence" / "runner_pid.json").unlink()
+
+            # P1.1: two synchronized parallel launch calls -> exactly ONE 202 and ONE 409!
+            w_slow = _make_worker(t, 'import os, time; from pathlib import Path; time.sleep(0.8); ms=os.environ["NESTRA_MILESTONE_ID"]; Path(ms.lower()+".txt").write_text("OK"+ms[1:])', "w_race.py")
+            barrier = threading.Barrier(2)
+            codes: list[int] = []
+
+            def _do_start() -> None:
+                barrier.wait()
+                c, _ = ui.launch_detached_run(runs_root, app_u["run_key"], worker_argv=w_slow)
+                codes.append(c)
+
+            t1 = threading.Thread(target=_do_start)
+            t2 = threading.Thread(target=_do_start)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+            self.assertEqual(sorted(codes), [202, 409], codes)
+            for _ in range(100):
+                if not ui._is_run_lock_held(st_u) and nr.get_status(st_u)["status"] == "COMPLETED":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(nr.get_status(st_u)["status"], "COMPLETED")
+
+            # P1.9: CLI resume on COMPLETED run with no lock and stale active_worker.json leaves BOTH untouched!
+            (st_u / "lock").unlink(missing_ok=True)
+            stale_aw = st_u / "active_worker.json"
+            stale_aw.write_text('{"pgid": 999999}', encoding="utf-8")
+            rc_noop = ui.main(["resume", "--state-dir", str(st_u), "--json"])
+            self.assertEqual(rc_noop, 0)
+            self.assertFalse((st_u / "lock").exists())
+            self.assertTrue(stale_aw.exists())
+
+            # P2.2: IPv6 `::1` bind works cleanly!
+            srv6, url6 = ui.start_ui_server(runs_root=runs_root, host="::1", port=0)
+            try:
+                self.assertIn("[::1]:", url6)
+            finally:
+                srv6.server_close()
+
+            # P2.4: a corrupt run does NOT crash `watch --once`!
+            bad_dir = runs_root / "bad_run"
+            bad_dir.mkdir()
+            (bad_dir / "approval.json").write_text('{"broken": true}', encoding="utf-8")
+            p_w = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "nestra_ui.py"), "watch", "--runs-root", str(runs_root), "--once"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_w.returncode, 0, p_w.stderr)
+            self.assertIn("CORRUPT", p_w.stdout)
+
+            # Round 2 locks:
+            # 1) P1.1, P1.3, P1.8: runs_root WITH SPACES handles parallel launch (202+409), active detection, and stop!
+            sp_root = t / "my runs dir"
+            sp_root.mkdir()
+            app_sp = ui.approve_via_cockpit(runs_root=sp_root, repo_path=str(repo), plan_path=str(plan_path), run_id="sp1")
+            st_sp = Path(app_sp["state_dir"])
+            w_sp = _make_worker(t, 'import time; time.sleep(8.0)', "w_sp.py")
+            b_sp = threading.Barrier(2)
+            sp_codes: list[int] = []
+
+            def _sp_go() -> None:
+                b_sp.wait()
+                c, _ = ui.launch_detached_run(sp_root, app_sp["run_key"], worker_argv=w_sp)
+                sp_codes.append(c)
+
+            ts1, ts2 = threading.Thread(target=_sp_go), threading.Thread(target=_sp_go)
+            ts1.start()
+            ts2.start()
+            ts1.join(timeout=5)
+            ts2.join(timeout=5)
+            self.assertEqual(sorted(sp_codes), [202, 409], sp_codes)
+            self.assertTrue(ui._is_run_lock_held(st_sp))
+            sc_stop, res_stop = ui.stop_detached_run(sp_root, app_sp["run_key"])
+            self.assertEqual(sc_stop, 202, res_stop)
+            self.assertTrue(res_stop["stopped"])
+            for _ in range(60):
+                if not ui._is_run_lock_held(st_sp):
+                    break
+                time.sleep(0.05)
+
+            # 2) P2.1: noncanonical Base64 key rejected!
+            noncanon = app_u["run_key"][:-1] + ("B" if app_u["run_key"][-1] != "B" else "C")
+            # Specifically construct a non-canonical encoding with altered unused padding bits:
+            raw_b = base64.urlsafe_b64decode(app_u["run_key"] + "=" * ((4 - len(app_u["run_key"]) % 4) % 4))
+            b64_std = base64.urlsafe_b64encode(raw_b).decode("ascii").rstrip("=")
+            if len(b64_std) % 4 != 0:
+                last_idx = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".index(b64_std[-1])
+                alt_char = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[last_idx ^ 1]
+                alt_key = b64_std[:-1] + alt_char
+                with self.assertRaises(ValueError):
+                    ui._decode_run_key(alt_key)
+
+            # 3) P1.5: portless Host and Origin containing a path rejected with 403!
+            srv_h, base_h = ui.start_ui_server(runs_root=runs_root, host="127.0.0.1", port=0)
+            th_h = threading.Thread(target=srv_h.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th_h.start()
+            try:
+                import http.client
+                conn = http.client.HTTPConnection("127.0.0.1", srv_h.server_port, timeout=5)
+                conn.putrequest("GET", "/api/health", skip_host=True)
+                conn.putheader("Host", "127.0.0.1")
+                conn.endheaders()
+                r_portless = conn.getresponse()
+                self.assertEqual(r_portless.status, 403)
+                r_portless.read()
+                conn.close()
+
+                st_opath, _, _ = _http_req(
+                    f"{base_h}api/approve",
+                    method="POST",
+                    headers={"X-Nestra-CSRF": srv_h.csrf_token, "Origin": base_h.rstrip("/") + "/extra"},
+                    body={"repo": str(repo), "plan": str(plan_path), "run_id": "x"},
+                )
+                self.assertEqual(st_opath, 403)
+            finally:
+                srv_h.shutdown()
+                srv_h.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

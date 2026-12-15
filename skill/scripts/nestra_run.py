@@ -1447,6 +1447,25 @@ def execute_run(
         raise FileNotFoundError(f"worktree does not exist: {wt}")
 
     journal_path = resolved_state / "journal.jsonl"
+    # Strict read-only no-op BEFORE acquiring lock or mutating any files if already COMPLETED!
+    pre_entries, _ = _read_journal(journal_path)
+    pre_st = _derive_state(approval, pre_entries)
+    if pre_st["terminal_status"] == "COMPLETED":
+        ev_dir = resolved_state / "evidence"
+        _reject_symlink(ev_dir, "evidence dir")
+        final_path = ev_dir / "final_report.json"
+        _reject_symlink(final_path, "final_report.json")
+        final_data = json.loads(final_path.read_text(encoding="utf-8")) if final_path.is_file() else {}
+        return EXIT_OK, {
+            "status": "COMPLETED",
+            "noop": True,
+            "run_id": approval["run_id"],
+            "sessions_used": pre_st["sessions_used"],
+            "wall_used_s": pre_st["wall_used_s"],
+            "final_report": final_data,
+            "human_summary": f"RESULT: Run '{approval['run_id']}' already COMPLETED (strict no-op; 0 new sessions).",
+        }
+
     interrupt_flag = [False]
     prev_sigint = signal.getsignal(signal.SIGINT)
 

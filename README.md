@@ -23,7 +23,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 
 > **Dedicated Adversarial Code Baseline (`03-code-trap`, `v0.2.0`):** Separate from the 7 blind human-voted runs above, hidden-test code benchmarks (`6/7` hidden tests solved by Astra High; blind `CHALLENGE` critique by Neon High) caught three non-obvious production bugs inside already-strong code: BigInt DoS (`"1." + "0"*500_000 + "1"` bypassing `Decimal.adjusted()`), swallowed `WebhookError` subclasses (`except ValueError:`), and trailing-whitespace idempotency double-credit (`"evt_1"` vs `"evt_1 "`).
 >
-> **v0.4–v0.6 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** added the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py`). **v0.5 — Working Delivery** adds bounded, rollback-safe runtime verification (`verify_delivery.py`, shared `30s` OS-enforced budget, honest `PASS | FAIL | UNVERIFIED` verdicts) — passing all 5 pre-committed gates in a 12-task paired blind pilot (`6/12 → 0/12` timeouts, `-27%` median build time, `0` false `PASS`, `1:1` blind visual parity). **v0.5.1** added the explicit Failure-to-Brainstorm offer on stalled gates, **v0.5.2 — Living Eyes** extended `verify_delivery.py eyes` to verify the exact URL handed to the owner in headless Chromium, and **v0.6 — Autopilot** adds deterministic, crash-safe multi-milestone orchestration (`nestra_run.py`) after a single owner `approve`.
+> **v0.4–v0.7 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** added the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py`). **v0.5 — Working Delivery** adds bounded, rollback-safe runtime verification (`verify_delivery.py`, shared `30s` OS-enforced budget, honest `PASS | FAIL | UNVERIFIED` verdicts) — passing all 5 pre-committed gates in a 12-task paired blind pilot (`6/12 → 0/12` timeouts, `-27%` median build time, `0` false `PASS`, `1:1` blind visual parity). **v0.5.1** added the explicit Failure-to-Brainstorm offer on stalled gates, **v0.5.2 — Living Eyes** extended `verify_delivery.py eyes` to verify the exact URL handed to the owner in headless Chromium, **v0.6 — Autopilot** added deterministic, crash-safe multi-milestone orchestration (`nestra_run.py`) after a single owner `approve`, and **v0.7 — Mission Control** adds a standalone loopback-only local Web UI & terminal `watch` cockpit (`nestra ui` / `nestra watch`) decoupling Nestra from any single IDE/chat host while staying 100% compatible with T3 Code.
 
 ---
 
@@ -251,6 +251,23 @@ python3 skill/scripts/nestra_run.py status --state-dir ~/.nestra/runs/proj-v1 --
 
 ---
 
+## Mission Control (`v0.7` — Standalone Local Web UI & Terminal `watch`)
+
+`v0.7` adds [`skill/scripts/nestra_ui.py`](skill/scripts/nestra_ui.py) and the `nestra` CLI wrapper (`~/.local/bin/nestra`, installed by `./install.sh`) so you can run, monitor, pause, and inspect Autopilot projects completely outside T3 Code — while keeping full shared-state compatibility with T3 Code and Codex CLI:
+
+- **Loopback-only Local Web UI (`nestra ui`):** zero-dependency Python stdlib server bound strictly to `127.0.0.1` (`localhost` / `::1`) with per-launch CSRF + Origin/Host checks, symlink & path-traversal refusal, live milestone & `journal.jsonl` timeline, `CHALLENGE` & worker log viewer, inline `Living Eyes` PNG gallery, and detached `Approve / Run / Resume / Stop (SIGINT)` controls.
+- **Terminal `watch` TUI (`nestra watch` / `nestra` in TTY):** lightweight 2-second ANSI cockpit (`j/k` move, `Enter` detail, `r` launch/resume detached, `s` graceful `SIGINT`, `q` quit without stopping Autopilot; non-TTY emits a clean snapshot or `--json`).
+- **Detached execution:** closing the browser tab or exiting `watch` never kills a running Autopilot process; reopening Mission Control reattaches live to `status --json` and refuses duplicate starts (`409 already_running`).
+
+```bash
+nestra ui --port 8787 --open     # Standalone local Web UI (loopback-only)
+nestra watch                     # Live ANSI terminal cockpit (q quits without stopping runs)
+nestra watch --json              # Machine-readable JSON snapshot of all runs
+nestra status --state-dir <dir>  # Direct passthrough to nestra_run.py
+```
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -325,6 +342,7 @@ nestra/
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # v0.6 Autopilot deterministic multi-milestone Git worktree runner
+│       ├── nestra_ui.py          # v0.7 Mission Control standalone loopback Web UI & terminal watch TUI
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

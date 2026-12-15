@@ -233,6 +233,14 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - Enforces full **cross-milestone regression** after every milestone (counted inside `wall_s`) and fail-closed independent **`CHALLENGE`** whenever `milestone.risk` or the actual diff touches high-risk areas (auth, payments, migrations, security) — never bypassing owner approval for irreversible production actions.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
 
+## 3.8. Mission Control (`v0.7` — Standalone Local Web UI & Terminal `watch`)
+
+To operate Nestra independently of T3 Code (while remaining 100% compatible with T3 Code sessions and Codex CLI via shared `~/.nestra/runs/` state), use `skill/scripts/nestra_ui.py` or the installed `nestra` CLI wrapper:
+
+- **`nestra ui [--port 8787] [--open]`:** Launches a strictly loopback-only (`127.0.0.1`) local Web UI with per-launch CSRF protection, live milestone & `journal.jsonl` timeline, `CHALLENGE` & worker log viewer, inline `Living Eyes` PNG gallery, and detached `Approve / Run / Resume / Stop (SIGINT)` controls (`start_new_session=True` — closing the browser never kills Autopilot).
+- **`nestra watch` (or `nestra` in TTY):** Lightweight ANSI terminal cockpit (`j/k` navigate, `Enter` detail, `r` run/resume detached, `s` graceful `SIGINT`, `q` quit without stopping runner; non-TTY prints clean read-only snapshot or `--json`).
+- **`nestra validate|approve|run|resume|status ...`:** Forwards directly to `nestra_run.py` (works seamlessly from standalone terminals, T3 Code, and local Codex agents).
+
 ## 4. Evidence Format & Stop-Rule
 
 - Every material objection or finding must follow:
