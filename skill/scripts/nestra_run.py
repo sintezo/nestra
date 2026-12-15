@@ -218,6 +218,19 @@ def _deadline_left(deadline_ts: float | None) -> float:
     return math.inf if deadline_ts is None else max(0.0, deadline_ts - time.time())
 
 
+def _sleep_quota_backoff(delay: float, wall_left: float, deadline_ts: float | None,
+                         interrupt_flag: list[bool]) -> float:
+    """Measure only the wait, rechecking UTC and SIGINT between short sleeps."""
+    start = time.monotonic()
+    budget = min(delay, wall_left)
+    while not interrupt_flag[0]:
+        left = min(budget - (time.monotonic() - start), _deadline_left(deadline_ts))
+        if left <= 0:
+            break
+        time.sleep(min(0.1, left))
+    return round(time.monotonic() - start, 3)
+
+
 def _validate_argv(val: Any, name: str) -> list[str]:
     if not isinstance(val, list) or not val or not all(isinstance(x, str) and x.strip() for x in val):
         raise ValueError(f"{name} must be a non-empty list of non-empty strings (argv)")
@@ -315,6 +328,14 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
     if "deadline_utc" in raw_limits:
         _parse_deadline_utc(raw_limits["deadline_utc"])
         limits["deadline_utc"] = raw_limits["deadline_utc"]
+    # Keep omitted options out of the frozen limits hash for existing approvals.
+    if "quota_backoff_s" in raw_limits:
+        limits["quota_backoff_s"] = _validate_positive_float(raw_limits["quota_backoff_s"], "limits.quota_backoff_s")
+    if "max_quota_retries" in raw_limits:
+        retries = raw_limits["max_quota_retries"]
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ValueError("limits.max_quota_retries must be an integer >= 0")
+        limits["max_quota_retries"] = retries
 
     raw_perms = data.get("permissions") or {}
     if not isinstance(raw_perms, dict):
@@ -1056,6 +1077,8 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
     milestones: list[dict[str, Any]] = list(plan["milestones"])
     done_milestones: dict[str, dict[str, Any]] = {}
     attempts_by_ms: dict[str, int] = {}
+    quota_hits = 0
+    quota_slept_by_ms: dict[str, float] = {}
     passed_history_by_ms: dict[str, list[int]] = {}
     challenge_diff_history_by_ms: dict[str, list[str]] = {}
     last_challenge_fail_by_ms: dict[str, dict[str, Any]] = {}
@@ -1077,8 +1100,16 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
             if ms:
                 attempts_by_ms[ms] = attempts_by_ms.get(ms, 0) + 1
                 last_challenge_fail_by_ms.pop(ms, None)
+                quota_slept_by_ms.pop(ms, None)
+        elif ev == "WORKER_QUOTA" and ms:
+            # Count the worker once, even if SIGINT splits its wait across resumes.
+            quota_hits += 1
+            quota_slept_by_ms[ms] = 0.0
+        elif ev == "QUOTA_BACKOFF" and ms in quota_slept_by_ms:
+            quota_slept_by_ms[ms] += e["elapsed_s"]
         elif ev in ("DONE", "RECONCILED_DONE"):
             if ms:
+                quota_slept_by_ms.pop(ms, None)
                 csha = (e.get("evidence") or {}).get("reconciled_sha") or e.get("head")
                 done_milestones[ms] = {
                     "commit_sha": csha,
@@ -1132,6 +1163,8 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         "done_milestones": done_milestones,
         "last_done_sha": last_done_sha,
         "attempts_by_ms": attempts_by_ms,
+        "quota_hits": quota_hits,
+        "quota_slept_by_ms": quota_slept_by_ms,
         "passed_history_by_ms": passed_history_by_ms,
         "challenge_diff_history_by_ms": challenge_diff_history_by_ms,
         "last_challenge_fail_by_ms": last_challenge_fail_by_ms,
@@ -1917,19 +1950,17 @@ def execute_run(
 
             sessions_used = st["sessions_used"]
             wall_used_s = st["wall_used_s"]
+            quota_hits = st["quota_hits"]
+            quota_slept_by_ms = st["quota_slept_by_ms"]
+            max_quota_retries = limits.get("max_quota_retries", 2)
+            quota_backoff_s = limits.get("quota_backoff_s", 30.0)
             deadline_ts = _parse_deadline_utc(limits["deadline_utc"]) if "deadline_utc" in limits else None
 
             def remaining_wall() -> float:
                 return min(round(limits["wall_s"] - wall_used_s, 3), _deadline_left(deadline_ts))
 
-            def time_stop(note: str, milestone: str | None = None, attempt: int = 0,
-                          evidence: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
-                reason = "wall_s_exhausted"
-                # Attribute a launch margin stop to the tighter of the two limits.
-                left = _deadline_left(deadline_ts)
-                if left <= _WORKER_START_MARGIN_S and left <= max(0.0, limits["wall_s"] - wall_used_s):
-                    reason = "deadline_utc_exhausted"
-                    note = f"deadline_utc limit ({limits['deadline_utc']})"
+            def budget_stop(reason: str, note: str, milestone: str | None, attempt: int,
+                            evidence: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
                 record("BUDGET_EXHAUSTED", milestone=milestone, attempt=attempt,
                        elapsed_s=(evidence or {}).get("elapsed_s", 0.0), evidence=evidence, note=note)
                 result = {
@@ -1940,6 +1971,16 @@ def execute_run(
                 if milestone:
                     result["milestone"] = milestone
                 return EXIT_BUDGET, result
+
+            def time_stop(note: str, milestone: str | None = None, attempt: int = 0,
+                          evidence: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+                reason = "wall_s_exhausted"
+                # Attribute a launch margin stop to the tighter of the two limits.
+                left = _deadline_left(deadline_ts)
+                if left <= _WORKER_START_MARGIN_S and left <= max(0.0, limits["wall_s"] - wall_used_s):
+                    reason = "deadline_utc_exhausted"
+                    note = f"deadline_utc limit ({limits['deadline_utc']})"
+                return budget_stop(reason, note, milestone, attempt, evidence)
 
             # Verify approved branch is checked out (reject detached HEAD or wrong branch)
             cur_branch = _git_current_branch(wt, read_only=True)
@@ -2060,7 +2101,8 @@ def execute_run(
                 mid = m["id"]
                 if mid in done_milestones:
                     continue
-                if mid not in trailer_map:
+                # A known quota exit needs a retry, even if it left a trailer commit.
+                if mid in quota_slept_by_ms or mid not in trailer_map:
                     continue
                 latest_sha = trailer_map[mid][0]["sha"]
                 att_num = trailer_map[mid][0]["attempt"] or attempts_by_ms.get(mid, 1)
@@ -2151,13 +2193,59 @@ def execute_run(
 
                 # Baseline for diff-risk & scope checks is ALWAYS the last completed milestone SHA (never reset by failed attempts!)
                 ms_base_sha = last_done_sha
-                recovered_dirty = bool(_git_status_porcelain(wt, read_only=True).strip())
 
-                # Verify recovered dirty work FIRST before spawning another worker (only if milestone has >= 1 check!)
+                quota_retry_pending = mid in quota_slept_by_ms
+                if quota_retry_pending:
+                    attempt = attempts_by_ms[mid]
+                    # Resume may find new or unresolved edits. Report them before
+                    # spending more time or replacing a BLOCKED status with a budget stop.
+                    scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    if scope_err:
+                        record("BLOCKED", milestone=mid, attempt=attempt, note=scope_err)
+                        return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
+                    if remaining_wall() <= _WORKER_START_MARGIN_S:
+                        return time_stop("wall_s exhausted before quota retry", mid, attempt)
+
+                    # A quota retry still needs an approved session and milestone attempt.
+                    exhausted = None
+                    if quota_hits > max_quota_retries:
+                        exhausted = "max_quota_retries"
+                    elif sessions_used >= limits["sessions"]:
+                        exhausted = "sessions"
+                    elif attempt >= limits["retries"]:
+                        exhausted = "retries"
+                    if exhausted:
+                        note = f"Worker quota exhausted (rc=75), {exhausted} limit reached"
+                        return budget_stop(f"{exhausted}_exhausted", note, mid, attempt)
+
+                    delay = quota_backoff_s - quota_slept_by_ms.pop(mid)
+                    if delay > 0:
+                        slept = _sleep_quota_backoff(delay, limits["wall_s"] - wall_used_s, deadline_ts, interrupt_flag)
+                        record("QUOTA_BACKOFF", milestone=mid, attempt=attempt, rc=75, elapsed_s=slept,
+                               note=f"Worker quota retry {quota_hits}/{max_quota_retries}, waited {slept}s")
+                        wall_used_s = round(wall_used_s + slept, 3)
+                        if interrupt_flag[0]:
+                            continue  # main loop records INTERRUPTED before any further work
+
+                    # The worktree may have changed during a long wait or interruption.
+                    error = _check_worktree_plan_integrity(wt, approval) or _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    if _git_current_branch(wt, read_only=True) != approval["branch"]:
+                        error = "branch_mismatch: branch changed during quota backoff"
+                    if error:
+                        record("BLOCKED", milestone=mid, attempt=attempt, note=error)
+                        return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": error}
+                    if remaining_wall() <= _WORKER_START_MARGIN_S:
+                        return time_stop("wall_s exhausted during quota backoff", mid, attempt)
+
+                # A quota-aborted attempt may have left partial or previously rejected
+                # edits. Only the retry worker can make those ready for verification.
+                recover_dirty = (
+                    is_resume and not quota_retry_pending and attempts_by_ms.get(mid, 0) > 0
+                    and bool(_git_status_porcelain(wt, read_only=True).strip())
+                )
                 # Skip redundant recovery verify+CHALLENGE if this exact dirty worktree already failed CHALLENGE on resume.
                 prior_ch_fail = last_challenge_fail_by_ms.get(mid)
-                skip_recovery_for_prior_ch_fail = False
-                if recovered_dirty and is_resume and prior_ch_fail is not None:
+                if recover_dirty and prior_ch_fail is not None:
                     cur_diff_sha = _worktree_diff_sha(wt, ms_base_sha)
                     prior_diff_sha = prior_ch_fail.get("diff_sha")
                     legacy_with_retries_left = (prior_diff_sha is None and attempts_by_ms.get(mid, 0) < limits["retries"])
@@ -2166,9 +2254,9 @@ def execute_run(
                         if scope_err:
                             record("BLOCKED", milestone=mid, note=scope_err)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
-                        skip_recovery_for_prior_ch_fail = True
+                        recover_dirty = False
 
-                if recovered_dirty and is_resume and attempts_by_ms.get(mid, 0) > 0 and not skip_recovery_for_prior_ch_fail:
+                if recover_dirty:
                     scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
                     if scope_err:
                         record("BLOCKED", milestone=mid, note=scope_err)
@@ -2279,16 +2367,7 @@ def execute_run(
                 if remaining_wall() <= _WORKER_START_MARGIN_S:
                     return time_stop(f"wall_s limit reached ({wall_used_s:.1f}s/{limits['wall_s']}s)", mid)
                 if sessions_used >= limits["sessions"]:
-                    record("BUDGET_EXHAUSTED", milestone=mid, note=f"sessions limit reached ({sessions_used}/{limits['sessions']})")
-                    return EXIT_BUDGET, {
-                        "status": "BUDGET_EXHAUSTED",
-                        "run_id": run_id,
-                        "milestone": mid,
-                        "reason": "sessions_exhausted",
-                        "wall_used_s": wall_used_s,
-                        "sessions_used": sessions_used,
-                        "human_summary": f"BUDGET_EXHAUSTED: sessions limit reached ({sessions_used}/{limits['sessions']}).",
-                    }
+                    return budget_stop("sessions_exhausted", f"sessions limit reached ({sessions_used}/{limits['sessions']})", mid, 0)
                 if attempts_by_ms.get(mid, 0) >= limits["retries"]:
                     msg = f"retries limit reached on {mid} ({attempts_by_ms[mid]}/{limits['retries']}); consider fresh NEGOTIATE brainstorm"
                     record("STALLED", milestone=mid, note=msg)
@@ -2438,6 +2517,15 @@ def execute_run(
                             "reason": scope_err,
                             "human_summary": f"BLOCKED: {scope_err}",
                         }
+
+                    if rc == 75:
+                        # Persist the worker cost and pending retry before sleeping. Quota
+                        # failures must never feed verification or stagnation counters.
+                        record("WORKER_QUOTA", milestone=mid, attempt=attempt_num, rc=rc,
+                               elapsed_s=w_dur, evidence={"log": str(ev_log)}, note="Worker quota exhausted (rc=75)")
+                        quota_hits += 1
+                        quota_slept_by_ms[mid] = 0.0
+                        continue
 
                     if timeout_kind or rc == 124:
                         diagnostic = worker.idle_diagnostic(idle_timeout_seconds)
