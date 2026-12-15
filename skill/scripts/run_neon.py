@@ -25,7 +25,7 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
-    ProgressWatchdog,
+    open_event_log,
     add_timeout_options,
     build_delivery_report_block,
     build_intent_context_block,
@@ -63,27 +63,6 @@ def find_agy_binary() -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
-
-
-def summarize_tool(tool_name: str, tool_info: dict[str, Any]) -> str:
-    params = tool_info.get("parameters") if isinstance(tool_info.get("parameters"), dict) else {}
-    for key in (
-        "Path",
-        "path",
-        "CommandLine",
-        "command",
-        "Query",
-        "query",
-        "SearchPath",
-        "DirectoryPath",
-    ):
-        val = params.get(key)
-        if isinstance(val, str) and val.strip():
-            short = val.strip().replace("\n", " ")
-            if len(short) > 120:
-                short = short[:117] + "..."
-            return f"{tool_name} ({short})"
-    return tool_name
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -214,7 +193,13 @@ def main(argv: list[str] | None = None) -> int:
         else contextlib.nullcontext((workspace_path, False))
     )
 
-    with wt_ctx as (effective_ws, using_wt):
+    try:
+        log = open_event_log(args.event_log)
+    except (OSError, ValueError) as exc:
+        emit(f"[Neon] ERROR: cannot open event log: {exc}")
+        return 2
+    log_ctx = contextlib.closing(log) if log else contextlib.nullcontext()
+    with log_ctx, wt_ctx as (effective_ws, using_wt):
         if args.verify_worktree and not using_wt:
             emit("[Neon] note: --verify-worktree requested outside a Git repo; falling back to requested mode.")
 
@@ -268,92 +253,23 @@ def main(argv: list[str] | None = None) -> int:
         streamed_chunks: list[str] = []
         raw_log_lines: list[str] = []
 
-        initialized = False
-        tool_loop = False
-        last_response_index = -1
-        sequence = 0
-
-        def on_event(event: dict[str, Any], watch: ProgressWatchdog) -> None:
-            nonlocal initialized, tool_loop, last_response_index, final_response, final_status
-
-            def progress(channel: str, fingerprint: str) -> bool:
-                nonlocal sequence
-                if not watch.mark(fingerprint, channel):
-                    return False
-                # Relay accepted events only. Human summaries truncate parameters
-                # and can look identical even when the underlying calls differ.
-                if os.environ.get("NESTRA_CHALLENGE_MILESTONE"):
-                    sequence += 1
-                    emit(f"[Neon] progress: {channel} {sequence}")
-                return True
-
-            kind = str(event.get("event", ""))
-            if kind == "init" and not initialized:
-                initialized = True
-                progress("session", "init")
-                init = event.get("init") if isinstance(event.get("init"), dict) else {}
-                conv_id = event.get("conversation_id", "unknown")
-                emit(
-                    f"[Neon] session {conv_id} (model={init.get('model', args.model)}, "
-                    f"perm={init.get('permission_mode', '?')})"
-                )
-            elif kind == "step_update":
-                su = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
-                step_type = str(su.get("step_type", ""))
-                state = str(su.get("state", ""))
-                index = su.get("step_index")
-                if step_type == "tool" and state in ("ACTIVE", "DONE"):
-                    tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                    tool_name = str(su.get("tool_name") or tool_info.get("name") or "tool")
-                    params = tool_info.get("parameters", {})
-                    fingerprint = json.dumps([tool_name, params], sort_keys=True)
-                    tool_loop = not progress("tool-" + state, fingerprint)
-                    if tool_loop:
-                        return
-                    if state == "ACTIVE":
-                        emit(f"[Neon] tool: {summarize_tool(tool_name, tool_info)}")
-                    elif state == "DONE":
-                        dur = su.get("duration_seconds")
-                        dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-                        emit(f"[Neon] tool done: {tool_name}{dur_str}")
-                elif step_type == "agent_response":
-                    delta = su.get("text_delta")
-                    if isinstance(delta, str) and delta:
+        def on_event(event: dict[str, Any]) -> None:
+            nonlocal final_response, final_status
+            if event.get("event") == "step_update":
+                step = event.get("step_update")
+                if isinstance(step, dict) and step.get("step_type") == "agent_response":
+                    delta = step.get("text_delta")
+                    if isinstance(delta, str):
                         streamed_chunks.append(delta)
-                        if delta.strip():
-                            progress("response", delta.strip())
-                    # Planning a repeated tool call can generate a fresh index
-                    # and usage on every iteration even in a stuck loop.
-                    elif state == "DONE" and not tool_loop:
-                        usage = su.get("usage")
-                        positive = isinstance(usage, dict) and any(
-                            type(usage.get(key)) in (int, float) and usage[key] > 0
-                            for key in ("output_tokens", "thinking_tokens")
-                        )
-                        if type(index) is int and index >= 0:
-                            if index > last_response_index:
-                                last_response_index = index
-                                progress("response-done", str(index))
-                        elif positive:
-                            progress("response-done", "usage")
-            elif kind == "result":
-                progress("result", "result")
-                res = event.get("result") if isinstance(event.get("result"), dict) else {}
-                final_status = str(res.get("status", "UNKNOWN"))
-                resp = res.get("response")
-                if isinstance(resp, str) and resp.strip():
-                    final_response = resp.strip()
-                usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
-                dur = res.get("duration_seconds")
-                dur_str = f"{dur:.1f}s" if isinstance(dur, (int, float)) else "?"
-                emit(
-                    f"[Neon] completed status={final_status} duration={dur_str} "
-                    f"(in={usage.get('input_tokens', '?')}, out={usage.get('output_tokens', '?')}, "
-                    f"think={usage.get('thinking_tokens', '?')})"
-                )
+            elif event.get("event") == "result":
+                result = event.get("result") if isinstance(event.get("result"), dict) else {}
+                final_status = str(result.get("status", "UNKNOWN"))
+                response = result.get("response")
+                if isinstance(response, str) and response.strip():
+                    final_response = response.strip()
 
         payload = json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False) + "\n"
-        return_code = stream_partner(process, payload, args, "Neon", on_event, raw_log_lines)
+        return_code = stream_partner(process, payload, args, "Neon", on_event, raw_log_lines, log)
         if return_code in (130, 143, EXIT_TIMEOUT):
             return return_code
         output_text = final_response or "".join(streamed_chunks).strip()

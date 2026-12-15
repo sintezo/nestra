@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TextIO
 
 from intent_fidelity import validate_intent_data
 from verify_delivery import validate_delivery_report_data
@@ -37,6 +42,7 @@ def timeout_seconds(value: str) -> float:
 
 
 def add_timeout_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--event-log", type=Path, help="Append live runtime events and credit decisions to JSONL.")
     parser.add_argument("--timeout-seconds", type=timeout_seconds, default=0.0,
                         help="Hard total wall limit in seconds (0 = unbounded).")
     parser.add_argument("--idle-timeout-seconds", type=timeout_seconds, default=DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -67,16 +73,19 @@ class ProgressWatchdog:
         self._progress = ProgressFilter()
 
     def mark(self, fingerprint: str, channel: str = "stdout") -> bool:
+        return self.credit(fingerprint, channel) == "accepted"
+
+    def credit(self, fingerprint: str, channel: str) -> str:
         if not fingerprint.strip():
-            return False
+            return "empty_payload"
         with self._lock:
             now = time.monotonic()
             if now >= min(self.wall_deadline, self.last_progress + self.idle_s):
-                return False  # Late input cannot resurrect an expired watch.
+                return "expired"  # Late input cannot resurrect an expired watch.
             if not self._progress.accept(fingerprint, channel):
-                return False
+                return "duplicate_loop"
             self.last_progress = now
-            return True
+            return "accepted"
 
     def check(self) -> tuple[str | None, float]:
         with self._lock:
@@ -87,6 +96,363 @@ class ProgressWatchdog:
             if now >= idle_deadline:
                 return "idle", 0.0
             return None, min(self.wall_deadline, idle_deadline) - now
+
+
+UNSTRUCTURED_WARNING = "custom_launcher_unstructured_output"
+
+
+def open_event_log(path: Path | None) -> TextIO | None:
+    """Pin the evidence directory and refuse symlinks, pipes and devices."""
+    if path is None:
+        return None
+    path = path.expanduser()
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError(f"event log and directory must not be symlinks: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path.name, flags, 0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"event log must be a regular file: {path}")
+        return os.fdopen(fd, "a", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _preview(value: Any, limit: int = 400) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return " ".join(value[:limit].split()).encode("utf-8", "replace").decode()
+
+
+def extract_agent_text(item: dict[str, Any]) -> str:
+    text = _text(item.get("text"))
+    content = item.get("content")
+    if not text and isinstance(content, list):
+        text = "".join(chunk["text"] for chunk in content
+                       if isinstance(_dict(chunk).get("text"), str)).strip()
+    return text
+
+
+@dataclass
+class RuntimeEvent:
+    runtime: str
+    kind: str
+    phase: str
+    summary: str
+    fingerprint: str = ""
+    reason: str = "non_progress_event"
+    channel: str = ""
+
+    @property
+    def structured(self) -> bool:
+        return self.reason != "unstructured_log"
+
+
+def _work(runtime: str, kind: str, phase: str, summary: str, payload: Any,
+          channel: str = "") -> RuntimeEvent:
+    # Hash full work identity, never truncated previews, tool outputs, IDs or durations.
+    key = json.dumps(payload, sort_keys=True) if payload else ""
+    fingerprint = hashlib.sha256(key.encode()).hexdigest() if key else ""
+    return RuntimeEvent(runtime, kind, phase, summary, fingerprint, "empty_payload", channel)
+
+
+def _codex(event: dict[str, Any]) -> RuntimeEvent | None:
+    name = _text(event.get("type"))
+    if name in ("thread.started", "turn.started", "turn.completed"):
+        detail = event.get("thread_id") or event.get("usage")
+        return _work("codex", name, name.split(".")[1], f"{name} {_preview(detail)}", name)
+    if name in ("turn.failed", "error"):
+        detail = _preview(event.get("error") or event.get("message"))
+        return RuntimeEvent("codex", name, "failed", f"{name}: {detail}")
+    if name not in ("item.started", "item.updated", "item.completed"):
+        return None
+    item = _dict(event.get("item"))
+    kind = _text(item.get("type"))
+    phase = name.split(".")[1]
+    payload: Any = None
+    if kind == "command_execution":
+        payload = _text(item.get("command"))
+        detail = _preview(payload, 180)
+        if phase != "started":
+            output = item.get("aggregated_output") or item.get("output")
+            detail += f" exit_code={item.get('exit_code')} output={_preview(output)}"
+    elif kind == "mcp_tool_call":
+        tool = _text(item.get("tool"))
+        if tool:
+            payload = [_text(item.get("server")), tool, item.get("arguments")]
+        detail = _preview(payload, 180)
+        if item.get("error") or item.get("result") is not None:
+            field = "error" if item.get("error") else "result"
+            detail += f" {field}={_preview(item.get(field))}"
+    elif kind == "file_change":
+        changes = item.get("changes")
+        if isinstance(changes, list):
+            payload = [(_text(c.get("kind")), _text(c.get("path"))) for c in changes
+                       if _text(_dict(c).get("path"))]
+        detail = ", ".join(f"{op} {path}" for op, path in (payload or []))
+    elif kind == "web_search":
+        action = item.get("action")
+        payload = _text(item.get("query")) or _text(action)
+        if not payload and isinstance(action, dict):
+            payload = _text(action.get("query")) or _text(action.get("url"))
+            if not payload and isinstance(action.get("queries"), list):
+                payload = [_text(q) for q in action["queries"] if _text(q)]
+        detail = _preview(payload)
+    elif kind in ("reasoning", "agent_message"):
+        payload = extract_agent_text(item)
+        if kind == "reasoning" and not payload:
+            summary = item.get("summary")
+            payload = _text(summary)
+            if isinstance(summary, list):
+                payload = " ".join(_text(s) or _text(_dict(s).get("text")) for s in summary).strip()
+        phase = _text(item.get("phase")) or _text(event.get("phase")) or phase
+        detail = _preview(payload)
+    else:
+        return None
+    return _work("codex", kind, phase, f"{kind} {phase}: {detail}", payload, f"{kind}-{name}")
+
+
+def _agy(event: dict[str, Any]) -> RuntimeEvent | None:
+    name = _text(event.get("event"))
+    if name == "init":
+        init = _dict(event.get("init"))
+        session = _text(event.get("conversation_id")) or _text(init.get("model"))
+        return _work("agy", name, "started", f"session {session} {_preview(init)}", session)
+    if name == "result":
+        result = _dict(event.get("result"))
+        status = _text(result.get("status"))
+        response = _text(result.get("response"))
+        return _work("agy", name, status, f"result status={status} {_preview(response or result)}",
+                     status or response)
+    if name not in ("step_update", "user_input"):
+        return None
+    step = _dict(event.get("step_update")) if name == "step_update" else event
+    kind = _text(step.get("step_type")) if name == "step_update" else name
+    state = _text(step.get("state"))
+    if kind == "user_input":
+        return RuntimeEvent("agy", kind, state, f"user_input {state} {_preview(step)}")
+    if kind == "tool" and state in ("ACTIVE", "DONE"):
+        info = _dict(step.get("tool_info"))
+        tool = _text(step.get("tool_name")) or _text(info.get("name"))
+        params = info.get("parameters", step.get("parameters", {}))
+        detail = tool
+        if params:
+            args = _dict(params)
+            hint = next((args[k] for k in ("Path", "path", "CommandLine", "command", "Query",
+                                           "query", "SearchPath", "DirectoryPath") if args.get(k)), params)
+            detail += f" ({_preview(hint, 130)})"
+        if state == "DONE":
+            for key in ("error", "output", "tool_output", "result", "tool_result", "outputs"):
+                output = step.get(key) or info.get(key)
+                if output is not None:
+                    detail += f" {key}={_preview(output)}"
+                    break
+        label = "tool done" if state == "DONE" else "tool"
+        return _work("agy", kind, state, f"{label}: {detail}", [tool, params] if tool else None)
+    if kind == "agent_response":
+        delta = _text(step.get("text_delta"))
+        detail = f"agent_response {state} text_delta={_preview(delta)}"
+        if state == "DONE" and "text_delta" not in step:
+            index = step.get("step_index")
+            usage = _dict(step.get("usage"))
+            positive = any(type(usage.get(k)) in (int, float) and usage[k] > 0
+                           for k in ("output_tokens", "thinking_tokens"))
+            marker = str(index) if type(index) is int and index >= 0 else ("usage" if positive else "")
+            return _work("agy", kind, state, f"agent_response DONE step={index} {_preview(usage)}",
+                         marker, "response-done")
+        return _work("agy", kind, state, detail, delta, "response")
+    if kind in ("tool", "planning", "reasoning"):
+        return RuntimeEvent("agy", kind, state, _preview(step))
+    return None
+
+
+def _bridge(line: str) -> RuntimeEvent | None:
+    match = re.fullmatch(r"\[(Astra|Neon)\] (.+)", line)
+    if not match:
+        return None
+    label, body = match.groups()
+    runtime = "codex" if label == "Astra" else "agy"
+    # Current bridges relay the exact decision and full work hash to the outer watchdog.
+    relay = re.fullmatch(r"(?:progress|event): ([\w.-]+) (\{.*\})", body)
+    if relay:
+        data = _dict(json.loads(relay[2], parse_constant=_invalid_constant))
+        fingerprint = _text(data.get("fingerprint"))
+        reason = _text(data.get("credit_reason"))
+        kind = _text(data.get("kind"))
+        if not kind or reason not in ("accepted", "non_progress_event", "empty_payload", "unstructured_log",
+                                      "duplicate_loop", "expired"):
+            return None
+        if reason == "accepted":
+            if not body.startswith("progress:") or not re.fullmatch("[a-f0-9]{64}", fingerprint):
+                return None
+        else:
+            fingerprint = ""
+        return RuntimeEvent(runtime, kind, _text(data.get("phase")), _text(data.get("summary")),
+                            fingerprint, reason, relay[1])
+    if label == "Astra":
+        item = re.fullmatch(r"(command_execution|file_change|mcp_tool_call|web_search|reasoning|agent_message) "
+                            r"(started|updated|completed|commentary|final_answer): (.+)", body)
+        if item:
+            work = re.split(r" (?:exit_code|result|error)=", item[3])[0]
+            return _work(runtime, item[1], item[2], body, work)
+        for name in ("thread.started", "turn.started", "turn.completed"):
+            if body == name or body.startswith(name + " "):
+                return _work(runtime, name, name.split(".")[1], body, name)
+    if label == "Neon":
+        delta = re.fullmatch(r"agent_response (ACTIVE|DONE) text_delta=(.*)", body)
+        if delta:
+            return _work(runtime, "agent_response", delta[1], body, delta[2].strip(), "response")
+        if body.startswith("result status="):
+            return _work(runtime, "result", "DONE", body, "result")
+    if body.startswith("session "):
+        return _work(runtime, "init" if label == "Neon" else "thread.started", "started", body, "session")
+    marker = re.fullmatch(r"progress: (session|tool-ACTIVE|tool-DONE|response(?:-done)?|result) ([0-9]+)", body)
+    if marker:
+        return _work(runtime, "progress", marker[1], body, marker[2])
+    if label == "Neon" and re.fullmatch(r"tool(?: done)?: .+", body):
+        phase = "DONE" if body.startswith("tool done:") else "ACTIVE"
+        work = re.split(r" \([0-9.]+s\)$| (?:output|result|error)=", body)[0]
+        return _work(runtime, "tool", phase, body, work)
+    if label == "Astra" and body.startswith("command: "):
+        return _work(runtime, "command_execution", "started", body, body[9:].strip())
+    if label == "Astra" and body.startswith("command done (exit="):
+        return _work(runtime, "command_execution", "completed", body, "done")
+    if body.startswith("completed "):
+        return _work(runtime, "turn.completed" if label == "Astra" else "result", "completed", body, "done")
+    return None
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def classify_runtime_line(line: str) -> tuple[RuntimeEvent, dict[str, Any]]:
+    raw = RuntimeEvent("unknown", "log", "", _preview(line), reason="unstructured_log")
+    try:
+        if line.startswith("["):
+            return _bridge(line) or raw, {}
+        event = _dict(json.loads(line, parse_constant=_invalid_constant))
+        if "nestra_progress" in event or event.get("event") == "nestra_progress":
+            payload = _text(event.get("nestra_progress"))
+            if not payload and event.get("event") == "nestra_progress":
+                for key in ("message", "step", "summary", "text", "progress", "detail", "value", "phase", "payload"):
+                    payload = _text(event.get(key))
+                    if payload:
+                        break
+            return _work("custom", "nestra_progress", "", payload, payload), event
+        return _codex(event) or _agy(event) or raw, event
+    except (ValueError, RecursionError):
+        return raw, {}
+
+
+def empty_telemetry() -> dict[str, Any]:
+    return dict(raw_lines_seen=0, structured_events_seen=0, credited_progress_events=0,
+                unstructured_warning_emitted=False)
+
+
+class RuntimeEvents:
+    """One reader per process. Only stdout can carry structured progress."""
+
+    def __init__(self, watch: ProgressWatchdog, log: TextIO | None, custom: bool = False):
+        self.watch = watch
+        self.log = log
+        self.custom = custom
+        self.seen: set[str] = set()
+        self.tool_loop = False
+        self.last_index = -1
+        self.telemetry = empty_telemetry()
+        self.lock = threading.Lock()
+        self.envelope_end = ""
+
+    def _credit(self, event: RuntimeEvent, data: dict[str, Any]) -> str:
+        if not event.fingerprint:
+            return event.reason
+        if event.kind in ("thread.started", "turn.started", "turn.completed", "init", "result"):
+            if event.kind in self.seen:
+                return "duplicate_loop"
+            self.seen.add(event.kind)
+        if event.channel == "response-done":
+            if self.tool_loop:
+                return "duplicate_loop"
+            index = _dict(data.get("step_update")).get("step_index")
+            if type(index) is int and index >= 0:
+                if index <= self.last_index:
+                    return "duplicate_loop"
+                self.last_index = index
+        channel = event.channel or f"{event.kind}-{event.phase}"
+        reason = self.watch.credit(event.fingerprint, channel)
+        if event.kind == "tool":
+            self.tool_loop = reason == "duplicate_loop"
+        return reason
+
+    def _write(self, event: RuntimeEvent, reason: str) -> None:
+        if self.log and not self.log.closed:
+            record = dict(ts=datetime.now(timezone.utc).isoformat(), runtime=event.runtime,
+                          kind=_preview(event.kind, 64), phase=_preview(event.phase, 64),
+                          summary=_preview(event.summary), credited_progress=reason == "accepted",
+                          credit_reason=reason)
+            self.log.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self.log.flush()
+
+    def close(self) -> None:
+        with self.lock:
+            if self.log and not self.log.closed:
+                self.log.close()
+
+    def observe(self, line: str, classify: Callable = classify_runtime_line, *,
+                stderr: bool = False) -> tuple[RuntimeEvent, dict[str, Any], str]:
+        line = line.strip()
+        if stderr:
+            event = RuntimeEvent("unknown", "log", "stderr", _preview(line), reason="unstructured_log")
+            data: dict[str, Any] = {}
+        else:
+            with self.lock:
+                in_envelope = bool(self.envelope_end)
+                if in_envelope and line == self.envelope_end:
+                    self.envelope_end = ""
+                elif not in_envelope and line in ("=== ASTRA RESPONSE ===", "=== NEON RESPONSE ==="):
+                    self.envelope_end = line.replace("=== ", "=== END ", 1)
+            if in_envelope:
+                event = RuntimeEvent("unknown", "log", "answer", _preview(line), reason="unstructured_log")
+                data = {}
+            else:
+                event, data = classify(line)
+        with self.lock:
+            reason = self._credit(event, data)
+            self._record(event, reason, bool(line))
+        return event, data, reason
+
+    def _record(self, event: RuntimeEvent, reason: str, nonempty: bool) -> None:
+        counts = self.telemetry
+        if nonempty:
+            counts["raw_lines_seen"] += 1
+        if event.structured:
+            counts["structured_events_seen"] += 1
+        if reason == "accepted":
+            counts["credited_progress_events"] += 1
+        self._write(event, reason)
+        if (self.custom and counts["raw_lines_seen"] and not counts["structured_events_seen"]
+                and not counts["unstructured_warning_emitted"]):
+            counts["unstructured_warning_emitted"] = True
+            self._write(RuntimeEvent("custom", "warning", "", UNSTRUCTURED_WARNING +
+                                     ": no structured stdout yet. Forward codex --json, agy "
+                                     "--output-format stream-json or nestra_progress."), "non_progress_event")
 
 
 def stop_child(pgid: int, grace_seconds: float = 0.15) -> None:
@@ -105,10 +471,11 @@ def stop_child(pgid: int, grace_seconds: float = 0.15) -> None:
 
 def stream_partner(
     process: subprocess.Popen[str], prompt: str, args: argparse.Namespace, label: str,
-    on_event: Callable[[dict[str, Any], ProgressWatchdog], None], logs: list[str],
+    on_event: Callable[[dict[str, Any]], None], logs: list[str], event_log: TextIO | None,
 ) -> int:
     """Feed stdin and supervise the whole session, including waits after stdout EOF."""
     watch = ProgressWatchdog(time.monotonic(), args.timeout_seconds, args.idle_timeout_seconds)
+    events = RuntimeEvents(watch, event_log)
     finished = threading.Event()
     expired = None
     terminated = False
@@ -126,6 +493,8 @@ def stream_partner(
     def drain_errors() -> None:
         assert process.stderr is not None
         for line in process.stderr:
+            if event_log:
+                events.observe(line, stderr=True)
             logs.append(line.rstrip())
             print(f"[{label}] {line.rstrip()}", file=sys.stderr, flush=True)
 
@@ -147,17 +516,19 @@ def stream_partner(
             thread.start()
         assert process.stdout is not None
         for raw in process.stdout:
-            line = raw.strip()
-            if not line:
-                continue
-            logs.append(line)
-            try:
-                event = json.loads(line)
-            except (ValueError, RecursionError):
-                print(f"[{label}] log: {line}", flush=True)
-                continue
-            if isinstance(event, dict):
-                on_event(event, watch)
+            logs.append(raw.rstrip())
+            event, data, reason = events.observe(raw)
+            summary = _preview(event.summary)
+            if os.environ.get("NESTRA_RUNTIME_RELAY"):
+                prefix = "progress" if reason == "accepted" else "event"
+                channel = event.channel or re.sub(r"[^\w.-]", "_", f"{event.kind}-{event.phase}"[:80])
+                relay = dict(kind=event.kind, phase=_preview(event.phase, 64), summary=summary,
+                             fingerprint=event.fingerprint, credit_reason=reason)
+                print(f"[{label}] {prefix}: {channel} {json.dumps(relay)}", flush=True)
+            elif summary:
+                print(f"[{label}] {summary if event.structured else 'log: ' + summary}", flush=True)
+            if data:
+                on_event(data)
         process.wait()
         finished.set()
     except KeyboardInterrupt:

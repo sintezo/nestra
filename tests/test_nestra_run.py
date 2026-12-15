@@ -98,6 +98,176 @@ def _make_worker(tmp: Path, code: str, name: str = "worker.py") -> list[str]:
     return [sys.executable, str(script)]
 
 
+class TestRuntimeEvents(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.evidence = self.state / "evidence"
+        self.log = self.evidence / "events_M1_a1.jsonl"
+
+    def _approve(self, review: bool = False) -> None:
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        plan = _base_plan(retries=1, m1_risk=["auth"] if review else [])
+        plan["criteria"].pop()
+        plan["milestones"].pop()
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan), run_id="live", state_dir=self.state)
+
+    def _run(self, code: str, **kwargs):
+        return nr.execute_run(state_dir=self.state, is_resume=False, idle_timeout_seconds=.35,
+                              worker_argv=_make_worker(self.root, code), **kwargs)
+
+    def _active(self, events: list[dict], runtime: str) -> None:
+        self._approve()
+        rc, result = self._run(f"""
+import json, time
+from pathlib import Path
+for i, event in enumerate({events!r}):
+    print(json.dumps(event), flush=True)
+    time.sleep(.10)
+    if i == 2:
+        assert len(Path({str(self.log)!r}).read_text().splitlines()) >= 2
+Path('m1.txt').write_text('OK1')
+""")
+        self.assertEqual((rc, result["status"]), (nr.EXIT_OK, "COMPLETED"), result)
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(len(rows), len(events))
+        self.assertTrue(all(r["runtime"] == runtime and r["credited_progress"] for r in rows), rows)
+        log = (self.evidence / "worker_M1_a1.log").read_text()
+        self.assertIn(f"RAW_LINES={len(rows)} STRUCTURED_EVENTS={len(rows)} CREDITED_PROGRESS={len(rows)}", log)
+
+    def test_custom_codex_outlives_idle(self) -> None:
+        self._active([
+            dict(type="item." + phase, item=dict(type=kind, **payload))
+            for phase, kind, payload in [
+                ("started", "web_search", {"query": "docs"}),
+                ("completed", "web_search", {"query": "docs"}),
+                ("started", "command_execution", {"command": "ls"}),
+                ("completed", "command_execution", {"command": "ls", "exit_code": 0, "aggregated_output": "a"}),
+                ("completed", "file_change", {"changes": [{"kind": "add", "path": "a"}]}),
+                ("completed", "reasoning", {"text": "review"}),
+                ("completed", "agent_message", {"phase": "commentary", "text": "checking"}),
+                ("completed", "agent_message", {"phase": "final_answer", "text": "done"}),
+            ]
+        ], "codex")
+
+    def test_custom_agy_outlives_idle(self) -> None:
+        self._active([
+            dict(event="step_update", step_update=step)
+            for i in range(3) for step in [
+                dict(step_type="tool", state="ACTIVE", tool_name="read", tool_info={"parameters": {"line": i}}),
+                dict(step_type="tool", state="DONE", tool_name="read", output=f"got {i}"),
+                dict(step_type="agent_response", state="ACTIVE", text_delta=f"checked {i}"),
+            ]
+        ], "agy")
+
+    def _check_warning(self, stream: Path, log: Path, name: str) -> None:
+        rows = [json.loads(line) for line in stream.read_text().splitlines()]
+        warnings = [r for r in rows if r["kind"] == "warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(rows[1], warnings[0])
+        self.assertIn(nr.UNSTRUCTURED_WARNING, warnings[0]["summary"])
+        self.assertTrue(all(not r["credited_progress"] for r in rows))
+        count = len(rows) - 1
+        self.assertGreater(count, 1)
+        self.assertIn(f"WARNING={nr.UNSTRUCTURED_WARNING}", log.read_text())
+        self.assertIn(f"RAW_LINES={count} STRUCTURED_EVENTS=0 CREDITED_PROGRESS=0", log.read_text())
+        entries, _ = nr._read_journal(self.state / "journal.jsonl")
+        entry = next(e for e in entries if e["event"] == name)
+        self.assertIn(nr.UNSTRUCTURED_WARNING, entry["note"])
+        self.assertIn("--output-format stream-json", entry["note"])
+        self.assertEqual(entry["evidence"]["raw_lines_seen"], count)
+        self.assertEqual(entry["evidence"]["warning"], nr.UNSTRUCTURED_WARNING)
+
+    def test_text_only_worker_warns_live_then_times_out(self) -> None:
+        self._approve()
+        rc, _ = self._run(f"""
+import time
+from pathlib import Path
+for i in range(40):
+    print('debug', i, flush=True)
+    time.sleep(.05)
+    if i == 2:
+        assert 'custom_launcher_unstructured_output' in Path({str(self.log)!r}).read_text()
+""")
+        self.assertNotEqual(rc, nr.EXIT_OK)
+        log = self.evidence / "worker_M1_a1.log"
+        self.assertIn("RC=124 TIMED_OUT=True TIMEOUT_KIND=idle", log.read_text())
+        self._check_warning(self.log, log, "TIMEOUT")
+
+    def test_text_only_review_warns_and_blocks(self) -> None:
+        self._approve(review=True)
+        with mock.patch.dict(os.environ, NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S="0",
+                             NESTRA_CHALLENGE_IDLE_TIMEOUT_S=".35"):
+            rc, result = self._run("from pathlib import Path; Path('m1.txt').write_text('OK1')",
+                                   challenge_argv=[sys.executable, "-c", """
+import time
+for i in range(40):
+    print('debug', i, flush=True)
+    time.sleep(.05)
+"""])
+        self.assertEqual(rc, nr.EXIT_BLOCKED, result)
+        log = next(self.evidence.glob("challenge_M1_review_*.txt"))
+        self.assertIn("RC=124 TIMEOUT=idle", log.read_text())
+        self._check_warning(next(self.evidence.glob("events_M1_review_*.jsonl")), log, "BLOCKED")
+
+    def test_wall_still_caps_custom_json_and_preserves_tuple(self) -> None:
+        result = nr._run_bounded_argv(_make_worker(self.root, """
+import time, json
+for i in range(60):
+    print(json.dumps({"event":"nestra_progress", "message":str(i)}), flush=True)
+    time.sleep(.04)
+"""), cwd=self.root, env=os.environ.copy(), timeout_seconds=.55, idle_timeout_seconds=.25,
+            event_log_path=self.log, custom_launcher=True)
+        rc, _, _, _, kind, _, _ = result
+        self.assertEqual((rc, kind), (124, "wall"))
+        self.assertGreater(result.telemetry["credited_progress_events"], 4)
+        self.assertFalse(result.telemetry["unstructured_warning_emitted"])
+
+    def test_mixed_protocol_noise_and_quoted_work_cannot_reset_clock(self) -> None:
+        result = nr._run_bounded_argv(_make_worker(self.root, """
+import json, sys
+print('[Astra] command: read')
+print('[Neon] tool: search')
+print('{"nestra_progress":"ok"}')
+print('{"event":"nestra_progress"}')
+print('{"type":"item.completed","item":{"type":"agent_message","text":"ok","id":NaN}}')
+print('[Neon] progress: response {"credit_reason":"accepted"}')
+print('=== NEON RESPONSE ===')
+print('{"nestra_progress":"quoted"}')
+print('=== END NEON RESPONSE ===')
+print('{"nestra_progress":"stderr"}', file=sys.stderr)
+"""), cwd=self.root, env=os.environ.copy(), timeout_seconds=2, event_log_path=self.log)
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(result.telemetry["credited_progress_events"], 3)
+        self.assertEqual(result.telemetry["structured_events_seen"], 4)
+        self.assertEqual(result.telemetry["raw_lines_seen"], 10)
+        self.assertEqual([r["kind"] for r in rows if r["credited_progress"]],
+                         ["command_execution", "tool", "nestra_progress"])
+        self.assertEqual([r["credited_progress"] for r in rows if r["phase"] == "stderr"], [False])
+
+    def test_expired_watch_cannot_be_revived(self) -> None:
+        watch = nr.ProgressWatchdog(0, 0, 240)
+        events = nr.RuntimeEvents(watch, None)
+        with mock.patch("time.monotonic", side_effect=[239, 478, 718]):
+            for i, expected in enumerate(("accepted", "accepted", "expired")):
+                _, _, reason = events.observe(json.dumps({"nestra_progress": str(i)}))
+                self.assertEqual(reason, expected)
+        self.assertEqual(watch.last_progress, 478)
+
+    def test_symlink_refusal_before_spawn(self) -> None:
+        self.evidence.mkdir(parents=True)
+        target = self.root / "target"
+        self.log.symlink_to(target)
+        with mock.patch.object(subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                nr._run_bounded_argv(["unused"], cwd=self.root, env={}, timeout_seconds=1, event_log_path=self.log)
+            launch.assert_not_called()
+        self.assertFalse(target.exists())
+
+
 class TestChallengeWatchdog(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()

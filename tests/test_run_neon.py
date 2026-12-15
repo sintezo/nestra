@@ -38,6 +38,39 @@ print(json.dumps(dict(event="result", result=dict(status="SUCCESS", response="do
                 capture_output=True, text=True, timeout=5, env=env,
             )
 
+    def test_event_log_tracks_tools_deltas_and_silent_planning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "events.jsonl"
+            proc = self._watch("""
+print('debug')
+print('{"event":"heartbeat"}')
+print('{"event":"init","conversation_id":"abc"}')
+step('user_input', state='DONE', text='review')
+step('tool', state='ACTIVE')
+step('agent_response', state='ACTIVE', text_delta='   ')
+step('agent_response', state='ACTIVE', text_delta='thinking')
+step('agent_response', state='DONE', step_index=0)
+for i in range(4):
+    for state in ('ACTIVE', 'DONE'):
+        step('tool', state=state, step_index=i, tool_name='read',
+             tool_info=dict(parameters={'path':'a'}, output='line ' + str(i)))
+step('agent_response', state='DONE', step_index=10)
+""", "--event-log", str(log))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([r["credit_reason"] for r in rows], [
+                "unstructured_log", "unstructured_log", "accepted", "non_progress_event",
+                "empty_payload", "empty_payload", "accepted", "accepted",
+            ] + ["accepted"] * 6 + ["duplicate_loop"] * 3 + ["accepted"])
+            self.assertTrue(all(r["credited_progress"] == (r["credit_reason"] == "accepted") for r in rows))
+            self.assertEqual([r["kind"] for r in rows[2:4]], ["init", "user_input"])
+            self.assertEqual([r["phase"] for r in rows[8:10]], ["ACTIVE", "DONE"])
+            self.assertEqual(rows[-1]["kind"], "result")
+            for text in ("session abc", "user_input", "thinking", "agent_response DONE",
+                         "tool: read", "tool done", "line 3", "SUCCESS"):
+                self.assertIn(text, proc.stdout)
+                self.assertTrue(any(text in row["summary"] for row in rows), text)
+
     def test_idle_default_and_only_wall_is_passed_to_agy(self) -> None:
         sys.path.insert(0, str(RUN_NEON.parent))
         self.addCleanup(sys.path.pop, 0)

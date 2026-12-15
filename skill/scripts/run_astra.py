@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import os
 import shutil
 import subprocess
@@ -25,7 +24,8 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
-    ProgressWatchdog,
+    extract_agent_text,
+    open_event_log,
     add_timeout_options,
     build_delivery_report_block,
     build_intent_context_block,
@@ -64,69 +64,6 @@ def find_codex_binary() -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
-
-
-def short_text(value: str, limit: int = 120) -> str:
-    clean = value.strip().replace("\n", " ")
-    if len(clean) > limit:
-        return clean[: limit - 3] + "..."
-    return clean
-
-
-def extract_agent_text(item: dict[str, Any]) -> str:
-    text = item.get("text")
-    if isinstance(text, str) and text.strip():
-        return text.strip()
-    content = item.get("content")
-    if isinstance(content, list):
-        parts: list[str] = []
-        for chunk in content:
-            if isinstance(chunk, dict):
-                val = chunk.get("text")
-                if isinstance(val, str) and val:
-                    parts.append(val)
-        return "".join(parts).strip()
-    return ""
-
-
-class CodexProgress:
-    """Fingerprint the work itself, excluding volatile item IDs, output and status."""
-
-    def __init__(self) -> None:
-        self.seen: set[str] = set()
-
-    def fingerprint(self, event: dict[str, Any]) -> str | None:
-        kind = event.get("type")
-        if kind in ("thread.started", "turn.started", "turn.completed"):
-            if kind not in self.seen:
-                self.seen.add(kind)
-                return kind
-            return None
-        item = event.get("item")
-        if kind not in ("item.started", "item.completed") or not isinstance(item, dict):
-            return None
-        item_type = item.get("type")
-        if item_type == "agent_message":
-            text = extract_agent_text(item)
-            return "message:" + text if text else None
-        if item_type == "command_execution":
-            command = item.get("command")
-            payload = command.strip() if isinstance(command, str) and command.strip() else None
-        elif item_type == "file_change":
-            changes = item.get("changes")
-            payload = changes if changes else None
-        elif item_type == "mcp_tool_call":
-            tool = item.get("tool")
-            payload = [item.get(key) for key in ("server", "tool", "arguments")] if tool else None
-        elif item_type == "web_search":
-            payload = item.get("query") or item.get("action") or None
-        elif item_type == "reasoning":
-            payload = extract_agent_text(item) or item.get("summary") or None
-        else:
-            return None
-        if not payload:
-            return None
-        return json.dumps([item_type, payload], sort_keys=True)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -281,7 +218,13 @@ def main(argv: list[str] | None = None) -> int:
         else contextlib.nullcontext((workspace_path, False))
     )
 
-    with wt_ctx as (effective_ws, using_wt):
+    try:
+        log = open_event_log(args.event_log)
+    except (OSError, ValueError) as exc:
+        emit(f"[Astra] ERROR: cannot open event log: {exc}")
+        return 2
+    log_ctx = contextlib.closing(log) if log else contextlib.nullcontext()
+    with log_ctx, wt_ctx as (effective_ws, using_wt):
         if args.verify_worktree and not using_wt:
             emit("[Astra] note: --verify-worktree requested outside a Git repo; falling back to requested mode.")
 
@@ -340,50 +283,23 @@ def main(argv: list[str] | None = None) -> int:
         last_agent_messages: list[str] = []
         raw_log_lines: list[str] = []
 
-        progress = CodexProgress()
-
-        def on_event(event: dict[str, Any], watch: ProgressWatchdog) -> None:
+        def on_event(event: dict[str, Any]) -> None:
             nonlocal failed_error
-            fingerprint = progress.fingerprint(event)
-            if fingerprint:
-                watch.mark(fingerprint, str(event["type"]))
-            ev_type = str(event.get("type", ""))
-            if ev_type == "thread.started":
-                emit(f"[Astra] session {event.get('thread_id', 'unknown')}")
-            elif ev_type == "item.started":
-                item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                item_type = str(item.get("type", ""))
-                if item_type == "command_execution":
-                    cmd = item.get("command")
-                    if isinstance(cmd, str) and cmd.strip():
-                        emit(f"[Astra] command: {short_text(cmd)}")
-            elif ev_type == "item.completed":
-                item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                item_type = str(item.get("type", ""))
-                if item_type == "command_execution":
-                    exit_code = item.get("exit_code")
-                    emit(f"[Astra] command done (exit={exit_code})")
-                elif item_type == "agent_message":
-                    msg = extract_agent_text(item)
-                    if msg:
-                        last_agent_messages.append(msg)
-            elif ev_type == "turn.completed":
-                usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
-                emit(
-                    f"[Astra] completed (in={usage.get('input_tokens', '?')}, "
-                    f"cached={usage.get('cached_input_tokens', '?')}, "
-                    f"out={usage.get('output_tokens', '?')})"
-                )
+            ev_type = event.get("type")
+            item = event.get("item")
+            if ev_type == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+                msg = extract_agent_text(item)
+                if msg:
+                    last_agent_messages.append(msg)
             elif ev_type in ("turn.failed", "error"):
                 err = event.get("error")
                 if isinstance(err, dict):
                     failed_error = str(err.get("message") or err)
                 else:
                     failed_error = str(event.get("message") or err or ev_type)
-                emit(f"[Astra] ERROR event: {failed_error}")
 
         try:
-            return_code = stream_partner(process, full_prompt, args, "Astra", on_event, raw_log_lines)
+            return_code = stream_partner(process, full_prompt, args, "Astra", on_event, raw_log_lines, log)
             if return_code in (130, 143, EXIT_TIMEOUT):
                 return return_code
             try:
