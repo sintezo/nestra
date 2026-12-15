@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -179,6 +180,226 @@ class TestNestraMissionControl(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return repo, url, {"Origin": url.rstrip("/"), "X-Nestra-CSRF": srv.csrf_token}
+
+    def _picker_server(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        home, extra = base / "home", base / "external"
+        home.mkdir()
+        extra.mkdir()
+        env = mock.patch.dict(os.environ, NESTRA_BROWSE_ROOT=str(home), NESTRA_PROJECT_ROOTS=str(extra))
+        env.start()
+        self.addCleanup(env.stop)
+        srv, url = ui.start_ui_server(runs_root=base / "runs")
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return home, extra, url
+
+    def test_discover_plans_scope_previews_and_guards(self) -> None:
+        home, extra, url = self._picker_server()
+        workspace = home / "Projects"
+
+        def project(folder: Path, data: str = "{}") -> Path:
+            (folder / ".git").mkdir(parents=True)
+            plan = folder / ".nestra" / "plan.json"
+            plan.parent.mkdir()
+            plan.write_text(data)
+            return plan
+
+        project(extra, '{"goal":"A concise goal. Further detail.","milestones":[{},{}]}')
+        project(workspace / "one" / "two" / "Alpha", '{"goal":"' + "x" * 300 + '"}')
+        project(workspace / "one" / "two" / "three" / "too-deep")
+        project(workspace / "broken", "{")
+        project(workspace / "large", " " * (2 * 1024 * 1024) + '{"goal":"Too large"}')
+        project(workspace / "no-git")
+        (workspace / "no-git" / ".git").rmdir()
+        for skip in [".private", "node_modules", "vendor", "target", "build", "dist", "venv", "__pycache__"]:
+            project(workspace / skip / "skipped")
+        outside = home.parent / "outside"
+        real = project(outside)
+        (workspace / "linked").symlink_to(outside)
+        (home / "Developer").symlink_to(outside)
+        for name in ("linked-plan", "linked-meta", "pipe"):
+            plan = project(workspace / name)
+            plan.unlink()
+            if name == "linked-plan":
+                plan.symlink_to(real)
+            elif name == "linked-meta":
+                plan.parent.rmdir()
+                plan.parent.symlink_to(real.parent)
+            else:
+                os.mkfifo(plan)
+        os.environ["NESTRA_PROJECT_ROOTS"] = os.pathsep.join(map(str, (
+            extra, "", extra, workspace, home / "Developer", home / "missing", home / "Developer" / ".nestra"
+        )))
+        self.assertEqual(ui._project_search_roots(), [extra, workspace])
+        endpoint = url + "api/discover-plans"
+        self.assertEqual(_http_req(endpoint, headers={"Host": "invalid.example"})[0], 403)
+        status, raw, _ = _http_req(endpoint)
+        self.assertEqual(status, 200, raw)
+        projects = json.loads(raw)["projects"]
+        self.assertEqual([p["name"] for p in projects], ["Alpha", "broken", "external", "large"])
+        self.assertLessEqual(len(projects[0]["goal"]), 160)
+        self.assertEqual(projects[1]["goal"], "")
+        self.assertEqual(projects[2], {"path": str(extra), "name": "external",
+                                       "goal": "A concise goal.", "milestones_count": 2})
+        self.assertEqual(projects[3]["goal"], "")
+        self.assertFalse((home.parent / "runs").exists())
+
+    def test_stalled_discovery_is_bounded_and_shared(self) -> None:
+        _, _, url = self._picker_server()
+        release = threading.Event()
+
+        def stalled():
+            return [] if release.wait(2) else [{"name": "waited too long"}]
+
+        with mock.patch.object(ui, "_discover_plans", side_effect=stalled) as scan:
+            try:
+                for _ in range(2):
+                    status, raw, _ = _http_req(url + "api/discover-plans")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(raw), {"projects": []})
+                scan.assert_called_once()
+            finally:
+                release.set()
+
+    def test_browse_visibility_sorting_boundaries_and_host(self) -> None:
+        home, extra, url = self._picker_server()
+        endpoint = url + "api/browse"
+
+        def browse(folder: Path | str, expected: int = 200) -> dict:
+            status, raw, _ = _http_req(endpoint + "?" + urllib.parse.urlencode({"path": str(folder)}))
+            self.assertEqual(status, expected, raw)
+            return json.loads(raw)
+
+        self.assertEqual(_http_req(endpoint, headers={"Host": "invalid.example:8888"})[0], 403)
+        self.assertIsNone(browse("")["parent"])
+        if sys.platform == "darwin" and home.is_relative_to("/private/var"):
+            self.assertEqual(browse(Path("/") / home.relative_to("/private")), browse(""))
+        workspace = home / "Projects"
+        repo = workspace / "Z & B"
+        (repo / ".nestra").mkdir(parents=True)
+        (repo / ".nestra" / "plan.json").write_text("{}")
+        (repo / ".git").touch()  # A worktree has a .git file.
+        for child in ("alpha", "Beta", "gamma/.git", ".ssh", ".git", ".cache", "copy", "alias"):
+            (workspace / child).mkdir(parents=True)
+        (workspace / "file").touch()
+        (workspace / "link").symlink_to(repo)
+        (workspace / "copy" / ".nestra").symlink_to(repo / ".nestra")
+        (workspace / "alias" / ".nestra").mkdir()
+        (workspace / "alias" / ".nestra" / "plan.json").symlink_to(repo / ".nestra" / "plan.json")
+        listing = json.loads(_http_req(endpoint)[1])
+        self.assertEqual(listing, browse(""))
+        self.assertEqual(listing["root"], str(home))
+        self.assertEqual(listing["path"], str(workspace))
+        self.assertEqual(listing["parent"], str(home))
+        self.assertEqual([(e["name"], e["has_plan"], e["is_git"]) for e in listing["entries"]], [
+            ("Z & B", True, True), ("gamma", False, True), ("alias", False, False),
+            ("alpha", False, False), ("Beta", False, False), ("copy", False, False),
+        ])
+        self.assertEqual(browse(repo), {"root": str(home), "path": str(repo), "parent": str(workspace),
+                                        "is_git": True, "has_plan": True, "entries": []})
+        (extra / "sub").mkdir()
+        self.assertIsNone(browse(extra)["parent"])
+        self.assertEqual(browse(extra / "sub")["parent"], str(extra))
+        self.assertEqual(browse(extra)["root"], str(extra))
+        for forbidden in (home.parent, home.parent / "home2", home / ".." / "external",
+                          workspace / ".ssh", workspace / ".git", "../outside"):
+            self.assertEqual(browse(forbidden, 400)["error"], "path_outside_home")
+        browse(workspace / "link", 400)
+        browse(workspace / "link" / "nested", 400)
+        browse(workspace / "file", 400)
+        self.assertFalse((home.parent / "runs").exists())
+
+    def test_picker_caps_and_cli_roots(self) -> None:
+        home, extra, url = self._picker_server()
+        workspace = home / "Code"
+        workspace.mkdir()
+        for n in range(510):
+            (workspace / str(n)).mkdir()
+        with mock.patch.object(ui, "_folder_info", return_value={}) as info, mock.patch.object(
+            ui.time, "monotonic", return_value=0
+        ):
+            self.assertEqual(ui._discover_plans(), [])
+            self.assertEqual(info.call_count, 500)
+        for n in range(480, 510):
+            folder = workspace / str(n)
+            (folder / ".git").mkdir()
+            (folder / ".nestra").mkdir()
+            (folder / ".nestra" / "plan.json").write_text("{}")
+        with mock.patch.object(ui.time, "monotonic", return_value=0):
+            self.assertEqual(len(ui._discover_plans()), 25)
+        entries = json.loads(_http_req(url + "api/browse")[1])["entries"]
+        self.assertEqual(len(entries), 200)
+        self.assertTrue(all(entry["has_plan"] for entry in entries[:30]))
+        other = home / "other"
+        other.mkdir()
+        with mock.patch.object(ui, "start_ui_server", return_value=(mock.Mock(), url)):
+            self.assertEqual(ui.main(["ui", "--projects-dir", str(other), "--projects-dir", str(workspace)]), 0)
+            self.assertEqual(ui._project_search_roots(), [extra, other, workspace])
+
+    def test_folder_picker_in_chromium(self) -> None:
+        if not _playwright_chromium_ready():
+            self.skipTest("Local Playwright Chromium unavailable")
+        playwright, _ = vd._resolve_trusted_playwright_module(REPO_ROOT)
+        home, _, url = self._picker_server()
+        repo = home / "Projects" / "Samples & demos" / "Field Notes"
+        _init_git_repo(repo)
+        _write_plan(repo, dict(_base_plan(), goal="Publish a field guide."))
+        probe = r"""
+const assert = require("node:assert/strict");
+const [modulePath, url, repo] = process.argv.slice(1);
+(async () => {
+  const browser = await require(modulePath).chromium.launch({headless:true});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [], posts = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("response", r => { if (!r.ok()) errors.push(r.url()); });
+    page.on("request", r => { if (r.method() === "POST") posts.push(new URL(r.url()).pathname); });
+    await page.goto(url);
+    const review = page.getByRole("heading", {name:"Review project plan"});
+    await page.click("#btn-new-approve");
+    const card = page.locator(".ready-project");
+    await card.getByText("Field Notes").waitFor();
+    await card.getByText("Publish a field guide.").waitFor();
+    await card.getByText("2 steps").waitFor();
+    await card.click();
+    await review.waitFor();
+    assert.equal(await page.inputValue("#inp-repo"), repo);
+    assert.equal(await page.inputValue("#inp-plan"), "");
+    await page.click("#btn-modal-cancel");
+    await page.setViewportSize({width:375,height:812});
+    await page.click("#btn-new-approve");
+    await page.click("#btn-browse-folders");
+    const open = name => page.locator(".folder-open").filter({hasText:name}).click();
+    await open("Samples & demos");
+    await page.getByText("Plan ready").waitFor();
+    assert(await page.locator("#approve-modal").evaluate(d => d.scrollWidth <= d.clientWidth));
+    await open("Field Notes");
+    await page.getByText("Use this folder").waitFor();
+    assert.equal(await page.inputValue("#inp-repo"), "");
+    await page.click("#folder-up");
+    await page.click(".folder-select");
+    assert.equal(await page.inputValue("#inp-repo"), repo);
+    assert(await page.locator("#folder-browser").isHidden());
+    await page.click("#btn-modal-submit");
+    await review.waitFor();
+    await page.click("#btn-modal-back");
+    await page.click("#btn-browse-folders");
+    await page.click("#use-folder");
+    assert.equal(await page.inputValue("#inp-repo"), repo);
+    assert.deepEqual(posts, ["/api/inspect-plan", "/api/inspect-plan"]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        proc = subprocess.run(["node", "-e", probe, playwright, url, str(repo)],
+                              text=True, capture_output=True, timeout=25)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_inspect_plan_read_only_and_approve_default(self) -> None:
         repo, url, headers = self._project_server()
@@ -604,7 +825,8 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
-            with mock.patch.object(ui, "_is_run_lock_held", lambda path: path.name == "project-working"):
+            with mock.patch.dict(os.environ, NESTRA_BROWSE_ROOT=tmp, NESTRA_PROJECT_ROOTS=""), \
+                    mock.patch.object(ui, "_is_run_lock_held", lambda path: path.name == "project-working"):
                 srv, base = ui.start_ui_server(runs_root=root, host="127.0.0.1", port=0)
                 threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
                 try:
@@ -617,6 +839,7 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
                     srv.shutdown()
                     srv.server_close()
 
+    @mock.patch.dict(os.environ, NESTRA_PROJECT_ROOTS="")
     def test_living_eyes_visual_gate_on_mission_control_ui(self) -> None:
         """Runs v0.5.2 Living Eyes (real Chromium) directly against Mission Control Web UI if Playwright is available."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -632,6 +855,7 @@ const [modulePath, url, journal, repo] = process.argv.slice(1);
             th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             th.start()
             try:
+                os.environ["NESTRA_BROWSE_ROOT"] = tmp
                 shot = t / "mission_control_eyes.png"
                 proc = subprocess.run(
                     [

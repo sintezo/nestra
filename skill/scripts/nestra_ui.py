@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.7.2 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.7.3 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import errno
 import fcntl
 import hashlib
+import heapq
 import hmac
 import http.server
 import json
@@ -42,8 +44,9 @@ import time
 import tty
 import urllib.parse
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -51,7 +54,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_run as nr  # noqa: E402
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -118,6 +121,188 @@ def _validate_runs_root(runs_root: Path) -> Path:
     raw_root = runs_root.expanduser()
     _reject_symlink_chain(raw_root, stop_at=None, label="runs_root")
     return raw_root.resolve()
+
+
+_WORKSPACES = ("Projects", "Developer", "Code", "src", "workspace")
+_SKIP_DIRS = {"node_modules", "venv", ".venv", "target", "dist", "build", "vendor", "__pycache__"}
+_PLAN_LIMIT = 2 * 1024 * 1024
+
+
+def _browse_root() -> Path:
+    root = Path(os.environ.get("NESTRA_BROWSE_ROOT") or Path.home()).expanduser()
+    _reject_symlink_chain(root, label="browse_root")
+    return root.resolve()
+
+
+def _existing_roots(paths: Iterable[Path]) -> list[Path]:
+    roots = []
+    for path in paths:
+        try:
+            path = path.expanduser()
+            _reject_symlink_chain(path, label="project_root")
+            if path.is_dir():
+                roots.append(path.resolve(strict=True))
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return list(dict.fromkeys(roots))
+
+
+def _explicit_roots() -> list[Path]:
+    return _existing_roots(Path(p) for p in os.environ.get("NESTRA_PROJECT_ROOTS", "").split(os.pathsep) if p)
+
+
+def _default_workspaces(root: Path) -> list[Path]:
+    return [p for p in (root / name for name in _WORKSPACES) if not p.is_symlink() and p.is_dir()]
+
+
+def _project_search_roots() -> list[Path]:
+    return list(dict.fromkeys(_explicit_roots() + _default_workspaces(_browse_root())))
+
+
+@contextmanager
+def _open_folder(path: Path, parent: int | None = None) -> Iterator[int]:
+    """Pin each component, including .nestra, against concurrent symlink swaps."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parts = path.parts
+    fd = os.open(parts[0], flags, dir_fd=parent)
+    try:
+        for part in parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _plan_summary(folder: int) -> tuple[str, int]:
+    try:
+        fd = os.open("plan.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _PLAN_LIMIT:
+                return "", 0
+            raw = source.read(_PLAN_LIMIT + 1)
+        if len(raw) <= _PLAN_LIMIT:
+            plan = json.loads(raw.decode("utf-8"), parse_int=lambda _: None)
+            if isinstance(plan, dict):
+                goal, steps = plan.get("goal"), plan.get("milestones")
+                preview = " ".join(goal[:160].split()) if isinstance(goal, str) else ""
+                preview = re.split(r"(?<=[.!?])\s", preview, maxsplit=1)[0]
+                preview.encode("utf-8")  # Reject unpaired surrogates before serializing the response.
+                return preview, len(steps) if isinstance(steps, list) else 0
+    except (OSError, ValueError, RecursionError):
+        pass
+    return "", 0
+
+
+def _folder_info(fd: int, *, discover: bool = False) -> dict[str, Any]:
+    try:
+        git = os.stat(".git", dir_fd=fd, follow_symlinks=False)
+        is_git = not stat.S_ISLNK(git.st_mode)
+    except OSError:
+        is_git = False
+    if discover and not is_git:
+        return {}
+    try:
+        with _open_folder(Path(".nestra"), fd) as meta:
+            plan = os.stat("plan.json", dir_fd=meta, follow_symlinks=False)
+            has_plan = stat.S_ISREG(plan.st_mode)
+            if discover and has_plan:
+                goal, count = _plan_summary(meta) if plan.st_size <= _PLAN_LIMIT else ("", 0)
+                return {"goal": goal, "milestones_count": count}
+    except OSError:
+        has_plan = False
+    return {} if discover else {"has_plan": has_plan, "is_git": is_git}
+
+
+def _discover_plans() -> list[dict[str, Any]]:
+    deadline = time.monotonic() + 0.040
+    roots = _project_search_roots()
+    projects = []
+    visited = 0
+
+    def exhausted() -> bool:
+        return visited >= 500 or len(projects) >= 25 or time.monotonic() >= deadline
+
+    def scan(path: Path, depth: int, parent: int | None = None) -> None:
+        nonlocal visited
+        visited += 1
+        try:
+            with _open_folder(path if parent is None else Path(path.name), parent) as fd:
+                summary = _folder_info(fd, discover=True)
+                if summary:
+                    projects.append({"name": path.name, "path": str(path), **summary})
+                if depth == 3 or exhausted():
+                    return
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        if exhausted():
+                            break
+                        if entry.name.startswith(".") or entry.name in _SKIP_DIRS:
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            child = path / entry.name
+                            if child not in roots:
+                                scan(child, depth + 1, fd)
+        except OSError:
+            pass  # An unreadable or disappearing folder should not hide its siblings.
+
+    for root in roots:
+        if exhausted():
+            break
+        scan(root, 0)
+    return sorted(projects, key=lambda project: project["name"].lower())
+
+
+def _browse(path: str) -> dict[str, Any]:
+    home = _browse_root()
+    root = home
+    if path:
+        current = Path(path)
+        if not current.is_absolute() or ".." in current.parts:
+            raise ValueError("path_outside_home")
+        # macOS returns /var/... for temp folders, while configured roots resolve to /private/var/...
+        if sys.platform == "darwin" and len(current.parts) > 1:
+            prefix = Path("/", current.parts[1])
+            if prefix in _OS_ROOT_SYMLINKS:
+                current = prefix.resolve().joinpath(*current.parts[2:])
+
+        def visible_under(base: Path) -> bool:
+            return current.is_relative_to(base) and not any(
+                part.startswith(".") for part in current.relative_to(base).parts
+            )
+
+        if not visible_under(home):
+            root = next((p for p in _explicit_roots() if visible_under(p)), None)
+            if root is None:
+                raise ValueError("path_outside_home")
+    else:
+        defaults = _default_workspaces(home)
+        current = defaults[0] if defaults else home
+
+    def children(fd: int) -> Iterator[dict[str, Any]]:
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    with _open_folder(Path(entry.name), fd) as child:
+                        flags = _folder_info(child)
+                except OSError:
+                    continue
+                yield {"name": entry.name, "path": str(current / entry.name), **flags}
+
+    try:
+        _reject_symlink_chain(current)
+        with _open_folder(current) as fd:
+            entries = heapq.nsmallest(200, children(fd), key=lambda e: (
+                not e["has_plan"], not e["is_git"], e["name"].lower()
+            ))
+            return {"path": str(current), "parent": str(current.parent) if current != root else None,
+                    "root": str(root), **_folder_info(fd), "entries": entries}
+    except OSError as exc:
+        raise ValueError("folder_unavailable") from exc
 
 
 def _cmdline_matches_run(cmdline: str, state_dir: Path) -> bool:
@@ -503,7 +688,7 @@ def inspect_plan(repo_path: str, plan_path: str = "") -> dict[str, Any]:
         st_info = os.fstat(source.fileno())
         if not stat.S_ISREG(st_info.st_mode):
             raise ValueError("Plan must be a regular file.")
-        if st_info.st_size > 2 * 1024 * 1024:
+        if st_info.st_size > _PLAN_LIMIT:
             raise ValueError("Plan file exceeds 2MB size limit.")
         plan = nr.normalize_and_validate_plan(json.load(source))
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", repo.name).strip("._-")[:64].rstrip(".")
@@ -885,6 +1070,33 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #approve-modal [hidden] { display:none }
   #approve-modal fieldset { border:none; margin:0; padding:0; min-width:0 }
   #approve-modal .plain { margin-right:auto }
+  #ready-projects h3 { margin:18px 0 8px; font-size:14px; font-weight:550 }
+  #ready-list { max-height:190px; overflow:auto; display:grid; gap:7px; grid-template-columns:minmax(0,1fr) }
+  .ready-project,.folder-bar,.folder-row,.folder-open,.folder-input { display:flex; align-items:center; gap:10px }
+  .ready-project { padding:10px 12px; text-align:left; border-color:var(--line); border-radius:11px }
+  .ready-project:hover,.folder-open:hover { background:var(--paper) }
+  .ready-project:focus-visible,.folder-row button:focus-visible { outline-offset:-3px }
+  .ready-project > span:first-child,.folder-open,.folder-name,.folder-input input { min-width:0; flex:1 }
+  .ready-project strong,.ready-project small,.folder-name,#folder-path { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .ready-project strong { font-weight:600; font-size:15px }
+  .ready-project small,.folder-row small { color:var(--muted); font-weight:400; font-size:13px }
+  .ready-project svg,.folder-row svg { color:var(--muted) }
+  .step-count { font-size:12px; padding:3px 9px; border-radius:99px; background:var(--paper); color:var(--muted) }
+  #btn-browse-folders[aria-expanded=true] { border-color:var(--green); color:var(--green) }
+  #folder-browser { margin-top:10px; border:1px solid var(--line); border-radius:10px }
+  .folder-bar { background:var(--paper); padding:7px 10px; border-radius:10px 10px 0 0 }
+  #folder-path { flex:1; font-size:13px; direction:rtl; text-align:left }
+  .folder-bar button,.folder-select { font-size:13px; padding:5px 10px; gap:4px; white-space:nowrap }
+  #use-folder,.folder-select { color:var(--green) }
+  #folder-up:disabled { cursor:default; opacity:.45 }
+  #folder-list { max-height:220px; overflow:auto }
+  #folder-list p { padding:12px; color:var(--muted); font-size:14px }
+  .folder-row { border-top:1px solid var(--line); padding-right:10px; gap:6px }
+  .folder-open { background:transparent; min-height:44px; border:none; padding:8px 10px; text-align:left; font-weight:450 }
+  .folder-row .pill { font-size:11px; padding:3px 8px }
+  .folder-select { border-radius:99px }
+  #plan-paths summary { padding:14px 0 4px; gap:5px; font-size:13px; font-weight:500; justify-content:flex-start }
+  #plan-paths details input { margin-top:5px }
   .plan-steps { margin:16px 0; padding-left:22px; font-size:14px }
   .plan-steps li { padding:4px 0 4px 4px }
   .plan-steps li::marker { color:var(--muted) }
@@ -919,6 +1131,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .decision .actions,.decision button { width:100% }
     #approve-modal { padding:22px }
     #approve-modal .primary { width:100% }
+    #plan-paths:not([hidden]) ~ .actions .primary { width:auto }
+    .folder-bar,.folder-open { gap:6px; padding-inline:6px }
+    .folder-select,.folder-bar button { padding:8px }
+    .folder-row { gap:2px; padding-right:5px }
+    .folder-open .pill::before { display:none }
+    .folder-open .pill { padding-inline:5px }
     .step-label { margin-top:20px }
     .steps { margin-top:16px; gap:10px }
     #detail-root { gap:16px }
@@ -951,13 +1169,30 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </main>
 <dialog id="approve-modal" aria-labelledby="approve-title">
   <form>
-    <h2 id="approve-title">Add a project</h2>
+    <h2 id="approve-title" tabindex="-1" autofocus>Add a project</h2>
     <fieldset id="plan-paths">
-      <p class="modal-hint">Select a project folder where Nestra prepared a plan. You’ll review the goal, steps, and limits before confirming.</p>
+      <p class="modal-hint">Choose a project to review its goal, steps, and limits before confirming.</p>
+      <section id="ready-projects" hidden>
+        <h3>Ready to add</h3>
+        <div id="ready-list"></div>
+      </section>
       <label for="inp-repo">Project folder</label>
-      <input required id="inp-repo" placeholder="/path/to/project">
-      <label for="inp-plan">Custom plan file <span class="upcoming">(optional)</span></label>
-      <input id="inp-plan" placeholder="Leave blank to use .nestra/plan.json">
+      <div class="folder-input">
+        <input required id="inp-repo" placeholder="/path/to/project">
+        <button type="button" id="btn-browse-folders" aria-expanded="false" aria-controls="folder-browser">Browse</button>
+      </div>
+      <section id="folder-browser" aria-label="Browse folders" hidden>
+        <div class="folder-bar">
+          <button type="button" id="folder-up" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>Up</button>
+          <span id="folder-path" aria-live="polite"></span>
+          <button type="button" id="use-folder" hidden>Use this folder</button>
+        </div>
+        <div id="folder-list"></div>
+      </section>
+      <details id="custom-plan">
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>Custom plan file (optional)</summary>
+        <input id="inp-plan" aria-label="Custom plan file" placeholder="Leave blank to use .nestra/plan.json">
+      </details>
     </fieldset>
     <fieldset id="plan-review" hidden disabled>
       <div id="plan-preview"></div>
@@ -1032,6 +1267,7 @@ const icons = {
   ready:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2",
   attention:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 7v6M12 17h.01",
   expand:"M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6",
+  folder:"M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   arrow:"M9 5l7 7-7 7"
 };
 function icon(name) {
@@ -1418,6 +1654,98 @@ const back = byId("btn-modal-back");
 let inspection = null;
 let modalRequest = 0;
 
+const repoInput = byId("inp-repo");
+const browseButton = byId("btn-browse-folders");
+const browserPanel = byId("folder-browser");
+let folderRequest = 0;
+
+function closeBrowser() {
+  ++folderRequest;
+  browserPanel.hidden = true;
+  browseButton.setAttribute("aria-expanded", "false");
+}
+
+function chooseFolder(path, review = false) {
+  if (submit.disabled) return;
+  repoInput.value = path;
+  byId("inp-plan").value = "";
+  byId("approve-error").textContent = "";
+  closeBrowser();
+  if (review) form.requestSubmit(submit);
+  else submit.focus();
+}
+
+async function discoverPlans(request) {
+  try {
+    const {projects} = await apiGet("/api/discover-plans");
+    if (request !== modalRequest || !modal.open || !projects.length) return;
+    byId("ready-list").replaceChildren(...projects.map(project => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "ready-project";
+      card.title = project.path;
+      const count = project.milestones_count;
+      card.innerHTML = `<span><strong>${esc(project.name)}</strong><small>${esc(project.goal)}</small></span>
+        <span class="step-count">${count} ${count === 1 ? "step" : "steps"}</span>${icon("arrow")}`;
+      card.onclick = () => chooseFolder(project.path, true);
+      return card;
+    }));
+    byId("ready-projects").hidden = false;
+  } catch {
+    // Discovery is optional. Browsing and direct entry remain available.
+  }
+}
+
+async function browseFolders(path = "") {
+  const request = ++folderRequest;
+  browserPanel.hidden = false;
+  browseButton.setAttribute("aria-expanded", "true");
+  const list = byId("folder-list"), up = byId("folder-up"), use = byId("use-folder");
+  const location = byId("folder-path");
+  up.disabled = use.hidden = true;
+  location.textContent = location.title = path;
+  list.innerHTML = "<p>Loading folders…</p>";
+  try {
+    const folder = await apiGet("/api/browse?path=" + encodeURIComponent(path));
+    if (request !== folderRequest) return;
+    location.title = folder.path;
+    const trail = folder.path.slice(folder.root.lastIndexOf("/") + 1).split("/").join(" / ");
+    location.innerHTML = `<bdi>${esc(trail || "/")}</bdi>`;
+    up.disabled = !folder.parent;
+    up.onclick = () => browseFolders(folder.parent);
+    use.hidden = !folder.has_plan && !folder.is_git;
+    use.onclick = () => chooseFolder(folder.path);
+    list.replaceChildren(...folder.entries.map(entry => {
+      const row = document.createElement("div");
+      row.className = "folder-row";
+      const hint = entry.has_plan ? '<span class="pill good">Plan ready</span>'
+        : entry.is_git ? "<small>Git</small>" : "";
+      row.innerHTML = `<button type="button" class="folder-open">${icon("folder")}
+        <span class="folder-name">${esc(entry.name)}</span>${hint}${icon("arrow")}</button>`;
+      row.firstElementChild.onclick = () => browseFolders(entry.path);
+      if (entry.has_plan) {
+        const select = document.createElement("button");
+        select.type = "button";
+        select.className = "folder-select";
+        select.textContent = "Select";
+        select.title = "Select " + entry.name;
+        select.onclick = () => chooseFolder(entry.path);
+        row.append(select);
+      }
+      return row;
+    }));
+    if (!folder.entries.length) list.innerHTML = "<p>No subfolders here.</p>";
+    list.scrollTop = 0;
+  } catch {
+    if (request === folderRequest) list.innerHTML = "<p>Can’t open this folder. Check the path or enter it manually.</p>";
+  }
+}
+
+browseButton.onclick = () => {
+  if (browserPanel.hidden) browseFolders(repoInput.value.trim());
+  else closeBrowser();
+};
+
 function showPlanStep(plan) {
   inspection = plan;
   byId("approve-error").textContent = "";
@@ -1446,12 +1774,17 @@ function showPlanStep(plan) {
 function resetModal() {
   ++modalRequest;
   form.reset();
+  closeBrowser();
+  byId("custom-plan").open = false;
+  byId("ready-projects").hidden = true;
+  byId("ready-list").replaceChildren();
   back.disabled = submit.disabled = false;
   showPlanStep(null);
 }
 byId("btn-new-approve").onclick = () => {
   resetModal();
   modal.showModal();
+  discoverPlans(modalRequest);
 };
 modal.onclose = () => { if (!modal.open) resetModal(); };
 byId("btn-modal-cancel").onclick = () => modal.close();
@@ -1516,7 +1849,28 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.csrf_token = csrf_token
         self.worker_argv = worker_argv
         self.challenge_argv = challenge_argv
+        self._scan_lock = threading.Lock()
+        self._scan: concurrent.futures.Future | None = None
         super().__init__(server_address, _MissionControlHandler)
+
+    def discover_plans(self) -> list[dict[str, Any]]:
+        """Bound the HTTP wait even if a mounted workspace stalls inside a filesystem call."""
+        with self._scan_lock:
+            scan = self._scan
+            if scan is None or scan.done():
+                scan = self._scan = concurrent.futures.Future()
+
+                def discover() -> None:
+                    try:
+                        scan.set_result(_discover_plans())
+                    except Exception as exc:
+                        scan.set_exception(exc)
+
+                threading.Thread(target=discover, daemon=True).start()
+        try:
+            return scan.result(timeout=0.045)
+        except concurrent.futures.TimeoutError:
+            return []
 
 
 class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
@@ -1629,6 +1983,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
             if path == "/api/health":
                 self._send_json(200, {"ok": True, "version": VERSION, "runs_root": str(self.server.runs_root)})
+                return
+
+            if path == "/api/discover-plans":
+                self._send_json(200, {"projects": self.server.discover_plans()})
+                return
+
+            if path == "/api/browse":
+                query = urllib.parse.parse_qs(parsed.query)
+                self._send_json(200, _browse(query.get("path", [""])[0]))
                 return
 
             if path == "/api/runs":
@@ -1873,6 +2236,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p_ui = sub.add_parser("ui", help="Launch loopback-only local Web Mission Control.")
     p_ui.add_argument("--runs-root", default="", help="Root directory for Autopilot runs (default: ~/.nestra/runs).")
+    p_ui.add_argument("--projects-dir", action="append", default=[],
+                      help="Additional folder to search and browse (repeatable, extends NESTRA_PROJECT_ROOTS).")
     p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")
     p_ui.add_argument("--port", type=int, default=8787, help="Port to listen on (0 for ephemeral; default: 8787).")
     p_ui.add_argument("--open", dest="open_browser", action="store_true", help="Open the UI in the default browser.")
@@ -1908,6 +2273,9 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "ui":
             rr = Path(args.runs_root).expanduser() if args.runs_root else _default_runs_root()
+            if args.projects_dir:
+                roots = [os.environ.get("NESTRA_PROJECT_ROOTS", ""), *args.projects_dir]
+                os.environ["NESTRA_PROJECT_ROOTS"] = os.pathsep.join(filter(None, roots))
             srv, url = start_ui_server(runs_root=rr, host=args.host, port=args.port)
             print(f"Nestra v{VERSION} Mission Control listening at {url} (loopback-only; Ctrl+C stops UI without killing detached runs)", flush=True)
             if args.open_browser:
