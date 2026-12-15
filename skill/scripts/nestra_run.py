@@ -37,6 +37,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -161,7 +162,8 @@ def _read_journal(journal_path: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], False
     raw_text = journal_path.read_text(encoding="utf-8", errors="replace")
     missing_trailing_nl = bool(raw_text) and not raw_text.endswith("\n")
-    raw_lines = [ln for ln in raw_text.splitlines() if ln.strip()]
+    # Split JSONL strictly on '\n' (never str.splitlines(), which splits on Unicode U+2028/U+2029 inside JSON strings!).
+    raw_lines = [ln.rstrip("\r") for ln in raw_text.split("\n") if ln.strip()]
     entries: list[dict[str, Any]] = []
     truncated_tail = False
     for idx, ln in enumerate(raw_lines):
@@ -908,13 +910,116 @@ def approve_plan(
     return approval
 
 
-def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
+def _worktree_diff_sha(wt: Path, base_sha: str) -> str:
+    """Strictly read-only SHA-256 fingerprint of HEAD + tracked diff + untracked files/symlinks."""
+    h = hashlib.sha256()
+    h.update((_git_head(wt, read_only=True) or "").encode("utf-8"))
+    h.update(b"\0")
+    status = _git(wt, ["status", "--porcelain", "--untracked-files=all", "-z"], check=False, read_only=True).stdout
+    h.update(status.encode("utf-8", errors="replace"))
+    h.update(b"\0")
+    diff = _git(wt, ["diff", "--no-renames", base_sha], check=False, read_only=True).stdout
+    h.update(diff.encode("utf-8", errors="replace"))
+    h.update(b"\0")
+    untracked_raw = _git(wt, ["ls-files", "--others", "--exclude-standard", "-z"], check=False, read_only=True).stdout
+    untracked = [rel for rel in untracked_raw.split("\0") if rel]
+    wt_resolved = wt.resolve()
+    for rel in sorted(untracked):
+        p = wt / rel
+        try:
+            if p.is_symlink():
+                h.update(b"L\0")
+                h.update(rel.encode("utf-8", errors="replace"))
+                h.update(b"\0")
+                h.update(os.readlink(p).encode("utf-8", errors="replace"))
+                h.update(b"\0")
+                continue
+            if not p.is_file() or not _is_relative_to(p.resolve(), wt_resolved):
+                continue
+            h.update(b"F\0")
+            h.update(rel.encode("utf-8", errors="replace"))
+            h.update(b"\0")
+            with open(p, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            h.update(b"\0")
+        except OSError:
+            continue
+    return h.hexdigest()
+
+
+def _extract_challenge_feedback(stdout: str, stderr: str = "", max_chars: int = 12000) -> str:
+    """Extract the full reviewer response (stripping noisy progress lines) up to `max_chars`."""
+    start, end = "=== NEON RESPONSE ===", "=== END NEON RESPONSE ==="
+    text = ""
+    if start in stdout:
+        after = stdout.rsplit(start, 1)[1]
+        if end in after:
+            text = after.split(end, 1)[0].strip()
+        else:
+            text = after.strip()
+    if not text:
+        text = (stdout or stderr).strip()
+    if len(text) <= max_chars:
+        return text
+    head_len = max_chars - 1600
+    return text[:head_len].rstrip() + "\n\n[... truncated middle ...]\n\n" + text[-1500:].lstrip()
+
+
+def _load_challenge_feedback_from_evidence(evidence: dict[str, Any], state_dir: Path | None) -> str:
+    """Safely load full CHALLENGE feedback from journal evidence or a regular file inside `state_dir/evidence` (O_NOFOLLOW)."""
+    fb = evidence.get("feedback")
+    if isinstance(fb, str) and fb.strip():
+        return fb.strip()
+    ev_path_raw = evidence.get("evidence_file")
+    if state_dir is not None and isinstance(ev_path_raw, str) and ev_path_raw.strip():
+        dir_fd: int | None = None
+        try:
+            ev_dir = state_dir / "evidence"
+            # Pin `state_dir/evidence` with O_DIRECTORY | O_NOFOLLOW first so a symlinked evidence dir always fails closed.
+            dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            dir_fd = os.open(str(ev_dir), dir_flags)
+            ev_path = Path(ev_path_raw)
+            leaf = ev_path.name
+            if (
+                not ev_path.parent.is_symlink()
+                and ev_path.parent.resolve() == ev_dir.resolve()
+                and leaf
+                and leaf not in (".", "..")
+                and "/" not in leaf
+                and "\\" not in leaf
+            ):
+                file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                fd = os.open(leaf, file_flags, dir_fd=dir_fd)
+                with os.fdopen(fd, "rb") as fh:
+                    if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        raw = fh.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                        extracted = _extract_challenge_feedback(raw)
+                        if extracted:
+                            return extracted
+        except OSError:
+            pass
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
+    tail = evidence.get("output_tail")
+    if isinstance(tail, str) and tail.strip():
+        return tail.strip()
+    return ""
+
+
+def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, state_dir: Path | None = None) -> dict[str, Any]:
     """Deterministically reconstruct complete run state from approval + journal."""
     plan = json.loads(json.dumps(approval["plan_snapshot"]))
     milestones: list[dict[str, Any]] = list(plan["milestones"])
     done_milestones: dict[str, dict[str, Any]] = {}
     attempts_by_ms: dict[str, int] = {}
     passed_history_by_ms: dict[str, list[int]] = {}
+    challenge_diff_history_by_ms: dict[str, list[str]] = {}
+    last_challenge_fail_by_ms: dict[str, dict[str, Any]] = {}
     sessions_used = 0
     wall_used_s = 0.0
     replan_added = 0
@@ -932,6 +1037,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]]) -> di
             sessions_used += 1
             if ms:
                 attempts_by_ms[ms] = attempts_by_ms.get(ms, 0) + 1
+                last_challenge_fail_by_ms.pop(ms, None)
         elif ev in ("DONE", "RECONCILED_DONE"):
             if ms:
                 csha = (e.get("evidence") or {}).get("reconciled_sha") or e.get("head")
@@ -941,13 +1047,31 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]]) -> di
                     "attempt": e.get("attempt"),
                     "ts": e.get("ts"),
                 }
+                last_challenge_fail_by_ms.pop(ms, None)
                 if isinstance(csha, str) and csha:
                     last_done_sha = csha
-        elif ev in ("VERIFY_FAIL", "CHALLENGE_FAIL"):
+        elif ev == "VERIFY_FAIL":
             if ms:
                 passed = int((e.get("evidence") or {}).get("passed_checks", 0))
                 passed_history_by_ms.setdefault(ms, []).append(passed)
+                challenge_diff_history_by_ms.pop(ms, None)
                 last_error_by_ms[ms] = str(e.get("note") or "verification failed")
+        elif ev == "CHALLENGE_FAIL":
+            if ms:
+                ev_data = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
+                diff_sha = ev_data.get("diff_sha")
+                passed_history_by_ms.pop(ms, None)
+                if isinstance(diff_sha, str) and diff_sha:
+                    challenge_diff_history_by_ms.setdefault(ms, []).append(diff_sha)
+                last_challenge_fail_by_ms[ms] = {
+                    "attempt": e.get("attempt"),
+                    "diff_sha": diff_sha if isinstance(diff_sha, str) and diff_sha else None,
+                    "head": e.get("head"),
+                }
+                fb = _load_challenge_feedback_from_evidence(ev_data, state_dir)
+                last_error_by_ms[ms] = (
+                    f"CHALLENGE requested fixes:\n{fb}" if fb else str(e.get("note") or "challenge failed")
+                )
         elif ev in ("WORKER_FAIL", "TIMEOUT"):
             if ms:
                 last_error_by_ms[ms] = str(e.get("note") or ev.lower())
@@ -970,6 +1094,8 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]]) -> di
         "last_done_sha": last_done_sha,
         "attempts_by_ms": attempts_by_ms,
         "passed_history_by_ms": passed_history_by_ms,
+        "challenge_diff_history_by_ms": challenge_diff_history_by_ms,
+        "last_challenge_fail_by_ms": last_challenge_fail_by_ms,
         "last_error_by_ms": last_error_by_ms,
         "sessions_used": sessions_used,
         "wall_used_s": round(wall_used_s, 3),
@@ -1379,12 +1505,14 @@ def _run_challenge_gate(
         if not (result.idle_timed_out or native_idle):
             return _challenge_verdict(result, evidence, elapsed())
         if any(v.strip(" `*_").startswith("FIX_REQUIRED") for v in _VERDICT_LINE_RE.findall(result.stdout)):
+            fb = _extract_challenge_feedback(result.stdout, result.stderr)
             return {
                 "ok": False, "unavailable": False, "interrupted": False,
                 "budget_exhausted": False, "timed_out": True,
                 "elapsed_s": elapsed(), "evidence_file": evidence,
                 "reason": "challenge_fix_required_rc_124",
-                "output_tail": (result.stdout or result.stderr)[-500:],
+                "feedback": fb,
+                "output_tail": fb[-500:],
             }
         if extended_retry_used:
             return failure("challenge_extended_retry_idle_timed_out_rc_124", evidence, idle=True)
@@ -1481,6 +1609,7 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
             if has_fix
             else ("challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict")
         )
+        fb = _extract_challenge_feedback(stdout, stderr)
         return {
             "ok": False,
             "unavailable": False,
@@ -1489,7 +1618,8 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
             "elapsed_s": dur,
             "evidence_file": str(ev_file),
             "reason": reason,
-            "output_tail": (stdout or stderr)[-500:],
+            "feedback": fb,
+            "output_tail": fb[-500:],
         }
 
     return {
@@ -1659,7 +1789,7 @@ def execute_run(
     try:
         with _state_lock(resolved_state):
             entries, truncated_tail = _read_journal(journal_path)
-            st = _derive_state(approval, entries)
+            st = _derive_state(approval, entries, state_dir=resolved_state)
             plan = st["plan"]
             limits = plan["limits"]
             allowed_scope = plan["permissions"]["allowed_scope"]
@@ -1696,6 +1826,11 @@ def execute_run(
                     },
                 )
                 seq += 1
+                if milestone:
+                    if event == "VERIFY_FAIL":
+                        st["challenge_diff_history_by_ms"].pop(milestone, None)
+                    elif event == "CHALLENGE_FAIL":
+                        st["passed_history_by_ms"].pop(milestone, None)
 
             # Strict no-op on completed run (refuse symlinks on evidence/final_report.json!)
             stale_info = _cleanup_stale_worker(resolved_state)
@@ -1755,6 +1890,8 @@ def execute_run(
             last_done_sha: str = st["last_done_sha"]
             attempts_by_ms: dict[str, int] = st["attempts_by_ms"]
             passed_history_by_ms: dict[str, list[int]] = st["passed_history_by_ms"]
+            challenge_diff_history_by_ms: dict[str, list[str]] = st["challenge_diff_history_by_ms"]
+            last_challenge_fail_by_ms: dict[str, dict[str, Any]] = st["last_challenge_fail_by_ms"]
             last_error_by_ms: dict[str, str] = st["last_error_by_ms"]
             sessions_used = st["sessions_used"]
             wall_used_s = st["wall_used_s"]
@@ -1791,10 +1928,29 @@ def execute_run(
                 )
 
             def check_stagnation(mid: str, attempt_num: int, passed_score: int) -> dict[str, Any] | None:
+                challenge_diff_history_by_ms.pop(mid, None)
                 hist = passed_history_by_ms.setdefault(mid, [])
                 hist.append(passed_score)
                 if len(hist) >= 2 and hist[-1] <= hist[-2]:
                     msg = f"Stagnation on {mid}: 2 consecutive failures without test progress ({hist[-2]} -> {hist[-1]}). Offer fresh NEGOTIATE brainstorm."
+                    record("STALLED", milestone=mid, attempt=attempt_num, note=msg)
+                    return {
+                        "status": "STALLED",
+                        "run_id": run_id,
+                        "milestone": mid,
+                        "reason": "stagnation",
+                        "offer_negotiate": True,
+                        "human_summary": f"STALLED: {msg}",
+                    }
+                return None
+
+            def check_challenge_stagnation(mid: str, attempt_num: int, diff_sha: str) -> dict[str, Any] | None:
+                """Detect real CHALLENGE stagnation: two consecutive CHALLENGE_FAILs with zero code change."""
+                passed_history_by_ms.pop(mid, None)
+                hist = challenge_diff_history_by_ms.setdefault(mid, [])
+                hist.append(diff_sha)
+                if len(hist) >= 2 and hist[-1] == hist[-2]:
+                    msg = f"Stagnation on {mid}: 2 consecutive CHALLENGE failures with identical code diff ({diff_sha[:12]}). Offer fresh NEGOTIATE brainstorm."
                     record("STALLED", milestone=mid, attempt=attempt_num, note=msg)
                     return {
                         "status": "STALLED",
@@ -1921,7 +2077,21 @@ def execute_run(
                 recovered_dirty = bool(_git_status_porcelain(wt, read_only=True).strip())
 
                 # Verify recovered dirty work FIRST before spawning another worker (only if milestone has >= 1 check!)
-                if recovered_dirty and is_resume and attempts_by_ms.get(mid, 0) > 0:
+                # Skip redundant recovery verify+CHALLENGE if this exact dirty worktree already failed CHALLENGE on resume.
+                prior_ch_fail = last_challenge_fail_by_ms.get(mid)
+                skip_recovery_for_prior_ch_fail = False
+                if recovered_dirty and is_resume and prior_ch_fail is not None:
+                    cur_diff_sha = _worktree_diff_sha(wt, ms_base_sha)
+                    prior_diff_sha = prior_ch_fail.get("diff_sha")
+                    legacy_with_retries_left = (prior_diff_sha is None and attempts_by_ms.get(mid, 0) < limits["retries"])
+                    if legacy_with_retries_left or (prior_diff_sha is not None and prior_diff_sha == cur_diff_sha):
+                        scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                        if scope_err:
+                            record("BLOCKED", milestone=mid, note=scope_err)
+                            return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
+                        skip_recovery_for_prior_ch_fail = True
+
+                if recovered_dirty and is_resume and attempts_by_ms.get(mid, 0) > 0 and not skip_recovery_for_prior_ch_fail:
                     if remaining_wall() <= 0.05:
                         record("BUDGET_EXHAUSTED", milestone=mid, note="wall_s exhausted before recovery verify")
                         return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "milestone": mid, "reason": "wall_s_exhausted"}
@@ -1988,9 +2158,12 @@ def execute_run(
                                         "reason": ch["reason"],
                                         "human_summary": f"BLOCKED on {mid}: {ch['reason']}",
                                     }
-                                record("CHALLENGE_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=ch["elapsed_s"], evidence={**ch, "passed_checks": v_rec["passed_checks"]}, note=ch["reason"])
-                                last_error_by_ms[mid] = f"CHALLENGE requested fixes: {ch.get('output_tail', ch['reason'])}"
-                                stalled = check_stagnation(mid, att_num, v_rec["passed_checks"])
+                                ch_diff_sha = _worktree_diff_sha(wt, ms_base_sha)
+                                ch_fb = ch.get("feedback") or ch.get("output_tail") or ch["reason"]
+                                record("CHALLENGE_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=ch["elapsed_s"], evidence={**ch, "passed_checks": v_rec["passed_checks"], "diff_sha": ch_diff_sha}, note=ch["reason"])
+                                last_challenge_fail_by_ms[mid] = {"attempt": att_num, "diff_sha": ch_diff_sha, "head": _git_head(wt, read_only=True)}
+                                last_error_by_ms[mid] = f"CHALLENGE requested fixes:\n{ch_fb}"
+                                stalled = check_challenge_stagnation(mid, att_num, ch_diff_sha)
                                 if stalled is not None:
                                     return EXIT_STALLED, stalled
                                 rec_can_commit = False
@@ -2395,9 +2568,12 @@ def execute_run(
                                     "reason": ch_res["reason"],
                                     "human_summary": f"BLOCKED on {mid}: independent CHALLENGE unavailable ({ch_res['reason']}).",
                                 }
-                            record("CHALLENGE_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=ch_res["elapsed_s"], evidence={**ch_res, "passed_checks": verify_res["passed_checks"]}, note=ch_res["reason"])
-                            last_error_by_ms[mid] = f"CHALLENGE requested fixes: {ch_res.get('output_tail', ch_res['reason'])}"
-                            stalled = check_stagnation(mid, attempt_num, verify_res["passed_checks"])
+                            ch_diff_sha = _worktree_diff_sha(wt, ms_base_sha)
+                            ch_fb = ch_res.get("feedback") or ch_res.get("output_tail") or ch_res["reason"]
+                            record("CHALLENGE_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=ch_res["elapsed_s"], evidence={**ch_res, "passed_checks": verify_res["passed_checks"], "diff_sha": ch_diff_sha}, note=ch_res["reason"])
+                            last_challenge_fail_by_ms[mid] = {"attempt": attempt_num, "diff_sha": ch_diff_sha, "head": _git_head(wt, read_only=True)}
+                            last_error_by_ms[mid] = f"CHALLENGE requested fixes:\n{ch_fb}"
+                            stalled = check_challenge_stagnation(mid, attempt_num, ch_diff_sha)
                             if stalled is not None:
                                 return EXIT_STALLED, stalled
                             continue
