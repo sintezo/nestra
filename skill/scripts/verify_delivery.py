@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Nestra v0.5 — Working Delivery bounded runtime verifier.
+"""Nestra v0.5.2 — Working Delivery & Living Eyes bounded runtime verifier.
 
 Standardizes artifact snapshot/rollback, isolated web/CLI probe execution,
+Living Eyes real-browser visual/access checks on exact owner URLs,
 hard OS-level process-group timeouts & descendant cleanup, interprocess-locked
 shared 30s verifier budget across at most 2 attempts, diagnostic-only static
 hints, and honest PASS/FAIL/UNVERIFIED reports.
@@ -27,6 +28,7 @@ import shlex
 import shutil
 import signal
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,7 +37,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 
 EXIT_PASS = 0
@@ -48,8 +50,13 @@ VALID_TARGET_TYPES = ("web", "cli")
 
 DEFAULT_BUDGET_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 2
+DEFAULT_EYES_TIMEOUT_SECONDS = 20.0
+DEFAULT_EYES_MIN_TEXT_LEN = 20
+DEFAULT_EYES_MAX_OVERFLOW_PX = 4
 MIN_REMAINING_BUDGET_SECONDS = 0.05
 IGNORED_DIR_NAMES = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache"})
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_VIEWPORT_RE = re.compile(r"^(\d{3,4})x(\d{3,4})$", re.IGNORECASE)
 
 _SCRIPT_TAG_RE = re.compile(
     r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>",
@@ -57,7 +64,7 @@ _SCRIPT_TAG_RE = re.compile(
 )
 _TODO_RE = re.compile(r"\b(?:TODO|FIXME)\b")
 _PLAYWRIGHT_JS_RE = re.compile(
-    r"""(?:require\(\s*['"]playwright['"]\s*\)|from\s+['"]playwright['"]|import\(\s*['"]playwright['"]\s*\))"""
+    r"""(?:require\(\s*['"](?:playwright(?:-core)?|@playwright/test)['"]\s*\)|from\s+['"](?:playwright(?:-core)?|@playwright/test)['"]|import\(\s*['"](?:playwright(?:-core)?|@playwright/test)['"]\s*\))"""
 )
 _PLAYWRIGHT_PY_RE = re.compile(
     r"""^\s*(?:import\s+playwright\b|from\s+playwright(?:\.\w+)*\s+import\b)""",
@@ -70,7 +77,10 @@ _MISSING_RUNTIME_PATTERNS = (
     "please run the following command to download new browsers",
     "cannot find module 'playwright'",
     'cannot find module "playwright"',
+    "cannot find module 'playwright-core'",
+    'cannot find module "playwright-core"',
     "modulenotfounderror: no module named 'playwright'",
+    "playwright_module_unavailable",
     "command not found",
 )
 
@@ -521,26 +531,36 @@ def restore_snapshot(session_dir: Path) -> dict[str, Any]:
         }
 
 
-def _find_local_playwright_node_paths(workspace: Path) -> list[str]:
-    """Locate locally installed Playwright `node_modules` directories (zero network calls, Py3.9-safe)."""
-    candidates: list[Path] = []
-    env_node_path = os.environ.get("NODE_PATH", "")
-    for entry in env_node_path.split(os.pathsep):
-        if entry.strip():
-            candidates.append(Path(entry).expanduser())
+def _resolve_trusted_playwright_module(
+    workspace: Path | None,
+    *,
+    include_workspace: bool = True,
+) -> tuple[str | None, list[str]]:
+    """Locate trusted Playwright module path & node_modules dirs (zero network calls, Py3.9-safe).
 
-    cur = workspace.resolve()
-    for parent in itertools.chain((cur,), itertools.islice(cur.parents, 4)):
-        candidates.append(parent / "node_modules")
+    Priority: explicit NESTRA_PLAYWRIGHT_NODE_PATH / NODE_PATH -> optional workspace ancestors ->
+    ~/.npm/_npx cache -> Homebrew / usr/local global node_modules.
+    For untrusted static `--target` directories, pass include_workspace=False so target-local
+    node_modules cannot hijack verifier execution.
+    """
+    candidates: list[Path] = []
+    for env_key in ("NESTRA_PLAYWRIGHT_NODE_PATH", "NODE_PATH"):
+        env_node_path = os.environ.get(env_key, "")
+        for entry in env_node_path.split(os.pathsep):
+            if entry.strip():
+                candidates.append(Path(entry).expanduser())
+
+    if include_workspace and workspace is not None:
+        cur = workspace.resolve()
+        for parent in itertools.chain((cur,), itertools.islice(cur.parents, 4)):
+            candidates.append(parent / "node_modules")
 
     home = Path.home()
     npx_cache = home / ".npm" / "_npx"
     if npx_cache.is_dir():
         try:
             for sub in sorted(npx_cache.iterdir()):
-                nm = sub / "node_modules"
-                if (nm / "playwright").is_dir() or (nm / "playwright-core").is_dir():
-                    candidates.append(nm)
+                candidates.append(sub / "node_modules")
         except OSError:
             pass
 
@@ -552,12 +572,27 @@ def _find_local_playwright_node_paths(workspace: Path) -> list[str]:
 
     found: list[str] = []
     seen: set[str] = set()
+    chosen_module: str | None = None
     for nm in candidates:
-        if (nm / "playwright").is_dir():
-            resolved = str(nm.resolve())
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(resolved)
+        pkg_dir: Path | None = None
+        for pkg_parts in (("playwright",), ("playwright-core",), ("@playwright", "test")):
+            cand_pkg = nm.joinpath(*pkg_parts)
+            if cand_pkg.is_dir():
+                pkg_dir = cand_pkg
+                break
+        if pkg_dir is not None:
+            resolved_nm = str(nm.resolve())
+            if resolved_nm not in seen:
+                seen.add(resolved_nm)
+                found.append(resolved_nm)
+            if chosen_module is None:
+                chosen_module = str(pkg_dir.resolve())
+    return chosen_module, found
+
+
+def _find_local_playwright_node_paths(workspace: Path) -> list[str]:
+    """Locate locally installed Playwright `node_modules` directories (zero network calls, Py3.9-safe)."""
+    _, found = _resolve_trusted_playwright_module(workspace, include_workspace=True)
     return found
 
 
@@ -830,6 +865,35 @@ def _collect_web_static_diagnostics(entry_file: Path, max_seconds: float) -> lis
 class _QuietHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
+
+    def list_directory(self, path: str | os.PathLike[str]) -> Any:  # noqa: ARG002
+        self.send_error(403, "Directory listing disabled")
+        return None
+
+    def send_head(self) -> Any:
+        local_path = self.translate_path(self.path)
+        root_resolved = Path(self.directory).resolve()
+        candidate = Path(local_path)
+        try:
+            resolved = candidate.resolve(strict=False)
+        except OSError:
+            self.send_error(403, "Forbidden")
+            return None
+        if not _is_relative_to(resolved, root_resolved):
+            self.send_error(403, "Forbidden")
+            return None
+        if candidate.is_dir():
+            for index_name in ("index.html", "index.htm"):
+                idx = candidate / index_name
+                if idx.exists():
+                    if not _is_relative_to(idx.resolve(strict=False), root_resolved):
+                        self.send_error(403, "Forbidden")
+                        return None
+                    break
+            else:
+                self.send_error(403, "Directory listing disabled")
+                return None
+        return super().send_head()
 
 
 class _ThreadingLocalHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -1365,6 +1429,786 @@ def run_verification(
                 pass
 
 
+def _parse_viewport(spec: str) -> tuple[int, int]:
+    cleaned = spec.strip().lower()
+    if cleaned == "desktop":
+        return 1440, 900
+    if cleaned == "mobile":
+        return 390, 844
+    match = _VIEWPORT_RE.match(cleaned)
+    if not match:
+        raise ValueError(f"invalid viewport '{spec}' (expected desktop, mobile, or WxH e.g. 1440x900)")
+    width, height = int(match.group(1)), int(match.group(2))
+    if not (200 <= width <= 4096 and 200 <= height <= 4096):
+        raise ValueError(f"viewport dimensions out of range (200..4096): {width}x{height}")
+    return width, height
+
+
+def _validate_eyes_url(url: str) -> str:
+    cleaned = url.strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError("url must be a single-line http(s) URL")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"invalid http(s) url: {url}")
+    return cleaned
+
+
+_LIVING_EYES_NODE_SCRIPT = r"""'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+function sliceCodePoints(str, maxLen) {
+  return Array.from(String(str || '')).slice(0, maxLen).join('');
+}
+
+function loadPlaywright(trustedPath) {
+  if (trustedPath) {
+    try {
+      const mod = require(trustedPath);
+      if (mod && mod.chromium) return mod;
+    } catch (_) {}
+    return null;
+  }
+  for (const name of ['playwright', 'playwright-core', '@playwright/test']) {
+    try {
+      const mod = require(name);
+      if (mod && mod.chromium) return mod;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function isFaviconUrl(u) {
+  try {
+    const p = new URL(u).pathname.toLowerCase();
+    return p === '/favicon.ico' || p.endsWith('/favicon.ico');
+  } catch (_) {
+    return String(u).toLowerCase().includes('favicon.ico');
+  }
+}
+
+function isTimeoutError(err) {
+  const name = err && err.name ? String(err.name) : '';
+  const msg = err && err.message ? String(err.message) : String(err || '');
+  return name === 'TimeoutError' || /Timeout\s+\d+\s*ms\s+exceeded/i.test(msg);
+}
+
+async function main() {
+  const cfgPath = process.env.NESTRA_EYES_CONFIG_FILE;
+  const outPath = process.env.NESTRA_EYES_RESULT_FILE;
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+
+  const pw = loadPlaywright(cfg.playwright_module_path || '');
+  if (!pw) {
+    fs.writeFileSync(outPath, JSON.stringify({ runtime_executed: false, env_error: 'playwright_module_unavailable' }));
+    process.exit(3);
+  }
+
+  let browser;
+  try {
+    browser = await pw.chromium.launch({ headless: true });
+  } catch (err) {
+    fs.writeFileSync(
+      outPath,
+      JSON.stringify({
+        runtime_executed: false,
+        env_error: 'browser_unavailable: ' + sliceCodePoints(err && err.message ? err.message : err, 240),
+      })
+    );
+    process.exit(3);
+  }
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const failedAssets = [];
+  const faults = [];
+  let status = null;
+  let finalUrl = cfg.url;
+  let metrics = null;
+  let actionExecuted = false;
+  let expectTextMatched = false;
+  let screenshotSaved = false;
+
+  try {
+    const context = await browser.newContext({ viewport: { width: cfg.width, height: cfg.height } });
+    const page = await context.newPage();
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(sliceCodePoints(msg.text(), 300));
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(sliceCodePoints(err, 300));
+    });
+    page.on('response', (res) => {
+      try {
+        const req = res.request();
+        if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+          status = res.status();
+          return;
+        }
+        const u = res.url();
+        if (cfg.ignore_favicon && isFaviconUrl(u)) return;
+        if (res.status() >= 400) {
+          failedAssets.push({ url: sliceCodePoints(u, 300), status: res.status() });
+        }
+      } catch (_) {}
+    });
+    page.on('requestfailed', (req) => {
+      try {
+        if (req.isNavigationRequest() && req.frame() === page.mainFrame()) return;
+        const u = req.url();
+        if (cfg.ignore_favicon && isFaviconUrl(u)) return;
+        const failure = req.failure();
+        const errText = failure ? failure.errorText : 'request_failed';
+        if (errText && errText.includes('ERR_ABORTED')) return;
+        failedAssets.push({ url: sliceCodePoints(u, 300), error: sliceCodePoints(errText, 200) });
+      } catch (_) {}
+    });
+
+    const navTimeout = Math.max(1500, Math.min(15000, Math.floor(cfg.timeout_ms - 1200)));
+    let resp = null;
+    try {
+      resp = await page.goto(cfg.url, { waitUntil: 'domcontentloaded', timeout: navTimeout });
+      await page.waitForLoadState('networkidle', { timeout: Math.min(2000, navTimeout) }).catch(() => {});
+      await page.waitForTimeout(200);
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        fs.writeFileSync(
+          outPath,
+          JSON.stringify({
+            runtime_executed: true,
+            timed_out: true,
+            env_error: 'navigation_timeout: ' + sliceCodePoints(err && err.message ? err.message : err, 240),
+          })
+        );
+        process.exit(3);
+      }
+      faults.push({ code: 'unreachable', message: sliceCodePoints(err && err.message ? err.message : err, 300) });
+    }
+
+    if (resp && status === null) {
+      status = resp.status();
+    }
+    finalUrl = page.url();
+
+    const reachable = faults.every((f) => f.code !== 'unreachable');
+    const initialDocOk = reachable && typeof status === 'number' && status >= 200 && status < 400;
+
+    if (initialDocOk && cfg.action_click) {
+      try {
+        const actionTimeout = Math.max(1500, Math.min(5000, Math.floor(cfg.timeout_ms * 0.25)));
+        const loc = page.locator(cfg.action_click).first();
+        await loc.waitFor({ state: 'visible', timeout: actionTimeout });
+        try {
+          await loc.click({ timeout: actionTimeout });
+        } catch (clickErr) {
+          if (isTimeoutError(clickErr)) {
+            fs.writeFileSync(
+              outPath,
+              JSON.stringify({
+                runtime_executed: true,
+                timed_out: true,
+                env_error: 'action_navigation_timeout: ' + sliceCodePoints(clickErr && clickErr.message ? clickErr.message : clickErr, 240),
+              })
+            );
+            process.exit(3);
+          }
+          throw clickErr;
+        }
+        actionExecuted = true;
+        await page.waitForLoadState('domcontentloaded', { timeout: Math.min(2000, actionTimeout) }).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: Math.min(1500, actionTimeout) }).catch(() => {});
+        await page.waitForTimeout(cfg.action_wait_ms);
+      } catch (err) {
+        faults.push({
+          code: 'action_failed',
+          message: `Action click '${cfg.action_click}' failed: ${sliceCodePoints(err && err.message ? err.message : err, 240)}`,
+        });
+      }
+    }
+
+    if (reachable) {
+      finalUrl = page.url();
+      if (typeof status === 'number' && status >= 400) {
+        faults.push({ code: 'http_error', message: `HTTP ${status} on ${finalUrl}` });
+      }
+    }
+
+    const finalDocOk = reachable && typeof status === 'number' && status >= 200 && status < 400;
+
+    if (reachable) {
+      try {
+        metrics = await page.evaluate(() => {
+          function isEffectivelyVisible(el) {
+            let cur = el;
+            while (cur && cur.nodeType === 1) {
+              const style = getComputedStyle(cur);
+              if (
+                style.display === 'none' ||
+                style.visibility === 'hidden' ||
+                style.visibility === 'collapse' ||
+                parseFloat(style.opacity || '1') <= 0.01
+              ) {
+                return false;
+              }
+              cur = cur.parentElement;
+            }
+            return true;
+          }
+
+          function isInsideFallbackContainer(el) {
+            let cur = el;
+            while (cur && cur.nodeType === 1) {
+              const tag = cur.tagName.toLowerCase();
+              if (
+                tag === 'script' ||
+                tag === 'style' ||
+                tag === 'noscript' ||
+                tag === 'template' ||
+                tag === 'canvas' ||
+                tag === 'iframe' ||
+                tag === 'video' ||
+                tag === 'audio'
+              ) {
+                return true;
+              }
+              cur = cur.parentElement;
+            }
+            return false;
+          }
+
+          function closestBlockAncestor(el) {
+            let cur = el;
+            while (cur && cur.nodeType === 1) {
+              const disp = getComputedStyle(cur).display;
+              if (disp && !disp.startsWith('inline') && disp !== 'contents') return cur;
+              cur = cur.parentElement;
+            }
+            return document.body;
+          }
+
+          function collectVisibleText() {
+            if (!document.body) return '';
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            const parts = [];
+            let prevBlock = null;
+            let node;
+            while ((node = walker.nextNode())) {
+              const raw = node.nodeValue || '';
+              if (!raw.trim()) continue;
+              const parent = node.parentElement;
+              if (!parent || isInsideFallbackContainer(parent)) continue;
+              if (!isEffectivelyVisible(parent)) continue;
+              const rect = parent.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const block = closestBlockAncestor(parent);
+              if (parts.length > 0 && block !== prevBlock) {
+                parts.push(' ');
+              }
+              parts.push(raw);
+              prevBlock = block;
+            }
+            return parts.join('').replace(/\s+/g, ' ').trim();
+          }
+
+          function canvasHasPaintedPixels(canvas) {
+            try {
+              const cw = canvas.width || 0;
+              const ch = canvas.height || 0;
+              if (cw <= 0 || ch <= 0) return false;
+              let data;
+              if (cw * ch <= 2000000) {
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return false;
+                data = ctx.getImageData(0, 0, cw, ch).data;
+              } else {
+                const tmp = document.createElement('canvas');
+                tmp.width = 256;
+                tmp.height = 256;
+                const tctx = tmp.getContext('2d');
+                if (!tctx) return false;
+                tctx.drawImage(canvas, 0, 0, 256, 256);
+                data = tctx.getImageData(0, 0, 256, 256).data;
+              }
+              for (let i = 3; i < data.length; i += 4) {
+                if (data[i] > 0) return true;
+              }
+              return false;
+            } catch (_) {
+              try {
+                return canvas.toDataURL().length > 200;
+              } catch (_e) {
+                return false;
+              }
+            }
+          }
+
+          const docEl = document.documentElement;
+          const visibleText = collectVisibleText();
+          let visibleControls = 0;
+          for (const el of document.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea')) {
+            if (!isEffectivelyVisible(el)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width >= 16 && r.height >= 16) visibleControls++;
+          }
+
+          let hasPrimaryVisual = false;
+          for (const el of document.querySelectorAll('canvas, svg, img')) {
+            if (!isEffectivelyVisible(el)) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width >= 80 && rect.height >= 80) {
+              const tag = el.tagName.toLowerCase();
+              if (tag === 'img') {
+                if (el.complete && el.naturalWidth > 0) {
+                  hasPrimaryVisual = true;
+                  break;
+                }
+              } else if (tag === 'svg') {
+                if (el.querySelector('path, circle, rect, line, polygon, polyline, ellipse, text, image')) {
+                  hasPrimaryVisual = true;
+                  break;
+                }
+              } else if (tag === 'canvas') {
+                if (canvasHasPaintedPixels(el)) {
+                  hasPrimaryVisual = true;
+                  break;
+                }
+              }
+            }
+          }
+          return {
+            title: document.title || '',
+            visible_text_length: Array.from(visibleText).length,
+            text_preview: Array.from(visibleText).slice(0, 240).join(''),
+            visible_text_full: visibleText,
+            scroll_width: docEl ? docEl.scrollWidth : 0,
+            inner_width: window.innerWidth,
+            horizontal_overflow_px: docEl ? Math.max(0, docEl.scrollWidth - window.innerWidth) : 0,
+            scroll_height: docEl ? docEl.scrollHeight : 0,
+            interactive_controls: visibleControls,
+            has_primary_visual: hasPrimaryVisual,
+          };
+        });
+      } catch (err) {
+        faults.push({ code: 'evaluate_failed', message: sliceCodePoints(err, 240) });
+      }
+
+      if (finalDocOk && metrics) {
+        const fullVisibleText = metrics.visible_text_full || '';
+        delete metrics.visible_text_full;
+
+        if (cfg.expect_text) {
+          if (fullVisibleText.includes(cfg.expect_text)) {
+            expectTextMatched = true;
+          } else {
+            faults.push({
+              code: 'expect_text_missing',
+              message: `Expected visible text '${cfg.expect_text}' not found on rendered page`,
+            });
+          }
+        }
+
+        const hasMeaningfulUi =
+          metrics.visible_text_length >= cfg.min_text_len ||
+          metrics.has_primary_visual ||
+          (metrics.interactive_controls > 0 && metrics.visible_text_length > 0) ||
+          (actionExecuted && expectTextMatched);
+
+        if (!hasMeaningfulUi) {
+          faults.push({
+            code: 'blank_page',
+            message: `Rendered page appears blank (visible_text_length=${metrics.visible_text_length} < ${cfg.min_text_len}, visible_controls=${metrics.interactive_controls}, no painted visual)`,
+          });
+        }
+        if (metrics.horizontal_overflow_px > cfg.max_overflow_px) {
+          faults.push({
+            code: 'horizontal_overflow',
+            message: `Horizontal overflow ${metrics.horizontal_overflow_px}px exceeds max ${cfg.max_overflow_px}px (${metrics.scroll_width}px > ${metrics.inner_width}px)`,
+          });
+        }
+      } else if (metrics && 'visible_text_full' in metrics) {
+        delete metrics.visible_text_full;
+      }
+
+      // Capture screenshot BEFORE final error aggregation so late errors emitted during screenshot are never dropped!
+      if (cfg.screenshot_path) {
+        try {
+          fs.mkdirSync(path.dirname(cfg.screenshot_path), { recursive: true });
+          await page.screenshot({ path: cfg.screenshot_path, fullPage: false });
+          screenshotSaved = true;
+        } catch (err) {
+          faults.push({ code: 'screenshot_failed', message: sliceCodePoints(err, 200) });
+        }
+      }
+
+      // Allow any queued console/page error events from screenshot paint tick to flush
+      await page.waitForTimeout(50);
+
+      if (pageErrors.length > 0) {
+        faults.push({ code: 'page_error', message: `${pageErrors.length} uncaught page error(s): ${sliceCodePoints(pageErrors[0], 200)}` });
+      }
+      if (consoleErrors.length > 0) {
+        faults.push({ code: 'console_error', message: `${consoleErrors.length} console.error(s): ${sliceCodePoints(consoleErrors[0], 200)}` });
+      }
+      if (failedAssets.length > 0) {
+        const first = failedAssets[0];
+        faults.push({
+          code: 'failed_asset',
+          message: `${failedAssets.length} failed resource(s): ${first.url} (${first.status || first.error})`,
+        });
+      }
+    }
+
+    fs.writeFileSync(
+      outPath,
+      JSON.stringify({
+        runtime_executed: true,
+        timed_out: false,
+        status,
+        final_url: finalUrl,
+        action_executed: actionExecuted,
+        screenshot_saved: screenshotSaved,
+        metrics,
+        console_errors: consoleErrors.slice(0, 20),
+        page_errors: pageErrors.slice(0, 20),
+        failed_assets: failedAssets.slice(0, 20),
+        faults,
+      })
+    );
+    process.exit(faults.length === 0 ? 0 : 1);
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+main().catch((err) => {
+  try {
+    fs.writeFileSync(
+      process.env.NESTRA_EYES_RESULT_FILE,
+      JSON.stringify({ runtime_executed: false, env_error: 'runner_exception: ' + sliceCodePoints(err, 240) })
+    );
+  } catch (_) {}
+  process.exit(3);
+});
+"""
+
+
+def run_living_eyes(
+    *,
+    url: str | None = None,
+    target_path: Path | None = None,
+    entry: str | None = None,
+    screenshot_path: Path | None = None,
+    viewport: str = "desktop",
+    timeout_seconds: float = DEFAULT_EYES_TIMEOUT_SECONDS,
+    min_text_len: int = DEFAULT_EYES_MIN_TEXT_LEN,
+    max_overflow_px: int = DEFAULT_EYES_MAX_OVERFLOW_PX,
+    action_click: str | None = None,
+    action_wait_ms: int = 250,
+    expect_text: str | None = None,
+    ignore_favicon: bool = True,
+) -> dict[str, Any]:
+    """Execute a bounded real-browser Living Eyes visual/access check on an exact URL or static web target."""
+    if bool(url) == bool(target_path):
+        raise ValueError("provide exactly one of --url or --target")
+
+    timeout = _validate_positive_float(timeout_seconds, "timeout_seconds")
+    width, height = _parse_viewport(viewport)
+    if isinstance(min_text_len, bool) or min_text_len < 0:
+        raise ValueError("min_text_len must be >= 0")
+    if isinstance(max_overflow_px, bool) or max_overflow_px < 0:
+        raise ValueError("max_overflow_px must be >= 0")
+    if isinstance(action_wait_ms, bool) or action_wait_ms < 0:
+        raise ValueError("action_wait_ms must be >= 0")
+
+    resolved_shot: Path | None = None
+    if screenshot_path is not None:
+        if screenshot_path.is_symlink():
+            raise ValueError(f"screenshot path must not be a symlink: {screenshot_path}")
+        resolved_shot = screenshot_path.parent.resolve() / screenshot_path.name
+
+    checked_url: str
+    workspace_for_pw: Path | None
+    include_workspace_pw: bool
+    server: _ThreadingLocalHTTPServer | None = None
+
+    if url:
+        checked_url = _validate_eyes_url(url)
+        workspace_for_pw = Path.cwd().resolve()
+        include_workspace_pw = True
+    else:
+        assert target_path is not None
+        resolved_target = target_path.resolve()
+        if not resolved_target.exists():
+            raise FileNotFoundError(f"target does not exist: {target_path}")
+        if resolved_target.is_file():
+            serve_dir = resolved_target.parent
+            entry_rel = resolved_target.name
+            entry_file = resolved_target
+        else:
+            serve_dir = resolved_target
+            raw_entry = (entry or "index.html").lstrip("/")
+            candidate_entry = (serve_dir / raw_entry).resolve()
+            if not _is_relative_to(candidate_entry, serve_dir):
+                raise ValueError(f"entry escapes target directory: {entry}")
+            if candidate_entry.is_dir():
+                idx_html = candidate_entry / "index.html"
+                idx_htm = candidate_entry / "index.htm"
+                if idx_html.is_file() and _is_relative_to(idx_html.resolve(), serve_dir):
+                    candidate_entry = idx_html.resolve()
+                elif idx_htm.is_file() and _is_relative_to(idx_htm.resolve(), serve_dir):
+                    candidate_entry = idx_htm.resolve()
+                else:
+                    raise FileNotFoundError(
+                        f"entry directory has no index.html/index.htm (directory listings disabled): {entry or '.'}"
+                    )
+            if not candidate_entry.is_file():
+                raise FileNotFoundError(f"entry file does not exist inside target: {entry or 'index.html'}")
+            entry_file = candidate_entry
+            entry_rel = entry_file.relative_to(serve_dir).as_posix()
+        # Untrusted static targets must NOT supply verifier Node dependencies by default.
+        workspace_for_pw = None
+        include_workspace_pw = False
+        url_entry = "/".join(quote(part) for part in Path(entry_rel).parts)
+        server, _, base_url = _start_ephemeral_server(serve_dir)
+        checked_url = f"{base_url}/{url_entry}"
+
+    admitted_at = time.monotonic()
+
+    def _finish(
+        *,
+        verdict: str,
+        runtime_executed: bool,
+        reason: str,
+        timed_out: bool = False,
+        http_status: int | None = None,
+        final_url: str | None = None,
+        metrics: dict[str, Any] | None = None,
+        faults: list[dict[str, Any]] | None = None,
+        console_errors: list[str] | None = None,
+        page_errors: list[str] | None = None,
+        failed_assets: list[dict[str, Any]] | None = None,
+        action_executed: bool = False,
+        screenshot_saved: bool = False,
+    ) -> dict[str, Any]:
+        dur = round(time.monotonic() - admitted_at, 3)
+        fault_list = list(faults or [])
+        c_errs = list(console_errors or [])
+        p_errs = list(page_errors or [])
+        f_assets = list(failed_assets or [])
+
+        # Hard parent evidence invariant: PASS is impossible if any error/missing evidence exists.
+        if verdict == "PASS":
+            if c_errs and not any(f.get("code") == "console_error" for f in fault_list):
+                fault_list.append({"code": "console_error", "message": f"{len(c_errs)} console error(s)"})
+            if p_errs and not any(f.get("code") == "page_error" for f in fault_list):
+                fault_list.append({"code": "page_error", "message": f"{len(p_errs)} page error(s)"})
+            if f_assets and not any(f.get("code") == "failed_asset" for f in fault_list):
+                fault_list.append({"code": "failed_asset", "message": f"{len(f_assets)} failed asset(s)"})
+
+            valid_status = isinstance(http_status, int) and not isinstance(http_status, bool) and 200 <= http_status < 400
+            v_len = metrics.get("visible_text_length") if isinstance(metrics, dict) else None
+            valid_metrics = isinstance(metrics, dict) and isinstance(v_len, int) and not isinstance(v_len, bool) and v_len >= 0
+            valid_action = (not action_click) or (action_executed is True)
+            valid_shot = (resolved_shot is None) or (screenshot_saved is True)
+
+            if fault_list:
+                verdict = "FAIL"
+                reason = fault_list[0]["code"]
+            elif not (runtime_executed and not timed_out and valid_status and valid_metrics and valid_action and valid_shot):
+                verdict = "UNVERIFIED"
+                reason = "incomplete_living_eyes_evidence"
+
+        if verdict == "PASS":
+            human = (
+                f"PASS (living-eyes, {dur:.2f}s, {width}x{height}): "
+                f"Verified {checked_url} (HTTP {http_status}, 0 faults"
+                + (f", screenshot={resolved_shot}" if screenshot_saved and resolved_shot else "")
+                + ")."
+            )
+        elif verdict == "FAIL":
+            codes = ", ".join(f["code"] for f in fault_list) or reason
+            human = f"FAIL (living-eyes, {dur:.2f}s, {width}x{height}): {checked_url} failed [{codes}]."
+        else:
+            human = f"UNVERIFIED (living-eyes, {dur:.2f}s): Could not verify {checked_url} ({reason})."
+
+        return _sanitize_json_value(
+            {
+                "schema_version": "0.5.2",
+                "mode": "living_eyes",
+                "ts": _utc_now(),
+                "verdict": verdict,
+                "runtime_executed": runtime_executed,
+                "reason": reason,
+                "url": checked_url,
+                "final_url": final_url or checked_url,
+                "http_status": http_status,
+                "viewport": {"width": width, "height": height},
+                "duration_seconds": dur,
+                "timeout_seconds": timeout,
+                "timed_out": timed_out,
+                "action_click": action_click,
+                "action_executed": action_executed,
+                "expect_text": expect_text,
+                "screenshot": str(resolved_shot) if screenshot_saved and resolved_shot else None,
+                "metrics": metrics,
+                "console_errors": c_errs,
+                "page_errors": p_errs,
+                "failed_assets": f_assets,
+                "faults": fault_list,
+                "human_summary": human,
+            }
+        )
+
+    tmp_dir: Path | None = None
+    try:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return _finish(verdict="UNVERIFIED", runtime_executed=False, reason="node_unavailable")
+
+        chosen_pw_module, pw_paths = _resolve_trusted_playwright_module(
+            workspace_for_pw,
+            include_workspace=include_workspace_pw,
+        )
+        if not chosen_pw_module:
+            return _finish(verdict="UNVERIFIED", runtime_executed=False, reason="playwright_unavailable")
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="nestra-living-eyes-"))
+        script_file = tmp_dir / "living_eyes.cjs"
+        cfg_file = tmp_dir / "config.json"
+        result_file = tmp_dir / "result.json"
+        tmp_shot = tmp_dir / "capture.png"
+
+        script_file.write_text(_LIVING_EYES_NODE_SCRIPT, encoding="utf-8")
+        cfg_payload = {
+            "url": checked_url,
+            "width": width,
+            "height": height,
+            "timeout_ms": int(timeout * 1000),
+            "min_text_len": min_text_len,
+            "max_overflow_px": max_overflow_px,
+            "action_click": action_click or "",
+            "action_wait_ms": action_wait_ms,
+            "expect_text": expect_text or "",
+            "ignore_favicon": ignore_favicon,
+            "screenshot_path": str(tmp_shot) if resolved_shot else "",
+            "playwright_module_path": chosen_pw_module,
+        }
+        cfg_file.write_text(json.dumps(cfg_payload), encoding="utf-8")
+
+        env = os.environ.copy()
+        env["NESTRA_DEPTH"] = str(max(1, int(os.environ.get("NESTRA_DEPTH", "0") or 0)))
+        existing_np = env.get("NODE_PATH", "")
+        env["NODE_PATH"] = os.pathsep.join(pw_paths + ([existing_np] if existing_np else []))
+        env["NESTRA_EYES_CONFIG_FILE"] = str(cfg_file)
+        env["NESTRA_EYES_RESULT_FILE"] = str(result_file)
+
+        # Always run Node from isolated tmp_dir so target-local node_modules cannot shadow trusted Playwright.
+        rc, stdout, stderr, _, timed_out, launch_err = _run_bounded_command(
+            [node_bin, str(script_file)],
+            cwd=tmp_dir,
+            env=env,
+            timeout_seconds=timeout,
+            shell=False,
+        )
+
+        if launch_err:
+            return _finish(verdict="UNVERIFIED", runtime_executed=False, reason=launch_err)
+
+        if timed_out:
+            return _finish(
+                verdict="UNVERIFIED",
+                runtime_executed=True,
+                reason=f"timeout_after_{timeout:.2f}s",
+                timed_out=True,
+            )
+
+        if not result_file.is_file():
+            env_reason = _is_missing_runtime_output(rc, stdout, stderr)
+            return _finish(
+                verdict="UNVERIFIED",
+                runtime_executed=False,
+                reason=env_reason or f"missing_eyes_result_exit_{rc}",
+            )
+
+        try:
+            raw = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return _finish(verdict="UNVERIFIED", runtime_executed=False, reason="corrupt_eyes_result")
+
+        if raw.get("timed_out"):
+            return _finish(
+                verdict="UNVERIFIED",
+                runtime_executed=bool(raw.get("runtime_executed", True)),
+                reason=str(raw.get("env_error") or f"timeout_after_{timeout:.2f}s"),
+                timed_out=True,
+            )
+
+        if not raw.get("runtime_executed"):
+            env_err = str(raw.get("env_error") or "browser_unavailable")
+            return _finish(verdict="UNVERIFIED", runtime_executed=False, reason=env_err)
+
+        faults = list(raw.get("faults") or [])
+        console_errors = list(raw.get("console_errors") or [])
+        page_errors = list(raw.get("page_errors") or [])
+        failed_assets = list(raw.get("failed_assets") or [])
+        screenshot_saved = False
+        reachable = all(f.get("code") != "unreachable" for f in faults)
+
+        if resolved_shot is not None and reachable:
+            if bool(raw.get("screenshot_saved")) and _is_valid_png_file(tmp_shot):
+                _atomic_install_file(tmp_shot, resolved_shot)
+                screenshot_saved = True
+            else:
+                if not any(f.get("code") == "screenshot_failed" for f in faults):
+                    faults.append({"code": "screenshot_failed", "message": "PNG screenshot missing or structurally invalid"})
+
+        if console_errors and not any(f.get("code") == "console_error" for f in faults):
+            faults.append({"code": "console_error", "message": f"{len(console_errors)} console error(s)"})
+        if page_errors and not any(f.get("code") == "page_error" for f in faults):
+            faults.append({"code": "page_error", "message": f"{len(page_errors)} page error(s)"})
+        if failed_assets and not any(f.get("code") == "failed_asset" for f in faults):
+            faults.append({"code": "failed_asset", "message": f"{len(failed_assets)} failed asset(s)"})
+
+        if not faults and rc == 0:
+            return _finish(
+                verdict="PASS",
+                runtime_executed=True,
+                reason="living_eyes_passed",
+                http_status=raw.get("status"),
+                final_url=raw.get("final_url"),
+                metrics=raw.get("metrics"),
+                faults=[],
+                console_errors=console_errors,
+                page_errors=page_errors,
+                failed_assets=failed_assets,
+                action_executed=raw.get("action_executed") is True,
+                screenshot_saved=screenshot_saved,
+            )
+
+        return _finish(
+            verdict="FAIL",
+            runtime_executed=True,
+            reason=faults[0]["code"] if faults else f"eyes_exit_{rc}",
+            http_status=raw.get("status"),
+            final_url=raw.get("final_url"),
+            metrics=raw.get("metrics"),
+            faults=faults,
+            console_errors=console_errors,
+            page_errors=page_errors,
+            failed_assets=failed_assets,
+            action_executed=bool(raw.get("action_executed")),
+            screenshot_saved=screenshot_saved,
+        )
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def validate_delivery_report_data(data: Any) -> list[str]:
     """Validate a verify_delivery.py JSON report (strict consistency checks for PASS)."""
     errors: list[str] = []
@@ -1444,17 +2288,87 @@ def validate_delivery_report_data(data: Any) -> list[str]:
     return errors
 
 
+def _sanitize_json_value(obj: Any) -> Any:
+    """Ensure all strings inside JSON payload are valid UTF-8 without lone surrogates."""
+    if isinstance(obj, str):
+        return obj.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(obj, list):
+        return [_sanitize_json_value(x) for x in obj]
+    if isinstance(obj, dict):
+        return {_sanitize_json_value(str(k)): _sanitize_json_value(v) for k, v in obj.items()}
+    return obj
+
+
+def _is_valid_png_file(path: Path) -> bool:
+    """Structurally validate PNG magic, IHDR dimensions (>0x>0), chunk framing, and IEND."""
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if len(data) < 33 or not data.startswith(_PNG_MAGIC):
+        return False
+    offset = 8
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+    while offset + 12 <= len(data):
+        chunk_len, chunk_type = struct.unpack(">I4s", data[offset : offset + 8])
+        chunk_data_start = offset + 8
+        chunk_data_end = chunk_data_start + chunk_len
+        next_offset = chunk_data_end + 4  # + 4-byte CRC
+        if next_offset > len(data):
+            return False
+        if not saw_ihdr:
+            if chunk_type != b"IHDR" or chunk_len != 13:
+                return False
+            width, height = struct.unpack(">II", data[chunk_data_start : chunk_data_start + 8])
+            if width <= 0 or height <= 0:
+                return False
+            saw_ihdr = True
+        elif chunk_type == b"IDAT":
+            if chunk_len > 0:
+                saw_idat = True
+        elif chunk_type == b"IEND":
+            if chunk_len != 0:
+                return False
+            saw_iend = True
+            break
+        offset = next_offset
+    return saw_ihdr and saw_idat and saw_iend
+
+
+def _atomic_install_file(src: Path, dst: Path) -> None:
+    """Atomically install src at dst without mutating hard-linked inodes or following symlinks."""
+    if dst.is_symlink():
+        raise ValueError(f"destination must not be a symlink: {dst}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, staged_name = tempfile.mkstemp(prefix=".nestra-shot-", suffix=".tmp", dir=str(dst.parent))
+    try:
+        os.close(fd)
+        shutil.copyfile(src, staged_name)
+        os.replace(staged_name, dst)
+    except Exception:
+        try:
+            os.unlink(staged_name)
+        except OSError:
+            pass
+        raise
+
+
 def _emit_output(payload: dict[str, Any], as_json: bool) -> None:
+    clean = _sanitize_json_value(payload)
     if as_json:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print(json.dumps(clean, indent=2, ensure_ascii=False))
     else:
-        summary = payload.get("human_summary")
+        summary = clean.get("human_summary")
         if isinstance(summary, str) and summary:
             print(summary)
-            if payload.get("diagnostics"):
-                print(f"Diagnostics (info only): {len(payload['diagnostics'])} note(s)")
+            if clean.get("diagnostics"):
+                print(f"Diagnostics (info only): {len(clean['diagnostics'])} note(s)")
         else:
-            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            print(json.dumps(clean, indent=2, ensure_ascii=False))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1503,6 +2417,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_status = sub.add_parser("status", help="Inspect session budget, attempts, and last report.")
     p_status.add_argument("--session-dir", required=True)
     p_status.add_argument("--json", action="store_true")
+
+    p_eyes = sub.add_parser(
+        "eyes",
+        help="Living Eyes (v0.5.2): verify exact owner URL in headless Chromium + capture screenshot.",
+    )
+    eyes_target_group = p_eyes.add_mutually_exclusive_group(required=True)
+    eyes_target_group.add_argument("--url", default="", help="Exact http(s) URL handed to the owner.")
+    eyes_target_group.add_argument("--target", default="", help="Static web file or directory to serve locally.")
+    p_eyes.add_argument("--entry", default="", help="Relative HTML entry path when --target is a directory.")
+    p_eyes.add_argument("--screenshot", default="", help="Optional path to write rendered PNG screenshot.")
+    p_eyes.add_argument(
+        "--viewport",
+        default="desktop",
+        help="Viewport preset (desktop=1440x900, mobile=390x844) or WxH.",
+    )
+    p_eyes.add_argument("--timeout", type=float, default=DEFAULT_EYES_TIMEOUT_SECONDS)
+    p_eyes.add_argument("--min-text-len", type=int, default=DEFAULT_EYES_MIN_TEXT_LEN)
+    p_eyes.add_argument("--max-overflow-px", type=int, default=DEFAULT_EYES_MAX_OVERFLOW_PX)
+    p_eyes.add_argument("--action-click", default="", help="Optional CSS selector for primary user action click.")
+    p_eyes.add_argument("--action-wait-ms", type=int, default=250)
+    p_eyes.add_argument("--expect-text", default="", help="Optional visible text expected after load/action.")
+    p_eyes.add_argument("--check-favicon", action="store_true", help="Treat /favicon.ico 404 as a failed asset.")
+    p_eyes.add_argument("--json", action="store_true")
 
     return parser.parse_args(argv)
 
@@ -1584,6 +2521,28 @@ def main(argv: list[str] | None = None) -> int:
             }
             _emit_output(payload, args.json)
             return EXIT_PASS
+
+        if args.command == "eyes":
+            report = run_living_eyes(
+                url=args.url or None,
+                target_path=Path(args.target).expanduser() if args.target else None,
+                entry=args.entry or None,
+                screenshot_path=Path(args.screenshot).expanduser() if args.screenshot else None,
+                viewport=args.viewport,
+                timeout_seconds=args.timeout,
+                min_text_len=args.min_text_len,
+                max_overflow_px=args.max_overflow_px,
+                action_click=args.action_click or None,
+                action_wait_ms=args.action_wait_ms,
+                expect_text=args.expect_text or None,
+                ignore_favicon=not args.check_favicon,
+            )
+            _emit_output(report, args.json)
+            if report["verdict"] == "PASS":
+                return EXIT_PASS
+            if report["verdict"] == "FAIL":
+                return EXIT_FAIL
+            return EXIT_UNVERIFIED
 
     except (OSError, ValueError, FileExistsError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
