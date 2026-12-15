@@ -369,10 +369,17 @@ def empty_telemetry() -> dict[str, Any]:
 class RuntimeEvents:
     """One reader per process. Only stdout can carry structured progress."""
 
-    def __init__(self, watch: ProgressWatchdog, log: TextIO | None, custom: bool = False):
+    def __init__(
+        self,
+        watch: ProgressWatchdog,
+        log: TextIO | None,
+        custom: bool = False,
+        scrub_fn: Callable[[str], str] | None = None,
+    ):
         self.watch = watch
         self.log = log
         self.custom = custom
+        self.scrub_fn = scrub_fn
         self.seen: set[str] = set()
         self.tool_loop = False
         self.last_index = -1
@@ -403,9 +410,12 @@ class RuntimeEvents:
 
     def _write(self, event: RuntimeEvent, reason: str) -> None:
         if self.log and not self.log.closed:
+            summary_txt = _preview(event.summary)
+            if self.scrub_fn is not None:
+                summary_txt = self.scrub_fn(summary_txt)
             record = dict(ts=datetime.now(timezone.utc).isoformat(), runtime=event.runtime,
                           kind=_preview(event.kind, 64), phase=_preview(event.phase, 64),
-                          summary=_preview(event.summary), credited_progress=reason == "accepted",
+                          summary=summary_txt, credited_progress=reason == "accepted",
                           credit_reason=reason)
             self.log.write(json.dumps(record, ensure_ascii=False) + "\n")
             self.log.flush()

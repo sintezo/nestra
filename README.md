@@ -313,6 +313,23 @@ nestra projects add --id my-app --repo ~/Projects/my-app
 
 ---
 
+## v0.9 — PWA, Project Chat, Decision Inbox & Host-Local Secrets
+
+`v0.9` adds [`skill/scripts/nestra_chat.py`](skill/scripts/nestra_chat.py), [`skill/scripts/nestra_push.py`](skill/scripts/nestra_push.py), and [`skill/scripts/nestra_secrets.py`](skill/scripts/nestra_secrets.py) so you can create, approve, consult, and unblock projects directly from a phone PWA without migrating secrets off the executing host:
+
+- **Installable PWA (`manifest.webmanifest`, static-shell-only `sw.js`):** ready for Safari "Add to Home Screen"; the service worker caches only static shell icons/manifest and never caches `/api/*`, authenticated requests, or CSRF tokens.
+- **Two-Way Project Chat (`Consult` + `Plan`):** strictly separated from execution. `Consult` (`chat` scope) is read-only over redacted run state/diffs/digest. `Plan` (`chat` scope) creates immutable versioned drafts bound to `(node_id, project_id, base_commit, plan_sha256, limits, permissions, secrets)`; turning a draft into an active run requires an explicit separate `decide`-scoped approval verifying all bindings and live Git `HEAD`.
+- **Decision Inbox (`WAITING_FOR_OWNER`):** workers can pause for owner input (`QUESTION_OPENED`), triggering a strictly **zero-content push notification** (`"Nestra czeka na decyzję"` + opaque `notification_id` only, signed via audited system `openssl` VAPID ES256). The Gateway queues `decide`-scoped answers durably in `evidence/inbox_queue.jsonl` (`question_id`, `expected_state_seq`, `idempotency_key`); **only** `nestra_run.py` under exclusive `flock` validates and commits `QUESTION_ANSWERED` into `journal.jsonl`.
+- **Host-Local `SecretProvider` & `RedactionGuard`:** plans store reference names only (`secrets: ["API_KEY"]`); host backends (`keychain`, `secret-tool`, `op`, or `env` prefix for CI) deliver secrets via an inheritable read-only FD (`NESTRA_SECRET_FD`) inside a minimal stripped subprocess environment, scrubbing active secret values and token shapes before logs, live events, digests, or chat.
+
+```bash
+nestra secrets check --refs STRIPE_TEST_KEY
+printf '%s' "$MY_VAL" | nestra secrets set --ref STRIPE_TEST_KEY
+nestra push vapid-key
+```
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
