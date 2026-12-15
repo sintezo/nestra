@@ -16,12 +16,91 @@ RUN_NEON = REPO_ROOT / "skill" / "scripts" / "run_neon.py"
 
 def make_fake_agy(directory: Path, body: str) -> Path:
     script = directory / "fake_agy.py"
-    script.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    script.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script
 
 
 class TestRunNeon(unittest.TestCase):
+    def _watch(self, code: str, *options: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = make_fake_agy(Path(tmp), """
+import json, sys, time
+sys.stdin.read()
+def step(kind, **fields):
+    print(json.dumps(dict(event="step_update", step_update=dict(step_type=kind, **fields))), flush=True)
+""" + code + """
+print(json.dumps(dict(event="result", result=dict(status="SUCCESS", response="done"))))
+""")
+            env = dict(os.environ, NESTRA_AGY_BIN=str(binary), NESTRA_DEPTH="0")
+            return subprocess.run(
+                [sys.executable, str(RUN_NEON), "--workspace", tmp, "--task", "review", *options],
+                capture_output=True, text=True, timeout=5, env=env,
+            )
+
+    def test_idle_default_and_only_wall_is_passed_to_agy(self) -> None:
+        sys.path.insert(0, str(RUN_NEON.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import run_neon
+        args = run_neon.parse_args(["--task", "review"])
+        self.assertEqual((args.idle_timeout_seconds, args.timeout_seconds), (240, 0))
+        result = self._watch("assert '--print-timeout' not in sys.argv")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self._watch("assert sys.argv[sys.argv.index('--print-timeout') + 1] == '3s'",
+                             "--timeout-seconds", "2.1", "--idle-timeout-seconds", "0.5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_live_tools_deltas_and_silent_planning_outlive_idle(self) -> None:
+        result = self._watch("""
+for i in range(5):
+    step('tool', state='ACTIVE', tool_name='read', tool_info={'parameters': {'line': i}})
+    time.sleep(.09)
+    step('agent_response', state='ACTIVE', text_delta=str(i))
+    time.sleep(.09)
+    step('agent_response', state='DONE', step_index=i, usage={'thinking_tokens': 10})
+    time.sleep(.09)
+""", "--idle-timeout-seconds", ".55")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_watchdog_ignores_silence_noise_and_repeating_work(self) -> None:
+        for code in (
+            "time.sleep(3)",
+            """
+for i in range(50):
+    print('debug\\n{bad json\\n{"event":"heartbeat"}\\n{"event":"init"}', flush=True)
+    print(json.dumps(dict(event='step_update', step_update=dict(step_type='agent_response',
+          state='ACTIVE', text_delta=str(i)))), file=sys.stderr, flush=True)
+    step('agent_response', state='ACTIVE', text_delta='   ')
+    time.sleep(.03)
+""",
+            """
+for i in range(50):
+    step('agent_response', state='DONE', step_index=i*2, usage={'thinking_tokens': 5})
+    for state in ('ACTIVE', 'DONE'):
+        step('tool', state=state, step_index=i, tool_name='read', duration_seconds=i,
+             tool_info={'parameters':dict(path='a', line=2) if i % 2 else dict(line=2, path='a')})
+    time.sleep(.03)
+""",
+            """
+for i in range(50):
+    step('agent_response', state='ACTIVE', text_delta='repeat')
+    time.sleep(.03)
+""",
+        ):
+            with self.subTest(code=code):
+                result = self._watch(code, "--idle-timeout-seconds", ".55", "--timeout-seconds", "1.6")
+                self.assertEqual(result.returncode, 124, result.stdout)
+                self.assertIn("[Neon] ERROR: idle timeout after 0.55s without credible progress", result.stdout)
+
+    def test_wall_stops_continuous_deltas(self) -> None:
+        result = self._watch("""
+for i in range(50):
+    step('agent_response', state='ACTIVE', text_delta=str(i))
+    time.sleep(.03)
+""", "--idle-timeout-seconds", ".55", "--timeout-seconds", ".8")
+        self.assertEqual(result.returncode, 124, result.stdout)
+        self.assertIn("[Neon] ERROR: wall timeout after 0.8s", result.stdout)
+
     def test_streams_events_stdin_ndjson_depth_and_strips_t3_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

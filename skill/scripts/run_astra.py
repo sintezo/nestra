@@ -8,11 +8,9 @@ import contextlib
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +25,8 @@ from nestra_common import (  # noqa: E402
     EXIT_RECURSION_BLOCKED,
     EXIT_TIMEOUT,
     NESTRA_MODES,
+    ProgressWatchdog,
+    add_timeout_options,
     build_delivery_report_block,
     build_intent_context_block,
     build_preamble,
@@ -34,6 +34,7 @@ from nestra_common import (  # noqa: E402
     child_env_with_depth,
     disposable_verify_worktree,
     is_quota_error,
+    stream_partner,
 )
 
 
@@ -86,6 +87,46 @@ def extract_agent_text(item: dict[str, Any]) -> str:
                     parts.append(val)
         return "".join(parts).strip()
     return ""
+
+
+class CodexProgress:
+    """Fingerprint the work itself, excluding volatile item IDs, output and status."""
+
+    def __init__(self) -> None:
+        self.seen: set[str] = set()
+
+    def fingerprint(self, event: dict[str, Any]) -> str | None:
+        kind = event.get("type")
+        if kind in ("thread.started", "turn.started", "turn.completed"):
+            if kind not in self.seen:
+                self.seen.add(kind)
+                return kind
+            return None
+        item = event.get("item")
+        if kind not in ("item.started", "item.completed") or not isinstance(item, dict):
+            return None
+        item_type = item.get("type")
+        if item_type == "agent_message":
+            text = extract_agent_text(item)
+            return "message:" + text if text else None
+        if item_type == "command_execution":
+            command = item.get("command")
+            payload = command.strip() if isinstance(command, str) and command.strip() else None
+        elif item_type == "file_change":
+            changes = item.get("changes")
+            payload = changes if changes else None
+        elif item_type == "mcp_tool_call":
+            tool = item.get("tool")
+            payload = [item.get(key) for key in ("server", "tool", "arguments")] if tool else None
+        elif item_type == "web_search":
+            payload = item.get("query") or item.get("action") or None
+        elif item_type == "reasoning":
+            payload = extract_agent_text(item) or item.get("summary") or None
+        else:
+            return None
+        if not payload:
+            return None
+        return json.dumps([item_type, payload], sort_keys=True)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -165,12 +206,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Optional path to a v0.5 verify_delivery.py JSON report to inject read-only runtime evidence.",
     )
-    parser.add_argument(
-        "--timeout-seconds",
-        type=int,
-        default=0,
-        help="Optional wall-clock timeout in seconds (0 = wait until turn completes).",
-    )
+    add_timeout_options(parser)
     return parser.parse_args(argv)
 
 
@@ -293,130 +329,67 @@ def main(argv: list[str] | None = None) -> int:
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
+            errors="replace",
             text=True,
             bufsize=1,
             start_new_session=True,
         )
 
-        timed_out = False
         failed_error: str | None = None
         last_agent_messages: list[str] = []
         raw_log_lines: list[str] = []
 
-        def stop_child() -> None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        progress = CodexProgress()
 
-        def write_prompt() -> None:
-            assert process.stdin is not None
-            try:
-                process.stdin.write(full_prompt)
-                process.stdin.flush()
-            except BrokenPipeError:
-                pass
-            finally:
-                try:
-                    process.stdin.close()
-                except OSError:
-                    pass
-
-        writer_thread = threading.Thread(target=write_prompt, daemon=True)
-        writer_thread.start()
-
-        timer: threading.Timer | None = None
-        if args.timeout_seconds > 0:
-
-            def on_timeout() -> None:
-                nonlocal timed_out
-                timed_out = True
-                emit(f"[Astra] ERROR: timed out after {args.timeout_seconds}s; stopping child process")
-                stop_child()
-
-            timer = threading.Timer(args.timeout_seconds, on_timeout)
-            timer.daemon = True
-            timer.start()
+        def on_event(event: dict[str, Any], watch: ProgressWatchdog) -> None:
+            nonlocal failed_error
+            fingerprint = progress.fingerprint(event)
+            if fingerprint:
+                watch.mark(fingerprint, str(event["type"]))
+            ev_type = str(event.get("type", ""))
+            if ev_type == "thread.started":
+                emit(f"[Astra] session {event.get('thread_id', 'unknown')}")
+            elif ev_type == "item.started":
+                item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                item_type = str(item.get("type", ""))
+                if item_type == "command_execution":
+                    cmd = item.get("command")
+                    if isinstance(cmd, str) and cmd.strip():
+                        emit(f"[Astra] command: {short_text(cmd)}")
+            elif ev_type == "item.completed":
+                item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                item_type = str(item.get("type", ""))
+                if item_type == "command_execution":
+                    exit_code = item.get("exit_code")
+                    emit(f"[Astra] command done (exit={exit_code})")
+                elif item_type == "agent_message":
+                    msg = extract_agent_text(item)
+                    if msg:
+                        last_agent_messages.append(msg)
+            elif ev_type == "turn.completed":
+                usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                emit(
+                    f"[Astra] completed (in={usage.get('input_tokens', '?')}, "
+                    f"cached={usage.get('cached_input_tokens', '?')}, "
+                    f"out={usage.get('output_tokens', '?')})"
+                )
+            elif ev_type in ("turn.failed", "error"):
+                err = event.get("error")
+                if isinstance(err, dict):
+                    failed_error = str(err.get("message") or err)
+                else:
+                    failed_error = str(event.get("message") or err or ev_type)
+                emit(f"[Astra] ERROR event: {failed_error}")
 
         try:
-            assert process.stdout is not None
-            for raw_line in process.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                raw_log_lines.append(line)
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    emit(f"[Astra] {line}")
-                    continue
-                if not isinstance(event, dict):
-                    continue
-
-                ev_type = str(event.get("type", ""))
-                if ev_type == "thread.started":
-                    emit(f"[Astra] session {event.get('thread_id', 'unknown')}")
-                elif ev_type == "item.started":
-                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                    item_type = str(item.get("type", ""))
-                    if item_type == "command_execution":
-                        cmd = item.get("command")
-                        if isinstance(cmd, str) and cmd.strip():
-                            emit(f"[Astra] command: {short_text(cmd)}")
-                elif ev_type == "item.completed":
-                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
-                    item_type = str(item.get("type", ""))
-                    if item_type == "command_execution":
-                        exit_code = item.get("exit_code")
-                        emit(f"[Astra] command done (exit={exit_code})")
-                    elif item_type == "agent_message":
-                        msg = extract_agent_text(item)
-                        if msg:
-                            last_agent_messages.append(msg)
-                elif ev_type == "turn.completed":
-                    usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
-                    emit(
-                        f"[Astra] completed (in={usage.get('input_tokens', '?')}, "
-                        f"cached={usage.get('cached_input_tokens', '?')}, "
-                        f"out={usage.get('output_tokens', '?')})"
-                    )
-                elif ev_type in ("turn.failed", "error"):
-                    err = event.get("error")
-                    if isinstance(err, dict):
-                        failed_error = str(err.get("message") or err)
-                    else:
-                        failed_error = str(event.get("message") or err or ev_type)
-                    emit(f"[Astra] ERROR event: {failed_error}")
-        except KeyboardInterrupt:
-            emit("[Astra] interrupted; stopping child process")
-            if timer is not None:
-                timer.cancel()
-            stop_child()
+            return_code = stream_partner(process, full_prompt, args, "Astra", on_event, raw_log_lines)
+            if return_code in (130, 143, EXIT_TIMEOUT):
+                return return_code
             try:
-                os.unlink(output_path)
+                file_output = Path(output_path).read_text(encoding="utf-8").strip()
             except OSError:
-                pass
-            return 130
-        finally:
-            if timer is not None:
-                timer.cancel()
-            writer_thread.join(timeout=2)
-
-        return_code = process.wait()
-
-        file_output = ""
-        try:
-            file_output = Path(output_path).read_text(encoding="utf-8").strip()
-        except OSError:
-            file_output = ""
+                file_output = ""
         finally:
             try:
                 os.unlink(output_path)
@@ -428,8 +401,6 @@ def main(argv: list[str] | None = None) -> int:
             emit("\n=== ASTRA RESPONSE ===\n" + output_text + "\n=== END ASTRA RESPONSE ===")
 
         combined_log = "\n".join(raw_log_lines) + "\n" + (failed_error or "")
-        if timed_out:
-            return EXIT_TIMEOUT
         if return_code != 0 or failed_error:
             if is_quota_error(combined_log):
                 emit("[Astra] ERROR: provider quota/rate limit reached")

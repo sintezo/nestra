@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -16,12 +17,106 @@ RUN_ASTRA = REPO_ROOT / "skill" / "scripts" / "run_astra.py"
 
 def make_fake_codex(directory: Path, body: str) -> Path:
     script = directory / "fake_codex.py"
-    script.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    script.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script
 
 
 class TestRunAstra(unittest.TestCase):
+    def _watch(self, code: str, *options: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = make_fake_codex(Path(tmp), """
+import json, sys, time
+sys.stdin.read()
+def item(event, kind, **fields):
+    print(json.dumps(dict(type='item.' + event, item=dict(type=kind, **fields))), flush=True)
+""" + code + """
+item('completed', 'agent_message', text='done')
+""")
+            env = dict(os.environ, NESTRA_CODEX_BIN=str(binary), NESTRA_DEPTH="0")
+            return subprocess.run(
+                [sys.executable, str(RUN_ASTRA), "--workspace", tmp, "--task", "review", *options],
+                capture_output=True, text=True, timeout=5, env=env,
+            )
+
+    def test_idle_default_and_disabled(self) -> None:
+        sys.path.insert(0, str(RUN_ASTRA.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import run_astra
+        args = run_astra.parse_args(["--task", "review"])
+        self.assertEqual((args.idle_timeout_seconds, args.timeout_seconds), (240, 0))
+        result = self._watch("time.sleep(.3)", "--idle-timeout-seconds", "0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_typed_progress_outlives_idle_but_never_wall(self) -> None:
+        code = """
+for i in range(6):
+    item('started', 'command_execution', command='read ' + str(i))
+    time.sleep(.08)
+    item('completed', 'agent_message', text='checked ' + str(i), phase='commentary')
+    time.sleep(.08)
+"""
+        result = self._watch(code, "--idle-timeout-seconds", ".55")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        result = self._watch(code, "--idle-timeout-seconds", ".55", "--timeout-seconds", ".8")
+        self.assertEqual(result.returncode, 124, result.stdout)
+        self.assertIn("[Astra] ERROR: wall timeout after 0.8s", result.stdout)
+
+    def test_watchdog_ignores_silence_noise_and_repeated_commands(self) -> None:
+        for code in (
+            "time.sleep(3)",
+            """
+for i in range(50):
+    print('log\\n{bad json', flush=True)
+    for kind in ('thread.started', 'turn.started', 'error', 'turn.failed', 'heartbeat'):
+        print(json.dumps(dict(type=kind, thread_id=str(i))), flush=True)
+    item('completed', 'agent_message', text='   ')
+    item('completed', 'unknown', text=str(i))
+    print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text=str(i)))),
+          file=sys.stderr, flush=True)
+    time.sleep(.03)
+""",
+            """
+for i in range(50):
+    item('started', 'command_execution', command='same', id=str(i))
+    item('completed', 'command_execution', command='same', id=str(i), exit_code=0, aggregated_output=str(i))
+    time.sleep(.03)
+""",
+        ):
+            with self.subTest(code=code):
+                result = self._watch(code, "--idle-timeout-seconds", ".55", "--timeout-seconds", "1.6")
+                self.assertEqual(result.returncode, 124, result.stdout)
+                self.assertIn("[Astra] ERROR: idle timeout after 0.55s without credible progress", result.stdout)
+
+    def test_sigterm_kills_resistant_group_after_leader_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            binary = make_fake_codex(Path(tmp), f"""
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', '''
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open({str(pid_file)!r}, "w").write(str(os.getpid()))
+time.sleep(10)
+'''])
+time.sleep(10)
+""")
+            env = dict(os.environ, NESTRA_CODEX_BIN=str(binary), NESTRA_DEPTH="0")
+            with subprocess.Popen([sys.executable, str(RUN_ASTRA), "--task", "review", "--workspace", tmp],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+                try:
+                    deadline = time.monotonic() + 3
+                    while not pid_file.exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    pid = int(pid_file.read_text())
+                finally:
+                    proc.terminate()
+                    proc.communicate(timeout=3)
+                self.assertEqual(proc.returncode, 143)
+                time.sleep(.1)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
     def test_exec_read_only_depth_lens_and_cleans_output_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -301,6 +396,36 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "out
             self.assertIn("[INTENT FIDELITY CONTRACT (v0.4 — READ-ONLY AUDIT TARGET)]", prompt)
             self.assertIn("REQ-1", prompt)
             self.assertIn("Build a fast offline notes CLI.", prompt)
+
+    def test_empty_typed_codex_items_do_not_refresh_idle_watchdog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_codex = make_fake_codex(
+                tmp_path,
+                """
+import json, sys, time
+_ = sys.stdin.read()
+for i in range(20):
+    print(json.dumps({"type": "item.started", "item": {"id": f"c{i}", "type": "command_execution", "command": "   "}}), flush=True)
+    print(json.dumps({"type": "item.completed", "item": {"id": f"r{i}", "type": "reasoning", "text": ""}}), flush=True)
+    time.sleep(0.05)
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_CODEX_BIN"] = str(fake_codex)
+            t0 = time.monotonic()
+            proc = subprocess.run(
+                [
+                    sys.executable, str(RUN_ASTRA), "--workspace", str(tmp_path),
+                    "--task", "Check.", "--idle-timeout-seconds", "0.25", "--timeout-seconds", "3",
+                ],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            dur = time.monotonic() - t0
+            self.assertEqual(proc.returncode, 124, proc.stdout + proc.stderr)
+            self.assertLess(dur, 1.0)
+            self.assertIn("idle timeout", proc.stdout)
 
 
 if __name__ == "__main__":
