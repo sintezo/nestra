@@ -351,6 +351,54 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
             # Preserves exact leading indentation of the original raw prompt
             self.assertIn("    Build a fast offline notes CLI with no cloud sync.", prompt)
 
+    def test_successful_response_quoting_deadline_strings_does_not_false_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_agy = make_fake_agy(
+                tmp_path,
+                """
+import json, sys
+_ = sys.stdin.read()
+resp = "Bug: agy --print-timeout triggers DEADLINE_EXCEEDED/print_timeout.\\nCHALLENGE_VERDICT: FIX_REQUIRED"
+print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": resp}}))
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            proc = subprocess.run(
+                [sys.executable, str(RUN_NEON), "--workspace", str(tmp_path), "--nestra-mode", "CHALLENGE", "--task", "Review."],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("CHALLENGE_VERDICT: FIX_REQUIRED", proc.stdout)
+
+    def test_failed_status_with_deadline_exceeded_returns_timeout_124(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_agy = make_fake_agy(
+                tmp_path,
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({"event": "result", "result": {"status": "ERROR", "response": "DEADLINE_EXCEEDED"}}))
+""",
+            )
+            env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
+            env["NESTRA_AGY_BIN"] = str(fake_agy)
+            proc = subprocess.run(
+                [sys.executable, str(RUN_NEON), "--workspace", str(tmp_path), "--nestra-mode", "CHALLENGE", "--task", "Review."],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 124, proc.stdout + proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

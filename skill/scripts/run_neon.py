@@ -413,9 +413,11 @@ def main(argv: list[str] | None = None) -> int:
             emit("\n=== NEON RESPONSE ===\n" + output_text + "\n=== END NEON RESPONSE ===")
 
         combined_log = "\n".join(raw_log_lines)
-        if timed_out or "DEADLINE_EXCEEDED" in combined_log or "print_timeout" in combined_log:
+        if timed_out:
             return EXIT_TIMEOUT
         if return_code != 0 or (final_status and final_status != "SUCCESS"):
+            if "DEADLINE_EXCEEDED" in combined_log or "print_timeout" in combined_log:
+                return EXIT_TIMEOUT
             if is_quota_error(combined_log):
                 emit("[Neon] ERROR: provider quota/rate limit reached")
                 return EXIT_QUOTA_LIMITED
@@ -425,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
             emit(f"[Neon] ERROR: agy finished with status {final_status}")
             return 1
         if not output_text:
+            if "DEADLINE_EXCEEDED" in combined_log or "print_timeout" in combined_log:
+                return EXIT_TIMEOUT
             emit("[Neon] ERROR: empty response from agy")
             return 1
         return 0
