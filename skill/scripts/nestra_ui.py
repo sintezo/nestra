@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.7.3 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.8.0 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -28,10 +28,12 @@ import hmac
 import http.server
 import json
 import os
+import pwd
 import re
 import secrets
 import select
 import shlex
+import shutil
 import signal
 import socket
 import socketserver
@@ -54,7 +56,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_run as nr  # noqa: E402
 
-VERSION = "0.7.3"
+VERSION = "0.8.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -486,6 +488,37 @@ def resolve_run_dir(runs_root: Path, run_key: str) -> Path:
     return resolved
 
 
+def _read_evidence_bytes(folder: int, filename: str) -> bytes:
+    """Open only a regular, bounded file in the pinned evidence directory."""
+    if not _SAFE_FILENAME_RE.fullmatch(filename):
+        raise ValueError(f"invalid evidence filename: {filename}")
+    limit = 15 * 1024 * 1024
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise FileNotFoundError(f"evidence file not found: {filename}")
+        if info.st_size > limit:
+            raise ValueError("evidence file exceeds 15MB view limit")
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("evidence file exceeds 15MB view limit")
+    return data
+
+
+def _evidence_object(folder: int, filename: str) -> dict[str, Any] | None:
+    """Optional reports must never break polling of the rest of the run."""
+    try:
+        data = json.loads(_read_evidence_bytes(folder, filename).decode("utf-8"))
+        if isinstance(data, dict):
+            # Reject non-finite numbers and lone surrogates before embedding in the API response.
+            json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return data
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
 def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     """Strictly read-only detailed snapshot of a single Autopilot run."""
     st_dir = resolve_run_dir(runs_root, run_key)
@@ -503,30 +536,34 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     worker_logs: list[str] = []
     other_files: list[str] = []
     final_report: dict[str, Any] | None = None
-    if ev_dir.is_dir() and not ev_dir.is_symlink():
-        for p in sorted(ev_dir.iterdir(), key=lambda x: x.name):
-            if p.is_symlink() or not p.is_file():
-                continue
-            if not _SAFE_FILENAME_RE.match(p.name):
-                continue
-            low = p.name.lower()
-            if low.endswith(".png"):
+    digest: dict[str, Any] | None = None
+    try:
+        with _open_folder(ev_dir) as folder:
+            for name in sorted(os.listdir(folder)):
+                if not _SAFE_FILENAME_RE.fullmatch(name):
+                    continue
                 try:
-                    image_times[p.name] = p.lstat().st_mtime_ns
+                    info = os.stat(name, dir_fd=folder, follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                images.append(p.name)
-            elif low.startswith("challenge_"):
-                challenges.append(p.name)
-            elif low.startswith("worker_") or low == "runner_stdio.log":
-                worker_logs.append(p.name)
-            elif low == "final_report.json":
-                try:
-                    final_report = json.loads(p.read_text(encoding="utf-8"))
-                except Exception:
-                    final_report = None
-            elif low != "runner_pid.json":
-                other_files.append(p.name)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                low = name.lower()
+                if low.endswith(".png"):
+                    image_times[name] = info.st_mtime_ns
+                    images.append(name)
+                elif low.startswith("challenge_"):
+                    challenges.append(name)
+                elif low.startswith("worker_") or low == "runner_stdio.log":
+                    worker_logs.append(name)
+                elif low == "final_report.json":
+                    final_report = _evidence_object(folder, name)
+                elif name == "digest.json":
+                    digest = _evidence_object(folder, name)
+                elif low != "runner_pid.json":
+                    other_files.append(name)
+    except OSError:
+        pass  # An unavailable evidence directory must not hide the run.
 
     # Prefer the newest Living Eyes capture even if other PNGs sort later by name.
     images.sort(key=lambda name: (not name.lower().startswith("living_eyes_"), -image_times[name]))
@@ -587,8 +624,10 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
             "worker_logs": worker_logs,
             "other": other_files,
             "has_final_report": final_report is not None,
+            "has_digest": digest is not None,
         },
         "final_report": final_report,
+        "digest": digest,
     }
 
 
@@ -598,45 +637,14 @@ def read_evidence_file(runs_root: Path, run_key: str, filename: str) -> tuple[by
     Allowlists ONLY safe non-active MIME types (`image/png`, `application/json`, `text/plain`)
     so untrusted `.html`/`.svg`/`.js` evidence can never execute same-origin scripts.
     """
-    if not _SAFE_FILENAME_RE.match(filename):
-        raise ValueError(f"invalid evidence filename: {filename}")
-    st_dir = resolve_run_dir(runs_root, run_key)
-    ev_dir = st_dir / "evidence"
-    if ev_dir.is_symlink() or not ev_dir.is_dir():
-        raise FileNotFoundError("evidence directory unavailable")
-    target = ev_dir / filename
-    resolved_ev = ev_dir.resolve()
-    flags = os.O_RDONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    state_dir = resolve_run_dir(runs_root, run_key)
     try:
-        fd = os.open(str(target), flags)
+        with _open_folder(state_dir / "evidence") as folder:
+            data = _read_evidence_bytes(folder, filename)
     except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOENT):
+        if exc.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR, errno.EISDIR):
             raise FileNotFoundError(f"evidence file not found: {filename}") from exc
         raise
-    try:
-        st_info = os.fstat(fd)
-        if not os.path.isfile(target) or target.is_symlink():
-            raise FileNotFoundError(f"evidence file not found: {filename}")
-        if not nr._is_relative_to(target.resolve(), resolved_ev):
-            raise ValueError("evidence path escape rejected")
-        if st_info.st_size > 15 * 1024 * 1024:
-            raise ValueError("evidence file exceeds 15MB view limit")
-        chunks: list[bytes] = []
-        remaining = 15 * 1024 * 1024 + 1
-        while remaining > 0:
-            buf = os.read(fd, min(65536, remaining))
-            if not buf:
-                break
-            chunks.append(buf)
-            remaining -= len(buf)
-        data = b"".join(chunks)
-        if len(data) > 15 * 1024 * 1024:
-            raise ValueError("evidence file exceeds 15MB view limit")
-    finally:
-        os.close(fd)
-
     low = filename.lower()
     if low.endswith(".png"):
         ctype = "image/png"
@@ -992,7 +1000,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .pill { display:inline-flex; align-items:center; gap:6px; background:var(--tint); color:var(--tone); font-size:12px; font-weight:600; letter-spacing:0; padding:4px 10px; border-radius:99px; white-space:nowrap }
   .pill::before { background:var(--dot) }
   .panel,.tech-drawer,dialog { background:var(--white); border:1px solid var(--line); border-radius:18px; box-shadow:0 3px 8px #463B2105 }
-  .hero,.report,.empty { padding:clamp(22px,3vw,40px) }
+  .hero,.report,.digest,.empty { padding:clamp(22px,3vw,40px) }
   .hero h2,.empty h2 { font:normal clamp(32px,3.3vw,48px)/1.07 var(--serif); letter-spacing:-.04em }
   .hero .row { gap:10px 18px }
   .goal { color:#454A46; font-size:17px; line-height:1.55; margin:18px 0 24px; max-width:68ch }
@@ -1031,7 +1039,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .thumb img { height:54px; object-fit:cover; object-position:top; border-radius:6px }
   .report h3,dialog h2 { font:normal 26px var(--serif); margin-bottom:12px }
   .changes { padding:24px clamp(22px,3vw,40px) 0; font-size:14px }
-  .changes h3 { font:normal 26px var(--serif) }
+  .changes h3,.digest h3 { font:normal 26px var(--serif) }
+  .digest { padding-block:24px }
+  .digest .row { justify-content:space-between }
+  .digest a { color:var(--green); font-size:13px; text-underline-offset:3px }
+  .digest p { margin-top:12px }
+  .digest p strong { display:block; font-size:14px; margin-bottom:2px }
+  .digest .blocker { color:#993E20 }
+  .digest details { margin-top:18px; border-top:1px solid var(--line); font-size:14px }
+  .digest summary { padding:16px 0 0 }
+  .digest dt { margin-top:14px; font-weight:550 }
+  .digest dd { margin-top:4px }
   .changes .row { justify-content:space-between; gap:6px; margin-bottom:15px }
   .changes small,.plan-facts { color:var(--muted); font-size:13px }
   .file { display:flex; gap:6px; align-items:baseline; padding:9px 0; border-top:1px solid var(--line) }
@@ -1391,7 +1409,47 @@ function hero(d) {
 function evidenceUrl(name) {
   return `/api/runs/${encodeURIComponent(selectedKey)}/evidence/${encodeURIComponent(name)}`;
 }
-function result(d) {
+function morningDigest(d) {
+  const g = d.digest;
+  // A resumed run can still have the previous stop's evidence on disk.
+  if (!g || d.is_running || typeof g.next_decision !== "string" ||
+      (g.status && g.status !== d.status) || (g.run_id && g.run_id !== d.run_id)) return "";
+  const text = value => typeof value === "string" || typeof value === "number" ? esc(value) : "";
+  const list = value => Array.isArray(value) ? value : [];
+  const commitId = sha => typeof sha === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)
+    ? `<span title="${text(sha)}">${text(sha.slice(0, 12))}</span>` : text(sha);
+  const commits = Object.entries(g.commits && typeof g.commits === "object" ? g.commits : {})
+    .map(([id, sha]) => `${text(id)} · ${commitId(sha)}`);
+  const checks = list(g.tests);
+  const latest = checks[checks.length - 1];
+  const label = item => [text(item?.milestone) || "Final", item?.attempt && `Attempt ${text(item.attempt)}`,
+    text(item?.event)].filter(Boolean).join(" · ");
+  const tests = checks.map(t => [label(t), t?.total_checks != null && `${text(t.passed_checks)}/${text(t.total_checks)} passed`,
+    ...list(t?.failed).map(text)].filter(Boolean).join(" · "));
+  const reviews = list(g.challenge).map(r => [label(r), text(r?.reason)].filter(Boolean).join(" · "));
+  const group = (title, rows) => rows.length
+    ? `<dt>${title}</dt>${rows.map(row => `<dd>${row}</dd>`).join("")}` : "";
+  const links = [["digest.md","Markdown"], ["digest.html","HTML source"], ["digest.json","JSON"]]
+    .filter(([name]) => name === "digest.json" || d.evidence.other.includes(name))
+    .map(([name, title]) => `<a href="${evidenceUrl(name)}" target="_blank" rel="noopener">${title}</a>`).join("");
+  const stats = [
+    latest?.total_checks != null && `${text(latest.passed_checks)} of ${text(latest.total_checks)} checks passed`,
+    g.sessions_used != null && `${text(g.sessions_used)} ${g.sessions_used === 1 ? "session" : "sessions"}`,
+    g.wall_used_s != null && `${text(g.wall_used_s)} s used`
+  ];
+  return `<section class="panel digest" aria-labelledby="digest-title">
+    <div class="row"><h3 id="digest-title">Morning Digest</h3><div class="row">${links}</div></div>
+    <div class="meta">${stats.filter(Boolean).join(" · ")}</div>
+    ${list(g.blockers).map(b => `<p class="blocker"><strong>Blocker ${text(g.milestone)}</strong> ${text(b)}</p>`).join("")}
+    <p><strong>Next decision</strong> ${text(g.next_decision)}</p>
+    <details><summary>${icon("arrow")}Run evidence</summary><dl>
+      ${group("Branch", [text(g.branch)].filter(Boolean))}${group("Commits", commits)}
+      ${group("Verification", tests)}${group("CHALLENGE", reviews)}
+      ${group("Living Eyes", list(g.living_eyes).map(text))}
+    </dl></details>
+  </section>`;
+}
+function result(d, hasDigest) {
   const images = d.evidence?.images || [];
   if (images.length) {
     const url = name => evidenceUrl(name) + "?v=" + encodeURIComponent(d.evidence.image_times?.[name] || "");
@@ -1405,7 +1463,7 @@ function result(d) {
       ${thumbs ? `<div class="thumbs">${thumbs}</div>` : ""}
     </section>`;
   }
-  if (!d.final_report) return "";
+  if (!d.final_report || (hasDigest && d.digest.tests?.length)) return "";
   const checks = d.final_report.final_verify;
   const summary = checks?.total_checks != null
     ? `${esc(checks.passed_checks)} of ${esc(checks.total_checks)} final checks passed.`
@@ -1523,7 +1581,13 @@ function renderDetail(d) {
   }
   update(root.querySelector(".hero"), hero(d));
   const drawer = root.querySelector(".tech-drawer");
-  const preview = result(d);
+  const digest = morningDigest(d);
+  if (drawer.digest !== digest) {
+    root.querySelector(".digest")?.remove();
+    root.querySelector(".hero").insertAdjacentHTML("afterend", digest);
+    drawer.digest = digest;
+  }
+  const preview = result(d, !!digest);
   if (drawer.preview !== preview) {
     root.querySelector(".preview,.report")?.remove();
     root.querySelector(".changes").insertAdjacentHTML("beforebegin", preview);
@@ -2099,6 +2163,43 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(500, {"error": str(exc)})
 
 
+def _configure_living_eyes_path() -> None:
+    """Desktop launches may lack shell initialization for the user's NVM default."""
+    uid = os.getuid()
+    if not uid or uid != os.geteuid() or shutil.which("node"):
+        return
+    try:
+        # Never source shell files or search projects for executables. Only trust
+        # an exact version in the account's own, non-writable-by-others NVM tree.
+        home = Path(pwd.getpwuid(uid).pw_dir)
+        if not home.is_absolute() or os.pathsep in str(home) or home != Path.home():
+            return
+
+        def trusted(path: Path) -> bool:
+            info = path.lstat()
+            return info.st_uid == uid and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)
+
+        nvm = home / ".nvm"
+        alias = nvm / "alias" / "default"
+        if not all(map(trusted, (home, nvm, alias.parent, alias))) or not alias.is_file():
+            return
+        with alias.open("rb") as source:
+            raw = source.read(64)
+        version = raw.decode("ascii").strip()
+        if len(raw) == 64 or not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", version):
+            return
+        versions = nvm / "versions" / "node"
+        folder = versions / ("v" + version.lstrip("v")) / "bin"
+        node = folder / "node"
+        if not all(map(trusted, (versions.parent, versions, folder.parent, folder, node))):
+            return
+        if node.is_file() and os.access(node, os.X_OK):
+            # Keep all existing command precedence for the UI and detached runs.
+            os.environ["PATH"] = (os.environ.get("PATH") or os.defpath) + os.pathsep + str(folder)
+    except (KeyError, OSError, UnicodeError, RuntimeError):
+        return  # Node is optional for Mission Control itself.
+
+
 def start_ui_server(
     *,
     runs_root: Path,
@@ -2110,7 +2211,7 @@ def start_ui_server(
     """Create a loopback-only MissionControlServer and return (server, base_url)."""
     if not _is_loopback_host(host):
         raise ValueError(
-            f"v0.7 Mission Control is strictly loopback-only ('127.0.0.1', 'localhost', '::1'); "
+            f"v{VERSION} Mission Control is strictly loopback-only ('127.0.0.1', 'localhost', '::1'); "
             f"refused --host '{host}'. For remote access use an SSH tunnel."
         )
     resolved_root = _validate_runs_root(runs_root)
@@ -2122,6 +2223,7 @@ def start_ui_server(
         worker_argv=worker_argv,
         challenge_argv=challenge_argv,
     )
+    _configure_living_eyes_path()
     bound_host, bound_port = srv.server_address[:2]
     url_host = f"[{bound_host}]" if ":" in str(bound_host) else str(bound_host)
     return srv, f"http://{url_host}:{bound_port}/"
@@ -2230,7 +2332,7 @@ def run_watch_tui(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="nestra",
-        description="Nestra v0.7 Mission Control — standalone local Web UI, terminal watch TUI, and Autopilot CLI.",
+        description=f"Nestra v{VERSION} Mission Control — standalone local Web UI, terminal watch TUI, and Autopilot CLI.",
     )
     sub = parser.add_subparsers(dest="command")
 

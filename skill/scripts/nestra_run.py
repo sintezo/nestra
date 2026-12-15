@@ -31,10 +31,12 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import html
 import json
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -63,6 +65,15 @@ EXIT_INTERRUPTED = 130
 
 SCHEMA_VERSION = "0.6"
 MAX_REPLAN_ADDED_STEPS = 3
+_WORKER_START_MARGIN_S = 0.1
+_CHECK_START_MARGIN_S = 0.05
+_NEXT_DECISION = {
+    "COMPLETED": "Review the verified commits and decide whether to merge the branch.",
+    "STALLED": "Inspect the failed checks or reviews and decide whether to start a fresh NEGOTIATE session.",
+    "BLOCKED": "Resolve the reported blocker before resuming the run.",
+    "BUDGET_EXHAUSTED": "Review the remaining work and approve a new run with revised limits if needed.",
+    "INTERRUPTED": "Inspect the preserved worktree and use nestra resume to continue.",
+}
 
 # Matches risk keywords in ANY path segment (directory OR filename) or any .sql file.
 _HIGH_RISK_DIFF_RE = re.compile(
@@ -197,6 +208,38 @@ def _validate_positive_int(val: Any, name: str) -> int:
     return val
 
 
+def _parse_deadline_utc(value: Any) -> float:
+    """Parse an explicit UTC instant, including fractional seconds on Python 3.9."""
+    message = "limits.deadline_utc must be an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)"
+    match = isinstance(value, str) and re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?(?:Z|\+00:00)", value
+    )
+    if not match:
+        raise ValueError(message)
+    fraction = (match[2] or "").ljust(6, "0")
+    try:
+        return datetime.fromisoformat(f"{match[1]}.{fraction}+00:00").timestamp()
+    except ValueError as exc:
+        raise ValueError(message) from exc
+
+
+def _deadline_left(deadline_ts: float | None) -> float:
+    return math.inf if deadline_ts is None else max(0.0, deadline_ts - time.time())
+
+
+def _sleep_quota_backoff(delay: float, wall_left: float, deadline_ts: float | None,
+                         interrupt_flag: list[bool]) -> float:
+    """Measure only the wait, rechecking UTC and SIGINT between short sleeps."""
+    start = time.monotonic()
+    budget = min(delay, wall_left)
+    while not interrupt_flag[0]:
+        left = min(budget - (time.monotonic() - start), _deadline_left(deadline_ts))
+        if left <= 0:
+            break
+        time.sleep(min(0.1, left))
+    return round(time.monotonic() - start, 3)
+
+
 def _validate_argv(val: Any, name: str) -> list[str]:
     if not isinstance(val, list) or not val or not all(isinstance(x, str) and x.strip() for x in val):
         raise ValueError(f"{name} must be a non-empty list of non-empty strings (argv)")
@@ -285,12 +328,23 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
     raw_limits = data.get("limits")
     if not isinstance(raw_limits, dict):
         raise ValueError("limits must be an object")
-    limits = {
+    limits: dict[str, Any] = {
         "wall_s": _validate_positive_float(raw_limits.get("wall_s", 7200), "limits.wall_s"),
         "sessions": _validate_positive_int(raw_limits.get("sessions", 12), "limits.sessions"),
         "retries": _validate_positive_int(raw_limits.get("retries", 2), "limits.retries"),
         "session_s": _validate_positive_float(raw_limits.get("session_s", 600), "limits.session_s"),
     }
+    if "deadline_utc" in raw_limits:
+        _parse_deadline_utc(raw_limits["deadline_utc"])
+        limits["deadline_utc"] = raw_limits["deadline_utc"]
+    # Keep omitted options out of the frozen limits hash for existing approvals.
+    if "quota_backoff_s" in raw_limits:
+        limits["quota_backoff_s"] = _validate_positive_float(raw_limits["quota_backoff_s"], "limits.quota_backoff_s")
+    if "max_quota_retries" in raw_limits:
+        retries = raw_limits["max_quota_retries"]
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ValueError("limits.max_quota_retries must be an integer >= 0")
+        limits["max_quota_retries"] = retries
 
     raw_perms = data.get("permissions") or {}
     if not isinstance(raw_perms, dict):
@@ -318,6 +372,16 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
     }
 
 
+class _ApprovalIntegrityError(ValueError):
+    """Keep only display labels from a rejected approval, never its paths or commands."""
+
+    def __init__(self, message: str, approval: Any) -> None:
+        super().__init__(f"approval_integrity_error: {message}")
+        labels = approval if isinstance(approval, dict) else {}
+        self.run_id = str(labels.get("run_id") or "unknown")
+        self.branch = str(labels.get("branch") or "unknown")
+
+
 def _load_and_verify_approval(state_dir: Path) -> tuple[Path, dict[str, Any]]:
     """Load approval.json while refusing symlinks and verifying all frozen snapshot hashes."""
     _reject_symlink(state_dir, "state_dir")
@@ -328,16 +392,16 @@ def _load_and_verify_approval(state_dir: Path) -> tuple[Path, dict[str, Any]]:
         raise FileNotFoundError(f"missing approval.json in {resolved_state}; run `approve` first")
     approval = json.loads(approval_file.read_text(encoding="utf-8"))
     if not isinstance(approval, dict) or not isinstance(approval.get("plan_snapshot"), dict):
-        raise ValueError("approval_integrity_error: invalid approval.json structure")
+        raise _ApprovalIntegrityError("invalid approval.json structure", approval)
     snap = normalize_and_validate_plan(approval["plan_snapshot"])
     if _canonical_hash(snap) != approval.get("plan_sha256"):
-        raise ValueError("approval_integrity_error: approval.json plan_snapshot does not match plan_sha256")
+        raise _ApprovalIntegrityError("approval.json plan_snapshot does not match plan_sha256", approval)
     if _canonical_hash(snap["criteria"]) != approval.get("criteria_sha256"):
-        raise ValueError("approval_integrity_error: approval.json criteria does not match criteria_sha256")
+        raise _ApprovalIntegrityError("approval.json criteria does not match criteria_sha256", approval)
     if _canonical_hash(snap["permissions"]) != approval.get("permissions_sha256"):
-        raise ValueError("approval_integrity_error: approval.json permissions does not match permissions_sha256")
+        raise _ApprovalIntegrityError("approval.json permissions does not match permissions_sha256", approval)
     if _canonical_hash(snap["limits"]) != approval.get("limits_sha256"):
-        raise ValueError("approval_integrity_error: approval.json limits does not match limits_sha256")
+        raise _ApprovalIntegrityError("approval.json limits does not match limits_sha256", approval)
     approval["plan_snapshot"] = snap
     return resolved_state, approval
 
@@ -669,6 +733,7 @@ def _run_bounded_argv(
     cwd: Path,
     env: dict[str, str],
     timeout_seconds: float,
+    deadline_ts: float | None = None,
     idle_timeout_seconds: float | None = None,
     progress_line_predicate: Callable | None = None,
     event_log_path: Path | None = None,
@@ -681,6 +746,8 @@ def _run_bounded_argv(
     t0 = time.monotonic()
     if interrupt_flag and interrupt_flag[0]:
         return BoundedResult(130, "", "", 0.0, None, True, None)
+    # Setup and journal writes may have consumed the caller's remaining time.
+    timeout_seconds = min(timeout_seconds, _deadline_left(deadline_ts))
     if timeout_seconds <= 0:
         return BoundedResult(124, "", "", 0.0, "wall", False, None)
     watch = ProgressWatchdog(t0, timeout_seconds, idle_timeout_seconds or 0.0)
@@ -773,6 +840,9 @@ def _run_bounded_argv(
                 _kill_process_group(pgid, proc)
                 break
             timeout_kind, delay = watch.check()
+            # UTC can advance independently of the monotonic watchdog (e.g. sleep).
+            if _deadline_left(deadline_ts) <= 0:
+                timeout_kind = "wall"
             if timeout_kind:
                 _kill_process_group(pgid, proc)
                 break
@@ -1026,6 +1096,8 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
     milestones: list[dict[str, Any]] = list(plan["milestones"])
     done_milestones: dict[str, dict[str, Any]] = {}
     attempts_by_ms: dict[str, int] = {}
+    quota_hits = 0
+    quota_slept_by_ms: dict[str, float] = {}
     passed_history_by_ms: dict[str, list[int]] = {}
     challenge_diff_history_by_ms: dict[str, list[str]] = {}
     last_challenge_fail_by_ms: dict[str, dict[str, Any]] = {}
@@ -1047,8 +1119,16 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
             if ms:
                 attempts_by_ms[ms] = attempts_by_ms.get(ms, 0) + 1
                 last_challenge_fail_by_ms.pop(ms, None)
+                quota_slept_by_ms.pop(ms, None)
+        elif ev == "WORKER_QUOTA" and ms:
+            # Count the worker once, even if SIGINT splits its wait across resumes.
+            quota_hits += 1
+            quota_slept_by_ms[ms] = 0.0
+        elif ev == "QUOTA_BACKOFF" and ms in quota_slept_by_ms:
+            quota_slept_by_ms[ms] += e["elapsed_s"]
         elif ev in ("DONE", "RECONCILED_DONE"):
             if ms:
+                quota_slept_by_ms.pop(ms, None)
                 csha = (e.get("evidence") or {}).get("reconciled_sha") or e.get("head")
                 done_milestones[ms] = {
                     "commit_sha": csha,
@@ -1089,12 +1169,9 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
             if isinstance(rp.get("updated_milestones"), list):
                 milestones = list(rp["updated_milestones"])
             replan_added += int(rp.get("added_count") or 0)
-        elif ev in ("COMPLETED", "BLOCKED", "STALLED", "BUDGET_EXHAUSTED"):
+        elif ev in _NEXT_DECISION:
             terminal_status = ev
             terminal_reason = str(e.get("note") or ev.lower())
-        elif ev == "INTERRUPTED":
-            terminal_status = "INTERRUPTED"
-            terminal_reason = str(e.get("note") or "interrupted")
 
     return {
         "plan": plan,
@@ -1102,6 +1179,8 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         "done_milestones": done_milestones,
         "last_done_sha": last_done_sha,
         "attempts_by_ms": attempts_by_ms,
+        "quota_hits": quota_hits,
+        "quota_slept_by_ms": quota_slept_by_ms,
         "passed_history_by_ms": passed_history_by_ms,
         "challenge_diff_history_by_ms": challenge_diff_history_by_ms,
         "last_challenge_fail_by_ms": last_challenge_fail_by_ms,
@@ -1248,6 +1327,7 @@ def _run_verification_checks(
     current_ms: dict[str, Any] | None,
     remaining_wall_s: float,
     interrupt_flag: list[bool],
+    deadline_ts: float | None = None,
     include_all_criteria: bool = False,
 ) -> dict[str, Any]:
     """Run current milestone check + ALL previously passed milestone/criteria checks (regression!)."""
@@ -1292,8 +1372,8 @@ def _run_verification_checks(
     interrupted = False
 
     for key, argv in checks_to_run:
-        left = remaining_wall_s - (time.monotonic() - t0)
-        if left <= 0.05:
+        left = min(remaining_wall_s - (time.monotonic() - t0), _deadline_left(deadline_ts))
+        if left <= _CHECK_START_MARGIN_S:
             timed_out = True
             results.append({"key": key, "ok": False, "rc": 124, "error": "wall_budget_exhausted_during_verify"})
             failed += 1
@@ -1303,6 +1383,7 @@ def _run_verification_checks(
             cwd=wt,
             env=env,
             timeout_seconds=min(left, 120.0),
+            deadline_ts=deadline_ts,
             interrupt_flag=interrupt_flag,
         )
         ok = (rc == 0) and not to and not intr and lerr is None
@@ -1430,6 +1511,7 @@ def _run_challenge_gate(
     challenge_argv: list[str] | None,
     remaining_wall_s: float,
     interrupt_flag: list[bool],
+    deadline_ts: float | None = None,
     diff_base_sha: str | None = None,
     challenge_justify_argv: list[str] | None = None,
     challenge_approver_argv: list[str] | None = None,
@@ -1443,7 +1525,7 @@ def _run_challenge_gate(
     deadline = accounted + remaining_wall_s
 
     def left() -> float:
-        return max(0.0, deadline - time.monotonic())
+        return min(max(0.0, deadline - time.monotonic()), _deadline_left(deadline_ts))
 
     def elapsed() -> float:
         return round(time.monotonic() - accounted, 3)
@@ -1468,7 +1550,7 @@ def _run_challenge_gate(
                 sys.executable, str(Path(__file__).resolve().with_name(script)),
                 "--mode", "read-only", "--workspace", str(wt), "--nestra-mode", "CHALLENGE",
                 "--task-file", "-", "--idle-timeout-seconds", str(idle),
-                "--timeout-seconds", str(math.ceil(cap) if review else cap),
+                "--timeout-seconds", str(cap),
             ]
         else:
             env["NESTRA_DEPTH"] = "1"
@@ -1477,6 +1559,7 @@ def _run_challenge_gate(
         event_path = state_dir / "evidence" / f"events_{suffix}.jsonl"
         result = _run_bounded_argv(
             cmd, cwd=wt, env=env, timeout_seconds=min(cap, left()),
+            deadline_ts=deadline_ts,
             idle_timeout_seconds=idle if review else None,
             event_log_path=event_path, custom_launcher=review and hook is not None,
             stdin_text=prompt or None, interrupt_flag=interrupt_flag,
@@ -1749,6 +1832,135 @@ def get_status(state_dir: Path) -> dict[str, Any]:
     }
 
 
+def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], images: list[str]) -> dict[str, Any]:
+    """Project the full journal, including earlier sessions, without exporting logs or review feedback."""
+    state = _derive_state(approval, entries)
+    status = state["terminal_status"]
+    tests = []
+    challenge = []
+    for entry in entries:
+        event = entry.get("event")
+        evidence = entry.get("evidence") or {}
+        context = {"milestone": entry.get("milestone"), "attempt": entry.get("attempt"), "event": event}
+        if event in ("VERIFY_PASS", "VERIFY_FAIL", "FINAL_VERIFY_PASS") or (
+            event in _NEXT_DECISION and "total_checks" in evidence
+        ):
+            tests.append({
+                **context,
+                "passed_checks": evidence.get("passed_checks"),
+                "total_checks": evidence.get("total_checks"),
+                "failed": [r["key"] for r in evidence.get("results", []) if not r["ok"]],
+            })
+        elif event in ("CHALLENGE_PASS", "CHALLENGE_FAIL") or (
+            event in _NEXT_DECISION and "unavailable" in evidence
+        ):
+            challenge.append({**context, "reason": evidence.get("reason") or entry.get("note")})
+
+    return {
+        "run_id": approval["run_id"],
+        "status": status,
+        "branch": approval["branch"],
+        "commits": {mid: item["commit_sha"] for mid, item in state["done_milestones"].items()},
+        "sessions_used": state["sessions_used"],
+        "wall_used_s": state["wall_used_s"],
+        "tests": tests,
+        "challenge": challenge,
+        "living_eyes": images,
+        "blockers": [] if status == "COMPLETED" else [state["terminal_reason"]],
+        "milestone": entries[-1].get("milestone"),
+        "next_decision": _NEXT_DECISION[status],
+    }
+
+
+def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
+    """Render the same plain-text rows in both human-readable formats."""
+    def label(item: dict[str, Any]) -> str:
+        attempt = f" (attempt {item['attempt']})" if item["attempt"] else ""
+        return f"{item['milestone'] or 'Final'}{attempt} — {item['event']}"
+
+    tests = []
+    for item in digest["tests"]:
+        row = label(item)
+        if item["total_checks"] is not None:
+            row += f" · {item['passed_checks']}/{item['total_checks']} checks passed"
+        if item["failed"]:
+            row += " · Failed checks " + ", ".join(item["failed"])
+        tests.append(row)
+    sections = {
+        "Run": [
+            f"{digest['run_id']} — {digest['status']}",
+            f"Branch {digest['branch']}",
+            f"Sessions used {digest['sessions_used']} · Wall time {digest['wall_used_s']} s",
+        ],
+        "Next decision": [digest["next_decision"]],
+        "Blockers": [f"{digest['milestone']} — {reason}" if digest["milestone"] else reason
+                     for reason in digest["blockers"]],
+        "Commits": [f"{mid} — {sha}" for mid, sha in digest["commits"].items()],
+        "Verification": tests,
+        "CHALLENGE": [f"{label(item)} · {item['reason']}" for item in digest["challenge"]],
+        "Living Eyes": digest["living_eyes"],
+    }
+    md = ["# Morning Digest"]
+    page = [
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">',
+        '<title>Morning Digest</title></head><body><main><h1>Morning Digest</h1>',
+    ]
+    for heading, rows in sections.items():
+        md.append(f"\n## {heading}\n")
+        page.append(f"<h2>{heading}</h2><ul>")
+        for row in rows or ["None"]:
+            # Indented Markdown code blocks keep filenames and journal text inert.
+            md.append("    " + " ".join(row.splitlines()))
+            page.append(f"<li>{html.escape(row)}</li>")
+        page.append("</ul>")
+    page.append("</main></body></html>")
+    return "\n".join(md) + "\n", "\n".join(page) + "\n"
+
+
+def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """Stage all three files in a pinned directory and publish JSON last for Mission Control."""
+    _reject_symlink(state_dir, "state_dir")
+    _reject_symlink(state_dir / "evidence", "evidence dir")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    state_fd = os.open(state_dir, flags)
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("evidence", dir_fd=state_fd)
+        directory = os.open("evidence", flags, dir_fd=state_fd)
+    finally:
+        os.close(state_fd)
+
+    staged = {}
+    try:
+        with os.scandir(directory) as files:
+            images = sorted(f.name for f in files if f.name.startswith("living_eyes_")
+                            and f.name.lower().endswith(".png") and f.is_file(follow_symlinks=False))
+        digest = _morning_digest(approval, entries, images)
+        markdown, page = _render_digest(digest)
+        outputs = {"digest.md": markdown, "digest.html": page, "digest.json": json.dumps(digest, indent=2) + "\n"}
+        for name, body in outputs.items():
+            tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            staged[name] = tmp
+            with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as stream:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for name in outputs:
+            with contextlib.suppress(FileNotFoundError):
+                mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+                if not stat.S_ISREG(mode):
+                    raise ValueError(f"{name} must be a regular file, never a symlink")
+        for name in outputs:
+            os.replace(staged[name], name, src_dir_fd=directory, dst_dir_fd=directory)
+            del staged[name]
+    finally:
+        for tmp in staged.values():
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
+        os.close(directory)
+
+
 def execute_run(
     *,
     state_dir: Path,
@@ -1763,10 +1975,16 @@ def execute_run(
     """Execute or resume an approved Autopilot run under exclusive lock."""
     try:
         resolved_state, approval = _load_and_verify_approval(state_dir)
-    except ValueError as exc:
-        if "approval_integrity_error" in str(exc):
-            return EXIT_BLOCKED, {"status": "BLOCKED", "reason": str(exc), "human_summary": f"BLOCKED: {exc}"}
-        raise
+    except _ApprovalIntegrityError as exc:
+        # A rejected approval cannot authorize a journal mutation or any worktree access.
+        resolved_state = state_dir.expanduser()
+        with _state_lock(resolved_state):
+            journal, _ = _read_journal(resolved_state / "journal.jsonl")
+            if not any(e.get("event") == "COMPLETED" for e in journal):
+                labels = {"run_id": exc.run_id, "branch": exc.branch, "base_sha": "", "plan_snapshot": {"milestones": []}}
+                journal.append({"event": "BLOCKED", "note": str(exc)})
+                _write_morning_digest(resolved_state, labels, journal)
+        return EXIT_BLOCKED, {"status": "BLOCKED", "reason": str(exc), "human_summary": f"BLOCKED: {exc}"}
 
     wt = Path(approval["worktree_path"])
     _reject_symlink(wt, "worktree_path")
@@ -1823,24 +2041,29 @@ def execute_run(
                 note: str = "",
             ) -> None:
                 nonlocal seq
-                _append_journal_entry(
-                    journal_path,
-                    {
-                        "seq": seq,
-                        "ts": _utc_now(),
-                        "event": event,
-                        "milestone": milestone,
-                        "attempt": attempt,
-                        "head": _git_head(wt, read_only=True),
-                        "tree": _git_tree(wt, read_only=True),
-                        "rc": rc,
-                        "elapsed_s": round(elapsed_s, 3),
-                        "evidence": evidence,
-                        "replan": replan,
-                        "note": note,
-                    },
-                )
+                entry = {
+                    "seq": seq,
+                    "ts": _utc_now(),
+                    "event": event,
+                    "milestone": milestone,
+                    "attempt": attempt,
+                    "head": _git_head(wt, read_only=True),
+                    "tree": _git_tree(wt, read_only=True),
+                    "rc": rc,
+                    "elapsed_s": round(elapsed_s, 3),
+                    "evidence": evidence,
+                    "replan": replan,
+                    "note": note,
+                }
+                # Like final_report.json, the digest must exist before COMPLETED makes
+                # every future resume a no-op. Other stops persist their costs first.
+                if event == "COMPLETED":
+                    _write_morning_digest(resolved_state, approval, [*entries, entry])
+                _append_journal_entry(journal_path, entry)
+                entries.append(entry)
                 seq += 1
+                if event in _NEXT_DECISION and event != "COMPLETED":
+                    _write_morning_digest(resolved_state, approval, entries)
                 if milestone:
                     if event == "VERIFY_FAIL":
                         st["challenge_diff_history_by_ms"].pop(milestone, None)
@@ -1881,6 +2104,40 @@ def execute_run(
                     note=f"Terminated orphaned worker process group pgid={stale_info.get('pgid')} from prior SIGKILL",
                 )
 
+            sessions_used = st["sessions_used"]
+            wall_used_s = st["wall_used_s"]
+            quota_hits = st["quota_hits"]
+            quota_slept_by_ms = st["quota_slept_by_ms"]
+            max_quota_retries = limits.get("max_quota_retries", 2)
+            quota_backoff_s = limits.get("quota_backoff_s", 30.0)
+            deadline_ts = _parse_deadline_utc(limits["deadline_utc"]) if "deadline_utc" in limits else None
+
+            def remaining_wall() -> float:
+                return min(round(limits["wall_s"] - wall_used_s, 3), _deadline_left(deadline_ts))
+
+            def budget_stop(reason: str, note: str, milestone: str | None, attempt: int,
+                            evidence: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+                record("BUDGET_EXHAUSTED", milestone=milestone, attempt=attempt,
+                       elapsed_s=(evidence or {}).get("elapsed_s", 0.0), evidence=evidence, note=note)
+                result = {
+                    "status": "BUDGET_EXHAUSTED", "run_id": run_id, "reason": reason,
+                    "wall_used_s": wall_used_s, "sessions_used": sessions_used,
+                    "human_summary": f"BUDGET_EXHAUSTED: {note}",
+                }
+                if milestone:
+                    result["milestone"] = milestone
+                return EXIT_BUDGET, result
+
+            def time_stop(note: str, milestone: str | None = None, attempt: int = 0,
+                          evidence: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+                reason = "wall_s_exhausted"
+                # Attribute a launch margin stop to the tighter of the two limits.
+                left = _deadline_left(deadline_ts)
+                if left <= _WORKER_START_MARGIN_S and left <= max(0.0, limits["wall_s"] - wall_used_s):
+                    reason = "deadline_utc_exhausted"
+                    note = f"deadline_utc limit ({limits['deadline_utc']})"
+                return budget_stop(reason, note, milestone, attempt, evidence)
+
             # Verify approved branch is checked out (reject detached HEAD or wrong branch)
             cur_branch = _git_current_branch(wt, read_only=True)
             if cur_branch != approval["branch"]:
@@ -1899,6 +2156,14 @@ def execute_run(
                     "human_summary": f"BLOCKED: {tamper_err}",
                 }
 
+            # An expired resume must still report unresolved worktree violations.
+            if _deadline_left(deadline_ts) <= 0:
+                scope_err = _check_allowed_scope(wt, st["last_done_sha"], allowed_scope)
+                if scope_err:
+                    record("BLOCKED", note=scope_err)
+                    return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": scope_err}
+                return time_stop("deadline_utc reached")
+
             trailer_map = _find_trailer_commits(wt, run_id, approval["base_sha"])
             milestones: list[dict[str, Any]] = st["milestones"]
             done_milestones: dict[str, dict[str, Any]] = st["done_milestones"]
@@ -1908,12 +2173,7 @@ def execute_run(
             challenge_diff_history_by_ms: dict[str, list[str]] = st["challenge_diff_history_by_ms"]
             last_challenge_fail_by_ms: dict[str, dict[str, Any]] = st["last_challenge_fail_by_ms"]
             last_error_by_ms: dict[str, str] = st["last_error_by_ms"]
-            sessions_used = st["sessions_used"]
-            wall_used_s = st["wall_used_s"]
             replan_added = st["replan_added"]
-
-            def remaining_wall() -> float:
-                return round(limits["wall_s"] - wall_used_s, 3)
 
             challenge_idle = timeout_seconds(os.environ.get("NESTRA_CHALLENGE_IDLE_TIMEOUT_S", str(idle_timeout_seconds)))
             max_extended = timeout_seconds(os.environ.get("NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S", "600"))
@@ -1921,6 +2181,20 @@ def execute_run(
                 (e.get("milestone"), e.get("attempt")) for e in entries
                 if e.get("event") == "CHALLENGE_RETRY_APPROVED"
             }
+
+            def verify(worktree: Path, current: dict[str, Any] | None) -> dict[str, Any]:
+                nonlocal wall_used_s
+                result = _run_verification_checks(
+                    wt=worktree, plan=plan, milestones=milestones, done_ids=set(done_milestones),
+                    current_ms=current, include_all_criteria=current is None, interrupt_flag=interrupt_flag,
+                    remaining_wall_s=remaining_wall(), deadline_ts=deadline_ts,
+                )
+                wall_used_s = round(wall_used_s + result["elapsed_s"], 3)
+                return result
+
+            def verification_expired(result: dict[str, Any]) -> bool:
+                # A deadline stop must never count as a failed check or trigger stagnation.
+                return _deadline_left(deadline_ts) <= (_CHECK_START_MARGIN_S if result["timed_out"] else 0.0)
 
             def challenge(worktree: Path, milestone: dict[str, Any], risks: list[str],
                           base: str, attempt: int) -> dict[str, Any]:
@@ -1940,7 +2214,7 @@ def execute_run(
                     challenge_approver_argv=challenge_approver_argv, remaining_wall_s=remaining_wall(),
                     interrupt_flag=interrupt_flag, diff_base_sha=base, idle_timeout_s=challenge_idle,
                     max_extended_idle_s=max_extended, extended_retry_used=key in used_extensions,
-                    checkpoint=checkpoint,
+                    checkpoint=checkpoint, deadline_ts=deadline_ts,
                 )
 
             def check_stagnation(mid: str, attempt_num: int, passed_score: int) -> dict[str, Any] | None:
@@ -1983,20 +2257,13 @@ def execute_run(
                 mid = m["id"]
                 if mid in done_milestones:
                     continue
-                if mid not in trailer_map:
+                # A known quota exit needs a retry, even if it left a trailer commit.
+                if mid in quota_slept_by_ms or mid not in trailer_map:
                     continue
                 latest_sha = trailer_map[mid][0]["sha"]
                 att_num = trailer_map[mid][0]["attempt"] or attempts_by_ms.get(mid, 1)
-                if remaining_wall() <= 0.05:
-                    record("BUDGET_EXHAUSTED", milestone=mid, note="wall_s exhausted before trailer reconciliation")
-                    return EXIT_BUDGET, {
-                        "status": "BUDGET_EXHAUSTED",
-                        "run_id": run_id,
-                        "milestone": mid,
-                        "reason": "wall_s_exhausted",
-                        "wall_used_s": wall_used_s,
-                        "sessions_used": sessions_used,
-                    }
+                if remaining_wall() <= _CHECK_START_MARGIN_S:
+                    return time_stop("wall_s exhausted before trailer reconciliation", mid)
 
                 with _clean_commit_checkout(wt, latest_sha) as clean_wt:
                     # Verify plan integrity and allowed scope inside the committed tree itself
@@ -2010,19 +2277,12 @@ def execute_run(
                         record("BLOCKED", milestone=mid, note=c_scope)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": c_scope}
 
-                    v = _run_verification_checks(
-                        wt=clean_wt,
-                        plan=plan,
-                        milestones=milestones,
-                        done_ids=set(done_milestones.keys()),
-                        current_ms=m,
-                        remaining_wall_s=remaining_wall(),
-                        interrupt_flag=interrupt_flag,
-                    )
-                    wall_used_s = round(wall_used_s + v["elapsed_s"], 3)
+                    v = verify(clean_wt, m)
                     if v["interrupted"]:
-                        record("INTERRUPTED", milestone=mid, elapsed_s=v["elapsed_s"], note="SIGINT during trailer reconcile")
+                        record("INTERRUPTED", milestone=mid, elapsed_s=v["elapsed_s"], evidence=v, note="SIGINT during trailer reconcile")
                         return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
+                    if verification_expired(v):
+                        return time_stop("deadline_utc reached during verification", mid, att_num, v)
                     if not v["ok"]:
                         record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=v["elapsed_s"], evidence=v, note="Trailer commit failed clean verification")
                         continue
@@ -2038,11 +2298,10 @@ def execute_run(
                         ch_rec = challenge(clean_wt, m, all_risks, last_done_sha, att_num)
                         wall_used_s = round(wall_used_s + ch_rec["elapsed_s"], 3)
                         if ch_rec.get("interrupted"):
-                            record("INTERRUPTED", milestone=mid, elapsed_s=ch_rec["elapsed_s"], note="SIGINT during reconcile CHALLENGE")
+                            record("INTERRUPTED", milestone=mid, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note="SIGINT during reconcile CHALLENGE")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                         if ch_rec.get("budget_exhausted"):
-                            record("BUDGET_EXHAUSTED", milestone=mid, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note=ch_rec["reason"])
-                            return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "milestone": mid, "reason": "wall_s_exhausted"}
+                            return time_stop(ch_rec["reason"], mid, att_num, ch_rec)
                         if not ch_rec["ok"]:
                             if ch_rec.get("unavailable"):
                                 record("BLOCKED", milestone=mid, attempt=att_num, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note=ch_rec["reason"])
@@ -2090,13 +2349,59 @@ def execute_run(
 
                 # Baseline for diff-risk & scope checks is ALWAYS the last completed milestone SHA (never reset by failed attempts!)
                 ms_base_sha = last_done_sha
-                recovered_dirty = bool(_git_status_porcelain(wt, read_only=True).strip())
 
-                # Verify recovered dirty work FIRST before spawning another worker (only if milestone has >= 1 check!)
+                quota_retry_pending = mid in quota_slept_by_ms
+                if quota_retry_pending:
+                    attempt = attempts_by_ms[mid]
+                    # Resume may find new or unresolved edits. Report them before
+                    # spending more time or replacing a BLOCKED status with a budget stop.
+                    scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    if scope_err:
+                        record("BLOCKED", milestone=mid, attempt=attempt, note=scope_err)
+                        return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
+                    if remaining_wall() <= _WORKER_START_MARGIN_S:
+                        return time_stop("wall_s exhausted before quota retry", mid, attempt)
+
+                    # A quota retry still needs an approved session and milestone attempt.
+                    exhausted = None
+                    if quota_hits > max_quota_retries:
+                        exhausted = "max_quota_retries"
+                    elif sessions_used >= limits["sessions"]:
+                        exhausted = "sessions"
+                    elif attempt >= limits["retries"]:
+                        exhausted = "retries"
+                    if exhausted:
+                        note = f"Worker quota exhausted (rc=75), {exhausted} limit reached"
+                        return budget_stop(f"{exhausted}_exhausted", note, mid, attempt)
+
+                    delay = quota_backoff_s - quota_slept_by_ms.pop(mid)
+                    if delay > 0:
+                        slept = _sleep_quota_backoff(delay, limits["wall_s"] - wall_used_s, deadline_ts, interrupt_flag)
+                        record("QUOTA_BACKOFF", milestone=mid, attempt=attempt, rc=75, elapsed_s=slept,
+                               note=f"Worker quota retry {quota_hits}/{max_quota_retries}, waited {slept}s")
+                        wall_used_s = round(wall_used_s + slept, 3)
+                        if interrupt_flag[0]:
+                            continue  # main loop records INTERRUPTED before any further work
+
+                    # The worktree may have changed during a long wait or interruption.
+                    error = _check_worktree_plan_integrity(wt, approval) or _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    if _git_current_branch(wt, read_only=True) != approval["branch"]:
+                        error = "branch_mismatch: branch changed during quota backoff"
+                    if error:
+                        record("BLOCKED", milestone=mid, attempt=attempt, note=error)
+                        return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": error}
+                    if remaining_wall() <= _WORKER_START_MARGIN_S:
+                        return time_stop("wall_s exhausted during quota backoff", mid, attempt)
+
+                # A quota-aborted attempt may have left partial or previously rejected
+                # edits. Only the retry worker can make those ready for verification.
+                recover_dirty = (
+                    is_resume and not quota_retry_pending and attempts_by_ms.get(mid, 0) > 0
+                    and bool(_git_status_porcelain(wt, read_only=True).strip())
+                )
                 # Skip redundant recovery verify+CHALLENGE if this exact dirty worktree already failed CHALLENGE on resume.
                 prior_ch_fail = last_challenge_fail_by_ms.get(mid)
-                skip_recovery_for_prior_ch_fail = False
-                if recovered_dirty and is_resume and prior_ch_fail is not None:
+                if recover_dirty and prior_ch_fail is not None:
                     cur_diff_sha = _worktree_diff_sha(wt, ms_base_sha)
                     prior_diff_sha = prior_ch_fail.get("diff_sha")
                     legacy_with_retries_left = (prior_diff_sha is None and attempts_by_ms.get(mid, 0) < limits["retries"])
@@ -2105,47 +2410,39 @@ def execute_run(
                         if scope_err:
                             record("BLOCKED", milestone=mid, note=scope_err)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
-                        skip_recovery_for_prior_ch_fail = True
+                        recover_dirty = False
 
-                if recovered_dirty and is_resume and attempts_by_ms.get(mid, 0) > 0 and not skip_recovery_for_prior_ch_fail:
-                    if remaining_wall() <= 0.05:
-                        record("BUDGET_EXHAUSTED", milestone=mid, note="wall_s exhausted before recovery verify")
-                        return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "milestone": mid, "reason": "wall_s_exhausted"}
-
+                if recover_dirty:
                     scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
                     if scope_err:
                         record("BLOCKED", milestone=mid, note=scope_err)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
 
-                    v_rec = _run_verification_checks(
-                        wt=wt,
-                        plan=plan,
-                        milestones=milestones,
-                        done_ids=set(done_milestones.keys()),
-                        current_ms=ms,
-                        remaining_wall_s=remaining_wall(),
-                        interrupt_flag=interrupt_flag,
-                    )
-                    wall_used_s = round(wall_used_s + v_rec["elapsed_s"], 3)
-                    if v_rec["interrupted"]:
-                        record("INTERRUPTED", milestone=mid, elapsed_s=v_rec["elapsed_s"], note="SIGINT during recovery verify")
-                        return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
+                    if remaining_wall() <= _CHECK_START_MARGIN_S:
+                        return time_stop("wall_s exhausted before recovery verify", mid)
 
+                    v_rec = verify(wt, ms)
+                    if v_rec["interrupted"]:
+                        record("INTERRUPTED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note="SIGINT during recovery verify")
+                        return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                     tamper_after_rec = _check_worktree_plan_integrity(wt, approval)
                     if tamper_after_rec:
-                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], note=tamper_after_rec)
+                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note=tamper_after_rec)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": tamper_after_rec}
 
                     rec_branch = _git_current_branch(wt, read_only=True)
                     if rec_branch != approval["branch"]:
                         msg = f"branch_mismatch: branch changed to '{rec_branch or 'DETACHED'}' during recovery verify"
-                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], note=msg)
+                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
                     scope_after_rec = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
                     if scope_after_rec:
-                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], note=scope_after_rec)
+                        record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note=scope_after_rec)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_after_rec}
+
+                    if verification_expired(v_rec):
+                        return time_stop("deadline_utc reached during verification", mid, attempts_by_ms[mid], v_rec)
 
                     if v_rec["ok"] and v_rec["current_ms_checks"] > 0:
                         att_num = attempts_by_ms.get(mid, 1)
@@ -2159,11 +2456,10 @@ def execute_run(
                             wall_used_s = round(wall_used_s + ch["elapsed_s"], 3)
                             ch_evidence = ch
                             if ch.get("interrupted"):
-                                record("INTERRUPTED", milestone=mid, elapsed_s=ch["elapsed_s"], note="SIGINT during recovery CHALLENGE")
+                                record("INTERRUPTED", milestone=mid, elapsed_s=ch["elapsed_s"], evidence=ch, note="SIGINT during recovery CHALLENGE")
                                 return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                             if ch.get("budget_exhausted"):
-                                record("BUDGET_EXHAUSTED", milestone=mid, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch.get("diagnostic", ch["reason"]))
-                                return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "milestone": mid, "reason": "wall_s_exhausted"}
+                                return time_stop(ch.get("diagnostic") or ch["reason"], mid, att_num, ch)
                             if not ch["ok"]:
                                 if ch.get("unavailable"):
                                     record("BLOCKED", milestone=mid, attempt=att_num, elapsed_s=ch["elapsed_s"], evidence=ch, note=ch.get("diagnostic", ch["reason"]))
@@ -2187,20 +2483,17 @@ def execute_run(
                                 record("CHALLENGE_PASS", milestone=mid, attempt=att_num, rc=0, elapsed_s=ch["elapsed_s"], evidence=ch, note="Recovery CHALLENGE approved")
 
                         if rec_can_commit:
+                            if _deadline_left(deadline_ts) <= 0:
+                                return time_stop("deadline_utc reached before recovery commit", mid, att_num)
                             prev_head = _git_head(wt, read_only=True)
                             csha, created_commit = _commit_milestone(wt, run_id, ms, att_num)
                             if _git_has_ignored_files(wt):
                                 with _clean_commit_checkout(wt, csha) as clean_wt:
-                                    v_clean = _run_verification_checks(
-                                        wt=clean_wt,
-                                        plan=plan,
-                                        milestones=milestones,
-                                        done_ids=set(done_milestones.keys()),
-                                        current_ms=ms,
-                                        remaining_wall_s=remaining_wall(),
-                                        interrupt_flag=interrupt_flag,
-                                    )
-                                wall_used_s = round(wall_used_s + v_clean["elapsed_s"], 3)
+                                    v_clean = verify(clean_wt, ms)
+                                if verification_expired(v_clean):
+                                    if created_commit:
+                                        _git(wt, ["reset", "--soft", prev_head])
+                                    return time_stop("deadline_utc reached during clean verification", mid, att_num, v_clean)
                                 if not v_clean["ok"]:
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
@@ -2227,28 +2520,10 @@ def execute_run(
                         record("VERIFY_FAIL", milestone=mid, attempt=attempts_by_ms.get(mid, 1), rc=1, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note="Recovered dirty work not yet passing")
 
                 # Check budgets before launching worker
-                if remaining_wall() <= 0.1:
-                    record("BUDGET_EXHAUSTED", milestone=mid, note=f"wall_s limit reached ({wall_used_s:.1f}s/{limits['wall_s']}s)")
-                    return EXIT_BUDGET, {
-                        "status": "BUDGET_EXHAUSTED",
-                        "run_id": run_id,
-                        "milestone": mid,
-                        "reason": "wall_s_exhausted",
-                        "wall_used_s": wall_used_s,
-                        "sessions_used": sessions_used,
-                        "human_summary": f"BUDGET_EXHAUSTED: wall_s limit reached on {mid}.",
-                    }
+                if remaining_wall() <= _WORKER_START_MARGIN_S:
+                    return time_stop(f"wall_s limit reached ({wall_used_s:.1f}s/{limits['wall_s']}s)", mid)
                 if sessions_used >= limits["sessions"]:
-                    record("BUDGET_EXHAUSTED", milestone=mid, note=f"sessions limit reached ({sessions_used}/{limits['sessions']})")
-                    return EXIT_BUDGET, {
-                        "status": "BUDGET_EXHAUSTED",
-                        "run_id": run_id,
-                        "milestone": mid,
-                        "reason": "sessions_exhausted",
-                        "wall_used_s": wall_used_s,
-                        "sessions_used": sessions_used,
-                        "human_summary": f"BUDGET_EXHAUSTED: sessions limit reached ({sessions_used}/{limits['sessions']}).",
-                    }
+                    return budget_stop("sessions_exhausted", f"sessions limit reached ({sessions_used}/{limits['sessions']})", mid, 0)
                 if attempts_by_ms.get(mid, 0) >= limits["retries"]:
                     msg = f"retries limit reached on {mid} ({attempts_by_ms[mid]}/{limits['retries']}); consider fresh NEGOTIATE brainstorm"
                     record("STALLED", milestone=mid, note=msg)
@@ -2262,11 +2537,6 @@ def execute_run(
                     }
 
                 attempt_num = attempts_by_ms.get(mid, 0) + 1
-                # Persist START + fsync BEFORE launching worker so SIGKILL still accounts for this session!
-                record("START", milestone=mid, attempt=attempt_num, note=f"Starting worker attempt {attempt_num}")
-                sessions_used += 1
-                attempts_by_ms[mid] = attempt_num
-
                 tmp_io = Path(tempfile.mkdtemp(prefix=f"nestra-io-{mid}-"))
                 prompt_file = tmp_io / "prompt.txt"
                 replan_out = tmp_io / "replan.json"
@@ -2326,13 +2596,23 @@ def execute_run(
                         ]
                         stdin_text = prompt_text
 
+                    if _deadline_left(deadline_ts) <= 0:
+                        return time_stop("deadline_utc reached before worker", mid)
+                    # Persist START + fsync BEFORE launching worker so SIGKILL still accounts for this session!
+                    record("START", milestone=mid, attempt=attempt_num, note=f"Starting worker attempt {attempt_num}")
+                    sessions_used += 1
+                    attempts_by_ms[mid] = attempt_num
+
                     worker_budget = min(limits["session_s"], remaining_wall())
+                    if worker_budget <= 0:
+                        return time_stop("deadline_utc reached before launch", mid, attempt_num)
                     event_path = resolved_state / "evidence" / f"events_{mid}_a{attempt_num}.jsonl"
                     worker = _run_bounded_argv(
                         cmd,
                         cwd=wt,
                         env=env,
                         timeout_seconds=worker_budget,
+                        deadline_ts=deadline_ts,
                         idle_timeout_seconds=idle_timeout_seconds,
                         event_log_path=event_path,
                         custom_launcher=worker_argv is not None,
@@ -2394,6 +2674,15 @@ def execute_run(
                             "human_summary": f"BLOCKED: {scope_err}",
                         }
 
+                    if rc == 75:
+                        # Persist the worker cost and pending retry before sleeping. Quota
+                        # failures must never feed verification or stagnation counters.
+                        record("WORKER_QUOTA", milestone=mid, attempt=attempt_num, rc=rc,
+                               elapsed_s=w_dur, evidence={"log": str(ev_log)}, note="Worker quota exhausted (rc=75)")
+                        quota_hits += 1
+                        quota_slept_by_ms[mid] = 0.0
+                        continue
+
                     if timeout_kind or rc == 124:
                         diagnostic = worker.idle_diagnostic(idle_timeout_seconds)
                         record(
@@ -2407,43 +2696,28 @@ def execute_run(
                                   f"Worker timed out after {w_dur:.1f}s (rc=124); checking recovered work before continuing"),
                         )
                         last_error_by_ms[mid] = f"Previous attempt timed out (rc=124) after {w_dur:.1f}s"
-                        if remaining_wall() <= 0.05:
-                            record("BUDGET_EXHAUSTED", milestone=mid, attempt=attempt_num, note="wall_s exhausted on worker timeout")
-                            return EXIT_BUDGET, {
-                                "status": "BUDGET_EXHAUSTED",
-                                "run_id": run_id,
-                                "milestone": mid,
-                                "reason": "wall_s_exhausted",
-                                "wall_used_s": wall_used_s,
-                                "sessions_used": sessions_used,
-                            }
-                        v_after_to = _run_verification_checks(
-                            wt=wt,
-                            plan=plan,
-                            milestones=milestones,
-                            done_ids=set(done_milestones.keys()),
-                            current_ms=ms,
-                            remaining_wall_s=remaining_wall(),
-                            interrupt_flag=interrupt_flag,
-                        )
-                        wall_used_s = round(wall_used_s + v_after_to["elapsed_s"], 3)
+                        if remaining_wall() <= _CHECK_START_MARGIN_S:
+                            return time_stop("wall_s exhausted on worker timeout", mid, attempt_num)
+                        v_after_to = verify(wt, ms)
                         if v_after_to["interrupted"]:
-                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], note="SIGINT during post-timeout verify")
+                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note="SIGINT during post-timeout verify")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                         # Always check plan tamper, branch, and scope right after post-timeout verify (even if verify failed!)
                         tamper_after_to = _check_worktree_plan_integrity(wt, approval)
                         if tamper_after_to:
-                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], note=tamper_after_to)
+                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=tamper_after_to)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": tamper_after_to}
                         br_after_to = _git_current_branch(wt, read_only=True)
                         if br_after_to != approval["branch"]:
                             msg = f"branch_mismatch: branch changed to '{br_after_to or 'DETACHED'}' during post-timeout verify"
-                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], note=msg)
+                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=msg)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
                         sc_after_to = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
                         if sc_after_to:
-                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], note=sc_after_to)
+                            record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=sc_after_to)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_to}
+                        if verification_expired(v_after_to):
+                            return time_stop("deadline_utc reached during verification", mid, attempt_num, v_after_to)
                         # Never mark a zero-check technical milestone complete after a timeout (even if prior regression checks passed)!
                         if not v_after_to["ok"] or v_after_to["current_ms_checks"] == 0:
                             note_msg = (
@@ -2480,36 +2754,18 @@ def execute_run(
                                 note=f"Worker finished rc=0 in {w_dur:.1f}s",
                             )
 
-                        if remaining_wall() <= 0.05:
-                            record("BUDGET_EXHAUSTED", milestone=mid, attempt=attempt_num, note="wall_s exhausted before verify")
-                            return EXIT_BUDGET, {
-                                "status": "BUDGET_EXHAUSTED",
-                                "run_id": run_id,
-                                "milestone": mid,
-                                "reason": "wall_s_exhausted",
-                                "wall_used_s": wall_used_s,
-                                "sessions_used": sessions_used,
-                            }
+                        if remaining_wall() <= _CHECK_START_MARGIN_S:
+                            return time_stop("wall_s exhausted before verify", mid, attempt_num)
 
-                        verify_res = _run_verification_checks(
-                            wt=wt,
-                            plan=plan,
-                            milestones=milestones,
-                            done_ids=set(done_milestones.keys()),
-                            current_ms=ms,
-                            remaining_wall_s=remaining_wall(),
-                            interrupt_flag=interrupt_flag,
-                        )
-                        wall_used_s = round(wall_used_s + verify_res["elapsed_s"], 3)
+                        verify_res = verify(wt, ms)
 
                     if verify_res["interrupted"]:
-                        record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], note="SIGINT during verify")
+                        record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note="SIGINT during verify")
                         return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
-
                     # Re-check plan integrity, branch, and allowed_scope AFTER verify checks!
                     tamper_after_v = _check_worktree_plan_integrity(wt, approval)
                     if tamper_after_v:
-                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], note=tamper_after_v)
+                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note=tamper_after_v)
                         return EXIT_BLOCKED, {
                             "status": "BLOCKED",
                             "run_id": run_id,
@@ -2521,13 +2777,16 @@ def execute_run(
                     br_after_v = _git_current_branch(wt, read_only=True)
                     if br_after_v != approval["branch"]:
                         msg = f"branch_mismatch: verification changed branch to '{br_after_v or 'DETACHED'}' instead of '{approval['branch']}'"
-                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], note=msg)
+                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
                     sc_after_v = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
                     if sc_after_v:
-                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], note=sc_after_v)
+                        record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note=sc_after_v)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_v}
+
+                    if verification_expired(verify_res):
+                        return time_stop("deadline_utc reached during verification", mid, attempt_num, verify_res)
 
                     # Zero-own-check technical milestone with non-zero worker rc cannot pass (even if prior regression checks passed)!
                     if not verify_res["ok"] or (verify_res["current_ms_checks"] == 0 and rc != 0):
@@ -2568,18 +2827,10 @@ def execute_run(
                         ch_res = challenge(wt, ms, all_risks, ms_base_sha, attempt_num)
                         wall_used_s = round(wall_used_s + ch_res["elapsed_s"], 3)
                         if ch_res.get("interrupted"):
-                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], note="SIGINT during CHALLENGE")
+                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note="SIGINT during CHALLENGE")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                         if ch_res.get("budget_exhausted"):
-                            record("BUDGET_EXHAUSTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res.get("diagnostic", ch_res["reason"]))
-                            return EXIT_BUDGET, {
-                                "status": "BUDGET_EXHAUSTED",
-                                "run_id": run_id,
-                                "milestone": mid,
-                                "reason": "wall_s_exhausted",
-                                "wall_used_s": wall_used_s,
-                                "sessions_used": sessions_used,
-                            }
+                            return time_stop(ch_res.get("diagnostic") or ch_res["reason"], mid, attempt_num, ch_res)
                         if not ch_res["ok"]:
                             if ch_res.get("unavailable"):
                                 record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note=ch_res.get("diagnostic", ch_res["reason"]))
@@ -2602,25 +2853,22 @@ def execute_run(
                         record("CHALLENGE_PASS", milestone=mid, attempt=attempt_num, rc=0, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note="Independent CHALLENGE approved")
 
                     # Commit verified milestone with Nestra trailers and verify clean committed snapshot if ignored files exist
+                    if _deadline_left(deadline_ts) <= 0:
+                        return time_stop("deadline_utc reached before commit", mid, attempt_num)
                     prev_head = _git_head(wt, read_only=True)
                     commit_sha, created_commit = _commit_milestone(wt, run_id, ms, attempt_num)
                     if _git_has_ignored_files(wt):
                         with _clean_commit_checkout(wt, commit_sha) as clean_wt:
-                            v_clean = _run_verification_checks(
-                                wt=clean_wt,
-                                plan=plan,
-                                milestones=milestones,
-                                done_ids=set(done_milestones.keys()),
-                                current_ms=ms,
-                                remaining_wall_s=remaining_wall(),
-                                interrupt_flag=interrupt_flag,
-                            )
-                        wall_used_s = round(wall_used_s + v_clean["elapsed_s"], 3)
+                            v_clean = verify(clean_wt, ms)
                         if v_clean["interrupted"]:
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
-                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_clean["elapsed_s"], note="SIGINT during clean-commit verify")
+                            record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_clean["elapsed_s"], evidence=v_clean, note="SIGINT during clean-commit verify")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
+                        if verification_expired(v_clean):
+                            if created_commit:
+                                _git(wt, ["reset", "--soft", prev_head])
+                            return time_stop("deadline_utc reached during clean verification", mid, attempt_num, v_clean)
                         if not v_clean["ok"]:
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
@@ -2683,15 +2931,8 @@ def execute_run(
                     shutil.rmtree(tmp_io, ignore_errors=True)
 
             # Final full-criteria verification on CLEAN COMMITTED HEAD (+ optional Living Eyes)
-            if remaining_wall() <= 0.05:
-                record("BUDGET_EXHAUSTED", note="wall_s exhausted before final verification")
-                return EXIT_BUDGET, {
-                    "status": "BUDGET_EXHAUSTED",
-                    "run_id": run_id,
-                    "reason": "wall_s_exhausted",
-                    "wall_used_s": wall_used_s,
-                    "sessions_used": sessions_used,
-                }
+            if remaining_wall() <= _CHECK_START_MARGIN_S:
+                return time_stop("wall_s exhausted before final verification")
 
             final_branch = _git_current_branch(wt, read_only=True)
             if final_branch != approval["branch"]:
@@ -2721,37 +2962,20 @@ def execute_run(
                     record("BLOCKED", note=final_tamper)
                     return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": final_tamper}
 
-                final_verify = _run_verification_checks(
-                    wt=final_clean_wt,
-                    plan=plan,
-                    milestones=milestones,
-                    done_ids=set(done_milestones.keys()),
-                    current_ms=None,
-                    remaining_wall_s=remaining_wall(),
-                    interrupt_flag=interrupt_flag,
-                    include_all_criteria=True,
-                )
+                final_verify = verify(final_clean_wt, None)
                 final_tamper_post = _check_worktree_plan_integrity(final_clean_wt, approval)
-            wall_used_s = round(wall_used_s + final_verify["elapsed_s"], 3)
             if final_tamper_post:
-                record("BLOCKED", elapsed_s=final_verify["elapsed_s"], note=final_tamper_post)
+                record("BLOCKED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note=final_tamper_post)
                 return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": final_tamper_post}
             if final_verify.get("interrupted") or interrupt_flag[0]:
-                record("INTERRUPTED", elapsed_s=final_verify["elapsed_s"], note="SIGINT during final verification")
+                record("INTERRUPTED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note="SIGINT during final verification")
                 return EXIT_INTERRUPTED, {
                     "status": "INTERRUPTED",
                     "run_id": run_id,
                     "human_summary": "INTERRUPTED during final verification; resume to finish.",
                 }
-            if final_verify.get("timed_out"):
-                record("BUDGET_EXHAUSTED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note="wall_s exhausted during final verification")
-                return EXIT_BUDGET, {
-                    "status": "BUDGET_EXHAUSTED",
-                    "run_id": run_id,
-                    "reason": "wall_s_exhausted",
-                    "wall_used_s": wall_used_s,
-                    "sessions_used": sessions_used,
-                }
+            if final_verify.get("timed_out") or verification_expired(final_verify):
+                return time_stop("wall_s exhausted during final verification", evidence=final_verify)
             if not final_verify["ok"]:
                 record("BLOCKED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note="Final criteria verification failed")
                 return EXIT_BLOCKED, {
@@ -2767,9 +2991,8 @@ def execute_run(
             vd_script = Path(__file__).resolve().parent / "verify_delivery.py"
             for c in plan["criteria"]:
                 if c.get("living_eyes_url") and vd_script.is_file():
-                    if remaining_wall() <= 0.05:
-                        record("BUDGET_EXHAUSTED", note=f"wall_s exhausted before Living Eyes for {c['id']}")
-                        return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "reason": "wall_s_exhausted"}
+                    if remaining_wall() <= _CHECK_START_MARGIN_S:
+                        return time_stop(f"wall_s exhausted before Living Eyes for {c['id']}")
                     shot = resolved_state / "evidence" / f"living_eyes_{c['id']}.png"
                     _reject_symlink(shot, "living_eyes screenshot")
                     env = os.environ.copy()
@@ -2779,6 +3002,7 @@ def execute_run(
                         cwd=wt,
                         env=env,
                         timeout_seconds=min(remaining_wall(), 30.0),
+                        deadline_ts=deadline_ts,
                         interrupt_flag=interrupt_flag,
                     )
                     wall_used_s = round(wall_used_s + dur, 3)
@@ -2791,9 +3015,8 @@ def execute_run(
                     except Exception:
                         eyes_item["error"] = lerr or (stderr or stdout)[-300:]
                     eyes_reports.append(eyes_item)
-                    if to:
-                        record("BUDGET_EXHAUSTED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes timed out for {c['id']}")
-                        return EXIT_BUDGET, {"status": "BUDGET_EXHAUSTED", "run_id": run_id, "reason": "wall_s_exhausted"}
+                    if to or _deadline_left(deadline_ts) <= 0:
+                        return time_stop(f"Living Eyes timed out for {c['id']}", evidence=eyes_item)
                     if rc != 0:
                         record("BLOCKED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes failed for {c['id']}")
                         return EXIT_BLOCKED, {
@@ -2803,6 +3026,9 @@ def execute_run(
                             "eyes_reports": eyes_reports,
                         }
                     record("LIVING_EYES_PASS", rc=0, elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes passed for {c['id']}")
+
+            if _deadline_left(deadline_ts) <= 0:
+                return time_stop("deadline_utc reached before completion")
 
             final_report = {
                 "schema_version": SCHEMA_VERSION,

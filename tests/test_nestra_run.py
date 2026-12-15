@@ -8,8 +8,9 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skill" / "scripts"
@@ -266,6 +267,511 @@ print('{"nestra_progress":"stderr"}', file=sys.stderr)
                 nr._run_bounded_argv(["unused"], cwd=self.root, env={}, timeout_seconds=1, event_log_path=self.log)
             launch.assert_not_called()
         self.assertFalse(target.exists())
+
+
+class TestMorningDigest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.evidence = self.state / "evidence"
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        plan = _base_plan(m1_risk=["security"])
+        plan["milestones"].pop()
+        plan["criteria"].pop()
+        self.approval = nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan),
+                                        run_id="morning", state_dir=self.state)
+        self.worker = _make_worker(self.root, 'from pathlib import Path; Path("m1.txt").write_text("OK1")')
+
+    def _read(self, status: str) -> dict:
+        digest = json.loads((self.evidence / "digest.json").read_text())
+        current = nr.get_status(self.state)
+        self.assertEqual(digest["status"], status)
+        for key in ("run_id", "branch", "status", "sessions_used", "wall_used_s"):
+            self.assertEqual(digest[key], current[key])
+        self.assertEqual(digest["blockers"], [] if status == "COMPLETED" else [current["reason"]])
+        self.assertTrue(digest["next_decision"])
+        for suffix in ("md", "html"):
+            body = (self.evidence / f"digest.{suffix}").read_text()
+            for value in ("Morning Digest", status, digest["branch"], digest["next_decision"], *digest["commits"].values()):
+                self.assertIn(value, body)
+        return digest
+
+    def test_blocked_review_then_completion_refreshes_all_formats_and_noop_is_read_only(self) -> None:
+        self.assertFalse(list(self.evidence.glob("digest.*")))
+        rc, _ = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker,
+                               challenge_argv=[sys.executable, "-c", "raise SystemExit(75)"])
+        self.assertEqual(rc, nr.EXIT_BLOCKED)
+        blocked = self._read("BLOCKED")
+        self.assertEqual(blocked["commits"], {})
+        self.assertEqual(blocked["challenge"][0]["reason"], "challenge_unavailable_rc_75")
+
+        image = """living_eyes_<img src=x onerror="alert('x')">&.png"""
+        (self.evidence / image).touch()
+        (self.evidence / "living_eyes_link.png").symlink_to(self.root / "worker.py")
+        (self.evidence / "living_eyes_dir.png").mkdir()
+        (self.evidence / "unrelated.png").touch()
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.worker,
+                                    challenge_argv=[sys.executable, "-c", "print('CHALLENGE_VERDICT: APPROVE')"])
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        done = self._read("COMPLETED")
+        self.assertEqual(done["commits"], {"M1": result["final_commit_sha"]})
+        self.assertEqual(done["tests"][-1]["event"], "FINAL_VERIFY_PASS")
+        self.assertEqual(done["tests"][-1]["passed_checks"], 1)
+        self.assertEqual(done["challenge"][-1]["event"], "CHALLENGE_PASS")
+        self.assertEqual(done["living_eyes"], [image])
+        page = (self.evidence / "digest.html").read_text()
+        self.assertNotIn("<img", page)
+        self.assertIn("&lt;img src=x onerror=&quot;alert(&#x27;x&#x27;)&quot;&gt;&amp;.png", page)
+        with mock.patch.object(nr, "_write_morning_digest") as writer:
+            self.assertTrue(nr.execute_run(state_dir=self.state, is_resume=True)[1]["noop"])
+            writer.assert_not_called()
+
+    def test_refuses_symlinks_without_publishing_partial_digest(self) -> None:
+        external = self.root / "outside"
+        external.mkdir()
+        target = external / "keep"
+        target.write_text("unchanged")
+        entries = [{"event": "BLOCKED", "note": "stop"}]
+        for name in ("digest.json", "digest.md", "digest.html"):
+            with self.subTest(name=name):
+                link = self.evidence / name
+                link.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    nr._write_morning_digest(self.state, self.approval, entries)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(target.read_text(), "unchanged")
+                link.unlink()
+                self.assertEqual(list(self.evidence.iterdir()), [])
+        self.evidence.rmdir()
+        self.evidence.symlink_to(external)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            nr._write_morning_digest(self.state, self.approval, entries)
+        self.assertEqual(list(external.iterdir()), [target])
+
+    def test_staging_failure_preserves_previous_digest(self) -> None:
+        previous = [{"event": "INTERRUPTED", "note": "SIGINT"}]
+        nr._write_morning_digest(self.state, self.approval, previous)
+        before = {p.name: p.read_bytes() for p in self.evidence.iterdir()}
+        with mock.patch.object(nr.os, "fsync", side_effect=[None, None, OSError("disk full")]):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                nr._write_morning_digest(self.state, self.approval, previous + [{"event": "COMPLETED"}])
+        self.assertEqual({p.name: p.read_bytes() for p in self.evidence.iterdir()}, before)
+
+
+class TestAbsoluteDeadline(unittest.TestCase):
+    deadline = "2030-01-01T00:00:00Z"
+    cutoff = datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp()
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.plan = _base_plan()
+        self.plan["milestones"].pop()
+        self.plan["criteria"].pop()
+        self.worker = _make_worker(self.root, 'from pathlib import Path; Path("m1.txt").write_text("OK1")')
+
+    def _approve(self, deadline: str) -> None:
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        self.plan["limits"]["deadline_utc"] = deadline
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, self.plan),
+                        run_id="deadline", state_dir=self.state)
+
+    def _assert_stopped(self, outcome: tuple, sessions: int) -> None:
+        rc, result = outcome
+        self.assertEqual((rc, result["status"]), (nr.EXIT_BUDGET, "BUDGET_EXHAUSTED"), result)
+        self.assertEqual(result["reason"], "deadline_utc_exhausted")
+        status = nr.get_status(self.state)
+        self.assertEqual(status["status"], result["status"])
+        self.assertIn("deadline_utc", status["reason"])
+        self.assertEqual(status["sessions_used"], sessions)
+        self.assertEqual(status["wall_used_s"], result["wall_used_s"])
+
+    def test_deadline_validation_and_legacy_limits(self) -> None:
+        self.assertEqual(nr.normalize_and_validate_plan(self.plan)["limits"], self.plan["limits"])
+        for value in (None, True, 0, "", "2030-01-01", "2030-02-29T00:00:00Z",
+                      "2030-01-01T25:00:00Z", "2030-01-01T00:00:00", "2030-01-01T00:00:00+02:00"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "limits.deadline_utc"):
+                self.plan["limits"]["deadline_utc"] = value
+                nr.normalize_and_validate_plan(self.plan)
+        for value in ("2032-02-29T00:00:00Z", "2032-02-29T00:00:00.5+00:00"):
+            self.plan["limits"]["deadline_utc"] = value
+            self.assertEqual(nr.normalize_and_validate_plan(self.plan)["limits"]["deadline_utc"], value)
+
+    def test_expired_deadline_run_and_resume_never_start(self) -> None:
+        self._approve("2000-01-01T00:00:00Z")
+        with mock.patch.object(nr, "_run_bounded_argv") as launch:
+            for resume in (False, True):
+                self._assert_stopped(nr.execute_run(state_dir=self.state, is_resume=resume,
+                                                    worker_argv=self.worker), 0)
+            launch.assert_not_called()
+
+    def _assert_blocked(self, outcome: tuple, reason: str) -> None:
+        rc, result = outcome
+        self.assertEqual((rc, result["status"]), (nr.EXIT_BLOCKED, "BLOCKED"), result)
+        self.assertIn(reason, result["reason"])
+        status = nr.get_status(self.state)
+        self.assertEqual(status["status"], "BLOCKED")
+        self.assertIn(reason, status["reason"])
+        events = nr._read_journal(self.state / "journal.jsonl")[0]
+        self.assertNotIn("BUDGET_EXHAUSTED", [e["event"] for e in events])
+
+    def test_expired_run_and_resume_preserve_plan_tamper_block(self) -> None:
+        self._approve("2000-01-01T00:00:00Z")
+        (self.state / "worktree" / ".nestra" / "plan.json").write_text("{}")
+        with mock.patch.object(nr, "_run_bounded_argv") as launch:
+            for resume in (False, True):
+                outcome = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=self.worker)
+                self._assert_blocked(outcome, "plan_tamper")
+            launch.assert_not_called()
+        self.assertEqual(nr.get_status(self.state)["sessions_used"], 0)
+
+    def _verify_at_deadline(self, check: list[str], reason: str, *, recovery: bool = False) -> None:
+        self.plan["criteria"][0]["check"] = check
+        self._approve(self.deadline)
+        if recovery:
+            # Simulate a crash after START with dirty work awaiting recovery verification.
+            nr._append_journal_entry(self.state / "journal.jsonl", {
+                "seq": 2, "event": "START", "milestone": "M1", "attempt": 1,
+            })
+            (self.state / "worktree" / "m1.txt").write_text("OK1")
+        run = nr._run_bounded_argv
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff - 3) as clock:
+            def launch(argv, **kwargs):
+                result = run(argv, **kwargs)
+                if argv == check:
+                    self.assertEqual(result.rc, 0, result.stderr)
+                    clock.return_value = self.cutoff
+                return result
+
+            with mock.patch.object(nr, "_run_bounded_argv", side_effect=launch) as calls:
+                outcome = nr.execute_run(state_dir=self.state, is_resume=recovery, worker_argv=self.worker)
+                self._assert_blocked(outcome, reason)
+                self.assertEqual([c.args[0] for c in calls.call_args_list],
+                                 [check] if recovery else [self.worker, check])
+            with mock.patch.object(nr, "_run_bounded_argv") as retry:
+                outcome = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.worker)
+                self._assert_blocked(outcome, reason)
+                retry.assert_not_called()
+
+    def test_expiry_during_verify_preserves_plan_tamper_block(self) -> None:
+        self._verify_at_deadline(
+            [sys.executable, "-c", "from pathlib import Path; Path('.nestra/plan.json').write_text('{}')"],
+            "plan_tamper",
+        )
+
+    def test_expiry_during_post_timeout_verify_preserves_scope_block(self) -> None:
+        self.worker = [sys.executable, "-c", "raise SystemExit(124)"]
+        self.plan["permissions"]["allowed_scope"] = ["m1.txt"]
+        self._verify_at_deadline(
+            [sys.executable, "-c", "from pathlib import Path; Path('outside.txt').touch()"],
+            "scope_violation",
+        )
+
+    def test_expiry_during_recovery_verify_preserves_branch_block(self) -> None:
+        self._verify_at_deadline(["git", "checkout", "--detach"], "branch_mismatch", recovery=True)
+
+    def test_future_deadline_clamps_all_stages_and_completed_resume_is_noop(self) -> None:
+        self.plan["milestones"][0]["risk"] = ["auth"]
+        self.plan["criteria"][0]["living_eyes_url"] = "http://localhost/"
+        self._approve(self.deadline)
+        review = [sys.executable, "-c", "print('CHALLENGE_VERDICT: APPROVE')"]
+        run = nr._run_bounded_argv
+        stages = []
+
+        def launch(argv, **kwargs):
+            self.assertGreater(kwargs["timeout_seconds"], 0)
+            self.assertLessEqual(kwargs["timeout_seconds"], 3.5)
+            self.assertEqual(kwargs["deadline_ts"], self.cutoff)
+            if "eyes" in argv:
+                stages.append("eyes")
+                return nr.BoundedResult(0, "{}", "", 0.01, None, False, None)
+            stages.append("worker" if argv == self.worker else "challenge" if argv == review else "verify")
+            return run(argv, **kwargs)
+
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff - 3.5) as clock, \
+                mock.patch.object(nr, "_run_bounded_argv", side_effect=launch):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False,
+                                        worker_argv=self.worker, challenge_argv=review)
+            self.assertEqual((rc, result["status"]), (nr.EXIT_OK, "COMPLETED"), result)
+            clock.return_value = self.cutoff
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.worker)
+            self.assertTrue(result["noop"])
+        self.assertEqual(stages, ["worker", "verify", "challenge", "verify", "eyes"])
+
+    def test_expiry_between_checks_skips_next_check_and_review(self) -> None:
+        self.plan["milestones"][0].update(check=[sys.executable, "-c", "pass"], risk=["auth"])
+        self._approve(self.deadline)
+        run = nr._run_bounded_argv
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff - 3) as clock:
+            def launch(argv, **kwargs):
+                result = run(argv, **kwargs)
+                if argv == self.plan["milestones"][0]["check"]:
+                    clock.return_value = self.cutoff
+                return result
+
+            with mock.patch.object(nr, "_run_bounded_argv", side_effect=launch) as calls:
+                self._assert_stopped(nr.execute_run(state_dir=self.state, is_resume=False,
+                                                    worker_argv=self.worker, challenge_argv=self.worker), 1)
+                self.assertEqual(calls.call_count, 2)
+        events = nr._read_journal(self.state / "journal.jsonl")[0]
+        self.assertNotIn("VERIFY_FAIL", [e["event"] for e in events])
+        self.assertTrue(events[-1]["evidence"]["timed_out"])
+
+    def test_expired_at_subprocess_boundary_refuses_launch(self) -> None:
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff), \
+                mock.patch.object(nr.subprocess, "Popen") as popen:
+            result = nr._run_bounded_argv(self.worker, cwd=self.root, env={}, timeout_seconds=30,
+                                          deadline_ts=self.cutoff)
+            popen.assert_not_called()
+            self.assertTrue(result.wall_timed_out)
+
+    def test_running_worker_stops_at_deadline_and_preserves_partial_work(self) -> None:
+        self._approve(self.deadline)
+        worker = _make_worker(self.root, '''
+from pathlib import Path
+import time
+Path("partial").touch()
+time.sleep(5)
+Path("late").touch()
+''')
+        # Start a short real countdown only at launch, independent of Git setup speed.
+        run = nr._run_bounded_argv
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff - 3) as clock:
+            def launch(argv, **kwargs):
+                start = time.monotonic()
+                clock.side_effect = lambda: self.cutoff - 0.5 + (time.monotonic() - start)
+                return run(argv, **kwargs)
+
+            with mock.patch.object(nr, "_run_bounded_argv", side_effect=launch) as calls:
+                self._assert_stopped(nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=worker), 1)
+                calls.assert_called_once()
+        self.assertTrue((self.state / "worktree" / "partial").exists())
+        self.assertFalse((self.state / "worktree" / "late").exists())
+        self.assertLess(nr.get_status(self.state)["wall_used_s"], 2)
+
+
+class TestQuotaBackoff(unittest.TestCase):
+    quota = [sys.executable, "-c", "raise SystemExit(75)"]
+    success = [sys.executable, "-c", 'from pathlib import Path; Path("m1.txt").write_text("OK1")']
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "state"
+        self.plan = _base_plan(retries=6)
+        self.plan["milestones"].pop()
+        self.plan["criteria"].pop()
+
+    def _approve(self, **limits) -> None:
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        self.plan["limits"].update(limits)
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, self.plan),
+                        run_id="quota", state_dir=self.state)
+
+    def _events(self, name: str) -> list[dict]:
+        entries, _ = nr._read_journal(self.state / "journal.jsonl")
+        self.assertEqual(nr.get_status(self.state)["wall_used_s"],
+                         round(sum(e.get("elapsed_s", 0) for e in entries), 3))
+        return [e for e in entries if e["event"] == name]
+
+    def test_validate_optional_limits(self) -> None:
+        for key, values in (
+            ("quota_backoff_s", (None, True, 0, -1, "1", float("inf"), float("nan"))),
+            ("max_quota_retries", (None, False, -1, 0.5, 1.0, "2")),
+        ):
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "limits." + key):
+                    plan = _base_plan()
+                    plan["limits"][key] = value
+                    nr.normalize_and_validate_plan(plan)
+
+    def test_default_retry_cap_survives_resume_without_stagnation(self) -> None:
+        self._approve()
+        with mock.patch.object(nr, "_sleep_quota_backoff", return_value=30.0) as sleep:
+            for resume in (False, True):
+                rc, result = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=self.quota)
+                self.assertEqual(rc, nr.EXIT_BUDGET, result)
+                self.assertEqual(result["reason"], "max_quota_retries_exhausted")
+                self.assertEqual(result["sessions_used"], 3)
+                self.assertEqual(result["wall_used_s"], nr.get_status(self.state)["wall_used_s"])
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [30.0, 30.0])
+        self.assertEqual(len(self._events("QUOTA_BACKOFF")), 2)
+        self.assertFalse(self._events("VERIFY_FAIL"))
+
+    def test_zero_retries_blocks_even_if_worker_left_passing_files(self) -> None:
+        self._approve(max_quota_retries=0)
+        worker = [*self.success[:2], self.success[2] + "; raise SystemExit(75)"]
+        for resume in (False, True):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=worker)
+            self.assertEqual(rc, nr.EXIT_BUDGET, result)
+            self.assertEqual(result["sessions_used"], 1)
+        self.assertFalse(self._events("QUOTA_BACKOFF"))
+        self.assertFalse(self._events("VERIFY_PASS"))
+
+    def test_trailer_commit_cannot_bypass_quota_limit_on_resume(self) -> None:
+        self._approve(max_quota_retries=0)
+        worker = _make_worker(self.root, r"""
+import subprocess
+from pathlib import Path
+Path("m1.txt").write_text("OK1")
+subprocess.run(["git", "add", "m1.txt"], check=True)
+subprocess.run(["git", "commit", "-m", "partial\n\nNestra-Run: quota\nNestra-Milestone: M1\nNestra-Attempt: 1"], check=True)
+raise SystemExit(75)
+""")
+        for resume in (False, True):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=worker)
+            self.assertEqual(rc, nr.EXIT_BUDGET, result)
+            self.assertEqual(result["reason"], "max_quota_retries_exhausted")
+        self.assertFalse(self._events("RECONCILED_DONE"))
+        self.assertFalse(self._events("VERIFY_PASS"))
+
+    def _interrupt_backoff(self, worker, challenge=None) -> None:
+        real_sleep = time.sleep
+
+        def interrupt_slice(seconds):
+            real_sleep(seconds)
+            if seconds == 0.1:
+                os.kill(os.getpid(), signal.SIGINT)
+
+        with mock.patch.object(nr.time, "sleep", side_effect=interrupt_slice):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=worker,
+                                        challenge_argv=challenge)
+        self.assertEqual(rc, nr.EXIT_INTERRUPTED, result)
+
+    def test_sigint_charges_partial_wait_and_resume_finishes_only_remainder(self) -> None:
+        self._approve(quota_backoff_s=0.4, max_quota_retries=1)
+        worker = _make_worker(self.root, 'from pathlib import Path; Path("m1.txt").touch(); raise SystemExit(75)')
+        self._interrupt_backoff(worker)
+        first, = self._events("QUOTA_BACKOFF")
+        self.assertGreaterEqual(first["elapsed_s"], 0.09)
+        self.assertLess(first["elapsed_s"], 0.4)
+        self.assertEqual(nr.get_status(self.state)["sessions_used"], 1)
+
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.success)
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        self.assertEqual(result["sessions_used"], 2)
+        self.assertFalse(self._events("VERIFY_FAIL"))
+        waits = self._events("QUOTA_BACKOFF")
+        self.assertEqual(len(waits), 2)
+        self.assertAlmostEqual(sum(e["elapsed_s"] for e in waits), 0.4, delta=0.05)
+        self.assertEqual(result["wall_used_s"], nr.get_status(self.state)["wall_used_s"])
+
+    def test_resume_retries_quota_before_rechallenging_unchanged_diff(self) -> None:
+        self.plan["milestones"][0]["risk"] = ["security"]
+        self._approve(quota_backoff_s=0.2, max_quota_retries=1)
+        worker = _make_worker(self.root, """
+import os
+from pathlib import Path
+attempt = int(os.environ["NESTRA_ATTEMPT"])
+if attempt == 2:
+    raise SystemExit(75)
+Path("m1.txt").write_text("OK1")
+if attempt == 3:
+    Path("fixed.txt").touch()
+""")
+        review = _make_worker(self.root, """
+from pathlib import Path
+print("CHALLENGE_VERDICT: APPROVE" if Path("fixed.txt").exists() else "CHALLENGE_VERDICT: FIX_REQUIRED")
+""", "review.py")
+        self._interrupt_backoff(worker, review)
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=worker,
+                                    challenge_argv=review)
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        self.assertEqual([e["attempt"] for e in self._events("CHALLENGE_FAIL")], [1])
+        self.assertEqual([e["attempt"] for e in self._events("CHALLENGE_PASS")], [3])
+        self.assertFalse(self._events("STALLED"))
+
+    def test_quota_inside_resume_never_commits_passing_partial_work(self) -> None:
+        self._approve(quota_backoff_s=0.01)
+        worker = _make_worker(self.root, """
+import os
+from pathlib import Path
+Path("m1.txt").write_text("OK1")
+if os.environ["NESTRA_ATTEMPT"] == "1":
+    raise SystemExit(75)
+""")
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=worker)
+        self.assertEqual(rc, nr.EXIT_OK, result)
+        self.assertEqual([e["attempt"] for e in self._events("DONE")], [2])
+
+    def test_wait_clamped_to_wall_and_not_repeated_on_resume(self) -> None:
+        self._approve(wall_s=0.35, quota_backoff_s=1)
+        worker = nr.BoundedResult(75, "", "", 0.15, None, False, None)
+        with mock.patch.object(nr, "_run_bounded_argv", return_value=worker) as launch:
+            for resume in (False, True):
+                rc, result = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=self.quota)
+                self.assertEqual(rc, nr.EXIT_BUDGET, result)
+                self.assertEqual(result["reason"], "wall_s_exhausted")
+                self.assertAlmostEqual(result["wall_used_s"], 0.35, delta=0.05)
+            launch.assert_called_once()
+        wait, = self._events("QUOTA_BACKOFF")
+        self.assertAlmostEqual(wait["elapsed_s"], 0.2, delta=0.05)
+
+    def test_scope_violation_during_backoff_precedes_wall_stop_even_on_resume(self) -> None:
+        self.plan["permissions"]["allowed_scope"] = ["m1.txt"]
+        self._approve(wall_s=0.35, quota_backoff_s=1)
+        worker = nr.BoundedResult(75, "", "", 0.15, None, False, None)
+
+        def unexpected_edit(*args):
+            (self.state / "worktree" / "outside.txt").touch()
+            return 0.2
+
+        with mock.patch.object(nr, "_run_bounded_argv", return_value=worker) as launch, \
+                mock.patch.object(nr, "_sleep_quota_backoff", side_effect=unexpected_edit) as sleep:
+            for resume in (False, True):
+                rc, result = nr.execute_run(state_dir=self.state, is_resume=resume, worker_argv=self.quota)
+                self.assertEqual(rc, nr.EXIT_BLOCKED, result)
+                self.assertIn("scope_violation", result["reason"])
+                self.assertEqual(nr.get_status(self.state)["status"], "BLOCKED")
+            sleep.assert_called_once()
+            launch.assert_called_once()
+        self.assertFalse(self._events("BUDGET_EXHAUSTED"))
+        self.assertEqual(len(self._events("START")), 1)
+
+    def test_scope_violation_on_resume_prevents_remaining_wait(self) -> None:
+        self.plan["permissions"]["allowed_scope"] = ["m1.txt"]
+        self._approve(quota_backoff_s=1)
+        self._interrupt_backoff(self.quota)
+        (self.state / "worktree" / "outside.txt").touch()
+        with mock.patch.object(nr, "_sleep_quota_backoff", return_value=0.9) as sleep:
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=True, worker_argv=self.success)
+            self.assertEqual(rc, nr.EXIT_BLOCKED, result)
+            self.assertIn("scope_violation", result["reason"])
+            sleep.assert_not_called()
+        self.assertEqual(len(self._events("START")), 1)
+
+    def test_deadline_rechecked_between_slices(self) -> None:
+        self._approve(deadline_utc=TestAbsoluteDeadline.deadline, quota_backoff_s=1)
+        cutoff = TestAbsoluteDeadline.cutoff
+        worker = nr.BoundedResult(75, "", "", 0.15, None, False, None)
+        with mock.patch.object(nr, "_run_bounded_argv", return_value=worker) as launch, \
+                mock.patch.object(nr, "time", wraps=time) as clock:
+            clock.time.return_value = cutoff - 5
+            clock.sleep.side_effect = lambda _: setattr(clock.time, "return_value", cutoff)
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.quota)
+            self.assertEqual(rc, nr.EXIT_BUDGET, result)
+            self.assertEqual(result["reason"], "deadline_utc_exhausted")
+            clock.sleep.assert_called_once_with(0.1)
+            launch.assert_called_once()
+        self.assertEqual(len(self._events("QUOTA_BACKOFF")), 1)
+
+    def test_review_quota_remains_fail_closed(self) -> None:
+        self.plan["milestones"][0]["risk"] = ["security"]
+        self._approve(quota_backoff_s=0.01)
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.success,
+                                    challenge_argv=self.quota)
+        self.assertEqual(rc, nr.EXIT_BLOCKED, result)
+        self.assertEqual(result["reason"], "challenge_unavailable_rc_75")
+        self.assertFalse(self._events("QUOTA_BACKOFF"))
+        self.assertFalse(self._events("DONE"))
 
 
 class TestChallengeWatchdog(unittest.TestCase):
@@ -620,6 +1126,10 @@ elif ms == "M2":
             proc.send_signal(signal.SIGINT)
             out, err = proc.communicate(timeout=10.0)
             self.assertEqual(proc.returncode, nr.EXIT_INTERRUPTED, out + err)
+            digest = json.loads((state / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "INTERRUPTED")
+            self.assertIn("SIGINT", digest["blockers"][0])
+            self.assertIn("resume", digest["next_decision"])
 
             # Now resume: should verify recovered M1 passing work FIRST without spawning M1 attempt 2, then run M2!
             rc2, res2 = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
@@ -696,6 +1206,10 @@ if ms == "M2":
             rc1, res1 = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=w_good)
             self.assertEqual(rc1, nr.EXIT_BUDGET)
             self.assertEqual(res1["reason"], "sessions_exhausted")
+            digest = json.loads((s1 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "BUDGET_EXHAUSTED")
+            self.assertEqual(list(digest["commits"]), ["M1"])
+            self.assertIn("sessions", digest["blockers"][0])
 
             # 2) stagnation (2 consecutive failures with no test progress -> STALLED + offer_negotiate)
             repo2 = t / "repo2"
@@ -708,6 +1222,10 @@ if ms == "M2":
             self.assertEqual(rc2, nr.EXIT_STALLED)
             self.assertEqual(res2["reason"], "stagnation")
             self.assertTrue(res2["offer_negotiate"])
+            digest = json.loads((s2 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "STALLED")
+            self.assertEqual(digest["tests"][-1]["failed"], ["criterion:C1"])
+            self.assertIn("NEGOTIATE", digest["next_decision"])
             st2 = nr.get_status(s2)
             self.assertEqual(st2["sessions_used"], 2)  # stopped after 2 stagnant attempts, not 4!
 
@@ -879,9 +1397,14 @@ else:
             app_data = json.loads(app_path.read_text())
             app_data["plan_snapshot"]["criteria"][0]["check"] = ["true"]
             app_path.write_text(json.dumps(app_data))
+            journal_before = (s1 / "journal.jsonl").read_bytes()
             rc, res = nr.execute_run(state_dir=s1, is_resume=False, worker_argv=_make_worker(t, "pass", "noop.py"))
             self.assertEqual(rc, nr.EXIT_BLOCKED)
             self.assertIn("approval_integrity_error", res["reason"])
+            digest = json.loads((s1 / "evidence" / "digest.json").read_text())
+            self.assertEqual(digest["status"], "BLOCKED")
+            self.assertEqual(digest["blockers"], [res["reason"]])
+            self.assertEqual((s1 / "journal.jsonl").read_bytes(), journal_before)
 
             # P1.5: removing a milestone check in worktree .nestra/plan.json -> BLOCKED
             repo2 = t / "repo2"
