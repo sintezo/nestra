@@ -293,6 +293,26 @@ Mission Control uses the Python standard library. Living Eyes also needs a local
 
 ---
 
+## v0.8.1 — Private Gateway, Zero-Trust Device Pairing & Federated Nodes
+
+`v0.8.1` adds [`skill/scripts/nestra_auth.py`](skill/scripts/nestra_auth.py) and [`skill/scripts/nestra_gateway.py`](skill/scripts/nestra_gateway.py) so you can safely observe and control Mission Control from a phone or second computer (e.g. over `tailscale serve` or SSH forwarding) while keeping the server bound strictly to loopback:
+
+- **Zero-Trust Device Pairing (`nestra pair`, `nestra devices`):** single-use, short-lived, rate-limited pairing codes redeem atomically into 256-bit per-device bearer tokens stored only as salted HMAC-SHA256 digests (`0o600`, `O_NOFOLLOW`) with strictly orthogonal scopes (`read`, `chat`, `decide`, `admin`). Revocation disconnects live SSE streams immediately.
+- **Deny-by-default remote API (`/api/v1` + SSE replay):** public origins never receive loopback CSRF tokens, reject untrusted `X-Forwarded-*` / tailnet headers, block raw host filesystem browsing (`GET /api/browse` and raw `repo` paths — use `nestra projects add --id <slug> --repo <path>`), and forbid bearer tokens in URLs. `/api/v1/runs/<key>/events` streams `journal.jsonl` + `v0.7.7` live runtime events with `Last-Event-ID` replay and snapshot gap resets.
+- **Federated Multi-Node UI:** every Nestra host is an equal autonomous node (zero central SPOF); Mission Control aggregates runs from multiple paired peer nodes client-side with explicit CORS allowlists and online/offline indicators.
+- **Stale CSRF recovery & clean discovery:** restarting Mission Control refreshes session-bound CSRF tokens gracefully while preserving form fields (requiring deliberate confirmation), and default project discovery excludes `.t3` internal ancestry.
+
+```bash
+nestra gateway --port 8787 --origin https://host.tailnet.ts.net
+nestra ui --port 8787 --public-origin https://host.tailnet.ts.net
+nestra pair --scopes read,decide --label "Phone"
+nestra devices list
+nestra devices revoke <device_id>
+nestra projects add --id my-app --repo ~/Projects/my-app
+```
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:

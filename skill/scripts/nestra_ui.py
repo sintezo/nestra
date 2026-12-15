@@ -54,9 +54,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import nestra_auth as na  # noqa: E402
+import nestra_gateway as ng  # noqa: E402
 import nestra_run as nr  # noqa: E402
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -137,13 +139,17 @@ def _browse_root() -> Path:
 
 
 def _existing_roots(paths: Iterable[Path]) -> list[Path]:
+    include_hidden = os.environ.get("NESTRA_INCLUDE_HIDDEN_ROOTS", "").strip() == "1"
     roots = []
     for path in paths:
         try:
             path = path.expanduser()
             _reject_symlink_chain(path, label="project_root")
             if path.is_dir():
-                roots.append(path.resolve(strict=True))
+                resolved = path.resolve(strict=True)
+                if not include_hidden and ng.has_hidden_t3_ancestry(resolved):
+                    continue
+                roots.append(resolved)
         except (OSError, RuntimeError, ValueError):
             continue
     return list(dict.fromkeys(roots))
@@ -271,9 +277,11 @@ def _browse(path: str) -> dict[str, Any]:
                 current = prefix.resolve().joinpath(*current.parts[2:])
 
         def visible_under(base: Path) -> bool:
-            return current.is_relative_to(base) and not any(
-                part.startswith(".") for part in current.relative_to(base).parts
-            )
+            if not current.is_relative_to(base):
+                return False
+            if os.environ.get("NESTRA_INCLUDE_HIDDEN_ROOTS", "").strip() != "1" and ng.has_hidden_t3_ancestry(current):
+                return False
+            return not any(part.startswith(".") for part in current.relative_to(base).parts)
 
         if not visible_under(home):
             root = next((p for p in _explicit_roots() if visible_under(p)), None)
@@ -1160,6 +1168,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     #detail-root { gap:16px }
     summary,.diagnostics { padding:16px }
   }
+  .live-feed { margin-top:18px; padding:14px 16px; border:1px solid var(--line); border-radius:12px; background:#FCFBF8; font-size:13px }
+  .live-feed-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; color:var(--muted); font-weight:600 }
+  .live-feed-list { display:grid; gap:6px; max-height:150px; overflow-y:auto }
+  .live-item { display:flex; gap:8px; align-items:baseline; font-size:13px }
+  .live-item time { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
+  .live-item .badge { font-size:11px; padding:1px 6px; border-radius:6px; background:#EEEFEA; color:var(--muted); white-space:nowrap }
+  .live-item.credited .badge { background:#E7F5F0; color:#0C685F }
+  .node-tag { font-size:11px; padding:2px 7px; border-radius:99px; background:#F0EFEA; color:var(--muted); font-weight:500 }
+  .node-status-bar { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px 4px }
+  .node-chip { display:inline-flex; align-items:center; gap:5px; font-size:12px; padding:3px 9px; border-radius:99px; background:var(--white); border:1px solid var(--line); color:var(--muted) }
+  .node-chip::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--green) }
+  .node-chip.offline::before { background:var(--terra) }
+  #nodes-modal { width:min(560px,94vw); padding:28px }
+  #nodes-modal h3 { font-size:15px; font-weight:600; margin:18px 0 8px }
+  #nodes-modal input, #nodes-modal select { width:100%; padding:10px 12px; border:1px solid #D6D7CF; border-radius:9px; background:var(--white); font:inherit }
+  .pair-box { padding:14px; border-radius:12px; background:#E7F5F0; color:#0C685F; margin-top:10px; font-family:ui-monospace,SFMono-Regular,monospace; font-size:15px; letter-spacing:.06em; text-align:center }
+  .device-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; margin-bottom:8px; font-size:13px }
+  .device-row small { display:block; color:var(--muted) }
+  .pair-gate { max-width:460px; margin:40px auto; padding:32px }
+  .pair-gate input { width:100%; padding:12px; border:1px solid #D6D7CF; border-radius:9px; margin:12px 0; font:inherit }
+  @media (max-width:640px) {
+    #btn-nodes { padding:8px 10px; font-size:13px }
+  }
 </style>
 </head>
 <body>
@@ -1174,12 +1205,17 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <button class="plain" id="btn-refresh" aria-label="Refresh" title="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
       </button>
+      <button id="btn-nodes" title="Devices &amp; federated nodes">Nodes</button>
       <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add project</button>
     </div>
   </div>
 </header>
 <main class="wrap">
-  <aside><h2>Projects</h2><nav id="runs-list" aria-label="Projects"></nav></aside>
+  <aside>
+    <h2>Projects</h2>
+    <div id="nodes-bar" class="node-status-bar" hidden></div>
+    <nav id="runs-list" aria-label="Projects"></nav>
+  </aside>
   <section class="stage">
     <div id="toast" role="status"></div>
     <div id="detail-root"></div>
@@ -1229,12 +1265,50 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="frame-bar"><h3>Living Eyes</h3><button class="plain" aria-label="Close preview" autofocus>Close ×</button></div>
   <img alt="Full project preview">
 </dialog>
+<dialog id="nodes-modal" aria-labelledby="nodes-title">
+  <div class="frame-bar" style="padding:0;height:auto;margin-bottom:12px">
+    <h2 id="nodes-title" style="font:normal 26px var(--serif)">Nodes &amp; Devices</h2>
+    <button type="button" class="plain" id="btn-nodes-close" aria-label="Close">Close ×</button>
+  </div>
+  <section id="pair-create-section">
+    <h3>Pair a phone or laptop</h3>
+    <p class="meta" style="margin-top:0">Generate a 5-minute single-use code for Zero-Trust access over Tailscale Serve.</p>
+    <div class="row" style="margin-top:10px">
+      <input id="inp-pair-label" placeholder="Device label (e.g. iPhone)" style="flex:1 1 160px">
+      <select id="inp-pair-scopes" style="flex:0 1 160px">
+        <option value="read">Read only</option>
+        <option value="read,decide">Read + Decide</option>
+        <option value="read,chat,decide">Read + Chat + Decide</option>
+      </select>
+      <button type="button" id="btn-pair-create" class="primary">Create code</button>
+    </div>
+    <div id="pair-code-out" class="pair-box" hidden></div>
+    <h3>Paired devices</h3>
+    <div id="devices-list"><p class="meta">No paired devices yet.</p></div>
+  </section>
+  <section>
+    <h3>Federated peer nodes</h3>
+    <p class="meta" style="margin-top:0">Observe projects across multiple autonomous Nestra computers in one view.</p>
+    <div class="row" style="margin-top:10px">
+      <input id="inp-peer-url" placeholder="https://peer-node.tailnet.ts.net" style="flex:1 1 200px">
+      <input id="inp-peer-code" placeholder="Pairing code or token" style="flex:1 1 160px">
+      <button type="button" id="btn-peer-add">Connect node</button>
+    </div>
+    <p id="nodes-error" role="alert" style="color:#993E20;font-size:13px;margin-top:8px"></p>
+    <div id="peers-list" style="margin-top:10px"></div>
+  </section>
+</dialog>
 <script>
-const CSRF_TOKEN = __CSRF_TOKEN_JSON__;
+let csrfToken = __CSRF_TOKEN_JSON__;
+const IS_REMOTE_GATEWAY = __IS_REMOTE_GATEWAY_JSON__;
+const LOCAL_NODE_ID = __NODE_ID_JSON__;
+const TOKEN_STORAGE_KEY = "nestra_device_token::" + location.origin;
+const PEERS_STORAGE_KEY = "nestra_peer_nodes_v1";
 const byId = id => document.getElementById(id);
 const root = byId("detail-root");
 const lightbox = byId("lightbox");
 const modal = byId("approve-modal");
+const nodesModal = byId("nodes-modal");
 let runs = [];
 let selectedKey = null;
 let techDrawerOpen = false;
@@ -1246,29 +1320,144 @@ let detailRequest = 0;
 let listRequest = 0;
 let refreshing = false;
 let toastTimer;
+let sseAbort = null;
+let sseTargetKey = "";
+let liveActivity = [];
+let peerStatuses = [];
+
+function getLocalToken() {
+  try { return localStorage.getItem(TOKEN_STORAGE_KEY) || ""; } catch { return ""; }
+}
+function setLocalToken(tok) {
+  try { if (tok) localStorage.setItem(TOKEN_STORAGE_KEY, tok); else localStorage.removeItem(TOKEN_STORAGE_KEY); } catch {}
+}
+function getPeers() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PEERS_STORAGE_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter(p => p && p.url && p.token) : [];
+  } catch { return []; }
+}
+function savePeers(peers) {
+  try { localStorage.setItem(PEERS_STORAGE_KEY, JSON.stringify(peers)); } catch {}
+}
+function splitCompositeKey(ckey) {
+  if (!ckey || !ckey.includes("::")) return { peerUrl: "", runKey: ckey || "" };
+  const idx = ckey.indexOf("::");
+  return { peerUrl: ckey.slice(0, idx), runKey: ckey.slice(idx + 2) };
+}
+function findPeer(peerUrl) {
+  return getPeers().find(p => p.url === peerUrl) || null;
+}
 
 function esc(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
-async function apiGet(path) {
-  const res = await fetch(path, { headers: { "Accept": "application/json" } });
+function intVal(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+}
+const activeBlobUrls = new Set();
+function revokeBlobUrls() {
+  for (const u of activeBlobUrls) {
+    try { URL.revokeObjectURL(u); } catch {}
+  }
+  activeBlobUrls.clear();
+}
+function useAuthBlobForCurrent() {
+  const { peerUrl } = splitCompositeKey(selectedKey);
+  return Boolean(peerUrl || IS_REMOTE_GATEWAY || getLocalToken());
+}
+async function fetchBlobUrl(url, peerUrl = "", mode = "text") {
+  const res = await fetch(url, { headers: authHeadersFor(peerUrl) });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const buf = await res.arrayBuffer();
+  let mime = "text/plain; charset=utf-8";
+  if (mode === "image") {
+    const bytes = new Uint8Array(buf);
+    const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47
+      && bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
+    if (!isPng) throw new Error("invalid_png_signature");
+    mime = "image/png";
+  }
+  const blob = new Blob([buf], { type: mime });
+  const objUrl = URL.createObjectURL(blob);
+  activeBlobUrls.add(objUrl);
+  return objUrl;
+}
+function hydrateAuthImages(container) {
+  if (!container) return;
+  const { peerUrl } = splitCompositeKey(selectedKey);
+  container.querySelectorAll("img[data-auth-src]").forEach(async img => {
+    const src = img.dataset.authSrc;
+    if (!src || img.dataset.loadedSrc === src) return;
+    img.dataset.loadedSrc = src;
+    try {
+      const objUrl = await fetchBlobUrl(src, peerUrl, "image");
+      if (img.isConnected && img.dataset.authSrc === src) img.src = objUrl;
+    } catch {}
+  });
+}
+function authHeadersFor(peerUrl) {
+  const headers = { "Accept": "application/json" };
+  if (peerUrl) {
+    const peer = findPeer(peerUrl);
+    if (peer?.token) headers["Authorization"] = "Bearer " + peer.token;
+  } else {
+    const tok = getLocalToken();
+    if (tok) headers["Authorization"] = "Bearer " + tok;
+  }
+  return headers;
+}
+async function refreshCsrfToken() {
+  if (IS_REMOTE_GATEWAY) return false;
+  try {
+    const res = await fetch("/api/csrf", { headers: { "Accept": "application/json" } });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+      csrfToken = data.csrf_token;
+      return true;
+    }
+  } catch {}
+  return false;
+}
+async function apiGet(path, peerUrl = "") {
+  const res = await fetch((peerUrl || "") + path, { headers: authHeadersFor(peerUrl) });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
+  if (!res.ok) {
+    const err = new Error(data.error || data.message || ("HTTP " + res.status));
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
-async function apiPost(path, body) {
-  const res = await fetch(path, {
+async function apiPost(path, body, peerUrl = "") {
+  const headers = Object.assign({ "Content-Type": "application/json" }, authHeadersFor(peerUrl));
+  if (!peerUrl && !headers["Authorization"] && csrfToken) {
+    headers["X-Nestra-CSRF"] = csrfToken;
+  }
+  const res = await fetch((peerUrl || "") + path, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Nestra-CSRF": CSRF_TOKEN,
-    },
+    headers,
     body: JSON.stringify(body || {}),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || data.message || ("HTTP " + res.status));
+  if (!res.ok) {
+    // Friendly session-bound CSRF recovery after UI restart: refresh token, keep form inputs, require explicit re-click.
+    if (!peerUrl && res.status === 403 && data.error === "invalid_csrf_token") {
+      const ok = await refreshCsrfToken();
+      if (ok) {
+        const msg = "Mission Control restarted — session refreshed. Your inputs were kept; click again to confirm.";
+        showToast(msg);
+        throw new Error(msg);
+      }
+    }
+    const err = new Error(data.error || data.message || ("HTTP " + res.status));
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -1319,13 +1508,30 @@ function reason(d) {
   return "Autopilot could not continue safely. Review the issue before resuming.";
 }
 
-function renderRuns(runs) {
-  const html = runs.map(r => `
-    <button class="run-card ${r.run_key === selectedKey ? 'active' : ''}" data-key="${esc(r.run_key)}"
-            aria-current="${r.run_key === selectedKey}">
+function renderNodesBar() {
+  const bar = byId("nodes-bar");
+  if (!peerStatuses.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  update(bar, peerStatuses.map(n =>
+    `<span class="node-chip ${n.online ? "" : "offline"}">${esc(n.label)}</span>`
+  ).join(""));
+}
+
+function renderRuns(list) {
+  const html = list.map(r => {
+    const ckey = r._ckey || r.run_key;
+    const nodeBadge = r._peerLabel ? `<span class="node-tag">${esc(r._peerLabel)}</span>` : "";
+    return `
+    <button class="run-card ${ckey === selectedKey ? 'active' : ''}" data-key="${esc(ckey)}"
+            aria-current="${ckey === selectedKey}">
       <span class="row"><span class="run-name">${projectName(r)}</span>${pill(r.status)}</span>
-      <span class="meta"><span>${r.milestones_done} / ${r.milestones_total} steps</span><span>on ${esc(r.host_name)}</span></span>
-    </button>`).join("") || "<p>No approved projects yet.</p>";
+      <span class="meta"><span>${intVal(r.milestones_done)} / ${intVal(r.milestones_total)} steps</span><span>on ${esc(r.host_name)}</span>${nodeBadge}</span>
+    </button>`;
+  }).join("") || "<p>No approved projects yet.</p>";
   update(byId("runs-list"), html);
 }
 
@@ -1389,25 +1595,27 @@ async function copyBrainstorm(d) {
 }
 
 function hero(d) {
-  const steps = d.milestones || [];
+  const steps = Array.isArray(d.milestones) ? d.milestones : [];
   const current = steps.find(m => m.status !== "DONE");
-  const done = d.milestones_done, total = d.milestones_total;
+  const done = intVal(d.milestones_done), total = intVal(d.milestones_total);
+  const pct = total ? Math.min(100, Math.round(100 * done / total)) : 0;
   const checklist = steps.map(m => {
     const state = m.status === "DONE" ? "done" : m === current ? "current" : "upcoming";
     return `<li class="${state}"><i role="img" aria-label="${state}">${state === "done" ? icon("check") : ""}</i>${esc(m.title)}</li>`;
   }).join("");
-  const goal = d.goal.trim().split(/(?<=[.!?])\s+|\n/)[0];
+  const goal = String(d.goal || "").trim().split(/(?<=[.!?])\s+|\n/)[0];
   return `<div class="row"><h2>${projectName(d)}</h2>${pill(d.status)}</div>
     <p class="host">${icon("host")} ${d.is_running ? "Running" : "Last run"} on ${esc(d.host_name)}</p>
     <p class="goal">${esc(goal)}</p>
     ${decision(d, current)}
-    ${total ? `<div class="step-label">${done} of ${total} steps complete<span>${Math.round(100*done/total)}%</span></div>
+    ${total ? `<div class="step-label">${done} of ${total} steps complete<span>${pct}%</span></div>
       <progress aria-label="Steps complete" value="${done}" max="${total}"></progress>
       <ol class="steps ${tone(d.status)}">${checklist}</ol>` : ""}`;
 }
 
 function evidenceUrl(name) {
-  return `/api/runs/${encodeURIComponent(selectedKey)}/evidence/${encodeURIComponent(name)}`;
+  const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+  return `${peerUrl}/api/v1/runs/${encodeURIComponent(runKey)}/evidence/${encodeURIComponent(name)}`;
 }
 function morningDigest(d) {
   const g = d.digest;
@@ -1431,7 +1639,7 @@ function morningDigest(d) {
     ? `<dt>${title}</dt>${rows.map(row => `<dd>${row}</dd>`).join("")}` : "";
   const links = [["digest.md","Markdown"], ["digest.html","HTML source"], ["digest.json","JSON"]]
     .filter(([name]) => name === "digest.json" || d.evidence.other.includes(name))
-    .map(([name, title]) => `<a href="${evidenceUrl(name)}" target="_blank" rel="noopener">${title}</a>`).join("");
+    .map(([name, title]) => `<a href="${esc(evidenceUrl(name))}" data-evidence-link="1" target="_blank" rel="noopener">${title}</a>`).join("");
   const stats = [
     latest?.total_checks != null && `${text(latest.passed_checks)} of ${text(latest.total_checks)} checks passed`,
     g.sessions_used != null && `${text(g.sessions_used)} ${g.sessions_used === 1 ? "session" : "sessions"}`,
@@ -1450,16 +1658,18 @@ function morningDigest(d) {
   </section>`;
 }
 function result(d, hasDigest) {
-  const images = d.evidence?.images || [];
+  const images = Array.isArray(d.evidence?.images) ? d.evidence.images : [];
   if (images.length) {
     const url = name => evidenceUrl(name) + "?v=" + encodeURIComponent(d.evidence.image_times?.[name] || "");
+    const useBlob = useAuthBlobForCurrent();
+    const imgAttr = u => useBlob ? `data-auth-src="${esc(u)}"` : `src="${esc(u)}"`;
     const thumbs = images.length > 1 ? images.map((name,i) => `
-      <button class="thumb" data-preview="${url(name)}"><img loading="lazy" src="${url(name)}" alt="View screenshot ${i+1}"></button>`).join("") : "";
+      <button class="thumb" data-preview="${esc(url(name))}"><img loading="lazy" ${imgAttr(url(name))} alt="View screenshot ${i+1}"></button>`).join("") : "";
     return `<section class="panel preview">
       <div class="frame-bar"><span class="dots"></span><h3>Living Eyes</h3>
-        <button class="plain" aria-label="Expand preview" data-preview="${url(images[0])}">${icon("expand")}</button>
+        <button class="plain" aria-label="Expand preview" data-preview="${esc(url(images[0]))}">${icon("expand")}</button>
       </div>
-      <button class="capture" data-preview="${url(images[0])}"><img src="${url(images[0])}" alt="Latest project preview"></button>
+      <button class="capture" data-preview="${esc(url(images[0]))}"><img ${imgAttr(url(images[0]))} alt="Latest project preview"></button>
       ${thumbs ? `<div class="thumbs">${thumbs}</div>` : ""}
     </section>`;
   }
@@ -1472,12 +1682,16 @@ function result(d, hasDigest) {
 }
 
 function renderChanges(card, data) {
-  const {files, commits, dirty_files, total_insertions, total_deletions} = data;
+  const files = Array.isArray(data.files) ? data.files : [];
+  const commits = Array.isArray(data.commits) ? data.commits : [];
+  const dirty_files = Array.isArray(data.dirty_files) ? data.dirty_files : [];
+  const total_insertions = intVal(data.total_insertions);
+  const total_deletions = intVal(data.total_deletions);
   card.hidden = !data.available || !(files.length || commits.length || dirty_files.length);
   if (card.hidden) return;
   const rows = files.map(f => `<div class="file"><code>${esc(f.path)}</code>${f.binary
     ? "<small>Binary</small>"
-    : `<span class="added">+${f.insertions}</span><span class="removed">-${f.deletions}</span>`}</div>`);
+    : `<span class="added">+${intVal(f.insertions)}</span><span class="removed">-${intVal(f.deletions)}</span>`}</div>`);
   for (const path of dirty_files) rows.push(`<div class="file"><code>${esc(path)}</code><small>Uncommitted</small></div>`);
   const count = commits.length;
   const summary = `${files.length} file${files.length === 1 ? "" : "s"} · +${total_insertions} / -${total_deletions} · ${count}${count === 30 ? "+" : ""} commit${count === 1 ? "" : "s"}`;
@@ -1521,10 +1735,11 @@ async function loadChanges(d, request) {
     changesCache = null;
     return;
   }
+  const { peerUrl, runKey } = splitCompositeKey(selectedKey);
   const key = JSON.stringify([selectedKey,d.worktree_head,d.worktree_dirty]);
   if (changesCache?.key !== key) {
     card.hidden = true;
-    changesCache = {key, pending:apiGet(`/api/runs/${encodeURIComponent(selectedKey)}/changes`)};
+    changesCache = {key, pending:apiGet(`/api/v1/runs/${encodeURIComponent(runKey)}/changes`, peerUrl)};
   }
   const cache = changesCache;
   if (cache.rendered) return;
@@ -1561,11 +1776,101 @@ function update(node, html) {
   node.innerHTML = html;
   node.rendered = html;
 }
+let sseCursor = "";
+let sseTimer = null;
+
+function stopLiveStream() {
+  if (sseTimer) {
+    clearTimeout(sseTimer);
+    sseTimer = null;
+  }
+  if (sseAbort) {
+    try { sseAbort.abort(); } catch {}
+    sseAbort = null;
+  }
+  sseTargetKey = "";
+  sseCursor = "";
+}
+
+function renderLiveFeed() {
+  const box = root.querySelector(".live-feed");
+  if (!box) return;
+  const runtimeOnly = liveActivity.filter(ev => ev.source !== "journal");
+  if (!runtimeOnly.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const rows = runtimeOnly.slice(-12).reverse().map(ev => `
+    <div class="live-item ${ev.credited_progress ? "credited" : ""}">
+      <time>${esc((ev.ts || "").slice(11, 19))}</time>
+      <span class="badge">${esc(ev.kind || ev.source || "event")}</span>
+      <span>${esc(ev.summary || "")}</span>
+    </div>`).join("");
+  update(box.querySelector(".live-feed-list"), rows);
+}
+
+async function pollLiveStreamStep(ckey) {
+  if (sseTargetKey !== ckey) return;
+  const { peerUrl, runKey } = splitCompositeKey(ckey);
+  try {
+    const headers = Object.assign({ "Accept": "text/event-stream" }, authHeadersFor(peerUrl));
+    if (sseCursor) headers["Last-Event-ID"] = sseCursor;
+    const res = await fetch(`${peerUrl}/api/v1/runs/${encodeURIComponent(runKey)}/events?once=1`, { headers });
+    if (sseTargetKey !== ckey) return;
+    if (res.status === 401 && !peerUrl && IS_REMOTE_GATEWAY) {
+      setLocalToken("");
+      renderPairingGate("This device was revoked. Pair again to continue.");
+      stopLiveStream();
+      return;
+    }
+    if (!res.ok) return;
+    const text = await res.text();
+    if (sseTargetKey !== ckey) return;
+    for (const block of text.split("\n\n")) {
+      let evName = "message";
+      const dataLines = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("id:")) sseCursor = line.slice(3).trim();
+        else if (line.startsWith("event:")) evName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) continue;
+      try {
+        const payload = JSON.parse(dataLines.join("\n"));
+        if (evName === "revoked") {
+          if (!peerUrl) { setLocalToken(""); renderPairingGate("This device was revoked. Pair again to continue."); }
+          stopLiveStream();
+          return;
+        }
+        if (evName === "activity") {
+          liveActivity.push(payload);
+          if (liveActivity.length > 60) liveActivity = liveActivity.slice(-60);
+        }
+      } catch {}
+    }
+    renderLiveFeed();
+  } catch {}
+  if (sseTargetKey === ckey) {
+    sseTimer = setTimeout(() => pollLiveStreamStep(ckey), 2000);
+  }
+}
+
+function connectLiveStream(ckey) {
+  if (!ckey || sseTargetKey === ckey) return;
+  stopLiveStream();
+  sseTargetKey = ckey;
+  sseCursor = "";
+  liveActivity = [];
+  pollLiveStreamStep(ckey);
+}
+
 function renderDetail(d) {
   currentDetail = d;
   if (!root.querySelector(".hero")) {
     root.innerHTML = `<section class="panel hero"></section>
       <section class="panel changes" hidden></section>
+      <section class="panel live-feed" hidden><div class="live-feed-head"><span>Live Activity (SSE)</span><span>Streaming</span></div><div class="live-feed-list"></div></section>
       <details class="tech-drawer">
         <summary>${icon("arrow")} Technical details &amp; diagnostics<small></small></summary>
         <div class="diagnostics">
@@ -1580,6 +1885,7 @@ function renderDetail(d) {
     drawer.ontoggle = () => { if (drawer.isConnected) techDrawerOpen = drawer.open; };
   }
   update(root.querySelector(".hero"), hero(d));
+  renderLiveFeed();
   const drawer = root.querySelector(".tech-drawer");
   const digest = morningDigest(d);
   if (drawer.digest !== digest) {
@@ -1592,8 +1898,9 @@ function renderDetail(d) {
     root.querySelector(".preview,.report")?.remove();
     root.querySelector(".changes").insertAdjacentHTML("beforebegin", preview);
     drawer.preview = preview;
+    hydrateAuthImages(root.querySelector(".preview"));
   }
-  drawer.querySelector("small").textContent = `${d.journal_entries} events`;
+  drawer.querySelector("small").textContent = `${intVal(d.journal_entries)} events`;
   update(drawer.querySelector(".metadata"), diagnostics(d));
   const events = (d.journal || []).slice().reverse().map(e => `
     <div class="event"><time>#${esc(e.seq)} · ${esc((e.ts || "").slice(11,19))}</time>
@@ -1605,6 +1912,48 @@ function renderDetail(d) {
   ).join("") || "No logs yet.");
 }
 
+function renderPairingGate(message = "") {
+  stopLiveStream();
+  byId("runs-list").replaceChildren();
+  const existingForm = byId("pair-gate-form");
+  if (existingForm) {
+    if (message) byId("pair-gate-err").textContent = message;
+    return;
+  }
+  root.innerHTML = `<section class="panel pair-gate">
+    <h2>Pair this device</h2>
+    <p class="goal" style="margin:10px 0 14px">Enter the single-use pairing code generated on your Nestra host (<code>nestra pair</code> or Nodes → Create code).</p>
+    <form id="pair-gate-form">
+      <label for="inp-gate-code">Pairing code</label>
+      <input id="inp-gate-code" required placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off">
+      <label for="inp-gate-label">Device name</label>
+      <input id="inp-gate-label" placeholder="Phone / Laptop" value="Browser">
+      <p id="pair-gate-err" role="alert" style="color:#993E20;font-size:13px">${esc(message)}</p>
+      <button class="primary" style="width:100%;margin-top:8px">Pair &amp; connect</button>
+    </form>
+  </section>`;
+  byId("pair-gate-form").onsubmit = async ev => {
+    ev.preventDefault();
+    const code = byId("inp-gate-code").value.trim();
+    const label = byId("inp-gate-label").value.trim() || "Browser";
+    byId("pair-gate-err").textContent = "";
+    try {
+      const res = await fetch("/api/v1/pair/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ code, label }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || ("HTTP " + res.status));
+      setLocalToken(data.token);
+      showToast("Device paired (" + (data.scopes || []).join(", ") + ").");
+      refreshAll();
+    } catch (err) {
+      byId("pair-gate-err").textContent = err.message;
+    }
+  };
+}
+
 async function chooseProject(key) {
   const request = ++detailRequest;
   if (key !== selectedKey) {
@@ -1613,6 +1962,9 @@ async function chooseProject(key) {
     techDrawerOpen = false;
     diffDrawerOpen = false;
     changesCache = null;
+    liveActivity = [];
+    stopLiveStream();
+    revokeBlobUrls();
     lightbox.close();
     root.replaceChildren();
   }
@@ -1621,11 +1973,15 @@ async function chooseProject(key) {
     return;
   }
   try {
-    const run = runs.find(r => r.run_key === key);
-    const detail = run.status === "CORRUPT" ? run : await apiGet("/api/runs/" + encodeURIComponent(key));
+    const run = runs.find(r => (r._ckey || r.run_key) === key);
+    if (!run) return;
+    const { peerUrl, runKey } = splitCompositeKey(key);
+    const detail = run.status === "CORRUPT" ? run : await apiGet("/api/v1/runs/" + encodeURIComponent(runKey), peerUrl);
     if (request === detailRequest) {
       renderDetail(detail);
       loadChanges(detail, request);
+      if (detail.is_running) connectLiveStream(key);
+      else stopLiveStream();
     }
   } catch (e) {
     if (request === detailRequest) showToast("Could not update this project. Try refreshing.");
@@ -1633,15 +1989,43 @@ async function chooseProject(key) {
 }
 
 async function refreshAll(preferredKey) {
+  if (IS_REMOTE_GATEWAY && !getLocalToken()) {
+    const indicator = byId("poll-indicator");
+    indicator.textContent = "Pair required";
+    indicator.className = "offline";
+    renderPairingGate();
+    return;
+  }
   const request = ++listRequest;
   refreshing = true;
   const indicator = byId("poll-indicator");
   try {
-    const data = await apiGet("/api/runs");
+    const data = await apiGet("/api/v1/runs");
     if (request !== listRequest) return;
-    runs = data.runs;
+    const combined = (data.runs || []).map(r => Object.assign({}, r, { _ckey: r.run_key, _peerUrl: "", _peerLabel: "" }));
+    const peers = getPeers();
+    const statuses = peers.length ? [{ label: "This node", online: true }] : [];
+    await Promise.all(peers.map(async peer => {
+      try {
+        const pData = await apiGet("/api/v1/runs", peer.url);
+        statuses.push({ label: peer.label || peer.url, online: true });
+        for (const r of (pData.runs || [])) {
+          combined.push(Object.assign({}, r, {
+            _ckey: peer.url + "::" + r.run_key,
+            _peerUrl: peer.url,
+            _peerLabel: peer.label || r.host_name || "Peer",
+          }));
+        }
+      } catch {
+        statuses.push({ label: peer.label || peer.url, online: false });
+      }
+    }));
+    if (request !== listRequest) return;
+    peerStatuses = statuses;
+    renderNodesBar();
+    runs = combined;
     const preferred = preferredKey || selectedKey;
-    const key = runs.some(r => r.run_key === preferred) ? preferred : runs[0]?.run_key;
+    const key = runs.some(r => r._ckey === preferred) ? preferred : runs[0]?._ckey;
     const pending = chooseProject(key);
     renderRuns(runs);
     await pending;
@@ -1650,6 +2034,11 @@ async function refreshAll(preferredKey) {
     indicator.className = "";
   } catch (e) {
     if (request !== listRequest) return;
+    if (e.status === 401 && IS_REMOTE_GATEWAY) {
+      setLocalToken("");
+      renderPairingGate("Session unauthorized or revoked. Pair this device again.");
+      return;
+    }
     indicator.textContent = "Offline";
     indicator.className = "offline";
   } finally {
@@ -1664,13 +2053,32 @@ byId("runs-list").onclick = event => {
   renderRuns(runs);
 };
 root.onclick = async event => {
+  const link = event.target.closest("a[data-evidence-link]");
+  if (link && useAuthBlobForCurrent()) {
+    event.preventDefault();
+    try {
+      const { peerUrl } = splitCompositeKey(selectedKey);
+      const blobUrl = await fetchBlobUrl(link.getAttribute("href"), peerUrl, "text");
+      window.open(blobUrl, "_blank", "noopener");
+    } catch { showToast("Unable to open evidence file."); }
+    return;
+  }
   const button = event.target.closest("button");
   if (!button) return;
   if (button.id === "btn-brainstorm") return copyBrainstorm(currentDetail);
   if (button.dataset.preview) {
-    lightbox.querySelector("img").src = button.dataset.preview;
-    lightbox.showModal();
-    lightbox.scrollTop = 0;
+    const imgEl = lightbox.querySelector("img");
+    if (useAuthBlobForCurrent()) {
+      const { peerUrl } = splitCompositeKey(selectedKey);
+      imgEl.removeAttribute("src");
+      lightbox.showModal();
+      lightbox.scrollTop = 0;
+      try { imgEl.src = await fetchBlobUrl(button.dataset.preview, peerUrl, "image"); } catch {}
+    } else {
+      imgEl.src = button.dataset.preview;
+      lightbox.showModal();
+      lightbox.scrollTop = 0;
+    }
     return;
   }
   const key = selectedKey;
@@ -1681,7 +2089,8 @@ root.onclick = async event => {
     viewer.hidden = false;
     viewer.textContent = "Loading…";
     try {
-      const response = await fetch(evidenceUrl(name));
+      const { peerUrl } = splitCompositeKey(key);
+      const response = await fetch(evidenceUrl(name), { headers: authHeadersFor(peerUrl) });
       if (!response.ok) throw new Error();
       const text = await response.text();
       if (key === selectedKey && name === activeLogName) viewer.textContent = text;
@@ -1694,12 +2103,14 @@ root.onclick = async event => {
   if (!command) return;
   button.disabled = true;
   try {
-    const res = await apiPost(`/api/runs/${encodeURIComponent(key)}/${command}`, {});
+    const { peerUrl, runKey } = splitCompositeKey(key);
+    const res = await apiPost(`/api/v1/runs/${encodeURIComponent(runKey)}/actions/${command}`, {}, peerUrl);
     if (command === "stop") showToast(res.stopped ? "Pause requested." : "Autopilot is already stopped.");
     else showToast(res.noop ? "Project already complete." : "Autopilot started. You can close this window.");
     await refreshAll();
   } catch (e) {
     showToast(e.message === "runner_pid_unknown" ? "Pause this project where it was started."
+      : e.message.includes("restarted") ? e.message
       : "Could not " + (command === "stop" ? "pause" : command) + " Autopilot. Refresh and try again.");
   } finally {
     button.disabled = false;
@@ -1880,6 +2291,104 @@ form.onsubmit = async event => {
   }
 };
 
+async function renderNodesModal() {
+  byId("nodes-error").textContent = "";
+  byId("pair-code-out").hidden = true;
+  const peersEl = byId("peers-list");
+  const peers = getPeers();
+  peersEl.innerHTML = peers.map((p, idx) => `
+    <div class="device-row">
+      <div><strong>${esc(p.label || p.url)}</strong><small>${esc(p.url)}</small></div>
+      <button type="button" data-remove-peer="${idx}">Remove</button>
+    </div>`).join("") || '<p class="meta">No peer nodes connected yet.</p>';
+  const devEl = byId("devices-list");
+  try {
+    const data = await apiGet("/api/v1/devices");
+    byId("pair-create-section").hidden = false;
+    devEl.innerHTML = (data.devices || []).map(d => `
+      <div class="device-row">
+        <div><strong>${esc(d.label)}</strong><small>${esc((d.scopes || []).join(", "))} · ${d.active ? "Active" : "Revoked"}</small></div>
+        ${d.active ? `<button type="button" data-revoke="${esc(d.device_id)}">Revoke</button>` : ""}
+      </div>`).join("") || '<p class="meta">No paired devices yet.</p>';
+  } catch {
+    byId("pair-create-section").hidden = IS_REMOTE_GATEWAY;
+  }
+}
+
+byId("btn-nodes").onclick = () => { nodesModal.showModal(); renderNodesModal(); };
+byId("btn-nodes-close").onclick = () => nodesModal.close();
+byId("btn-pair-create").onclick = async () => {
+  byId("nodes-error").textContent = "";
+  try {
+    const label = byId("inp-pair-label").value.trim() || "Paired device";
+    const scopes = byId("inp-pair-scopes").value.split(",").map(s => s.trim()).filter(Boolean);
+    const ch = await apiPost("/api/v1/pair/start", { label, scopes });
+    const out = byId("pair-code-out");
+    out.textContent = `${ch.code}  (valid ${ch.ttl_seconds}s · single-use)`;
+    out.hidden = false;
+  } catch (e) {
+    byId("nodes-error").textContent = e.message;
+  }
+};
+nodesModal.onclick = async ev => {
+  const revBtn = ev.target.closest("[data-revoke]");
+  if (revBtn) {
+    try {
+      await apiPost(`/api/v1/devices/${encodeURIComponent(revBtn.dataset.revoke)}/revoke`, {});
+      showToast("Device revoked immediately.");
+      renderNodesModal();
+    } catch (e) { byId("nodes-error").textContent = e.message; }
+    return;
+  }
+  const remBtn = ev.target.closest("[data-remove-peer]");
+  if (remBtn) {
+    const peers = getPeers();
+    peers.splice(Number(remBtn.dataset.removePeer), 1);
+    savePeers(peers);
+    renderNodesModal();
+    refreshAll();
+  }
+};
+byId("btn-peer-add").onclick = async () => {
+  byId("nodes-error").textContent = "";
+  const rawUrl = byId("inp-peer-url").value.trim().replace(/\/+$/, "");
+  const credential = byId("inp-peer-code").value.trim();
+  if (!rawUrl || !credential) {
+    byId("nodes-error").textContent = "Enter both the peer node URL and a pairing code or bearer token.";
+    return;
+  }
+  try {
+    let token = credential;
+    let label = rawUrl;
+    if (!credential.startsWith("nst_")) {
+      const res = await fetch(rawUrl + "/api/v1/pair/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ code: credential, label: "Federated Mission Control" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || ("HTTP " + res.status));
+      token = data.token;
+      label = data.hostname || rawUrl;
+    } else {
+      const info = await fetch(rawUrl + "/api/v1/node", { headers: { "Authorization": "Bearer " + token, "Accept": "application/json" } });
+      const data = await info.json();
+      if (!info.ok) throw new Error(data.error || ("HTTP " + info.status));
+      label = data.hostname || rawUrl;
+    }
+    const peers = getPeers().filter(p => p.url !== rawUrl);
+    peers.push({ url: rawUrl, token, label });
+    savePeers(peers);
+    byId("inp-peer-url").value = "";
+    byId("inp-peer-code").value = "";
+    showToast("Connected peer node: " + label);
+    renderNodesModal();
+    refreshAll();
+  } catch (e) {
+    byId("nodes-error").textContent = e.message;
+  }
+};
+
 refreshAll();
 setInterval(() => { if (!refreshing) refreshAll(); }, 2500);
 </script>
@@ -1907,12 +2416,36 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         csrf_token: str,
         worker_argv: list[str] | None = None,
         challenge_argv: list[str] | None = None,
+        auth_dir: Path | None = None,
+        public_origins: Iterable[str] = (),
+        cors_origins: Iterable[str] = (),
+        max_sse_connections: int = ng._MAX_SSE_CONNECTIONS,
+        sse_poll_interval: float = 0.5,
+        sse_heartbeat_interval: float = 10.0,
     ) -> None:
         self.address_family = socket.AF_INET6 if ":" in str(server_address[0]) else socket.AF_INET
         self.runs_root = runs_root
         self.csrf_token = csrf_token
         self.worker_argv = worker_argv
         self.challenge_argv = challenge_argv
+        resolved_auth_dir = auth_dir if auth_dir is not None else na.default_auth_dir()
+        self.device_store = na.DeviceStore(resolved_auth_dir)
+        self.node_id = self.device_store.get_node_id()
+        self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
+        self.public_origins = tuple(
+            dict.fromkeys(
+                ng.normalize_origin(o, allow_http_loopback=False, reject_loopback=True)
+                for o in public_origins
+                if o and o.strip()
+            )
+        )
+        self.cors_origins = tuple(
+            dict.fromkeys(ng.normalize_origin(o, allow_http_loopback=True) for o in cors_origins if o and o.strip())
+        )
+        self.sse_limiter = ng.SSEConnectionLimiter(max_sse_connections)
+        self.sse_poll_interval = max(0.05, float(sse_poll_interval))
+        self.sse_heartbeat_interval = max(0.5, float(sse_heartbeat_interval))
+        self.device_store.add_revocation_listener(self.sse_limiter.notify_revoked)
         self._scan_lock = threading.Lock()
         self._scan: concurrent.futures.Future | None = None
         super().__init__(server_address, _MissionControlHandler)
@@ -1943,6 +2476,16 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def _cors_headers(self, ctx: ng.GatewayContext | None) -> dict[str, str]:
+        if ctx is None or not ctx.cors_origin:
+            return {}
+        return {
+            "Access-Control-Allow-Origin": ctx.cors_origin,
+            "Vary": "Origin",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        }
+
     def _send_bytes(
         self,
         code: int,
@@ -1950,6 +2493,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         content_type: str,
         *,
         extra_headers: dict[str, str] | None = None,
+        ctx: ng.GatewayContext | None = None,
     ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
@@ -1957,133 +2501,340 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        for k, v in (extra_headers or {}).items():
+        merged = self._cors_headers(ctx)
+        if extra_headers:
+            merged.update(extra_headers)
+        for k, v in merged.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-        self._send_bytes(code, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+    def _send_json(
+        self,
+        code: int,
+        payload: dict[str, Any],
+        *,
+        ctx: ng.GatewayContext | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self._send_bytes(
+            code,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
+            extra_headers=extra_headers,
+            ctx=ctx,
+        )
 
-    def _parse_host_header(self, host_hdr: str) -> tuple[str, int | None]:
-        raw = host_hdr.strip().lower()
-        if not raw:
-            return "", None
-        if raw.startswith("["):
-            end = raw.find("]")
-            if end < 0:
-                return "", None
-            host = raw[1:end]
-            rest = raw[end + 1 :]
-            if not rest:
-                return host, None
-            if rest.startswith(":") and rest[1:].isdigit():
-                return host, int(rest[1:])
-            return "", None
-        if ":" in raw:
-            h, p = raw.rsplit(":", 1)
-            if not p.isdigit():
-                return "", None
-            return h, int(p)
-        return raw, None
+    def _authorize(
+        self,
+        *,
+        method: str,
+        path: str,
+        required_scope: str | None,
+        allow_unauthenticated_remote: bool = False,
+    ) -> ng.GatewayContext | None:
+        err_code, err_body, ctx = ng.validate_gateway_request(
+            headers=self.headers,
+            method=method,
+            path=path,
+            server_port=int(self.server.server_port),
+            csrf_token=self.server.csrf_token,
+            identity_provider=self.server.device_store,
+            public_origins=self.server.public_origins,
+            cors_origins=self.server.cors_origins,
+            required_scope=required_scope,
+            allow_unauthenticated_remote=allow_unauthenticated_remote,
+        )
+        if err_code:
+            self._send_json(err_code, err_body or {"error": "forbidden"})
+            return None
+        return ctx
 
-    def _validate_host_and_csrf(self, *, require_csrf: bool) -> bool:
-        expected_port = int(self.server.server_port)
-        host_hdr = (self.headers.get("Host") or "").strip()
-        hostname, host_port = self._parse_host_header(host_hdr)
-        if not hostname or hostname not in LOOPBACK_HOSTS:
-            self._send_json(403, {"error": "forbidden_host"})
-            return False
-        # Require an explicit port unless serving on default port 80; allow any valid loopback port
-        # so SSH/IDE port-forwarding (e.g. localhost:59938 -> 127.0.0.1:8787) works seamlessly.
-        if host_port is None and expected_port != 80:
-            self._send_json(403, {"error": "forbidden_host_port"})
-            return False
-        effective_host_port = host_port if host_port is not None else 80
-        if not (1 <= effective_host_port <= 65535):
-            self._send_json(403, {"error": "forbidden_host_port"})
-            return False
+    def _node_info_payload(self, ctx: ng.GatewayContext) -> dict[str, Any]:
+        principal = ctx.principal
+        transport = (
+            na.TailscaleServeTransport() if self.server.public_origins else na.LoopbackTransport()
+        ).describe(
+            host=str(self.server.server_address[0]),
+            port=int(self.server.server_port),
+            public_origins=list(self.server.public_origins),
+        )
+        return {
+            "node_id": self.server.node_id,
+            "hostname": socket.gethostname().split(".")[0],
+            "version": VERSION,
+            "api_version": "v1",
+            "capabilities": ["runs", "changes", "digest", "sse_events", "device_pairing", "project_registry"],
+            "is_loopback_owner": bool(principal and principal.is_loopback_owner),
+            "scopes": sorted(principal.scopes) if principal else [],
+            "device_id": principal.device_id if principal else None,
+            "device_label": principal.label if principal else None,
+            "transport": transport,
+            "projects_count": len(self.server.project_registry.list_public()),
+        }
 
-        if require_csrf:
-            origin = (self.headers.get("Origin") or "").strip()
-            if not origin:
-                self._send_json(403, {"error": "missing_origin"})
+    def _handle_sse_events(self, ctx: ng.GatewayContext, run_key: str, query: dict[str, list[str]]) -> None:
+        # Never allow bearer tokens in URLs (prevents proxy/history/Referer leakage).
+        if "token" in query or "access_token" in query or "auth" in query:
+            self._send_json(400, {"error": "token_in_url_forbidden"}, ctx=ctx)
+            return
+        st_dir = resolve_run_dir(self.server.runs_root, run_key)
+        once = (query.get("once", [""])[0] or "").strip() in ("1", "true", "yes")
+        device_id = ctx.principal.device_id if ctx.principal else None
+
+        with self.server.sse_limiter.acquire(device_id) as stop_ev:
+            if stop_ev is None:
+                self._send_json(429, {"error": "too_many_streams"}, ctx=ctx)
+                return
+
+            last_id = (self.headers.get("Last-Event-ID") or "").strip()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Accel-Buffering", "no")
+            for k, v in self._cors_headers(ctx).items():
+                self.send_header(k, v)
+            self.end_headers()
+
+            def send_frame(raw: bytes) -> bool:
+                try:
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+                    return True
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return False
+
+            def send_snapshot(state: dict[str, Any], reason: str) -> bool:
+                detail = get_run_detail(self.server.runs_root, run_key)
+                latest_cursor = ng.format_sse_cursor(self.server.node_id, run_key, state["totals"])
+                snap = {
+                    "node_id": self.server.node_id,
+                    "run_key": run_key,
+                    "reason": reason,
+                    "status": detail["status"],
+                    "is_running": detail["is_running"],
+                    "milestones_done": detail["milestones_done"],
+                    "milestones_total": detail["milestones_total"],
+                    "latest_cursor": latest_cursor,
+                }
+                return send_frame(ng.format_sse_frame("snapshot", snap, event_id=latest_cursor))
+
+            def cursor_has_gap(vec: tuple[int, int, int], state: dict[str, Any]) -> bool:
+                mins = state["mins"]
+                totals = state["totals"]
+                for idx in range(3):
+                    if vec[idx] > totals[idx]:
+                        return True
+                    if totals[idx] > 0 and vec[idx] < mins[idx] - 1:
+                        return True
                 return False
-            parsed = urllib.parse.urlparse(origin)
-            o_scheme = (parsed.scheme or "").lower()
-            o_host = (parsed.hostname or "").lower()
-            o_port = parsed.port if parsed.port is not None else (80 if o_scheme == "http" else 443)
-            # Match Origin port strictly against the request's Host port (blocks cross-port localhost CSRF while supporting port-forwarding).
-            if (
-                o_scheme != "http"
-                or o_host not in LOOPBACK_HOSTS
-                or o_port != effective_host_port
-                or parsed.path
-                or parsed.params
-                or parsed.query
-                or parsed.fragment
-                or parsed.username is not None
-                or parsed.password is not None
-            ):
-                self._send_json(403, {"error": "forbidden_origin"})
-                return False
-            token = (self.headers.get("X-Nestra-CSRF") or "").strip()
-            if not token or not hmac.compare_digest(token, self.server.csrf_token):
-                self._send_json(403, {"error": "invalid_csrf_token"})
-                return False
-        return True
+
+            state = ng.collect_run_stream_state(
+                node_id=self.server.node_id, run_key=run_key, state_dir=st_dir
+            )
+            cur_vec: tuple[int, int, int] = (0, 0, 0)
+            if last_id:
+                parsed_cur = ng.parse_sse_cursor(last_id)
+                if (
+                    parsed_cur is None
+                    or parsed_cur[0] != self.server.node_id
+                    or parsed_cur[1] != run_key
+                    or cursor_has_gap(parsed_cur[2], state)
+                ):
+                    if not send_snapshot(state, "cursor_reset"):
+                        return
+                    cur_vec = state["totals"]
+                else:
+                    cur_vec = parsed_cur[2]
+                    for ev in ng.slice_run_stream_events(state, since=cur_vec):
+                        if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                            return
+                        p_ev = ng.parse_sse_cursor(ev["cursor"])
+                        if p_ev is not None:
+                            cur_vec = p_ev[2]
+            else:
+                if not send_snapshot(state, "initial"):
+                    return
+                recent = ng.slice_run_stream_events(state, since=(0, 0, 0))[-30:]
+                for ev in recent:
+                    if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                        return
+                cur_vec = state["totals"]
+
+            if once:
+                return
+
+            last_heartbeat = time.monotonic()
+            while not stop_ev.is_set():
+                if ctx.principal and not self.server.device_store.is_principal_active(ctx.principal):
+                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                    return
+                stop_ev.wait(timeout=self.server.sse_poll_interval)
+                if stop_ev.is_set():
+                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                    return
+                if ctx.principal and not self.server.device_store.is_principal_active(ctx.principal):
+                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                    return
+                state = ng.collect_run_stream_state(
+                    node_id=self.server.node_id, run_key=run_key, state_dir=st_dir
+                )
+                if cursor_has_gap(cur_vec, state):
+                    if not send_snapshot(state, "gap_reset"):
+                        return
+                    cur_vec = state["totals"]
+                else:
+                    for ev in ng.slice_run_stream_events(state, since=cur_vec):
+                        if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                            return
+                        p_ev = ng.parse_sse_cursor(ev["cursor"])
+                        if p_ev is not None:
+                            cur_vec = p_ev[2]
+                now = time.monotonic()
+                if now - last_heartbeat >= self.server.sse_heartbeat_interval:
+                    if not send_frame(b": heartbeat\n\n"):
+                        return
+                    last_heartbeat = now
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        ctx = self._authorize(method="OPTIONS", path=parsed.path, required_scope=None, allow_unauthenticated_remote=True)
+        if ctx is None:
+            return
+        self._send_bytes(204, b"", "text/plain; charset=utf-8", ctx=ctx)
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._validate_host_and_csrf(require_csrf=False):
-            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
 
         try:
+            # Static UI shell (never embeds loopback CSRF token on remote public origins!).
             if path == "/" or path == "/index.html":
-                html = HTML_TEMPLATE.replace("__CSRF_TOKEN_JSON__", json.dumps(self.server.csrf_token))
-                self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=True)
+                if ctx is None:
+                    return
+                csrf_val = "" if ctx.is_public_host else self.server.csrf_token
+                html = (
+                    HTML_TEMPLATE
+                    .replace("__CSRF_TOKEN_JSON__", json.dumps(csrf_val))
+                    .replace("__IS_REMOTE_GATEWAY_JSON__", json.dumps(ctx.is_public_host))
+                    .replace("__NODE_ID_JSON__", json.dumps(self.server.node_id))
+                )
+                self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8", ctx=ctx)
                 return
 
-            if path == "/api/health":
-                self._send_json(200, {"ok": True, "version": VERSION, "runs_root": str(self.server.runs_root)})
+            # Loopback-only session CSRF renewal after UI server restart (RFC 6265 §8.5 safe: no cookies).
+            if path == "/api/csrf":
+                ctx = self._authorize(method="GET", path=path, required_scope=None, allow_unauthenticated_remote=False)
+                if ctx is None:
+                    return
+                sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+                if ctx.is_public_host or not (ctx.principal and ctx.principal.is_loopback_owner) or sfs in ("cross-site", "same-site"):
+                    self._send_json(403, {"error": "forbidden_csrf_refresh"}, ctx=ctx)
+                    return
+                self._send_json(200, {"csrf_token": self.server.csrf_token}, ctx=ctx)
                 return
 
-            if path == "/api/discover-plans":
-                self._send_json(200, {"projects": self.server.discover_plans()})
+            # Loopback-only host filesystem discovery & browse (forbidden for remote paired devices!).
+            if path in ("/api/discover-plans", "/api/browse"):
+                ctx = self._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                if ctx.is_public_host or not (ctx.principal and ctx.principal.is_loopback_owner):
+                    self._send_json(403, {"error": "remote_browse_forbidden"}, ctx=ctx)
+                    return
+                if path == "/api/discover-plans":
+                    self._send_json(200, {"projects": self.server.discover_plans()}, ctx=ctx)
+                else:
+                    self._send_json(200, _browse(query.get("path", [""])[0]), ctx=ctx)
                 return
 
-            if path == "/api/browse":
-                query = urllib.parse.parse_qs(parsed.query)
-                self._send_json(200, _browse(query.get("path", [""])[0]))
-                return
-
-            if path == "/api/runs":
-                runs = discover_runs(self.server.runs_root)
-                self._send_json(200, {"runs": runs})
-                return
-
-            parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
-            if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
-                detail = get_run_detail(self.server.runs_root, parts[2])
-                self._send_json(200, detail)
-                return
-
-            if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "changes":
-                self._send_json(200, get_run_changes(self.server.runs_root, parts[2]))
-                return
-
-            if len(parts) == 5 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "evidence":
-                raw, ctype = read_evidence_file(self.server.runs_root, parts[2], parts[4])
-                self._send_bytes(
+            # Admin device listing (loopback owner OR `admin` scope).
+            if path == "/api/v1/devices":
+                ctx = self._authorize(method="GET", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                self._send_json(
                     200,
-                    raw,
-                    ctype,
-                    extra_headers={"Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox"},
+                    {"node_id": self.server.node_id, "devices": self.server.device_store.list_devices()},
+                    ctx=ctx,
                 )
                 return
 
-            self._send_json(404, {"error": "not_found"})
+            # All other read endpoints require `read` scope (or loopback owner).
+            ctx = self._authorize(method="GET", path=path, required_scope="read")
+            if ctx is None:
+                return
+
+            if path == "/api/health":
+                payload: dict[str, Any] = {"ok": True, "version": VERSION, "node_id": self.server.node_id}
+                if ctx.principal and ctx.principal.is_loopback_owner:
+                    payload["runs_root"] = str(self.server.runs_root)
+                self._send_json(200, payload, ctx=ctx)
+                return
+
+            if path == "/api/v1/node":
+                self._send_json(200, self._node_info_payload(ctx), ctx=ctx)
+                return
+
+            if path == "/api/v1/projects":
+                self._send_json(
+                    200,
+                    {"node_id": self.server.node_id, "projects": self.server.project_registry.list_public()},
+                    ctx=ctx,
+                )
+                return
+
+            if path in ("/api/runs", "/api/v1/runs"):
+                runs = discover_runs(self.server.runs_root)
+                is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                for r in runs:
+                    r["node_id"] = self.server.node_id
+                    if not is_owner:
+                        r.pop("state_dir", None)
+                        r.pop("worktree_path", None)
+                self._send_json(200, {"node_id": self.server.node_id, "runs": runs}, ctx=ctx)
+                return
+
+            # Normalize `/api/v1/runs/...` and legacy `/api/runs/...` into a single route list.
+            run_parts = parts[2:] if parts[:2] == ["api", "v1"] else parts[1:] if parts[:1] == ["api"] else []
+            if run_parts[:1] == ["runs"]:
+                if len(run_parts) == 2:
+                    detail = get_run_detail(self.server.runs_root, run_parts[1])
+                    detail["node_id"] = self.server.node_id
+                    if ctx.principal and not ctx.principal.is_loopback_owner:
+                        detail.pop("state_dir", None)
+                        detail.pop("worktree_path", None)
+                    self._send_json(200, detail, ctx=ctx)
+                    return
+                if len(run_parts) == 3 and run_parts[2] == "changes":
+                    self._send_json(200, get_run_changes(self.server.runs_root, run_parts[1]), ctx=ctx)
+                    return
+                if len(run_parts) == 3 and run_parts[2] == "digest":
+                    detail = get_run_detail(self.server.runs_root, run_parts[1])
+                    if not detail.get("digest"):
+                        self._send_json(404, {"error": "digest_not_found"}, ctx=ctx)
+                        return
+                    self._send_json(200, detail["digest"], ctx=ctx)
+                    return
+                if len(run_parts) == 3 and run_parts[2] == "events":
+                    self._handle_sse_events(ctx, run_parts[1], query)
+                    return
+                if len(run_parts) == 4 and run_parts[2] == "evidence":
+                    raw, ctype = read_evidence_file(self.server.runs_root, run_parts[1], run_parts[3])
+                    self._send_bytes(
+                        200,
+                        raw,
+                        ctype,
+                        extra_headers={"Content-Security-Policy": "default-src 'none'; img-src 'self'; sandbox"},
+                        ctx=ctx,
+                    )
+                    return
+
+            self._send_json(404, {"error": "not_found"}, ctx=ctx)
         except FileNotFoundError as exc:
             self._send_json(404, {"error": str(exc)})
         except ValueError as exc:
@@ -2091,68 +2842,192 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(500, {"error": str(exc)})
 
-    def do_POST(self) -> None:  # noqa: N802
-        if not self._validate_host_and_csrf(require_csrf=True):
-            return
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        length = int(self.headers.get("Content-Length") or "0")
+    def _read_json_body(self, ctx: ng.GatewayContext) -> dict[str, Any] | None:
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        if not raw_len.isdigit():
+            self._send_json(400, {"error": "invalid_content_length"}, ctx=ctx)
+            return None
+        length = int(raw_len)
         if length > 262144:
-            self._send_json(413, {"error": "payload_too_large"})
-            return
+            self._send_json(413, {"error": "payload_too_large"}, ctx=ctx)
+            return None
         raw_body = self.rfile.read(length) if length > 0 else b"{}"
         try:
             body = json.loads(raw_body.decode("utf-8") or "{}")
             if not isinstance(body, dict):
                 raise ValueError("JSON body must be an object")
+            return body
         except Exception as exc:
-            self._send_json(400, {"error": f"invalid_json: {exc}"})
-            return
+            self._send_json(400, {"error": f"invalid_json: {exc}"}, ctx=ctx)
+            return None
+
+    def _resolve_project_inputs(self, ctx: ng.GatewayContext, body: dict[str, Any]) -> tuple[str, str]:
+        """Resolve (repo_path, plan_path) enforcing registered-project-only access for remote callers."""
+        project_id = str(body.get("project_id") or "").strip()
+        if project_id:
+            rec = self.server.project_registry.get(project_id)
+            if rec is None:
+                raise FileNotFoundError(f"registered project not found: {project_id}")
+            return str(rec["repo_path"]), str(rec.get("plan_path") or "")
+        if ctx.is_public_host or not (ctx.principal and ctx.principal.is_loopback_owner):
+            raise PermissionError("remote_path_forbidden")
+        repo = body.get("repo")
+        plan = body.get("plan", "")
+        if not isinstance(repo, str) or not repo.strip() or not isinstance(plan, str):
+            raise ValueError("A repository path is required. Plan must be a path if supplied.")
+        return repo.strip(), plan.strip()
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
 
         try:
-            if path in ("/api/inspect-plan", "/api/approve"):
-                repo = body.get("repo")
-                plan = body.get("plan", "")
-                if not isinstance(repo, str) or not repo.strip() or not isinstance(plan, str):
-                    raise ValueError("A repository path is required. Plan must be a path if supplied.")
-                if path == "/api/inspect-plan":
+            # Unauthenticated single-use pairing completion (rate-limited + exact Origin enforced!).
+            if path == "/api/v1/pair/complete":
+                ctx = self._authorize(
+                    method="POST", path=path, required_scope=None, allow_unauthenticated_remote=True
+                )
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                code_str = str(body.get("code") or "")
+                label = str(body.get("label") or "").strip() or None
+                status_code, payload = self.server.device_store.redeem_pairing_challenge(
+                    code=code_str, device_label=label
+                )
+                self._send_json(status_code, payload, ctx=ctx)
+                return
+
+            # Admin endpoints: pairing start, device revoke, project registration.
+            if path == "/api/v1/pair/start":
+                ctx = self._authorize(method="POST", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                raw_scopes = body.get("scopes", ["read"])
+                if isinstance(raw_scopes, str):
+                    raw_scopes = [s.strip() for s in raw_scopes.split(",") if s.strip()]
+                if not isinstance(raw_scopes, list):
+                    raise ValueError("scopes must be a list of scope names")
+                norm_scopes = na.normalize_scopes(raw_scopes)
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    if not set(norm_scopes).issubset(ctx.principal.scopes):
+                        self._send_json(
+                            403,
+                            {
+                                "error": "scope_escalation_forbidden",
+                                "requested_scopes": norm_scopes,
+                                "granted_scopes": sorted(ctx.principal.scopes),
+                            },
+                            ctx=ctx,
+                        )
+                        return
+                ttl = int(body.get("ttl_seconds") or na.DEFAULT_PAIR_TTL_SECONDS)
+                label = str(body.get("label") or "Paired device")
+                challenge = self.server.device_store.create_pairing_challenge(
+                    scopes=norm_scopes, label=label, ttl_seconds=ttl
+                )
+                self._send_json(201, challenge, ctx=ctx)
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "devices"] and parts[4] == "revoke":
+                ctx = self._authorize(method="POST", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                res = self.server.device_store.revoke_device(parts[3])
+                self._send_json(200, res, ctx=ctx)
+                return
+
+            if path == "/api/v1/projects":
+                ctx = self._authorize(method="POST", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                if ctx.is_public_host or not (ctx.principal and ctx.principal.is_loopback_owner):
+                    self._send_json(403, {"error": "loopback_admin_required"}, ctx=ctx)
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                rec = self.server.project_registry.register(
+                    project_id=str(body.get("project_id") or ""),
+                    repo_path=Path(str(body.get("repo") or "")),
+                    plan_path=str(body.get("plan") or ""),
+                    label=str(body.get("label") or ""),
+                )
+                self._send_json(201, rec, ctx=ctx)
+                return
+
+            # Decide endpoints: inspect-plan, approve, run actions (start/run/resume/stop).
+            ctx = self._authorize(method="POST", path=path, required_scope="decide")
+            if ctx is None:
+                return
+            body = self._read_json_body(ctx)
+            if body is None:
+                return
+
+            if path in ("/api/inspect-plan", "/api/v1/inspect-plan", "/api/approve", "/api/v1/approve"):
+                repo_str, plan_str = self._resolve_project_inputs(ctx, body)
+                if path in ("/api/inspect-plan", "/api/v1/inspect-plan"):
                     try:
-                        preview = inspect_plan(repo.strip(), plan.strip())
+                        preview = inspect_plan(repo_str, plan_str)
                     except FileNotFoundError:
                         raise
                     except (OSError, OverflowError, RecursionError) as exc:
                         raise ValueError(f"Unable to inspect plan: {exc}") from exc
-                    self._send_json(200, preview)
+                    if ctx.principal and not ctx.principal.is_loopback_owner:
+                        preview.pop("repo", None)
+                        preview.pop("plan_path", None)
+                    self._send_json(200, preview, ctx=ctx)
                     return
                 run_id = str(body.get("run_id") or "").strip()
                 if not run_id:
                     raise ValueError("run_id is required")
+                expected_sha = body.get("plan_sha256")
+                if ctx.principal and not ctx.principal.is_loopback_owner and not expected_sha:
+                    raise ValueError("plan_sha256 is required for remote approval")
                 res = approve_via_cockpit(
-                    runs_root=self.server.runs_root, repo_path=repo.strip(), plan_path=plan.strip(),
-                    run_id=run_id, expected_plan_sha256=body.get("plan_sha256"),
+                    runs_root=self.server.runs_root,
+                    repo_path=repo_str,
+                    plan_path=plan_str,
+                    run_id=run_id,
+                    expected_plan_sha256=expected_sha,
                 )
-                self._send_json(201, res)
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    res.pop("state_dir", None)
+                self._send_json(201, res, ctx=ctx)
                 return
 
-            parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
-            if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs":
+            # Actions: `/api/v1/runs/<key>/actions/<act>` OR legacy `/api/runs/<key>/<act>`
+            run_key = ""
+            action = ""
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "actions":
+                run_key, action = parts[3], parts[5]
+            elif len(parts) == 4 and parts[:2] == ["api", "runs"]:
                 run_key, action = parts[2], parts[3]
-                if action in ("start", "run", "resume"):
-                    code, payload = launch_detached_run(
-                        self.server.runs_root,
-                        run_key,
-                        force_resume=(action == "resume"),
-                        worker_argv=self.server.worker_argv,
-                        challenge_argv=self.server.challenge_argv,
-                    )
-                    self._send_json(code, payload)
-                    return
-                if action == "stop":
-                    code, payload = stop_detached_run(self.server.runs_root, run_key)
-                    self._send_json(code, payload)
-                    return
 
-            self._send_json(404, {"error": "not_found"})
+            if run_key and action in ("start", "run", "resume"):
+                code, payload = launch_detached_run(
+                    self.server.runs_root,
+                    run_key,
+                    force_resume=(action == "resume"),
+                    worker_argv=self.server.worker_argv,
+                    challenge_argv=self.server.challenge_argv,
+                )
+                self._send_json(code, payload, ctx=ctx)
+                return
+            if run_key and action == "stop":
+                code, payload = stop_detached_run(self.server.runs_root, run_key)
+                self._send_json(code, payload, ctx=ctx)
+                return
+
+            self._send_json(404, {"error": "not_found"}, ctx=ctx)
+        except PermissionError as exc:
+            self._send_json(403, {"error": str(exc)})
         except FileNotFoundError as exc:
             self._send_json(404, {"error": str(exc)})
         except FileExistsError as exc:
@@ -2207,12 +3082,18 @@ def start_ui_server(
     port: int = 0,
     worker_argv: list[str] | None = None,
     challenge_argv: list[str] | None = None,
+    auth_dir: Path | None = None,
+    public_origins: Iterable[str] = (),
+    cors_origins: Iterable[str] = (),
+    max_sse_connections: int = ng._MAX_SSE_CONNECTIONS,
+    sse_poll_interval: float = 0.5,
+    sse_heartbeat_interval: float = 10.0,
 ) -> tuple[MissionControlServer, str]:
-    """Create a loopback-only MissionControlServer and return (server, base_url)."""
+    """Create a loopback-only MissionControlServer (with optional Private Gateway origins)."""
     if not _is_loopback_host(host):
         raise ValueError(
-            f"v{VERSION} Mission Control is strictly loopback-only ('127.0.0.1', 'localhost', '::1'); "
-            f"refused --host '{host}'. For remote access use an SSH tunnel."
+            f"v{VERSION} Mission Control binds loopback-only ('127.0.0.1', 'localhost', '::1'); "
+            f"refused --host '{host}'. Expose via `tailscale serve` + `--public-origin` or SSH tunnel."
         )
     resolved_root = _validate_runs_root(runs_root)
     token = secrets.token_urlsafe(32)
@@ -2222,6 +3103,12 @@ def start_ui_server(
         csrf_token=token,
         worker_argv=worker_argv,
         challenge_argv=challenge_argv,
+        auth_dir=auth_dir,
+        public_origins=public_origins,
+        cors_origins=cors_origins,
+        max_sse_connections=max_sse_connections,
+        sse_poll_interval=sse_poll_interval,
+        sse_heartbeat_interval=sse_heartbeat_interval,
     )
     _configure_living_eyes_path()
     bound_host, bound_port = srv.server_address[:2]
@@ -2336,10 +3223,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     sub = parser.add_subparsers(dest="command")
 
-    p_ui = sub.add_parser("ui", help="Launch loopback-only local Web Mission Control.")
+    p_ui = sub.add_parser("ui", help="Launch loopback-only Web Mission Control & Private Gateway.")
     p_ui.add_argument("--runs-root", default="", help="Root directory for Autopilot runs (default: ~/.nestra/runs).")
+    p_ui.add_argument("--auth-dir", default="", help="Auth/pairing store directory (default: ~/.nestra/auth).")
     p_ui.add_argument("--projects-dir", action="append", default=[],
                       help="Additional folder to search and browse (repeatable, extends NESTRA_PROJECT_ROOTS).")
+    p_ui.add_argument("--public-origin", action="append", default=[],
+                      help="Trusted HTTPS origin served via Tailscale Serve (repeatable, e.g. https://host.ts.net).")
+    p_ui.add_argument("--cors-origin", action="append", default=[],
+                      help="Explicit CORS origin allowed for federated multi-node browsers (repeatable).")
     p_ui.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")
     p_ui.add_argument("--port", type=int, default=8787, help="Port to listen on (0 for ephemeral; default: 8787).")
     p_ui.add_argument("--open", dest="open_browser", action="store_true", help="Open the UI in the default browser.")
@@ -2349,6 +3241,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_watch.add_argument("--interval", type=float, default=2.0, help="Refresh interval in seconds (default: 2.0).")
     p_watch.add_argument("--once", action="store_true", help="Render one snapshot and exit.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON runs list and exit.")
+
+    p_pair = sub.add_parser("pair", help="Create a single-use short-lived Zero-Trust device pairing code.")
+    p_pair.add_argument("--scopes", default="read", help="Comma-separated scopes: read,chat,decide,admin (default: read).")
+    p_pair.add_argument("--label", default="Paired device", help="Human-readable device label (e.g. 'iPhone').")
+    p_pair.add_argument("--ttl", type=int, default=na.DEFAULT_PAIR_TTL_SECONDS, help="Challenge TTL in seconds (30-900).")
+    p_pair.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
+    p_pair.add_argument("--json", action="store_true", help="Emit JSON challenge payload.")
+
+    p_dev = sub.add_parser("devices", help="List or revoke paired Zero-Trust devices.")
+    p_dev.add_argument("action", choices=("list", "revoke"), help="Sub-action: list or revoke.")
+    p_dev.add_argument("device_id", nargs="?", default="", help="Device ID (required for revoke).")
+    p_dev.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
+    p_dev.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_proj = sub.add_parser("projects", help="Manage owner-registered project IDs for remote access.")
+    p_proj.add_argument("action", choices=("list", "add", "remove"), help="Sub-action: list, add, remove.")
+    p_proj.add_argument("--id", dest="project_id", default="", help="Registered project ID.")
+    p_proj.add_argument("--repo", default="", help="Local repository path (required for add).")
+    p_proj.add_argument("--plan", default="", help="Optional custom plan file path.")
+    p_proj.add_argument("--label", default="", help="Optional display label.")
+    p_proj.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
+    p_proj.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    p_gw = sub.add_parser("gateway", help="Show Tailscale Serve & SSH tunnel setup commands for Private Gateway.")
+    p_gw.add_argument("--port", type=int, default=8787, help="Local Mission Control port (default: 8787).")
+    p_gw.add_argument("--origin", default="", help="Your Tailscale Serve HTTPS origin (e.g. https://host.ts.net).")
+    p_gw.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     # Delegate core Autopilot commands seamlessly
     for name in ("validate", "approve", "run", "resume", "status"):
@@ -2373,13 +3292,103 @@ def main(argv: list[str] | None = None) -> int:
             rr = Path(args.runs_root).expanduser() if args.runs_root else _default_runs_root()
             return run_watch_tui(runs_root=rr, interval=args.interval, once=args.once, as_json=args.json)
 
+        if args.command == "pair":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            store = na.DeviceStore(ad)
+            scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
+            ch = store.create_pairing_challenge(scopes=scopes, label=args.label, ttl_seconds=args.ttl)
+            if args.json:
+                print(json.dumps(ch, indent=2, ensure_ascii=False))
+            else:
+                print(f"Pairing code: {ch['code']}")
+                print(f"Label       : {ch['label']}")
+                print(f"Scopes      : {', '.join(ch['scopes'])}")
+                print(f"Expires     : {ch['expires_at']} ({ch['ttl_seconds']}s, single-use)")
+            return 0
+
+        if args.command == "devices":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            store = na.DeviceStore(ad)
+            if args.action == "list":
+                devs = store.list_devices()
+                if args.json:
+                    print(json.dumps({"node_id": store.get_node_id(), "devices": devs}, indent=2, ensure_ascii=False))
+                elif not devs:
+                    print("No paired devices yet. Run `nestra pair --scopes read --label 'Phone'` to pair one.")
+                else:
+                    for d in devs:
+                        state_lbl = "ACTIVE" if d["active"] else f"REVOKED({d['revoked_at']})"
+                        print(f"  {d['device_id']}  [{state_lbl}]  scopes={','.join(d['scopes'])}  label={d['label']}")
+                return 0
+            if not args.device_id:
+                raise ValueError("device_id is required for `nestra devices revoke <device_id>`")
+            res = store.revoke_device(args.device_id)
+            if args.json:
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            else:
+                print(f"Revoked device {res['device_id']} at {res['revoked_at']}.")
+            return 0
+
+        if args.command == "projects":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            reg = ng.ProjectRegistry(ad)
+            if args.action == "list":
+                projs = reg.list_public()
+                if args.json:
+                    print(json.dumps({"projects": projs}, indent=2, ensure_ascii=False))
+                elif not projs:
+                    print("No registered projects. Add one with `nestra projects add --id <slug> --repo <path>`.")
+                else:
+                    for p in projs:
+                        print(f"  {p['project_id']:<20s}  {p['label']}")
+                return 0
+            if args.action == "add":
+                if not args.project_id or not args.repo:
+                    raise ValueError("--id and --repo are required for `nestra projects add`")
+                rec = reg.register(project_id=args.project_id, repo_path=Path(args.repo), plan_path=args.plan, label=args.label)
+                if args.json:
+                    print(json.dumps(rec, indent=2, ensure_ascii=False))
+                else:
+                    print(f"Registered project '{rec['project_id']}' ({rec['label']}).")
+                return 0
+            if not args.project_id:
+                raise ValueError("--id is required for `nestra projects remove`")
+            removed = reg.remove(args.project_id)
+            if args.json:
+                print(json.dumps({"removed": removed, "project_id": args.project_id}, indent=2, ensure_ascii=False))
+            else:
+                print(f"{'Removed' if removed else 'Not found'}: {args.project_id}")
+            return 0
+
+        if args.command == "gateway":
+            origins = [ng.normalize_origin(args.origin, allow_http_loopback=False, reject_loopback=True)] if args.origin else []
+            info = na.TailscaleServeTransport().describe(host="127.0.0.1", port=args.port, public_origins=origins)
+            if args.json:
+                print(json.dumps(info, indent=2, ensure_ascii=False))
+            else:
+                print("Nestra Private Gateway (Zero-Trust over Tailscale Serve)")
+                print(f"  1. Start Mission Control : {info['launch_command']}")
+                print(f"  2. Expose privately      : {info['serve_command']}")
+                print("  3. Pair your phone/laptop: nestra pair --scopes read,decide --label 'iPhone'")
+                print(f"  4. Check status / reset  : {info['status_command']}  |  {info['reset_command']}")
+            return 0
+
         if args.command == "ui":
             rr = Path(args.runs_root).expanduser() if args.runs_root else _default_runs_root()
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else None
             if args.projects_dir:
                 roots = [os.environ.get("NESTRA_PROJECT_ROOTS", ""), *args.projects_dir]
                 os.environ["NESTRA_PROJECT_ROOTS"] = os.pathsep.join(filter(None, roots))
-            srv, url = start_ui_server(runs_root=rr, host=args.host, port=args.port)
-            print(f"Nestra v{VERSION} Mission Control listening at {url} (loopback-only; Ctrl+C stops UI without killing detached runs)", flush=True)
+            srv, url = start_ui_server(
+                runs_root=rr,
+                host=args.host,
+                port=args.port,
+                auth_dir=ad,
+                public_origins=args.public_origin,
+                cors_origins=args.cors_origin,
+            )
+            extra = f" | public_origins={list(args.public_origin)}" if args.public_origin else ""
+            print(f"Nestra v{VERSION} Mission Control listening at {url} (loopback-only{extra}; Ctrl+C stops UI without killing detached runs)", flush=True)
             if args.open_browser:
                 webbrowser.open(url)
             try:
