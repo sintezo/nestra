@@ -23,7 +23,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 
 > **Dedicated Adversarial Code Baseline (`03-code-trap`, `v0.2.0`):** Separate from the 7 blind human-voted runs above, hidden-test code benchmarks (`6/7` hidden tests solved by Astra High; blind `CHALLENGE` critique by Neon High) caught three non-obvious production bugs inside already-strong code: BigInt DoS (`"1." + "0"*500_000 + "1"` bypassing `Decimal.adjusted()`), swallowed `WebhookError` subclasses (`except ValueError:`), and trailing-whitespace idempotency double-credit (`"evt_1"` vs `"evt_1 "`).
 >
-> **v0.4–v0.5.2 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** added the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py`). **v0.5 — Working Delivery** adds bounded, rollback-safe runtime verification (`verify_delivery.py`, shared `30s` OS-enforced budget, honest `PASS | FAIL | UNVERIFIED` verdicts) — passing all 5 pre-committed gates in a 12-task paired blind pilot (`6/12 → 0/12` timeouts, `-27%` median build time, `0` false `PASS`, `1:1` blind visual parity). **v0.5.1** added the explicit Failure-to-Brainstorm offer on stalled gates, and **v0.5.2 — Living Eyes** extends `verify_delivery.py eyes` to verify the exact URL handed to the owner in headless Chromium (HTTP access/host checks, blank-screen detection, console/page/asset errors, horizontal overflow, optional primary action check, and PNG screenshot capture, with `0%` overhead on backend/CLI tasks).
+> **v0.4–v0.6 Architecture (Empirically Calibrated):** **v0.2** hardened the **Adversarial Engineering Core** (`CHALLENGE` with `--lens`, `--verify-worktree`, hard `NESTRA_DEPTH` guards, and Calibration v2). **v0.3** introduced symmetric peer-to-peer **`NEGOTIATE`** (zero supervisor, explicit `ADOPT`/`DEFEND`/`VETO` concessions, mutual `SIGN_OFF: APPROVE|VETO`, hard stop-rule after Round 2 — blindly voted winner over both `SOLO` baselines on the v0.3–v0.6 roadmap). **v0.4 — Question Discipline & Targeted Intent Fidelity** added the proven low-friction question rule globally (`5` vs `19` questions across 13 blind runs) plus an **opt-in** 4-field `intent.json` contract (`intent_fidelity.py`). **v0.5 — Working Delivery** adds bounded, rollback-safe runtime verification (`verify_delivery.py`, shared `30s` OS-enforced budget, honest `PASS | FAIL | UNVERIFIED` verdicts) — passing all 5 pre-committed gates in a 12-task paired blind pilot (`6/12 → 0/12` timeouts, `-27%` median build time, `0` false `PASS`, `1:1` blind visual parity). **v0.5.1** added the explicit Failure-to-Brainstorm offer on stalled gates, **v0.5.2 — Living Eyes** extended `verify_delivery.py eyes` to verify the exact URL handed to the owner in headless Chromium, and **v0.6 — Autopilot** adds deterministic, crash-safe multi-milestone orchestration (`nestra_run.py`) after a single owner `approve`.
 
 ---
 
@@ -225,6 +225,32 @@ Tested across **12 frozen tasks** (`4` reproductions, `4` new interactive web ap
 
 ---
 
+## Autopilot (`v0.6` — Crash-Safe Multi-Milestone Orchestration)
+
+`v0.6` adds [`skill/scripts/nestra_run.py`](skill/scripts/nestra_run.py) (zero third-party dependencies, Python 3.9+ stdlib) — a deterministic Git-native supervisor for multi-milestone projects after a **single owner `approve`**:
+
+- **External control plane (`--state-dir`, default `~/.nestra/runs/<repo_id>/<run_id>/`):** freezes `approval.json` (`plan_sha256`, `criteria_sha256`, `permissions_sha256`, `limits_sha256`), acquires an exclusive `fcntl.flock`, appends `fsync`-backed `journal.jsonl` (tolerant of torn trailing lines after `SIGKILL`), and stores commit-pinned evidence outside the worktree.
+- **Honest isolation boundary:** the default `codex exec` worker runs under `--sandbox workspace-write` confined to the worktree; custom unsandboxed `--worker-argv` commands rely on hash verification and OS permissions rather than filesystem-level confinement.
+- **Crash & timeout recovery (`rc=124` / `SIGINT` / `SIGKILL`):** reconciles `Nestra-Run / Nestra-Milestone / Nestra-Attempt` Git trailers, preserves dirty/untracked worktree state (zero `git reset --hard`), **verifies recovered work before spawning another worker**, and makes `resume` on `COMPLETED` a strict no-op (`0` new sessions, `0` new commits).
+- **Cross-milestone regression + fail-closed `CHALLENGE`:** re-runs all previously passed milestone/criteria checks on every milestone (counted inside `wall_s`), and triggers an independent read-only `CHALLENGE` (`run_neon.py`) whenever risk comes from `milestone.risk` or the actual diff (unavailable reviewer → `BLOCKED`).
+- **Bounded `REPLAN` & stagnation stop:** allows at most `+3` added technical steps on future milestones while keeping `criteria`, checks, risk classes, `limits`, and `permissions.allowed_scope` strictly immutable without fresh owner `approve`. Two consecutive non-improving failures stop cleanly as `STALLED` with an explicit `NEGOTIATE` offer.
+- **Opt-in CLI only:** zero additional Autopilot invocations or LLM calls on the `SOLO` path.
+
+```bash
+# 1. Validate & approve an owner-reviewed .nestra/plan.json (one explicit OK)
+python3 skill/scripts/nestra_run.py validate --plan .nestra/plan.json
+python3 skill/scripts/nestra_run.py approve  --repo "$PWD" --plan .nestra/plan.json --run-id proj-v1 --state-dir ~/.nestra/runs/proj-v1
+
+# 2. Execute unattended across milestones (or resume after SIGINT/crash; no-op once COMPLETED)
+python3 skill/scripts/nestra_run.py run    --state-dir ~/.nestra/runs/proj-v1
+python3 skill/scripts/nestra_run.py resume --state-dir ~/.nestra/runs/proj-v1
+
+# 3. Strictly read-only status inspection (never mutates journal, approval, or worktree)
+python3 skill/scripts/nestra_run.py status --state-dir ~/.nestra/runs/proj-v1 --json
+```
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:
@@ -297,7 +323,8 @@ nestra/
 │   └── scripts/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
-│       ├── verify_delivery.py    # v0.5 bounded Working Delivery verifier (snapshot/rollback, 30s budget, PASS/FAIL/UNVERIFIED)
+│       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
+│       ├── nestra_run.py         # v0.6 Autopilot deterministic multi-milestone Git worktree runner
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)

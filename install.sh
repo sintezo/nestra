@@ -186,12 +186,14 @@ install_target() {
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"
     cp "$SKILL_SRC/scripts/intent_fidelity.py" "$skill_dir/scripts/intent_fidelity.py"
     cp "$SKILL_SRC/scripts/verify_delivery.py" "$skill_dir/scripts/verify_delivery.py"
+    cp "$SKILL_SRC/scripts/nestra_run.py" "$skill_dir/scripts/nestra_run.py"
     chmod +x \
       "$skill_dir/scripts/run_neon.py" \
       "$skill_dir/scripts/run_astra.py" \
       "$skill_dir/scripts/calibrate.py" \
       "$skill_dir/scripts/intent_fidelity.py" \
-      "$skill_dir/scripts/verify_delivery.py"
+      "$skill_dir/scripts/verify_delivery.py" \
+      "$skill_dir/scripts/nestra_run.py"
     log "  [ok] installed skill & scripts to $skill_dir"
   fi
 
