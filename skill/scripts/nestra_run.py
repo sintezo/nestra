@@ -733,6 +733,7 @@ def approve_plan(
     state_dir: Path | None = None,
     branch: str | None = None,
     worktree_path: Path | None = None,
+    expected_plan_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate `.nestra/plan.json`, freeze approval hashes outside worktree, and create persistent worktree."""
     if not _RUN_ID_RE.match(run_id):
@@ -748,6 +749,8 @@ def approve_plan(
         raise FileNotFoundError(f"plan file not found: {resolved_plan}")
     raw_plan = json.loads(resolved_plan.read_text(encoding="utf-8"))
     plan = normalize_and_validate_plan(raw_plan)
+    if expected_plan_sha256 is not None and _canonical_hash(plan) != expected_plan_sha256:
+        raise ValueError("The plan changed since inspection. Go back and inspect it again.")
 
     raw_state = (state_dir or _default_state_dir(resolved_repo, run_id)).expanduser()
     _reject_symlink(raw_state, "state_dir")
