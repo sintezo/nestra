@@ -13,6 +13,7 @@
 		AA0000010000000000000004 /* PairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000004 /* PairingViews.swift */; };
 		AA0000010000000000000005 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000005 /* ProjectDetailView.swift */; };
 		AA0000010000000000000006 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000006 /* RootTabView.swift */; };
+		AA0000010000000000000007 /* IdeaHiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000007 /* IdeaHiveView.swift */; };
 		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
 /* End PBXBuildFile section */
@@ -24,6 +25,7 @@
 		BB0000010000000000000004 /* PairingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingViews.swift; sourceTree = "<group>"; };
 		BB0000010000000000000005 /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 		BB0000010000000000000006 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
+		BB0000010000000000000007 /* IdeaHiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdeaHiveView.swift; sourceTree = "<group>"; };
 		BB0000010000000000000010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000010000000000000011 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		BB0000010000000000000012 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
@@ -71,6 +73,7 @@
 				BB0000010000000000000004 /* PairingViews.swift */,
 				BB0000010000000000000005 /* ProjectDetailView.swift */,
 				BB0000010000000000000006 /* RootTabView.swift */,
+				BB0000010000000000000007 /* IdeaHiveView.swift */,
 			);
 			path = NestraMobile;
 			sourceTree = "<group>";
@@ -176,6 +179,7 @@
 				AA0000010000000000000004 /* PairingViews.swift in Sources */,
 				AA0000010000000000000005 /* ProjectDetailView.swift in Sources */,
 				AA0000010000000000000006 /* RootTabView.swift in Sources */,
+				AA0000010000000000000007 /* IdeaHiveView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

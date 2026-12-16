@@ -60,12 +60,13 @@ if str(SCRIPT_DIR) not in sys.path:
 import nestra_auth as na  # noqa: E402
 import nestra_chat as nc  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
+import nestra_ideas as ni  # noqa: E402
 import nestra_push as np  # noqa: E402
 import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.10.0-rc.1"
+VERSION = "0.11.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1443,6 +1444,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <button class="plain" id="btn-refresh" aria-label="Refresh" title="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>
       </button>
+      <button id="btn-ideas" title="Project Idea Hive (pre-decision notes)">Ideas</button>
       <button id="btn-chat" title="Project Chat (Consult &amp; Plan)">Chat</button>
       <button id="btn-nodes" title="Devices &amp; federated nodes">Nodes</button>
       <button id="btn-new-approve"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add project</button>
@@ -1570,6 +1572,54 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </section>
   <p id="chat-error" role="alert" style="color:#993E20;font-size:13px;margin-top:8px"></p>
+</dialog>
+<dialog id="ideas-modal" aria-labelledby="ideas-title" style="width:min(680px,calc(100vw - 24px))">
+  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+    <h2 id="ideas-title" style="margin:0">Idea Hive</h2>
+    <button type="button" class="plain" id="btn-ideas-close">Close ×</button>
+  </div>
+  <p class="meta" style="margin:0 0 12px">Loose ideas, hypotheses, and agent observations — never auto-creates tasks or interrupts active runs.</p>
+  <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+    <label for="sel-ideas-project" style="font-size:13px;font-weight:600">Project</label>
+    <select id="sel-ideas-project" style="flex:1 1 180px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--white)"></select>
+    <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;color:var(--muted)">
+      <input type="checkbox" id="chk-ideas-agent-enabled" checked> Agent observations
+    </label>
+  </div>
+  <form id="idea-add-form" style="display:grid;gap:8px;margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#FCFBF8">
+    <textarea id="inp-idea-text" rows="2" placeholder="Drop a thought, hypothesis, or observation…" required></textarea>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <select id="sel-idea-kind" style="padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--white)">
+        <option value="idea">Idea</option>
+        <option value="hypothesis">Hypothesis</option>
+        <option value="observation">Observation</option>
+      </select>
+      <input id="inp-idea-why" placeholder="Why / context (optional)" style="flex:1 1 180px">
+      <button class="primary" id="btn-idea-save">Save note</button>
+    </div>
+  </form>
+  <div class="chat-tabs" id="ideas-filters" role="tablist" style="margin-bottom:8px">
+    <button type="button" data-filter="all" aria-selected="true">All</button>
+    <button type="button" data-filter="owner" aria-selected="false">Mine</button>
+    <button type="button" data-filter="agent" aria-selected="false">Agents</button>
+    <button type="button" data-filter="candidate" aria-selected="false">Candidates</button>
+    <button type="button" data-filter="recurring" aria-selected="false">Recurring ≥2×</button>
+  </div>
+  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px">
+    <label style="display:inline-flex;align-items:center;gap:5px;color:var(--muted)">
+      <input type="checkbox" id="chk-ideas-stale"> Include stale agent notes (&gt;30d)
+    </label>
+    <button type="button" id="btn-ideas-explore-multi" class="primary" hidden>Explore together</button>
+  </div>
+  <div id="ideas-list" class="chat-log" style="max-height:280px"></div>
+  <div id="ideas-explore-box" hidden style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#FCFBF8">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <strong style="font-size:13px">Explore (Project Consult · read-only)</strong>
+      <button type="button" id="btn-explore-to-vision" class="primary">Turn into Vision → Plan</button>
+    </div>
+    <div id="ideas-explore-reply" class="chat-msg" style="margin-top:8px"></div>
+  </div>
+  <p id="ideas-error" role="alert" style="color:#993E20;font-size:13px;margin-top:8px"></p>
 </dialog>
 <script>
 let csrfToken = __CSRF_TOKEN_JSON__;
@@ -1937,6 +1987,7 @@ function morningDigest(d) {
     <div class="meta">${stats.filter(Boolean).join(" · ")}</div>
     ${list(g.blockers).map(b => `<p class="blocker"><strong>Blocker ${text(g.milestone)}</strong> ${text(b)}</p>`).join("")}
     <p><strong>Next decision</strong> ${text(g.next_decision)}</p>
+    ${intVal(g.observations_captured) > 0 ? `<p class="meta">Idea Hive: ${intVal(g.observations_captured)} observation${intVal(g.observations_captured) === 1 ? "" : "s"} captured during this run — <button type="button" class="plain" data-open-ideas="${esc(d.project_id || "")}">View in Idea Hive</button></p>` : ""}
     <details><summary>${icon("arrow")}Run evidence</summary><dl>
       ${group("Branch", [text(g.branch)].filter(Boolean))}${group("Commits", commits)}
       ${group("Verification", tests)}${group("CHALLENGE", reviews)}
@@ -2723,6 +2774,8 @@ root.onsubmit = async event => {
   }
 };
 root.addEventListener("click", ev => {
+  const openIdeas = ev.target.closest("[data-open-ideas]");
+  if (openIdeas) { openIdeasModal(openIdeas.dataset.openIdeas || ""); return; }
   const opt = ev.target.closest(".inbox-opt");
   if (!opt) return;
   const inp = opt.closest(".inbox-form")?.querySelector(".inbox-answer");
@@ -2731,6 +2784,8 @@ root.addEventListener("click", ev => {
 
 const chatModal = byId("chat-modal");
 let activeDraft = null;
+let pendingSourceIdeaIds = [];
+let draftRequestEpoch = 0;
 function setChatTab(mode) {
   const isConsult = mode === "consult";
   byId("tab-consult").setAttribute("aria-selected", String(isConsult));
@@ -2779,9 +2834,15 @@ byId("draft-form").onsubmit = async ev => {
   const target = byId("inp-draft-target").value.trim();
   const vision = byId("inp-draft-vision").value.trim();
   if (!target || !vision) return;
+  const epoch = ++draftRequestEpoch;
   const body = target.includes("/") ? { repo: target, vision } : { project_id: target, vision };
+  if (!target.includes("/") && pendingSourceIdeaIds.length) {
+    body.source_idea_ids = pendingSourceIdeaIds.slice(0, 5);
+  }
   try {
     const draft = await apiPost("/api/v1/drafts", body);
+    if (epoch !== draftRequestEpoch || byId("inp-draft-target").value.trim() !== target) return;
+    pendingSourceIdeaIds = [];
     activeDraft = draft;
     byId("draft-details").innerHTML =
       `<p><strong>Draft ${esc(draft.draft_id)}</strong> (immutable)</p>` +
@@ -2789,7 +2850,9 @@ byId("draft-form").onsubmit = async ev => {
       `<p>Base commit: <code>${esc((draft.base_commit || "").slice(0, 12))}</code> · Plan hash: <code>${esc((draft.plan_sha256 || "").slice(0, 12))}</code></p>`;
     byId("inp-draft-runid").value = draft.suggested_run_id || "";
     byId("draft-preview").hidden = false;
-  } catch (e) { byId("chat-error").textContent = e.message; }
+  } catch (e) {
+    if (epoch === draftRequestEpoch) byId("chat-error").textContent = e.message;
+  }
 };
 byId("btn-draft-approve").onclick = async () => {
   if (!activeDraft) return;
@@ -2810,6 +2873,266 @@ byId("btn-draft-approve").onclick = async () => {
   } catch (e) { byId("chat-error").textContent = e.message; }
 };
 
+const ideasModal = byId("ideas-modal");
+let ideasFilter = "all";
+let ideasProjects = [];
+let ideasItems = [];
+let selectedIdeaIds = new Set();
+let lastExploredIdeas = [];
+let lastExploredProjectId = "";
+let ideasRequestEpoch = 0;
+
+function resetPendingDraftPreview() {
+  draftRequestEpoch++;
+  activeDraft = null;
+  byId("draft-preview").hidden = true;
+  byId("draft-details").innerHTML = "";
+  byId("inp-draft-runid").value = "";
+}
+function resetIdeasExploreBox() {
+  lastExploredIdeas = [];
+  lastExploredProjectId = "";
+  byId("ideas-explore-box").hidden = true;
+  byId("ideas-explore-reply").textContent = "";
+}
+byId("inp-draft-target").addEventListener("input", () => {
+  pendingSourceIdeaIds = [];
+  resetPendingDraftPreview();
+});
+
+async function openIdeasModal(preferredProjectId = "") {
+  byId("ideas-error").textContent = "";
+  resetIdeasExploreBox();
+  ideasModal.showModal();
+  await loadIdeaProjects(preferredProjectId);
+}
+async function loadIdeaProjects(preferredProjectId = "") {
+  const sel = byId("sel-ideas-project");
+  try {
+    const data = await apiGet("/api/v1/projects");
+    ideasProjects = Array.isArray(data.projects) ? data.projects : [];
+    const prev = sel.value;
+    sel.innerHTML = ideasProjects.map(p => `<option value="${esc(p.project_id)}">${esc(p.name || p.project_id)}</option>`).join("");
+    if (preferredProjectId && ideasProjects.some(p => p.project_id === preferredProjectId)) {
+      sel.value = preferredProjectId;
+    } else if (prev && ideasProjects.some(p => p.project_id === prev)) {
+      sel.value = prev;
+    }
+    if (!ideasProjects.length) {
+      byId("ideas-list").innerHTML = '<p class="meta">Register a project first via <code>nestra projects add --id &lt;slug&gt; --repo &lt;path&gt;</code>.</p>';
+      return;
+    }
+    await loadIdeasList();
+  } catch (e) {
+    byId("ideas-error").textContent = e.message;
+  }
+}
+async function loadIdeasList() {
+  const pid = byId("sel-ideas-project").value;
+  if (!pid) return;
+  const epoch = ++ideasRequestEpoch;
+  byId("ideas-error").textContent = "";
+  ideasItems = [];
+  selectedIdeaIds.clear();
+  updateMultiExploreBtn();
+  resetIdeasExploreBox();
+  byId("ideas-list").innerHTML = '<p class="meta">Loading…</p>';
+  const params = new URLSearchParams();
+  if (ideasFilter === "owner" || ideasFilter === "agent") {
+    params.set("source", ideasFilter);
+    params.set("state", "active");
+  } else if (ideasFilter === "candidate") {
+    params.set("source", "all");
+    params.set("state", "candidate");
+  } else if (ideasFilter === "recurring") {
+    params.set("source", "all");
+    params.set("state", "active");
+    params.set("recurring", "1");
+  } else {
+    params.set("source", "all");
+    params.set("state", "active");
+  }
+  if (byId("chk-ideas-stale").checked) params.set("include_stale", "1");
+  try {
+    const data = await apiGet(`/api/v1/projects/${encodeURIComponent(pid)}/ideas?${params.toString()}`);
+    if (epoch !== ideasRequestEpoch || byId("sel-ideas-project").value !== pid) return;
+    byId("chk-ideas-agent-enabled").checked = !data.idea_capture_muted;
+    ideasItems = Array.isArray(data.ideas) ? data.ideas : [];
+    renderIdeasList(pid);
+  } catch (e) {
+    if (epoch === ideasRequestEpoch) byId("ideas-error").textContent = e.message;
+  }
+}
+function updateMultiExploreBtn() {
+  const btn = byId("btn-ideas-explore-multi");
+  const n = selectedIdeaIds.size;
+  btn.hidden = n === 0;
+  btn.textContent = `Explore together (${n}/5)`;
+}
+function renderIdeasList(pid = byId("sel-ideas-project").value) {
+  const box = byId("ideas-list");
+  if (!ideasItems.length) {
+    box.innerHTML = '<p class="meta">No ideas in this view yet. Add a loose note above — it never creates a task.</p>';
+    return;
+  }
+  box.innerHTML = ideasItems.map(it => {
+    const src = it.source || {};
+    const occ = intVal(it.occurrences) > 1 ? ` · ×${intVal(it.occurrences)}` : "";
+    const ver = it.candidate_version ? ` · ${esc(it.candidate_version)}` : "";
+    const fromRun = src.run_id ? ` · run ${esc(src.run_id)}${src.milestone ? " (" + esc(src.milestone) + ")" : ""}` : "";
+    const drafts = Array.isArray(it.linked_draft_ids) && it.linked_draft_ids.length
+      ? `<div class="meta">Linked drafts: ${it.linked_draft_ids.map(esc).join(", ")}</div>` : "";
+    return `<div class="chat-msg" style="border-bottom:1px solid var(--line);padding-bottom:8px">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+          <input type="checkbox" class="idea-pick" data-pid="${esc(pid)}" data-id="${esc(it.id)}" ${selectedIdeaIds.has(it.id) ? "checked" : ""}>
+          <span>${esc(it.state)} · ${esc(it.kind)} · ${esc(src.role || "owner")}${occ}${ver}${fromRun}</span>
+        </label>
+        <div class="row" style="gap:4px">
+          <button type="button" class="plain idea-act" data-pid="${esc(pid)}" data-act="explore" data-id="${esc(it.id)}">Explore</button>
+          <button type="button" class="plain idea-act" data-pid="${esc(pid)}" data-act="candidate" data-id="${esc(it.id)}">Candidate</button>
+          <button type="button" class="plain idea-act" data-pid="${esc(pid)}" data-act="vision" data-id="${esc(it.id)}">Vision</button>
+          <button type="button" class="plain idea-act" data-pid="${esc(pid)}" data-act="archive" data-id="${esc(it.id)}">Archive</button>
+        </div>
+      </div>
+      <div style="margin-top:4px">${esc(it.text)}</div>
+      ${it.why ? `<div class="meta">${esc(it.why)}</div>` : ""}
+      ${drafts}
+    </div>`;
+  }).join("");
+}
+async function runExploreIdeas(ids) {
+  const pid = byId("sel-ideas-project").value;
+  if (!pid || !ids.length) return;
+  const epoch = ideasRequestEpoch;
+  const snapshotItems = ideasItems.filter(it => ids.includes(it.id));
+  byId("ideas-error").textContent = "";
+  try {
+    const res = await apiPost(`/api/v1/projects/${encodeURIComponent(pid)}/ideas/explore`, { idea_ids: ids.slice(0, 5) });
+    if (epoch !== ideasRequestEpoch || byId("sel-ideas-project").value !== pid) return;
+    lastExploredIdeas = snapshotItems;
+    lastExploredProjectId = pid;
+    byId("ideas-explore-reply").textContent = res.exchange?.reply || "";
+    byId("ideas-explore-box").hidden = false;
+  } catch (e) {
+    if (epoch === ideasRequestEpoch) byId("ideas-error").textContent = e.message;
+  }
+}
+function handoffIdeasToVision(items, expectedPid = "") {
+  const pid = byId("sel-ideas-project").value;
+  if (!pid || !items.length) return;
+  if (expectedPid && expectedPid !== pid) return;
+  const text = items.length === 1 ? items[0].text : items.map(it => "- " + it.text + (it.why ? " (" + it.why + ")" : "")).join("\n");
+  resetPendingDraftPreview();
+  pendingSourceIdeaIds = items.slice(0, 5).map(it => it.id);
+  ideasModal.close();
+  chatModal.showModal();
+  setChatTab("plan");
+  byId("inp-draft-target").value = pid;
+  byId("inp-draft-vision").value = text;
+  byId("inp-draft-vision").focus();
+  showToast("Pre-filled editable Vision from Idea Hive — edit freely before generating a draft.");
+}
+byId("btn-ideas").onclick = () => openIdeasModal(currentDetail?.project_id || "");
+byId("btn-ideas-close").onclick = () => ideasModal.close();
+byId("sel-ideas-project").onchange = loadIdeasList;
+byId("chk-ideas-stale").onchange = loadIdeasList;
+byId("chk-ideas-agent-enabled").onchange = async ev => {
+  const pid = byId("sel-ideas-project").value;
+  if (!pid) return;
+  const enabled = ev.target.checked;
+  try {
+    await apiPost(`/api/v1/projects/${encodeURIComponent(pid)}/ideas/settings`, { idea_capture_muted: !enabled });
+    showToast(enabled ? "Agent observations enabled for project." : "Agent observations muted for project.");
+  } catch (e) {
+    ev.target.checked = !enabled;
+    byId("ideas-error").textContent = e.message;
+  }
+};
+byId("ideas-filters").addEventListener("click", ev => {
+  const btn = ev.target.closest("button[data-filter]");
+  if (!btn) return;
+  ideasFilter = btn.dataset.filter;
+  byId("ideas-filters").querySelectorAll("button[data-filter]").forEach(b => b.setAttribute("aria-selected", String(b === btn)));
+  loadIdeasList();
+});
+byId("idea-add-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const pid = byId("sel-ideas-project").value;
+  const textEl = byId("inp-idea-text");
+  const whyEl = byId("inp-idea-why");
+  const saveBtn = byId("btn-idea-save");
+  const rawText = textEl.value;
+  const rawWhy = whyEl.value;
+  const text = rawText.trim();
+  if (!pid || !text) return;
+  byId("ideas-error").textContent = "";
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    await apiPost(`/api/v1/projects/${encodeURIComponent(pid)}/ideas`, {
+      text,
+      kind: byId("sel-idea-kind").value,
+      why: rawWhy.trim(),
+    });
+    // Preserve subsequent typing if user started entering a second note while request was in flight.
+    if (textEl.value === rawText) textEl.value = "";
+    if (whyEl.value === rawWhy) whyEl.value = "";
+    showToast("Saved note to Idea Hive.");
+    if (byId("sel-ideas-project").value === pid) await loadIdeasList();
+  } catch (e) {
+    byId("ideas-error").textContent = e.message;
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+};
+byId("ideas-list").addEventListener("change", ev => {
+  const chk = ev.target.closest(".idea-pick");
+  if (!chk) return;
+  const id = chk.dataset.id;
+  if (chk.checked) {
+    if (selectedIdeaIds.size >= 5) { chk.checked = false; showToast("Select at most 5 ideas to explore together."); return; }
+    selectedIdeaIds.add(id);
+  } else {
+    selectedIdeaIds.delete(id);
+  }
+  updateMultiExploreBtn();
+});
+byId("ideas-list").addEventListener("click", async ev => {
+  const btn = ev.target.closest(".idea-act");
+  if (!btn) return;
+  const pid = byId("sel-ideas-project").value;
+  if (btn.dataset.pid && btn.dataset.pid !== pid) return;
+  const id = btn.dataset.id;
+  const act = btn.dataset.act;
+  const item = ideasItems.find(it => it.id === id);
+  if (!pid || !item) return;
+  byId("ideas-error").textContent = "";
+  try {
+    if (act === "explore") { await runExploreIdeas([id]); return; }
+    if (act === "vision") { handoffIdeasToVision([item], pid); return; }
+    if (act === "archive") {
+      await apiPost(`/api/v1/projects/${encodeURIComponent(pid)}/ideas/${encodeURIComponent(id)}/state`, { state: "archived" });
+      showToast("Idea archived.");
+      await loadIdeasList();
+      return;
+    }
+    if (act === "candidate") {
+      const ver = window.prompt("Optional candidate version (e.g. v0.12) — leave blank for undated:", item.candidate_version || "");
+      if (ver === null) return;
+      await apiPost(`/api/v1/projects/${encodeURIComponent(pid)}/ideas/${encodeURIComponent(id)}/state`, {
+        state: "candidate",
+        candidate_version: ver.trim(),
+      });
+      showToast("Marked as candidate.");
+      await loadIdeasList();
+    }
+  } catch (e) {
+    byId("ideas-error").textContent = e.message;
+  }
+});
+byId("btn-ideas-explore-multi").onclick = () => runExploreIdeas(Array.from(selectedIdeaIds));
+byId("btn-explore-to-vision").onclick = () => handoffIdeasToVision(lastExploredIdeas, lastExploredProjectId);
+
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
@@ -2820,6 +3143,127 @@ setInterval(() => { if (!refreshing) refreshAll(); }, 2500);
 </body>
 </html>
 """
+
+
+def _redact_remote_host_paths(obj: Any) -> Any:
+    """Recursively strip absolute host filesystem paths from remote `/api/v1/runs/<k>` payloads."""
+    _HOST_PATH_KEYS = frozenset({
+        "state_dir", "worktree_path", "repo_root", "repo_path", "plan_path",
+        "prompt_file", "log_file", "evidence_path", "event_log", "worker_log",
+        "challenge_log", "report_path", "stdout_path", "stderr_path",
+    })
+    _BASENAME_KEYS = frozenset({
+        "log", "final_report", "report", "challenge", "events", "prompt", "digest", "evidence",
+    })
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            if k in _HOST_PATH_KEYS:
+                continue
+            if isinstance(v, str) and (v.startswith("/") or v.startswith("~/")) and (
+                k in _BASENAME_KEYS or k.endswith(("_path", "_dir", "_file", "_log"))
+            ):
+                out[k] = Path(v).name
+                continue
+            out[k] = _redact_remote_host_paths(v)
+        return out
+    if isinstance(obj, list):
+        return [_redact_remote_host_paths(item) for item in obj]
+    return obj
+
+
+def _build_project_snapshot(proj_rec: dict[str, Any]) -> dict[str, Any]:
+    """Read-only, path-redacted repository snapshot for Project-level Consult (works with 0 runs)."""
+    repo_raw = str(proj_rec.get("repo_path") or "").strip()
+    head_sha: str | None = None
+    branch: str | None = None
+    top_entries: list[str] = []
+    if repo_raw:
+        repo_p = Path(repo_raw)
+        try:
+            na.reject_symlink_chain(repo_p, label="repo_path")
+            if repo_p.is_dir():
+                for cmd, slot in (
+                    (["git", "--no-optional-locks", "rev-parse", "HEAD"], "head"),
+                    (["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], "branch"),
+                ):
+                    proc = subprocess.run(cmd, cwd=str(repo_p), capture_output=True, text=True, timeout=2.0)
+                    if proc.returncode == 0:
+                        val = proc.stdout.strip()
+                        if slot == "head":
+                            head_sha = val[:40] if val else None
+                        else:
+                            branch = val[:80] if val else None
+                for child in sorted(repo_p.iterdir(), key=lambda p: p.name):
+                    if child.name == ".git" or child.is_symlink():
+                        continue
+                    top_entries.append(child.name + ("/" if child.is_dir() else ""))
+                    if len(top_entries) >= 30:
+                        break
+        except Exception:
+            pass
+    return {
+        "project_id": proj_rec.get("project_id", ""),
+        "project_uid": proj_rec.get("project_uid", ""),
+        "label": proj_rec.get("label", proj_rec.get("project_id", "")),
+        "branch": branch,
+        "head_sha": head_sha,
+        "top_level_entries": top_entries,
+    }
+
+
+def _sync_project_observations(
+    idea_store: ni.IdeaStore,
+    runs_root: Path,
+    proj_rec: dict[str, Any],
+) -> dict[str, int]:
+    """Idempotently import staged runner observations belonging to `proj_rec` (never locks runner!)."""
+    stats = {"imported": 0, "deduplicated": 0, "skipped_muted": 0}
+    proj_uid = str(proj_rec.get("project_uid") or "").strip()
+    raw_repo = str(proj_rec.get("repo_path") or "").strip()
+    if not proj_uid or not raw_repo or not runs_root.is_dir():
+        return stats
+    try:
+        target_repo = Path(raw_repo).expanduser().resolve()
+    except OSError:
+        return stats
+    muted = bool(proj_rec.get("idea_capture_muted"))
+    try:
+        for repo_bucket in sorted(runs_root.iterdir(), key=lambda p: p.name):
+            if repo_bucket.is_symlink() or not repo_bucket.is_dir():
+                continue
+            for run_dir in sorted(repo_bucket.iterdir(), key=lambda p: p.name):
+                if run_dir.is_symlink() or not run_dir.is_dir():
+                    continue
+                ev_dir = run_dir / "evidence"
+                obs_dir = ev_dir / "observations"
+                if obs_dir.is_symlink() or not obs_dir.is_dir():
+                    continue
+                try:
+                    approval = na._read_json_nofollow(run_dir / "approval.json")
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(approval, dict):
+                    continue
+                app_repo_raw = str(approval.get("repo_root") or approval.get("repo_path") or "").strip()
+                if not app_repo_raw:
+                    continue
+                try:
+                    if Path(app_repo_raw).expanduser().resolve() != target_repo:
+                        continue
+                except OSError:
+                    continue
+                sub = ni.import_staged_observations(
+                    idea_store,
+                    project_uid=proj_uid,
+                    evidence_dir=ev_dir,
+                    muted=muted,
+                )
+                for k in stats:
+                    stats[k] += sub.get(k, 0)
+    except OSError:
+        pass
+    return stats
 
 
 class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -2858,6 +3302,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.node_id = self.device_store.get_node_id()
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
         self.chat_store = nc.ChatAndDraftStore(self.device_store.auth_dir)
+        self.idea_store = ni.IdeaStore(self.device_store.auth_dir)
         self.push_manager = np.PushManager(self.device_store.auth_dir)
         self.public_origins = tuple(
             dict.fromkeys(
@@ -3274,6 +3719,58 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "projects"] and parts[4] == "ideas":
+                pid = urllib.parse.unquote(parts[3])
+                proj = self.server.project_registry.get(pid)
+                if proj is None:
+                    raise FileNotFoundError(f"project_not_found: {pid}")
+                _sync_project_observations(self.server.idea_store, self.server.runs_root, proj)
+                source = (query.get("source", ["all"])[0] or "all").strip()
+                state = (query.get("state", ["active"])[0] or "active").strip()
+                recurring = (query.get("recurring", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                include_stale = (query.get("include_stale", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                ideas = self.server.idea_store.list_ideas(
+                    project_uid=proj["project_uid"],
+                    source=source,
+                    state=state,
+                    recurring_only=recurring,
+                    include_stale=include_stale,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "node_id": self.server.node_id,
+                        "project_id": proj["project_id"],
+                        "project_uid": proj["project_uid"],
+                        "idea_capture_muted": bool(proj.get("idea_capture_muted")),
+                        "ideas": ideas,
+                    },
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "projects"] and parts[4] == "ideas":
+                pid = urllib.parse.unquote(parts[3])
+                idea_id = urllib.parse.unquote(parts[5])
+                proj = self.server.project_registry.get(pid)
+                if proj is None:
+                    raise FileNotFoundError(f"project_not_found: {pid}")
+                _sync_project_observations(self.server.idea_store, self.server.runs_root, proj)
+                idea = self.server.idea_store.get_idea(project_uid=proj["project_uid"], idea_id=idea_id)
+                if idea is None:
+                    raise FileNotFoundError(f"idea_not_found: {idea_id}")
+                self._send_json(
+                    200,
+                    {
+                        "node_id": self.server.node_id,
+                        "project_id": proj["project_id"],
+                        "project_uid": proj["project_uid"],
+                        "idea": idea,
+                    },
+                    ctx=ctx,
+                )
+                return
+
             if path == "/api/v1/inbox":
                 runs = discover_runs(self.server.runs_root)
                 items = []
@@ -3344,9 +3841,19 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if len(run_parts) == 2:
                     detail = get_run_detail(self.server.runs_root, run_parts[1])
                     detail["node_id"] = self.server.node_id
+                    try:
+                        st_d = resolve_run_dir(self.server.runs_root, run_parts[1])
+                        app_rec = na._read_json_nofollow(st_d / "approval.json")
+                        app_repo = str((app_rec or {}).get("repo_root") or (app_rec or {}).get("repo_path") or "").strip()
+                        if app_repo:
+                            matched_proj = self.server.project_registry.find_by_repo_path(app_repo)
+                            if matched_proj:
+                                detail["project_id"] = matched_proj["project_id"]
+                                detail["project_uid"] = matched_proj["project_uid"]
+                    except Exception:
+                        pass
                     if ctx.principal and not ctx.principal.is_loopback_owner:
-                        detail.pop("state_dir", None)
-                        detail.pop("worktree_path", None)
+                        detail = _redact_remote_host_paths(detail)
                     self._send_json(200, detail, ctx=ctx)
                     return
                 if len(run_parts) == 3 and run_parts[2] == "changes":
@@ -3580,6 +4087,21 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     return
                 repo_str, _ = self._resolve_project_inputs(ctx, body)
                 project_id = str(body.get("project_id") or "").strip() or None
+                raw_source_ids = body.get("source_idea_ids")
+                source_idea_ids: list[str] = []
+                linked_proj_uid: str | None = None
+                if raw_source_ids is not None:
+                    if not isinstance(raw_source_ids, list) or not all(isinstance(x, str) and x.strip() for x in raw_source_ids):
+                        raise ValueError("source_idea_ids must be a list of idea IDs")
+                    source_idea_ids = [x.strip() for x in raw_source_ids]
+                    if source_idea_ids:
+                        if not project_id:
+                            raise ValueError("project_id is required when linking source_idea_ids")
+                        proj = self.server.project_registry.get(project_id)
+                        if proj is None:
+                            raise FileNotFoundError(f"project_not_found: {project_id}")
+                        linked_proj_uid = proj["project_uid"]
+                        self.server.idea_store.get_ideas_by_ids(project_uid=linked_proj_uid, idea_ids=source_idea_ids)
                 draft = self.server.chat_store.create_plan_draft(
                     node_id=self.server.node_id,
                     repo_path=Path(repo_str),
@@ -3590,16 +4112,137 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     secret_refs=body.get("secrets") if isinstance(body.get("secrets"), list) else None,
                     author=(ctx.principal.label if ctx.principal else "owner"),
                 )
+                if linked_proj_uid and source_idea_ids:
+                    for iid in source_idea_ids:
+                        self.server.idea_store.link_draft(
+                            project_uid=linked_proj_uid,
+                            idea_id=iid,
+                            draft_id=draft["draft_id"],
+                        )
                 is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
                 self._send_json(201, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
                 return
 
-            # Decide endpoints: inspect-plan, approve, draft approve, decision inbox answer, run actions.
+            # Idea Hive capture & read-only Explore (`chat` scope — NEVER executes or approves!).
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "projects"] and parts[4] == "ideas":
+                ctx = self._authorize(method="POST", path=path, required_scope="chat")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                pid = urllib.parse.unquote(parts[3])
+                proj = self.server.project_registry.get(pid)
+                if proj is None:
+                    raise FileNotFoundError(f"project_not_found: {pid}")
+                idea, created = self.server.idea_store.add_idea(
+                    project_uid=proj["project_uid"],
+                    text=body.get("text") if isinstance(body.get("text"), str) else "",
+                    kind=body.get("kind") if isinstance(body.get("kind"), str) else "idea",
+                    why=body.get("why") if isinstance(body.get("why"), str) else "",
+                    source={"role": "owner"},
+                )
+                self._send_json(
+                    201 if created else 200,
+                    {"node_id": self.server.node_id, "created": created, "idea": idea},
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "projects"] and parts[4:] == ["ideas", "explore"]:
+                ctx = self._authorize(method="POST", path=path, required_scope="chat")
+                if ctx is None:
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                pid = urllib.parse.unquote(parts[3])
+                proj = self.server.project_registry.get(pid)
+                if proj is None:
+                    raise FileNotFoundError(f"project_not_found: {pid}")
+                _sync_project_observations(self.server.idea_store, self.server.runs_root, proj)
+                idea_ids = body.get("idea_ids")
+                selected = self.server.idea_store.get_ideas_by_ids(
+                    project_uid=proj["project_uid"],
+                    idea_ids=idea_ids,
+                )
+                question = body.get("question", "")
+                if not isinstance(question, str):
+                    raise ValueError("question must be a string")
+                exchange = self.server.chat_store.append_project_consult_exchange(
+                    project_uid=proj["project_uid"],
+                    project_snapshot=_build_project_snapshot(proj),
+                    selected_ideas=selected,
+                    question=question,
+                    author=(ctx.principal.label if ctx.principal else "owner"),
+                )
+                self._send_json(
+                    200,
+                    {
+                        "node_id": self.server.node_id,
+                        "project_id": proj["project_id"],
+                        "project_uid": proj["project_uid"],
+                        "exchange": exchange,
+                    },
+                    ctx=ctx,
+                )
+                return
+
+            # Decide endpoints: inspect-plan, approve, draft approve, decision inbox answer, run actions, Idea Hive state/settings.
             ctx = self._authorize(method="POST", path=path, required_scope="decide")
             if ctx is None:
                 return
             body = self._read_json_body(ctx)
             if body is None:
+                return
+
+            if len(parts) == 7 and parts[:3] == ["api", "v1", "projects"] and parts[4] == "ideas" and parts[6] == "state":
+                pid = urllib.parse.unquote(parts[3])
+                idea_id = urllib.parse.unquote(parts[5])
+                proj = self.server.project_registry.get(pid)
+                if proj is None:
+                    raise FileNotFoundError(f"project_not_found: {pid}")
+                try:
+                    updated = self.server.idea_store.set_state(
+                        project_uid=proj["project_uid"],
+                        idea_id=idea_id,
+                        state=body.get("state") if isinstance(body.get("state"), str) else "",
+                        candidate_version=body["candidate_version"] if "candidate_version" in body and body["candidate_version"] is not None else None,
+                        candidate_note=body["candidate_note"] if "candidate_note" in body and body["candidate_note"] is not None else None,
+                    )
+                except KeyError as exc:
+                    raise FileNotFoundError(f"idea_not_found: {idea_id}") from exc
+                self._send_json(
+                    200,
+                    {
+                        "node_id": self.server.node_id,
+                        "project_id": proj["project_id"],
+                        "project_uid": proj["project_uid"],
+                        "idea": updated,
+                    },
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "projects"] and parts[4:] == ["ideas", "settings"]:
+                pid = urllib.parse.unquote(parts[3])
+                muted = body.get("idea_capture_muted")
+                if not isinstance(muted, bool):
+                    raise ValueError("idea_capture_muted must be a boolean")
+                try:
+                    updated_proj = self.server.project_registry.set_idea_capture_muted(pid, muted)
+                except KeyError as exc:
+                    raise FileNotFoundError(f"project_not_found: {pid}") from exc
+                self._send_json(
+                    200,
+                    {
+                        "node_id": self.server.node_id,
+                        "project_id": updated_proj["project_id"],
+                        "project_uid": updated_proj["project_uid"],
+                        "idea_capture_muted": bool(updated_proj.get("idea_capture_muted")),
+                    },
+                    ctx=ctx,
+                )
                 return
 
             if len(parts) == 5 and parts[:3] == ["api", "v1", "drafts"] and parts[4] == "approve":
@@ -4013,12 +4656,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_push.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_push.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    p_idea = sub.add_parser("idea", help="Manage project-scoped Idea Hive notes (pre-decision memory; never auto-runs).")
+    p_idea.add_argument(
+        "action",
+        choices=("add", "list", "show", "explore", "candidate", "archive", "mute"),
+        help="Sub-action: add, list, show, explore, candidate, archive, mute.",
+    )
+    p_idea.add_argument("items", nargs="*", help="Idea text (for add) or idea ID(s) (for show/explore/candidate/archive).")
+    p_idea.add_argument("--project", required=True, help="Registered project_id.")
+    p_idea.add_argument("--kind", choices=ni.VALID_KINDS, default="idea", help="Note kind for add (default: idea).")
+    p_idea.add_argument("--why", default="", help="Optional context/rationale for add.")
+    p_idea.add_argument("--source", choices=("all", "owner", "agent"), default="all", help="Filter by source for list.")
+    p_idea.add_argument("--state", choices=("active", "captured", "candidate", "archived", "all"), default="active", help="Filter by state for list.")
+    p_idea.add_argument("--recurring", action="store_true", help="Show only ideas appearing >=2 times.")
+    p_idea.add_argument("--include-stale", action="store_true", help="Include untouched agent observations older than 30 days.")
+    p_idea.add_argument("--question", default="", help="Optional exploration question for explore.")
+    p_idea.add_argument("--version", default=None, help="Optional candidate version tag (e.g. v0.12) for candidate.")
+    p_idea.add_argument("--note", default=None, help="Optional candidate rationale note for candidate.")
+    p_idea.add_argument("--unmute", action="store_true", help="Re-enable agent observations (used with mute).")
+    p_idea.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
+    p_idea.add_argument("--runs-root", default="", help="Runs root for staged observation import (default: ~/.nestra/runs).")
+    p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     # Delegate core Autopilot commands seamlessly
     for name in ("validate", "approve", "run", "resume", "status"):
         p_del = sub.add_parser(name, add_help=False, help=f"Forward `{name}` directly to nestra_run.py.")
         p_del.add_argument("rest", nargs=argparse.REMAINDER)
 
-    return parser.parse_args(argv)
+    arg_list = list(sys.argv[1:] if argv is None else argv)
+    if arg_list and arg_list[0] == "idea" and "-h" not in arg_list and "--help" not in arg_list:
+        parsed = p_idea.parse_intermixed_args(arg_list[1:])
+        parsed.command = "idea"
+        return parsed
+
+    return parser.parse_args(arg_list)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4145,6 +4816,132 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"Stored secret reference '{args.ref}' in {provider.name}.")
             return 0
+
+        if args.command == "idea":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            rr = Path(args.runs_root).expanduser() if args.runs_root else _default_runs_root()
+            reg = ng.ProjectRegistry(ad)
+            proj = reg.get(args.project)
+            if proj is None:
+                raise FileNotFoundError(f"registered project not found: {args.project}")
+            store = ni.IdeaStore(ad)
+            puid = proj["project_uid"]
+
+            if args.action == "add":
+                text = " ".join(args.items).strip()
+                if not text:
+                    raise ValueError("idea text is required for `nestra idea add --project <id> \"...\"`")
+                idea, created = store.add_idea(
+                    project_uid=puid,
+                    text=text,
+                    kind=args.kind,
+                    why=args.why,
+                    source={"role": "owner"},
+                )
+                if args.json:
+                    print(json.dumps({"created": created, "idea": idea}, indent=2, ensure_ascii=False))
+                else:
+                    verb = "Saved" if created else f"Merged (×{idea['occurrences']})"
+                    print(f"{verb} {idea['id']} [{idea['kind']}] in {proj['project_id']}: {idea['text']}")
+                return 0
+
+            if args.action == "list":
+                _sync_project_observations(store, rr, proj)
+                ideas = store.list_ideas(
+                    project_uid=puid,
+                    source=args.source,
+                    state=args.state,
+                    recurring_only=args.recurring,
+                    include_stale=args.include_stale,
+                )
+                if args.json:
+                    print(json.dumps({
+                        "project_id": proj["project_id"],
+                        "project_uid": puid,
+                        "idea_capture_muted": bool(proj.get("idea_capture_muted")),
+                        "ideas": ideas,
+                    }, indent=2, ensure_ascii=False))
+                elif not ideas:
+                    print(f"No ideas in {proj['project_id']} for this filter.")
+                else:
+                    for it in ideas:
+                        occ = f" ×{it['occurrences']}" if it["occurrences"] > 1 else ""
+                        ver = f" ({it['candidate_version']})" if it.get("candidate_version") else ""
+                        print(f"  {it['id']}  [{it['state']}/{it['kind']}/{it['source']['role']}{occ}{ver}]  {it['text']}")
+                return 0
+
+            if args.action == "show":
+                if len(args.items) != 1:
+                    raise ValueError("exactly one idea_id is required for `nestra idea show`")
+                _sync_project_observations(store, rr, proj)
+                idea = store.get_idea(project_uid=puid, idea_id=args.items[0])
+                if idea is None:
+                    raise FileNotFoundError(f"idea_not_found: {args.items[0]}")
+                if args.json:
+                    print(json.dumps(idea, indent=2, ensure_ascii=False))
+                else:
+                    print(f"ID        : {idea['id']}")
+                    print(f"State     : {idea['state']} ({idea['kind']}) · occurrences={idea['occurrences']}")
+                    print(f"Source    : {idea['source']}")
+                    if idea.get("candidate_version"):
+                        print(f"Candidate : {idea['candidate_version']} {idea.get('candidate_note', '')}".rstrip())
+                    print(f"Text      : {idea['text']}")
+                    if idea.get("why"):
+                        print(f"Why       : {idea['why']}")
+                    if idea.get("linked_draft_ids"):
+                        print(f"Drafts    : {', '.join(idea['linked_draft_ids'])}")
+                return 0
+
+            if args.action == "explore":
+                if not 1 <= len(args.items) <= 5:
+                    raise ValueError("provide 1 to 5 idea IDs for `nestra idea explore`")
+                _sync_project_observations(store, rr, proj)
+                selected = store.get_ideas_by_ids(project_uid=puid, idea_ids=args.items)
+                chat_store = nc.ChatAndDraftStore(ad)
+                exchange = chat_store.append_project_consult_exchange(
+                    project_uid=puid,
+                    project_snapshot=_build_project_snapshot(proj),
+                    selected_ideas=selected,
+                    question=args.question,
+                    author="owner",
+                )
+                if args.json:
+                    print(json.dumps({"project_id": proj["project_id"], "exchange": exchange}, indent=2, ensure_ascii=False))
+                else:
+                    print(exchange["reply"])
+                return 0
+
+            if args.action in ("candidate", "archive"):
+                if len(args.items) != 1:
+                    raise ValueError(f"exactly one idea_id is required for `nestra idea {args.action}`")
+                target_state = "archived" if args.action == "archive" else "candidate"
+                try:
+                    updated = store.set_state(
+                        project_uid=puid,
+                        idea_id=args.items[0],
+                        state=target_state,
+                        candidate_version=args.version,
+                        candidate_note=args.note,
+                    )
+                except KeyError as exc:
+                    raise FileNotFoundError(f"idea_not_found: {args.items[0]}") from exc
+                if args.json:
+                    print(json.dumps(updated, indent=2, ensure_ascii=False))
+                else:
+                    print(f"Updated {updated['id']} -> {updated['state']}.")
+                return 0
+
+            if args.action == "mute":
+                updated_proj = reg.set_idea_capture_muted(proj["project_id"], not args.unmute)
+                if args.json:
+                    print(json.dumps({
+                        "project_id": updated_proj["project_id"],
+                        "idea_capture_muted": bool(updated_proj.get("idea_capture_muted")),
+                    }, indent=2, ensure_ascii=False))
+                else:
+                    lbl = "enabled" if args.unmute else "muted"
+                    print(f"Agent observations {lbl} for project '{updated_proj['project_id']}'.")
+                return 0
 
         if args.command == "push":
             ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()

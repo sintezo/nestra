@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import threading
@@ -351,8 +352,31 @@ class ProjectRegistry:
         raw = na._read_json_nofollow(self._path)
         if raw is None:
             return {"schema_version": "0.8.1", "projects": {}}
-        raw.setdefault("projects", {})
+        # Assign legacy identities once, under the same lock as registration.
+        migrated = False
+        for rec in raw.setdefault("projects", {}).values():
+            if not isinstance(rec, dict):
+                continue
+            if not rec.get("project_uid"):
+                rec["project_uid"] = "proj_" + secrets.token_hex(6)
+                migrated = True
+            if not isinstance(rec.get("idea_capture_muted"), bool):
+                rec["idea_capture_muted"] = False
+                migrated = True
+        if migrated:
+            na._atomic_write_json_0600(self._path, raw)
         return raw
+
+    @staticmethod
+    def _resolve_repo(path: Path | str | None) -> Path | None:
+        if not isinstance(path, (Path, str)) or not path:
+            return None
+        try:
+            candidate = Path(path).expanduser()
+            na.reject_symlink_chain(candidate, label="repo_path")
+            return candidate.resolve(strict=True) if candidate.is_dir() else None
+        except (OSError, ValueError, RuntimeError):
+            return None
 
     def register(self, *, project_id: str, repo_path: Path, plan_path: str = "", label: str = "") -> dict[str, Any]:
         pid = (project_id or "").strip()
@@ -370,8 +394,12 @@ class ProjectRegistry:
         clean_label = " ".join((label or resolved.name).split())[:80] or pid
         with self._locked():
             state = self._load_unlocked()
+            previous = state["projects"].get(pid)
+            same_repo = isinstance(previous, dict) and self._resolve_repo(previous.get("repo_path")) == resolved
             state["projects"][pid] = {
                 "project_id": pid,
+                "project_uid": previous["project_uid"] if same_repo else "proj_" + secrets.token_hex(6),
+                "idea_capture_muted": previous["idea_capture_muted"] if same_repo else False,
                 "label": clean_label,
                 "repo_path": str(resolved),
                 "plan_path": clean_plan,
@@ -379,6 +407,26 @@ class ProjectRegistry:
             }
             na._atomic_write_json_0600(self._path, state)
             return dict(state["projects"][pid])
+
+    def set_idea_capture_muted(self, project_id: str, muted: bool) -> dict[str, Any]:
+        if not isinstance(muted, bool):
+            raise ValueError("muted must be a boolean")
+        with self._locked():
+            state = self._load_unlocked()
+            rec = state["projects"][project_id.strip()]
+            rec["idea_capture_muted"] = muted
+            na._atomic_write_json_0600(self._path, state)
+            return dict(rec)
+
+    def find_by_repo_path(self, repo_path: Path | str) -> dict[str, Any] | None:
+        target = self._resolve_repo(repo_path)
+        if target is None:
+            return None
+        with self._locked():
+            for rec in self._load_unlocked()["projects"].values():
+                if isinstance(rec, dict) and self._resolve_repo(rec.get("repo_path")) == target:
+                    return dict(rec)
+        return None
 
     def remove(self, project_id: str) -> bool:
         pid = (project_id or "").strip()
@@ -438,6 +486,8 @@ class ProjectRegistry:
                 out.append(
                     {
                         "project_id": rec.get("project_id"),
+                        "project_uid": rec["project_uid"],
+                        "idea_capture_muted": rec["idea_capture_muted"],
                         "name": label,
                         "label": label,
                         "head_sha": head_sha,

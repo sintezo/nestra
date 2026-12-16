@@ -1209,4 +1209,285 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertTrue(coord.drafts(for: "node-primary", projectId: "").isEmpty, "Empty project must not expose drafts")
         XCTAssertEqual(coord.drafts(for: "node-primary", projectId: "proj-a").map(\.draftId), ["d-1"], "Foreign-node draft must be excluded")
     }
+
+    @MainActor
+    func testIdeaHiveLiveEndToEndWithRealServerAndBiometricGates() async throws {
+        let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
+        let harness = #"""
+        import json, shutil, subprocess, sys, tempfile, threading
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import nestra_qr as nqr, nestra_ui as ui
+
+        tmp = Path(tempfile.mkdtemp(prefix="nestra-hive-swift-"))
+        repo = tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
+        (repo / "README.md").write_text("# Hive Swift Demo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+        srv, url = ui.start_ui_server(runs_root=tmp / "runs", auth_dir=tmp / "auth", host="127.0.0.1", port=0)
+        srv.project_registry.register(project_id="hive-app", repo_path=repo, label="Hive App")
+        ch = srv.device_store.create_pairing_challenge(scopes=["read", "chat", "decide"], label="Phone")
+        pair_uri = nqr.build_pairing_uri(origin=url, node_id=srv.node_id, code=ch["code"], scopes=ch["scopes"], expires_at=ch["expires_at"], label="Phone")
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        print(json.dumps({"pair_uri": pair_uri}), flush=True)
+        sys.stdin.readline()
+        srv.shutdown(); srv.server_close(); shutil.rmtree(tmp, ignore_errors=True)
+        """#
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", harness, scriptsDir]
+        let outPipe = Pipe(); let inPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardInput = inPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data("q\n".utf8))
+                proc.terminate()
+            }
+        }
+        var buf = Data()
+        while true {
+            let b = outPipe.fileHandleForReading.readData(ofLength: 1)
+            if b.isEmpty || b[0] == 0x0A { break }
+            buf.append(b)
+        }
+        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let payload = try PairingURIParser.parse(try XCTUnwrap(boot["pair_uri"] as? String))
+
+        let biometrics = MockBiometricGate(shouldApprove: false) // Start with biometrics DENIED!
+        let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: biometrics)
+        let paired = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+
+        // 1) Quick 3-second capture (`chat` scope) works with 0 runs and requires NO Face ID!
+        let created1 = try await coord.captureIdea(on: paired, projectId: "hive-app", text: "Unify retry handling across adapters", kind: "hypothesis", why: "Seen in 3 modules")
+        XCTAssertTrue(created1.created)
+        XCTAssertEqual(created1.idea.state, "captured")
+        let created2 = try await coord.captureIdea(on: paired, projectId: "hive-app", text: "Add quiet digest link", kind: "idea")
+        XCTAssertTrue(created2.created)
+
+        // 2) Multi-select Project Explore works with 0 runs & returns authorizedExecution == false!
+        let ex = try await coord.exploreIdeas(on: paired, projectId: "hive-app", ideaIds: [created1.idea.id, created2.idea.id])
+        XCTAssertFalse(ex.authorizedExecution)
+        XCTAssertEqual(ex.ideaIds, [created1.idea.id, created2.idea.id])
+
+        // 3) State mutation & Mute toggle MUST fail closed when biometrics are denied!
+        do {
+            _ = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12")
+            XCTFail("Expected biometric denial to block candidate marking")
+        } catch NestraError.biometricsFailed {}
+        do {
+            _ = try await coord.setIdeaCaptureMuted(on: paired, projectId: "hive-app", muted: true)
+            XCTFail("Expected biometric denial to block mute toggle")
+        } catch NestraError.biometricsFailed {}
+
+        // 4) With Face ID approved -> Candidate, Mute, and informational Vision draft backlink succeed!
+        biometrics.setApproved(true)
+        let cand = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12", candidateNote: "Worth exploring")
+        XCTAssertEqual(cand.state, "candidate")
+        XCTAssertEqual(cand.candidateVersion, "v0.12")
+
+        let muteRes = try await coord.setIdeaCaptureMuted(on: paired, projectId: "hive-app", muted: true)
+        XCTAssertTrue(muteRes.ideaCaptureMuted)
+        XCTAssertTrue(coord.isIdeaCaptureMuted(nodeId: paired.nodeId, projectId: "hive-app"))
+
+        let api = try coord.client(for: paired)
+        let draft = try await api.createPlanDraft(projectId: "hive-app", vision: "Build unified retry layer", sourceIdeaIds: [created1.idea.id])
+        XCTAssertFalse(draft.approved)
+        let refreshed = try await coord.refreshIdeas(for: paired, projectId: "hive-app", state: "candidate")
+        XCTAssertEqual(refreshed.first?.linkedDraftIds, [draft.draftId])
+        XCTAssertTrue(coord.runs.isEmpty, "Idea Hive capture/explore/candidate/draft must NEVER auto-start runs")
+    }
+
+    @MainActor
+    func testIdeaHiveRebindEvictionRemoveNodePurgeAndDelayedRefreshMutationGuard() async throws {
+        // Controlled Python mock host reproducing P1 #2 (project rebind & removeNode) and P2 #2 (delayed GET vs capture+mute)
+        let serverCode = #"""
+        import http.server, json, sys, threading, time
+
+        state = {
+            "project_uid": "proj_111111111111",
+            "muted": False,
+            "ideas": [],
+            "delay_next_get": False,
+            "delay_next_post": False,
+        }
+        lock = threading.Lock()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _send(self, code, obj):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                if self.path == "/__control":
+                    with lock:
+                        for k, v in body.items():
+                            state[k] = v
+                    return self._send(200, {"ok": True})
+                if self.path == "/api/v1/projects/app/ideas":
+                    with lock:
+                        should_delay = state["delay_next_post"]
+                        state["delay_next_post"] = False
+                        snap_uid = state["project_uid"]
+                        idea = {
+                            "id": f"idea_0000000{len(state['ideas'])+1}",
+                            "project_uid": snap_uid,
+                            "kind": body.get("kind", "idea"),
+                            "text": body.get("text", ""),
+                            "why": body.get("why", ""),
+                            "source": {"role": "owner", "run_id": None, "milestone": None, "commit": None},
+                            "sources": [],
+                            "state": "captured",
+                            "candidate_version": None,
+                            "candidate_note": "",
+                            "linked_draft_ids": [],
+                            "occurrences": 1,
+                            "created_at": "2026-12-16T10:00:00Z",
+                            "updated_at": "2026-12-16T10:00:00Z",
+                            "revision": 1,
+                        }
+                        state["ideas"].insert(0, idea)
+                    if should_delay:
+                        time.sleep(0.35)
+                    return self._send(201, {"node_id": "node-hive", "created": True, "idea": idea})
+                if self.path == "/api/v1/projects/app/ideas/settings":
+                    with lock:
+                        should_delay = state["delay_next_post"]
+                        state["delay_next_post"] = False
+                        snap_uid = state["project_uid"]
+                        state["muted"] = bool(body.get("idea_capture_muted"))
+                        snap_muted = state["muted"]
+                    if should_delay:
+                        time.sleep(0.35)
+                    return self._send(200, {
+                        "node_id": "node-hive", "project_id": "app",
+                        "project_uid": snap_uid, "idea_capture_muted": snap_muted,
+                    })
+                return self._send(404, {"error": "not_found"})
+
+            def do_GET(self):
+                if self.path == "/api/v1/health":
+                    return self._send(200, {"ok": True, "version": "0.11.0", "node_id": "node-hive"})
+                if self.path == "/api/v1/runs":
+                    return self._send(200, {"node_id": "node-hive", "runs": []})
+                if self.path == "/api/v1/inbox":
+                    return self._send(200, {"node_id": "node-hive", "items": []})
+                if self.path == "/api/v1/drafts":
+                    return self._send(200, {"node_id": "node-hive", "drafts": []})
+                if self.path == "/api/v1/projects":
+                    with lock:
+                        return self._send(200, {"node_id": "node-hive", "projects": [{
+                            "project_id": "app", "project_uid": state["project_uid"],
+                            "name": "App", "label": "App", "has_plan": False, "idea_capture_muted": state["muted"],
+                        }]})
+                if self.path.startswith("/api/v1/projects/app/ideas"):
+                    with lock:
+                        should_delay = state["delay_next_get"]
+                        state["delay_next_get"] = False
+                        snap_uid = state["project_uid"]
+                        snap_muted = state["muted"]
+                        snap_ideas = list(state["ideas"])
+                    if should_delay:
+                        time.sleep(0.45)
+                    return self._send(200, {
+                        "node_id": "node-hive", "project_id": "app", "project_uid": snap_uid,
+                        "idea_capture_muted": snap_muted, "ideas": snap_ideas,
+                    })
+                return self._send(404, {"error": "not_found"})
+
+            def log_message(self, *a): pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        print(json.dumps({"origin": f"http://127.0.0.1:{srv.server_port}"}), flush=True)
+        sys.stdin.readline()
+        srv.shutdown(); srv.server_close()
+        """#
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", serverCode]
+        let outPipe = Pipe(); let inPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardInput = inPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data("q\n".utf8))
+                proc.terminate()
+            }
+        }
+        var buf = Data()
+        while true {
+            let b = outPipe.fileHandleForReading.readData(ofLength: 1)
+            if b.isEmpty || b[0] == 0x0A { break }
+            buf.append(b)
+        }
+        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let origin = try XCTUnwrap(boot["origin"] as? String)
+
+        func postControl(_ body: [String: Any]) async throws {
+            var req = URLRequest(url: URL(string: "\(origin)/__control")!)
+            req.httpMethod = "POST"
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            _ = try await URLSession.shared.data(for: req)
+        }
+
+        let tokenStore = InMemoryTokenStore()
+        try tokenStore.saveToken("tok-hive", for: "node-hive")
+        let node = PairedNodeConfig(nodeId: "node-hive", origin: origin, displayName: "Hive", deviceId: "dev-h", scopes: ["read", "chat", "decide"])
+        let meta = InMemoryMetadataStore()
+        meta.saveNodes([node])
+        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: meta, biometricGate: MockBiometricGate(shouldApprove: true))
+        await coord.refreshAll()
+
+        // 1) P2 #2: Delayed GET (returns empty + unmuted) MUST NOT overwrite confirmed captureIdea + setIdeaCaptureMuted!
+        try await postControl(["delay_next_get": true])
+        let slowGet = Task { @MainActor in
+            _ = try? await coord.refreshIdeas(for: node, projectId: "app")
+        }
+        try await Task.sleep(nanoseconds: 70_000_000)
+        _ = try await coord.captureIdea(on: node, projectId: "app", text: "Confirmed capture")
+        _ = try await coord.setIdeaCaptureMuted(on: node, projectId: "app", muted: true)
+        await slowGet.value
+        XCTAssertEqual(coord.ideas(for: "node-hive", projectId: "app").map(\.text), ["Confirmed capture"], "Delayed GET must not wipe confirmed capture")
+        XCTAssertTrue(coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"), "Delayed GET must not wipe confirmed mute state")
+
+        // 2) P1 #2a: Delayed capture returning old UID after rebind MUST NOT repopulate evicted cache!
+        try await postControl(["delay_next_post": true])
+        let staleCapture = Task { @MainActor in
+            _ = try? await coord.captureIdea(on: node, projectId: "app", text: "Stale old-UID note")
+        }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try await postControl(["project_uid": "proj_222222222222", "ideas": [], "muted": false])
+        _ = await coord.refreshNode(node)
+        await staleCapture.value
+        XCTAssertTrue(coord.ideas(for: "node-hive", projectId: "app").isEmpty, "Delayed old-UID capture must NOT repopulate after rebind")
+        XCTAssertTrue(coord.ideasByProject.isEmpty, "Evicted UID must remain absent from ideasByProject")
+        XCTAssertFalse(coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"))
+
+        // 3) P1 #2b: Delayed capture & mute returning after removeNode MUST NOT repopulate caches!
+        _ = try await coord.captureIdea(on: node, projectId: "app", text: "New repo note")
+        XCTAssertEqual(coord.ideas(for: "node-hive", projectId: "app").count, 1)
+        try await postControl(["delay_next_post": true])
+        let postRemoveMute = Task { @MainActor in
+            _ = try? await coord.setIdeaCaptureMuted(on: node, projectId: "app", muted: true)
+        }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        await coord.removeNode(node)
+        await postRemoveMute.value
+        XCTAssertTrue(coord.ideasByProject.isEmpty, "removeNode must purge and keep ideasByProject empty after delayed POST")
+        XCTAssertTrue(coord.ideaCaptureMutedByProject.isEmpty, "removeNode must purge and keep ideaCaptureMutedByProject empty after delayed POST")
+    }
 }

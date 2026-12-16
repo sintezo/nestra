@@ -133,27 +133,33 @@ public struct NodeHealth: Codable, Sendable, Equatable {
 public struct RegisteredProject: Codable, Identifiable, Hashable, Sendable {
     public var id: String { projectId }
     public let projectId: String
+    public let projectUid: String?
     public let name: String
     public let label: String
     public let headSha: String?
     public let hasPlan: Bool
+    public let ideaCaptureMuted: Bool
     public let registeredAt: String?
 
     enum CodingKeys: String, CodingKey {
         case projectId = "project_id"
+        case projectUid = "project_uid"
         case name, label
         case headSha = "head_sha"
         case hasPlan = "has_plan"
+        case ideaCaptureMuted = "idea_capture_muted"
         case registeredAt = "registered_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         projectId = try c.decode(String.self, forKey: .projectId)
+        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? projectId
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? label
         headSha = try c.decodeIfPresent(String.self, forKey: .headSha)
         hasPlan = try c.decodeIfPresent(Bool.self, forKey: .hasPlan) ?? false
+        ideaCaptureMuted = try c.decodeIfPresent(Bool.self, forKey: .ideaCaptureMuted) ?? false
         registeredAt = try c.decodeIfPresent(String.self, forKey: .registeredAt)
     }
 }
@@ -385,11 +391,13 @@ public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
     public let milestone: String?
     public let blockers: [String]
     public let nextDecision: String?
+    public let observationsCaptured: Int
 
     enum CodingKeys: String, CodingKey {
         case status, branch, milestone, blockers
         case runId = "run_id"
         case nextDecision = "next_decision"
+        case observationsCaptured = "observations_captured"
     }
 
     public init(
@@ -398,7 +406,8 @@ public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
         branch: String? = nil,
         milestone: String? = nil,
         blockers: [String] = [],
-        nextDecision: String? = nil
+        nextDecision: String? = nil,
+        observationsCaptured: Int = 0
     ) {
         self.runId = runId
         self.status = status
@@ -406,6 +415,7 @@ public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
         self.milestone = milestone
         self.blockers = blockers
         self.nextDecision = nextDecision
+        self.observationsCaptured = max(0, observationsCaptured)
     }
 
     public init(from decoder: Decoder) throws {
@@ -416,6 +426,7 @@ public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
         milestone = try c.decodeIfPresent(String.self, forKey: .milestone)
         blockers = (try c.decodeIfPresent([String].self, forKey: .blockers) ?? []).filter { !$0.isEmpty }
         nextDecision = try c.decodeIfPresent(String.self, forKey: .nextDecision)
+        observationsCaptured = max(0, (try? c.decodeIfPresent(Int.self, forKey: .observationsCaptured)) ?? 0)
     }
 }
 
@@ -992,5 +1003,204 @@ public struct CachedNodeSnapshot: Codable, Sendable {
         self.runs = runs
         self.inbox = inbox
         self.projects = projects
+    }
+}
+
+// MARK: - Idea Hive (`v0.11.0`)
+
+public struct IdeaSource: Codable, Hashable, Sendable {
+    public let role: String
+    public let runId: String?
+    public let milestone: String?
+    public let commit: String?
+    public let capturedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case role, milestone, commit
+        case runId = "run_id"
+        case capturedAt = "captured_at"
+    }
+
+    public init(
+        role: String = "owner",
+        runId: String? = nil,
+        milestone: String? = nil,
+        commit: String? = nil,
+        capturedAt: String? = nil
+    ) {
+        self.role = role
+        self.runId = runId
+        self.milestone = milestone
+        self.commit = commit
+        self.capturedAt = capturedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "owner"
+        runId = try c.decodeIfPresent(String.self, forKey: .runId)
+        milestone = try c.decodeIfPresent(String.self, forKey: .milestone)
+        commit = try c.decodeIfPresent(String.self, forKey: .commit)
+        capturedAt = try c.decodeIfPresent(String.self, forKey: .capturedAt)
+    }
+}
+
+public struct ProjectIdea: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let projectUid: String
+    public let kind: String
+    public let text: String
+    public let why: String
+    public let source: IdeaSource
+    public let sources: [IdeaSource]
+    public let state: String
+    public let candidateVersion: String?
+    public let candidateNote: String
+    public let linkedDraftIds: [String]
+    public let occurrences: Int
+    public let createdAt: String?
+    public let updatedAt: String?
+    public let revision: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, text, why, source, sources, state, occurrences, revision
+        case projectUid = "project_uid"
+        case candidateVersion = "candidate_version"
+        case candidateNote = "candidate_note"
+        case linkedDraftIds = "linked_draft_ids"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "idea"
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        why = try c.decodeIfPresent(String.self, forKey: .why) ?? ""
+        source = (try? c.decodeIfPresent(IdeaSource.self, forKey: .source)) ?? IdeaSource()
+        sources = (try? c.decodeIfPresent([IdeaSource].self, forKey: .sources)) ?? []
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "captured"
+        candidateVersion = try c.decodeIfPresent(String.self, forKey: .candidateVersion)
+        candidateNote = try c.decodeIfPresent(String.self, forKey: .candidateNote) ?? ""
+        linkedDraftIds = (try? c.decodeIfPresent([String].self, forKey: .linkedDraftIds)) ?? []
+        occurrences = max(1, try c.decodeIfPresent(Int.self, forKey: .occurrences) ?? 1)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+        revision = max(1, try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1)
+    }
+
+    public var isFromAgent: Bool {
+        source.role != "owner"
+    }
+}
+
+public struct IdeaListResponse: Codable, Sendable {
+    public let nodeId: String
+    public let projectId: String
+    public let projectUid: String
+    public let ideaCaptureMuted: Bool
+    public let ideas: [ProjectIdea]
+
+    enum CodingKeys: String, CodingKey {
+        case ideas
+        case nodeId = "node_id"
+        case projectId = "project_id"
+        case projectUid = "project_uid"
+        case ideaCaptureMuted = "idea_capture_muted"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid) ?? ""
+        ideaCaptureMuted = try c.decodeIfPresent(Bool.self, forKey: .ideaCaptureMuted) ?? false
+        ideas = try c.decodeIfPresent([ProjectIdea].self, forKey: .ideas) ?? []
+    }
+}
+
+public struct IdeaCreateResponse: Codable, Sendable {
+    public let nodeId: String
+    public let created: Bool
+    public let idea: ProjectIdea
+
+    enum CodingKeys: String, CodingKey {
+        case created, idea
+        case nodeId = "node_id"
+    }
+}
+
+public struct ProjectConsultExchange: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(ts)::\(ideaIds.joined(separator: ","))" }
+    public let mode: String
+    public let ts: String
+    public let author: String
+    public let ideaIds: [String]
+    public let question: String
+    public let reply: String
+    public let modelStatus: String
+    public let authorizedExecution: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case mode, ts, author, question, reply
+        case ideaIds = "idea_ids"
+        case modelStatus = "model_status"
+        case authorizedExecution = "authorized_execution"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "idea_explore"
+        ts = try c.decodeIfPresent(String.self, forKey: .ts) ?? ""
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? "owner"
+        ideaIds = try c.decodeIfPresent([String].self, forKey: .ideaIds) ?? []
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        reply = try c.decodeIfPresent(String.self, forKey: .reply) ?? ""
+        modelStatus = try c.decodeIfPresent(String.self, forKey: .modelStatus) ?? "model_unavailable"
+        authorizedExecution = try c.decodeIfPresent(Bool.self, forKey: .authorizedExecution) ?? false
+    }
+}
+
+public struct IdeaExploreResponse: Codable, Sendable {
+    public let nodeId: String
+    public let projectId: String
+    public let projectUid: String
+    public let exchange: ProjectConsultExchange
+
+    enum CodingKeys: String, CodingKey {
+        case exchange
+        case nodeId = "node_id"
+        case projectId = "project_id"
+        case projectUid = "project_uid"
+    }
+}
+
+public struct IdeaSettingsResponse: Codable, Sendable {
+    public let nodeId: String
+    public let projectId: String
+    public let projectUid: String
+    public let ideaCaptureMuted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case projectId = "project_id"
+        case projectUid = "project_uid"
+        case ideaCaptureMuted = "idea_capture_muted"
+    }
+}
+
+public struct IdeaVisionHandoff: Equatable, Sendable {
+    public let nodeId: String
+    public let projectId: String
+    public let ideaIds: [String]
+    public let suggestedVision: String
+
+    public init(nodeId: String, projectId: String, ideaIds: [String], suggestedVision: String) {
+        self.nodeId = nodeId
+        self.projectId = projectId
+        self.ideaIds = ideaIds
+        self.suggestedVision = suggestedVision
     }
 }

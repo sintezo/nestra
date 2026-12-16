@@ -6,6 +6,7 @@ struct RootTabView: View {
     @Binding var pendingDeepLinkPayload: PairingPayload?
     @State private var showPairSheet = false
     @State private var selectedTab = 0
+    @State private var pendingVisionHandoff: IdeaVisionHandoff?
 
     var body: some View {
         Group {
@@ -22,13 +23,20 @@ struct RootTabView: View {
                         .badge(coordinator.inboxItems.count)
                         .tag(1)
 
-                    ChatAndPlanView(coordinator: coordinator)
+                    ChatAndPlanView(coordinator: coordinator, pendingVisionHandoff: $pendingVisionHandoff)
                         .tabItem { Label("Chat", systemImage: "bubble.left.and.text.bubble.right") }
                         .tag(2)
 
+                    IdeaHiveView(coordinator: coordinator) { handoff in
+                        pendingVisionHandoff = handoff
+                        selectedTab = 2
+                    }
+                    .tabItem { Label("Ideas", systemImage: "lightbulb") }
+                    .tag(3)
+
                     NodesSettingsView(coordinator: coordinator, onPairTap: { showPairSheet = true })
                         .tabItem { Label("Nodes", systemImage: "server.rack") }
-                        .tag(3)
+                        .tag(4)
                 }
                 .tint(NestraTheme.teal)
             }
@@ -325,12 +333,14 @@ struct InboxView: View {
 
 struct ChatAndPlanView: View {
     let coordinator: NestraCoordinator
+    @Binding var pendingVisionHandoff: IdeaVisionHandoff?
     @State private var mode = 0 // 0 = Consult, 1 = Vision -> Plan
     @State private var selectedRunId: String?
     @State private var selectedNodeId: String?
     @State private var selectedProjectId: String?
     @State private var question = ""
     @State private var vision = ""
+    @State private var sourceIdeaIds: [String] = []
     @State private var messages: [ConsultMessage] = []
     @State private var selectedDraftId: String?
     @State private var fallbackDraft: PlanDraft?
@@ -361,7 +371,27 @@ struct ChatAndPlanView: View {
             .navigationDestination(item: $openedRun) { runItem in
                 ProjectDetailView(coordinator: coordinator, item: runItem)
             }
+            .onAppear {
+                applyPendingVisionHandoffIfNeeded()
+            }
+            .onChange(of: pendingVisionHandoff) { _, _ in
+                applyPendingVisionHandoffIfNeeded()
+            }
         }
+    }
+
+    private func applyPendingVisionHandoffIfNeeded() {
+        guard let handoff = pendingVisionHandoff else { return }
+        selectionEpoch += 1
+        mode = 1
+        selectedNodeId = handoff.nodeId
+        selectedProjectId = handoff.projectId
+        vision = handoff.suggestedVision
+        sourceIdeaIds = handoff.ideaIds
+        selectedDraftId = nil
+        fallbackDraft = nil
+        statusBanner = "Pre-filled editable vision from \(handoff.ideaIds.count) Idea Hive note\(handoff.ideaIds.count == 1 ? "" : "s"). Edit freely before generating a draft."
+        pendingVisionHandoff = nil
     }
 
     private var consultPane: some View {
@@ -434,6 +464,7 @@ struct ChatAndPlanView: View {
                         selectedProjectId = nil
                         selectedDraftId = nil
                         fallbackDraft = nil
+                        sourceIdeaIds = []
                         statusBanner = nil
                         if let node = coordinator.nodes.first(where: { $0.nodeId == newId }) {
                             Task { await coordinator.refreshDrafts(for: node) }
@@ -458,6 +489,7 @@ struct ChatAndPlanView: View {
                                 selectedProjectId = newPid
                                 selectedDraftId = nil
                                 fallbackDraft = nil
+                                sourceIdeaIds = []
                                 statusBanner = nil
                             }
                         )) {
@@ -737,12 +769,13 @@ struct ChatAndPlanView: View {
         let targetNodeId = node.nodeId
         let targetPid = pid
         let submittedVision = vision
+        let linkedIdeaIds = sourceIdeaIds
         isBusy = true
         statusBanner = nil
         defer { isBusy = false }
         do {
             let api = try coordinator.client(for: node)
-            let draft = try await api.createPlanDraft(projectId: targetPid, vision: submittedVision)
+            let draft = try await api.createPlanDraft(projectId: targetPid, vision: submittedVision, sourceIdeaIds: linkedIdeaIds)
             await coordinator.refreshDrafts(for: node)
             guard selectionEpoch == epoch,
                   selectedNode?.nodeId == targetNodeId,
@@ -751,6 +784,7 @@ struct ChatAndPlanView: View {
             }
             selectedDraftId = draft.draftId
             fallbackDraft = draft
+            sourceIdeaIds = []
             draftRunId = draft.suggestedRunId ?? "mobile-\(Int(Date().timeIntervalSince1970))"
         } catch {
             if selectionEpoch == epoch && selectedNode?.nodeId == targetNodeId {
