@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,7 +20,9 @@ if __package__:
 else:
     from test_nestra_v010 import _init_repo, _raw_http
 
+import nestra_auth as na
 import nestra_chat as nc
+import nestra_push as np
 import nestra_run as nr
 import nestra_ui as ui
 import run_astra
@@ -46,7 +50,7 @@ class ChatAdapter(unittest.TestCase):
             self.assertEqual(nc.HostLLMAdapter()._invoke_prompt("chat", "input"), ("INPUT", "llm"))
 
 
-class ChatThreads(unittest.TestCase):
+class PairedServer(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -61,11 +65,6 @@ class ChatThreads(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
-        self.chat = self.device(["read", "chat"])
-        self.read = self.device(["read"])
-        self.prompts = []
-        self.store = self.server.chat_store
-        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.model)
 
     def device(self, scopes):
         store = self.server.device_store
@@ -73,6 +72,16 @@ class ChatThreads(unittest.TestCase):
         code, result = store.redeem_pairing_challenge(code=challenge["code"])
         self.assertEqual(code, 200)
         return {"Authorization": f"Bearer {result['token']}", "Origin": self.origin}
+
+
+class ChatThreads(PairedServer):
+    def setUp(self):
+        super().setUp()
+        self.chat = self.device(["read", "chat"])
+        self.read = self.device(["read"])
+        self.prompts = []
+        self.store = self.server.chat_store
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.model)
 
     def model(self, mode, prompt, timeout):
         self.prompts.append((mode, prompt))
@@ -274,6 +283,242 @@ class ChatThreads(unittest.TestCase):
             second.send_thread_message(tid, "hello", snapshot={})
         with self.assertRaises(ValueError):
             second.get_thread("../invalid")
+
+
+class NativePush(PairedServer):
+    def setUp(self):
+        super().setUp()
+        self.store = self.server.push_store
+        self.devices = self.server.device_store
+        self.key = self.root / "test key.p8"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                        "ec_paramgen_curve:prime256v1", "-out", self.key], check=True, capture_output=True)
+
+    def configure(self):
+        self.store.configure(self.key, "TESTKEY123", "TESTTEAM12", "test.nestra", sandbox=True)
+
+    def pair(self, scope="read"):
+        headers = self.device([scope])
+        principal = self.devices.authenticate_bearer(headers["Authorization"].split()[1])
+        return principal.device_id, headers
+
+    def request(self, headers, method="GET", body=None, status=200):
+        action = {"GET": "status", "POST": "register", "DELETE": "unregister"}[method]
+        code, _, raw = _raw_http(
+            self.server.server_port, method, "/api/v1/push/" + action, headers={"Host": self.host, **headers},
+            body=json.dumps(body).encode() if body is not None else b"",
+        )
+        self.assertEqual(code, status, raw)
+        return json.loads(raw)
+
+    def test_jwt_cryptographically_verifies_and_is_unpadded(self):
+        jwt = np.build_apns_jwt(self.key, "TESTKEY123", "TESTTEAM12", now=1234)
+        self.assertNotIn("=", jwt)
+        header, claims, raw = [base64.urlsafe_b64decode(part + "===") for part in jwt.split(".")]
+        self.assertEqual(json.loads(header), {"alg": "ES256", "kid": "TESTKEY123"})
+        self.assertEqual(json.loads(claims), {"iss": "TESTTEAM12", "iat": 1234})
+        self.assertEqual(len(raw), 64)
+
+        def integer(part):
+            part = part.lstrip(b"\0")
+            if part[0] >= 128:
+                part = b"\0" + part
+            return bytes([2, len(part)]) + part
+
+        pair = integer(raw[:32]) + integer(raw[32:])
+        signature = self.root / "signature.der"
+        signature.write_bytes(bytes([48, len(pair)]) + pair)
+        public = self.root / "public.pem"
+        subprocess.run(["openssl", "pkey", "-in", self.key, "-pubout", "-out", public], check=True)
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", public, "-signature", signature],
+                       input=jwt.rsplit(".", 1)[0].encode(), capture_output=True, check=True)
+        with self.assertRaises(ValueError):
+            np._der_ecdsa_sig_to_p1363(signature.read_bytes()[:-1])
+
+    def test_device_isolation_validation_revocation_and_missing_pairings(self):
+        a_id, a = self.pair("decide")
+        b_id, b = self.pair()
+        for method in ("GET", "POST", "DELETE"):
+            self.request({}, method, status=401)
+        self.request({"Host": f"127.0.0.1:{self.server.server_port}"}, status=403)
+        for token in ("z" * 64, "A" * 64, "a" * 63, "a" * 257, None, 123):
+            self.request(a, "POST", {"device_token": token}, 400)
+        self.request(a, "POST", {"device_token": "a" * 64, "environment": "beta"}, 400)
+        self.configure()
+        result = self.request(a, "POST", {"device_id": b_id, "device_token": "a" * 64})
+        self.assertEqual(result, {"registered": True, "environment": "sandbox", "apns_configured": True})
+        self.assertEqual(self.request(a), result)
+        self.assertFalse(self.request(b)["registered"])
+        self.request(b, "POST", {"device_token": "b" * 256, "environment": "production"})
+        self.assertFalse(self.request(b, "DELETE", {"device_id": a_id})["registered"])
+        self.assertEqual(self.request(a), result)
+        na.DeviceStore(self.auth).revoke_device(a_id)
+        self.assertFalse(self.store.get_device_status(a_id)["registered"])
+        self.request(a, status=401)
+        with self.assertRaises(PermissionError):
+            self.store.register_token(a_id, "a" * 64, device_store=self.devices)
+        for stale in (a_id, "missing"):
+            self.store.register_token(stale, "c" * 64)
+        self.assertEqual(self.store.list_active_tokens(self.devices), [])
+        for stale in (a_id, "missing"):
+            self.assertFalse(self.store.get_device_status(stale)["registered"])
+        for path in self.auth.glob("apns*.json"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("PRIVATE KEY", path.read_text())
+
+    def test_content_and_interruption_levels(self):
+        for event in ("COMPLETED", "WAITING_FOR_OWNER", "STALLED", "BLOCKED", "BUDGET_EXHAUSTED"):
+            payload = np.build_notification_payload(event, "r1", "private project", "node-1",
+                                                    title="private prompt", body="private diff")
+            self.assertNotIn("private", json.dumps(payload))
+            self.assertEqual(payload["nestra"], {"event": event, "run_id": "r1", "node_id": "node-1"})
+            level = "active" if event in ("COMPLETED", "BUDGET_EXHAUSTED") else "time-sensitive"
+            self.assertEqual(payload["aps"]["interruption-level"], level)
+            self.assertTrue(payload["aps"]["alert"]["body"])
+            self.assertTrue(payload["aps"]["sound"])
+            self.assertTrue(payload["aps"]["thread-id"])
+
+    def test_concurrent_deduplication_routing_pruning_and_rotation(self):
+        self.assertEqual(np.notify_run_event(self.auth, "BLOCKED", "run")["attempted"], 0)
+        self.configure()
+        a, b = self.pair()[0], self.pair()[0]
+        self.store.register_token(a, "a" * 64, "sandbox")
+        self.store.register_token(b, "b" * 64, "production")
+        calls = []
+
+        def send(url, headers, body):
+            calls.append((url, headers, json.loads(body)))
+            return (410, "Unregistered") if url.endswith("a" * 64) else (200, "")
+
+        def notify():
+            return np.notify_run_event(self.auth, "BLOCKED", "run", seq=1, transport=send)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: notify(), range(4)))
+        self.assertEqual(sum(r.get("duplicate", False) for r in results), 3)
+        self.assertEqual(sum(r["delivered"] for r in results), 1)
+        self.assertEqual(sum(r["pruned"] for r in results), 1)
+        self.assertCountEqual([c[0] for c in calls], [
+            "https://api.sandbox.push.apple.com/3/device/" + "a" * 64,
+            "https://api.push.apple.com/3/device/" + "b" * 64,
+        ])
+        for _, headers, payload in calls:
+            self.assertEqual(headers["apns-topic"], "test.nestra")
+            self.assertTrue(headers["authorization"].startswith("bearer "))
+            self.assertEqual(payload["nestra"]["node_id"], self.server.node_id)
+
+        def rotate(*args):
+            self.store.register_token(b, "c" * 64)
+            return 400, "BadDeviceToken"
+
+        self.assertEqual(np.notify_run_event(self.auth, "BLOCKED", "run", seq=2, transport=rotate)["pruned"], 0)
+        self.assertEqual(self.store.list_active_tokens(self.devices)[0]["device_token"], "c" * 64)
+        offline = mock.Mock(side_effect=TimeoutError("private"))
+        result = np.notify_run_event(self.auth, "STALLED", "run", seq=2, transport=offline)
+        self.assertNotIn("private", str(result))
+        self.assertEqual((result["attempted"], result["delivered"], result["pruned"]), (1, 0, 0))
+        result = np.notify_run_event(self.auth, "STALLED", "other", seq=2, transport=lambda *_: (400, "BadDeviceToken"))
+        self.assertEqual(result["pruned"], 1)
+
+    def test_runner_notifies_committed_event_without_leaking_question_or_failing_run(self):
+        question = ("import os,json,pathlib; pathlib.Path(os.environ['NESTRA_QUESTION_OUT_FILE'])"
+                    ".write_text(json.dumps({'prompt': 'private decision'}))")
+        for expected, worker in (
+            ("WAITING_FOR_OWNER", [sys.executable, "-c", question]),
+            ("COMPLETED", [sys.executable, "-c", "open('ok.txt','w').close()"]),
+            ("STALLED", [sys.executable, "-c", "pass"]),
+            ("BLOCKED", [str(self.root / "missing-worker")]),
+            ("BUDGET_EXHAUSTED", [sys.executable, "-c", "raise SystemExit(75)"]),
+        ):
+            with self.subTest(expected):
+                repo = self.root / expected
+                _init_repo(repo)
+                plan = self.root / "sample.json"
+                plan.write_text(json.dumps({
+                    "schema_version": "0.6", "goal": "private project", "criteria": [{"id": "C1", "text": "marker",
+                        "check": ["test", "-f", "ok.txt"]}],
+                    "milestones": [{"id": "M1", "task": "create marker", "covers": ["C1"]}],
+                    "limits": {"wall_s": 30, "sessions": 3, "retries": 1, "session_s": 10,
+                               "max_quota_retries": 0},
+                }))
+                approval = ui.approve_via_cockpit(runs_root=self.root / "runs", repo_path=str(repo),
+                                                  plan_path=str(plan), run_id="sample")
+                state = Path(approval["state_dir"])
+                with mock.patch.object(np, "notify_run_event", side_effect=OSError("offline")) as notify:
+                    _, result = nr.execute_run(state_dir=state, is_resume=False, worker_argv=worker)
+                    self.assertEqual(result["status"], expected, result)
+                    if expected == "COMPLETED":
+                        _, resumed = nr.execute_run(state_dir=state, is_resume=True)
+                        self.assertTrue(resumed["noop"])
+                entries, _ = nr._read_journal(state / "journal.jsonl")
+                event = "QUESTION_OPENED" if expected == "WAITING_FOR_OWNER" else expected
+                seq, = [e["seq"] for e in entries if e["event"] == event]
+                notify.assert_called_once_with(na.default_auth_dir(), expected, "sample", seq=seq,
+                                               background=True, web_push=event == "QUESTION_OPENED")
+
+    def test_cli_and_detached_worker_survive_parent_exit(self):
+        device, _ = self.pair()
+        env = dict(os.environ, NESTRA_AUTH_DIR=str(self.auth), PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        # A local executable substitutes for curl. It waits for the parent process
+        # to exit before acknowledging the second request.
+        curl = self.root / "curl"
+        curl.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+root = Path(os.environ["NESTRA_AUTH_DIR"])
+lines = sys.stdin.read().splitlines()
+assert "--http2" in sys.argv and any("api.sandbox.push.apple.com" in l for l in lines)
+data = next(l.split(" = ", 1)[1] for l in lines if l.startswith("data-binary"))
+event = json.loads(json.loads(data))["nestra"]["event"]
+if event == "COMPLETED":
+    for _ in range(250):
+        if (root / "exited").exists():
+            break
+        time.sleep(0.02)
+    else:
+        sys.exit(1)
+(root / event).touch()
+print()
+print(200, end="")
+""")
+        curl.chmod(0o700)
+
+        def cli(*args):
+            result = subprocess.run([sys.executable, ui.__file__, "push", *args, "--json"], env=env,
+                                    capture_output=True, check=True, timeout=5)
+            self.assertNotIn(str(self.key).encode(), result.stdout)
+            self.assertNotIn(b"f" * 64, result.stdout)
+            return json.loads(result.stdout)
+
+        self.assertFalse(cli("status")["apns_configured"])
+        configured = cli("configure", "--key-id", "TESTKEY123", "--team-id", "TESTTEAM12", "--sandbox",
+                         "--bundle-id", "test.nestra", "--key-path", self.key)
+        self.assertTrue(configured["apns_configured"])
+        self.store.register_token(device, "f" * 64)
+        self.assertEqual(cli("status")["registered_devices"], 1)
+        self.assertEqual(cli("test")["delivered"], 1)
+        self.assertTrue((self.auth / "TEST").exists())
+        subprocess.run([sys.executable, "-c", "import nestra_run as nr; nr._notify_run_event('COMPLETED', 'run', 9)"],
+                       cwd=Path(nr.__file__).parent, env=env, capture_output=True, check=True, timeout=3)
+        (self.auth / "exited").touch()
+        for _ in range(150):
+            if (self.auth / "COMPLETED").exists():
+                break
+            time.sleep(0.02)
+        self.assertTrue((self.auth / "COMPLETED").exists())
+
+    def test_curl_timeout_and_private_request(self):
+        response = subprocess.CompletedProcess([], 0, stdout=b'{"reason":"BadDeviceToken"}\n400')
+        with mock.patch.object(subprocess, "run", return_value=response) as run:
+            result = np.send_apns_notification("f" * 64, np.build_notification_payload("TEST", "test"),
+                                               jwt="private", bundle_id="test.nestra")
+        self.assertEqual(result, (400, "BadDeviceToken"))
+        argv = run.call_args.args[0]
+        self.assertIn("--http2", argv)
+        self.assertEqual(run.call_args.kwargs["timeout"], 8)
+        for secret in ("private", "f" * 64):
+            self.assertNotIn(secret, str(argv))
+            self.assertIn(secret.encode(), run.call_args.kwargs["input"])
 
 
 if __name__ == "__main__":
