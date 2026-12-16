@@ -69,4 +69,5 @@ jobs:
             --build "$BUILD_NUMBER" \
             --key-path "$KEY_FILE" \
             --key-id "$ASC_KEY_ID" \
-            --issuer-id "$ASC_ISSUER_ID"
+            --issuer-id "$ASC_ISSUER_ID" \
+            --upload

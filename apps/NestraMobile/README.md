@@ -35,3 +35,17 @@ xcodebuild -project apps/NestraMobile/NestraMobile.xcodeproj \
   -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+## Internal TestFlight Promotion (Single Command)
+
+Promote any tagged release from a clean detached worktree using local Xcode Apple Developer signing (no `.p8` API key required; defaults to local verification without uploading):
+
+```bash
+# 1. Verify locally without uploading (Swift tests + archive + signature/version/Bundle ID check + local export)
+./scripts/promote-testflight.sh v0.11.0 2
+
+# 2. Upload to Apple Internal TestFlight ONLY on explicit owner command
+./scripts/promote-testflight.sh v0.11.0 2 --upload
+```
+
+See [docs/TESTFLIGHT_RELEASE.md](../../docs/TESTFLIGHT_RELEASE.md) for the complete setup checklist, `Local.xcconfig` configuration, and strict internal-only TestFlight guardrails.
