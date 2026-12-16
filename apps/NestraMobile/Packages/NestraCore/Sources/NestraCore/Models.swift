@@ -1,0 +1,746 @@
+import Foundation
+
+public enum NestraError: Error, LocalizedError, Sendable, Equatable {
+    case invalidOrigin(String)
+    case invalidPairingURI(String)
+    case expiredPairingCode
+    case missingToken(String)
+    case unauthorized(String)
+    case forbidden(String)
+    case httpError(Int, String)
+    case redirectBlocked(String)
+    case nodeMismatch(expected: String, actual: String)
+    case invalidImagePayload
+    case biometricsUnavailable(String)
+    case biometricsFailed(String)
+    case decodingFailed(String)
+    case networkFailure(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidOrigin(let msg): return "Invalid origin: \(msg)"
+        case .invalidPairingURI(let msg): return "Invalid pairing payload: \(msg)"
+        case .expiredPairingCode: return "Pairing code has expired. Generate a fresh code on your Nestra host."
+        case .missingToken(let node): return "No Keychain credential found for node \(node)."
+        case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
+        case .forbidden(let msg): return "Permission denied: \(msg)"
+        case .httpError(let code, let msg): return "Server returned HTTP \(code): \(msg)"
+        case .redirectBlocked(let dest): return "Blocked unsafe redirect to \(dest)"
+        case .nodeMismatch(let expected, let actual): return "Node ID mismatch (expected \(expected), got \(actual))"
+        case .invalidImagePayload: return "Evidence image failed PNG validation."
+        case .biometricsUnavailable(let msg): return "Biometric authentication unavailable: \(msg)"
+        case .biometricsFailed(let msg): return "Biometric verification failed: \(msg)"
+        case .decodingFailed(let msg): return "Invalid server response: \(msg)"
+        case .networkFailure(let msg): return "Network error: \(msg)"
+        }
+    }
+}
+
+public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { nodeId }
+    public let nodeId: String
+    public let origin: String
+    public let displayName: String
+    public let deviceId: String
+    public let scopes: [String]
+    public let pairedAt: Date
+
+    public init(
+        nodeId: String,
+        origin: String,
+        displayName: String,
+        deviceId: String,
+        scopes: [String],
+        pairedAt: Date = Date()
+    ) {
+        self.nodeId = nodeId
+        self.origin = origin
+        self.displayName = displayName
+        self.deviceId = deviceId
+        self.scopes = scopes.sorted()
+        self.pairedAt = pairedAt
+    }
+
+    public func hasScope(_ scope: String) -> Bool {
+        scopes.contains(scope)
+    }
+}
+
+/// Ephemeral in-memory pairing payload. Intentionally NOT Codable so one-time codes are never serialized to disk.
+public struct PairingPayload: Equatable, Sendable {
+    public let version: Int
+    public let origin: String
+    public let nodeId: String
+    public let code: String
+    public let scopes: [String]
+    public let expiresAt: Date?
+    public let expiresAtRaw: String
+    public let label: String
+
+    public init(
+        version: Int = 1,
+        origin: String,
+        nodeId: String,
+        code: String,
+        scopes: [String],
+        expiresAt: Date?,
+        expiresAtRaw: String,
+        label: String
+    ) {
+        self.version = version
+        self.origin = origin
+        self.nodeId = nodeId
+        self.code = code
+        self.scopes = scopes
+        self.expiresAt = expiresAt
+        self.expiresAtRaw = expiresAtRaw
+        self.label = label
+    }
+
+    public var isExpired: Bool {
+        guard let expiresAt else { return false }
+        return expiresAt <= Date()
+    }
+}
+
+public struct PairCompleteResponse: Codable, Sendable {
+    public let ok: Bool
+    public let nodeId: String
+    public let hostname: String?
+    public let deviceId: String
+    public let label: String
+    public let scopes: [String]
+    public let token: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, hostname, label, scopes, token
+        case nodeId = "node_id"
+        case deviceId = "device_id"
+    }
+}
+
+public struct NodeHealth: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let version: String
+    public let nodeId: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, version
+        case nodeId = "node_id"
+    }
+}
+
+public struct RegisteredProject: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { projectId }
+    public let projectId: String
+    public let name: String
+    public let label: String
+    public let headSha: String?
+    public let hasPlan: Bool
+    public let registeredAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
+        case name, label
+        case headSha = "head_sha"
+        case hasPlan = "has_plan"
+        case registeredAt = "registered_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? projectId
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? label
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha)
+        hasPlan = try c.decodeIfPresent(Bool.self, forKey: .hasPlan) ?? false
+        registeredAt = try c.decodeIfPresent(String.self, forKey: .registeredAt)
+    }
+}
+
+public struct OpenQuestion: Codable, Equatable, Hashable, Sendable {
+    public let questionId: String
+    public let prompt: String
+    public let milestone: String?
+    public let seq: Int
+    public let openedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case questionId = "question_id"
+        case prompt, milestone, seq
+        case openedAt = "opened_at"
+    }
+}
+
+public struct PendingInboxAnswer: Codable, Equatable, Hashable, Sendable {
+    public let questionId: String
+    public let expectedStateSeq: Int
+    public let idempotencyKey: String
+    public let queuedAt: String
+    public let state: String
+
+    enum CodingKeys: String, CodingKey {
+        case questionId = "question_id"
+        case expectedStateSeq = "expected_state_seq"
+        case idempotencyKey = "idempotency_key"
+        case queuedAt = "queued_at"
+        case state
+    }
+}
+
+public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(nodeId ?? "local")::\(runKey)" }
+    public let nodeId: String?
+    public let runKey: String
+    public let hostName: String
+    public let runId: String
+    public let status: String
+    public let persistedStatus: String?
+    public let isRunning: Bool
+    public let goal: String
+    public let reason: String?
+    public let milestonesDone: Int
+    public let milestonesTotal: Int
+    public let sessionsUsed: Int
+    public let sessionsLimit: Int
+    public let openQuestion: OpenQuestion?
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case hostName = "host_name"
+        case runId = "run_id"
+        case status
+        case persistedStatus = "persisted_status"
+        case isRunning = "is_running"
+        case goal, reason
+        case milestonesDone = "milestones_done"
+        case milestonesTotal = "milestones_total"
+        case sessionsUsed = "sessions_used"
+        case sessionsLimit = "sessions_limit"
+        case openQuestion = "open_question"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        runKey = try c.decode(String.self, forKey: .runKey)
+        hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
+        runId = try c.decode(String.self, forKey: .runId)
+        status = try c.decode(String.self, forKey: .status)
+        persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
+        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
+        milestonesTotal = try c.decodeIfPresent(Int.self, forKey: .milestonesTotal) ?? 0
+        sessionsUsed = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed) ?? 0
+        sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
+        openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
+    }
+
+    public var ownerPriority: Int {
+        if openQuestion != nil || status == "WAITING_FOR_OWNER" { return 0 }
+        if status == "BLOCKED" || status == "STALLED" { return 1 }
+        if isRunning || status == "RUNNING" { return 2 }
+        if status == "APPROVED" || status == "INTERRUPTED" || status == "BUDGET_EXCEEDED" { return 3 }
+        if status == "COMPLETED" { return 4 }
+        return 5
+    }
+
+    public var progressFraction: Double {
+        guard milestonesTotal > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(milestonesDone) / Double(milestonesTotal)))
+    }
+}
+
+public struct MilestoneView: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let task: String
+    public let covers: [String]
+    public let risk: [String]
+    public let status: String
+    public let commitSha: String?
+    public let attempt: Int
+    public let lastError: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, task, covers, risk, status, attempt
+        case commitSha = "commit_sha"
+        case lastError = "last_error"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
+        task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+        covers = try c.decodeIfPresent([String].self, forKey: .covers) ?? []
+        risk = try c.decodeIfPresent([String].self, forKey: .risk) ?? []
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "PENDING"
+        commitSha = try c.decodeIfPresent(String.self, forKey: .commitSha)
+        attempt = try c.decodeIfPresent(Int.self, forKey: .attempt) ?? 0
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
+    }
+}
+
+public struct CriterionView: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let text: String
+    public let check: [String]?
+    public let behavioral: Bool?
+}
+
+public struct EvidenceSummary: Codable, Hashable, Sendable {
+    public let images: [String]
+    public let challenges: [String]
+    public let workerLogs: [String]
+    public let hasFinalReport: Bool
+    public let hasDigest: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case images, challenges
+        case workerLogs = "worker_logs"
+        case hasFinalReport = "has_final_report"
+        case hasDigest = "has_digest"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        images = try c.decodeIfPresent([String].self, forKey: .images) ?? []
+        challenges = try c.decodeIfPresent([String].self, forKey: .challenges) ?? []
+        workerLogs = try c.decodeIfPresent([String].self, forKey: .workerLogs) ?? []
+        hasFinalReport = try c.decodeIfPresent(Bool.self, forKey: .hasFinalReport) ?? false
+        hasDigest = try c.decodeIfPresent(Bool.self, forKey: .hasDigest) ?? false
+    }
+}
+
+public struct JournalEntryView: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(seq ?? -1)-\(ts ?? "")-\(event ?? "")" }
+    public let seq: Int?
+    public let ts: String?
+    public let event: String?
+    public let milestone: String?
+    public let attempt: Int?
+    public let note: String?
+}
+
+public struct AnsweredQuestionRecord: Codable, Equatable, Hashable, Sendable {
+    public let questionId: String?
+    public let answer: String?
+    public let idempotencyKey: String?
+    public let expectedStateSeq: Int?
+    public let answeredAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case questionId = "question_id"
+        case answer
+        case idempotencyKey = "idempotency_key"
+        case expectedStateSeq = "expected_state_seq"
+        case answeredAt = "answered_at"
+    }
+}
+
+public struct RunDetail: Codable, Sendable {
+    public let nodeId: String?
+    public let runKey: String
+    public let hostName: String
+    public let runId: String
+    public let status: String
+    public let persistedStatus: String?
+    public let isRunning: Bool
+    public let reason: String?
+    public let goal: String
+    public let branch: String?
+    public let milestones: [MilestoneView]
+    public let milestonesDone: Int
+    public let milestonesTotal: Int
+    public let sessionsUsed: Int
+    public let sessionsLimit: Int
+    public let wallUsedS: Double
+    public let wallLimitS: Double
+    public let evidence: EvidenceSummary
+    public let journal: [JournalEntryView]
+    public let openQuestion: OpenQuestion?
+    public let pendingAnswers: [PendingInboxAnswer]
+    public let answeredQuestions: [String: AnsweredQuestionRecord]
+    public let committedAnswersByIdem: [String: AnsweredQuestionRecord]
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case hostName = "host_name"
+        case runId = "run_id"
+        case status
+        case persistedStatus = "persisted_status"
+        case isRunning = "is_running"
+        case reason, goal, branch, milestones, evidence, journal
+        case milestonesDone = "milestones_done"
+        case milestonesTotal = "milestones_total"
+        case sessionsUsed = "sessions_used"
+        case sessionsLimit = "sessions_limit"
+        case wallUsedS = "wall_used_s"
+        case wallLimitS = "wall_limit_s"
+        case openQuestion = "open_question"
+        case pendingAnswers = "pending_answers"
+        case answeredQuestions = "answered_questions"
+        case committedAnswersByIdem = "committed_answers_by_idem"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        runKey = try c.decode(String.self, forKey: .runKey)
+        hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
+        runId = try c.decode(String.self, forKey: .runId)
+        status = try c.decode(String.self, forKey: .status)
+        persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
+        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        milestones = try c.decodeIfPresent([MilestoneView].self, forKey: .milestones) ?? []
+        milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
+        milestonesTotal = try c.decodeIfPresent(Int.self, forKey: .milestonesTotal) ?? 0
+        sessionsUsed = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed) ?? 0
+        sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
+        wallUsedS = try c.decodeIfPresent(Double.self, forKey: .wallUsedS) ?? 0
+        wallLimitS = try c.decodeIfPresent(Double.self, forKey: .wallLimitS) ?? 0
+        evidence = try c.decode(EvidenceSummary.self, forKey: .evidence)
+        journal = try c.decodeIfPresent([JournalEntryView].self, forKey: .journal) ?? []
+        openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
+        pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
+        answeredQuestions = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .answeredQuestions) ?? [:]
+        committedAnswersByIdem = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .committedAnswersByIdem) ?? [:]
+    }
+}
+
+public struct ChangedFileStat: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { path }
+    public let path: String
+    public let insertions: Int
+    public let deletions: Int
+}
+
+public struct DiffCommit: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { sha }
+    public let sha: String
+    public let subject: String
+}
+
+public struct RunChanges: Codable, Sendable {
+    public let available: Bool
+    public let baseSha: String?
+    public let headSha: String?
+    public let commits: [DiffCommit]
+    public let files: [ChangedFileStat]
+    public let totalInsertions: Int
+    public let totalDeletions: Int
+    public let dirtyFiles: [String]
+    public let diffPreview: String
+    public let diffTruncated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case available, commits, files
+        case baseSha = "base_sha"
+        case headSha = "head_sha"
+        case totalInsertions = "total_insertions"
+        case totalDeletions = "total_deletions"
+        case dirtyFiles = "dirty_files"
+        case diffPreview = "diff_preview"
+        case diffTruncated = "diff_truncated"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        baseSha = try c.decodeIfPresent(String.self, forKey: .baseSha)
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha)
+        commits = try c.decodeIfPresent([DiffCommit].self, forKey: .commits) ?? []
+        files = try c.decodeIfPresent([ChangedFileStat].self, forKey: .files) ?? []
+        totalInsertions = try c.decodeIfPresent(Int.self, forKey: .totalInsertions) ?? 0
+        totalDeletions = try c.decodeIfPresent(Int.self, forKey: .totalDeletions) ?? 0
+        dirtyFiles = try c.decodeIfPresent([String].self, forKey: .dirtyFiles) ?? []
+        diffPreview = try c.decodeIfPresent(String.self, forKey: .diffPreview) ?? ""
+        diffTruncated = try c.decodeIfPresent(Bool.self, forKey: .diffTruncated) ?? false
+    }
+}
+
+public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(nodeId)::\(runKey)::\(openQuestion.questionId)::\(openQuestion.seq)" }
+    public let nodeId: String
+    public let runKey: String
+    public let runId: String
+    public let hostName: String
+    public let status: String
+    public let openQuestion: OpenQuestion
+    public let decisionState: String
+    public let pendingAnswers: [PendingInboxAnswer]
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case runId = "run_id"
+        case hostName = "host_name"
+        case status
+        case openQuestion = "open_question"
+        case decisionState = "decision_state"
+        case pendingAnswers = "pending_answers"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        runKey = try c.decode(String.self, forKey: .runKey)
+        runId = try c.decode(String.self, forKey: .runId)
+        hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "WAITING_FOR_OWNER"
+        openQuestion = try c.decode(OpenQuestion.self, forKey: .openQuestion)
+        decisionState = try c.decodeIfPresent(String.self, forKey: .decisionState) ?? "open"
+        pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
+    }
+}
+
+public enum DecisionDeliveryState: String, Sendable, Equatable {
+    case open
+    case queued
+    case committed
+}
+
+public struct DecisionAnswerResponse: Codable, Sendable {
+    public let ok: Bool
+    public let runKey: String
+    public let queued: Bool?
+    public let alreadyCommitted: Bool?
+    public let idempotencyKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case runKey = "run_key"
+        case queued
+        case alreadyCommitted = "already_committed"
+        case idempotencyKey = "idempotency_key"
+    }
+
+    public var deliveryState: DecisionDeliveryState {
+        if alreadyCommitted == true { return .committed }
+        return .queued
+    }
+}
+
+public struct ConsultMessage: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(ts)-\(question.prefix(24))" }
+    public let mode: String
+    public let ts: String
+    public let author: String
+    public let question: String
+    public let reply: String
+    public let modelStatus: String
+    public let authorizedExecution: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case mode, ts, author, question, reply
+        case modelStatus = "model_status"
+        case authorizedExecution = "authorized_execution"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "consult"
+        ts = try c.decodeIfPresent(String.self, forKey: .ts) ?? ""
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? "owner"
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        reply = try c.decodeIfPresent(String.self, forKey: .reply) ?? ""
+        modelStatus = try c.decodeIfPresent(String.self, forKey: .modelStatus) ?? "model_unavailable"
+        authorizedExecution = try c.decodeIfPresent(Bool.self, forKey: .authorizedExecution) ?? false
+    }
+}
+
+public struct DraftLimits: Codable, Hashable, Sendable {
+    public let wallS: Double?
+    public let sessions: Int?
+    public let retries: Int?
+    public let sessionS: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case wallS = "wall_s"
+        case sessions, retries
+        case sessionS = "session_s"
+    }
+}
+
+public struct DraftPermissions: Codable, Hashable, Sendable {
+    public let allowedScope: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case allowedScope = "allowed_scope"
+    }
+}
+
+public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { draftId }
+    public let draftId: String
+    public let version: Int
+    public let immutable: Bool
+    public let nodeId: String
+    public let projectId: String?
+    public let baseCommit: String
+    public let planSha256: String
+    public let suggestedRunId: String?
+    public let plannerStatus: String
+    public let goal: String
+    public let milestones: [MilestoneView]
+    public let criteria: [CriterionView]
+    public let permissions: DraftPermissions?
+    public let limits: DraftLimits?
+    public let secrets: [String]
+    public let createdAt: String?
+    public let approved: Bool
+    public let approvedRunKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case draftId = "draft_id"
+        case version, immutable, goal, milestones, criteria, permissions, limits, secrets, approved
+        case nodeId = "node_id"
+        case projectId = "project_id"
+        case baseCommit = "base_commit"
+        case planSha256 = "plan_sha256"
+        case suggestedRunId = "suggested_run_id"
+        case plannerStatus = "planner_status"
+        case createdAt = "created_at"
+        case approvedRunKey = "approved_run_key"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        draftId = try c.decode(String.self, forKey: .draftId)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        immutable = try c.decodeIfPresent(Bool.self, forKey: .immutable) ?? true
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
+        baseCommit = try c.decode(String.self, forKey: .baseCommit)
+        planSha256 = try c.decode(String.self, forKey: .planSha256)
+        suggestedRunId = try c.decodeIfPresent(String.self, forKey: .suggestedRunId)
+        plannerStatus = try c.decodeIfPresent(String.self, forKey: .plannerStatus) ?? "model_unavailable"
+        goal = try c.decode(String.self, forKey: .goal)
+        milestones = try c.decodeIfPresent([MilestoneView].self, forKey: .milestones) ?? []
+        criteria = try c.decodeIfPresent([CriterionView].self, forKey: .criteria) ?? []
+        permissions = try c.decodeIfPresent(DraftPermissions.self, forKey: .permissions)
+        limits = try c.decodeIfPresent(DraftLimits.self, forKey: .limits)
+        secrets = try c.decodeIfPresent([String].self, forKey: .secrets) ?? []
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
+        approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+    }
+}
+
+public struct DraftApprovalResult: Codable, Sendable {
+    public let approved: Bool
+    public let runKey: String
+    public let runId: String
+    public let branch: String?
+
+    enum CodingKeys: String, CodingKey {
+        case approved, branch
+        case runKey = "run_key"
+        case runId = "run_id"
+    }
+}
+
+public struct RunActionResult: Codable, Sendable {
+    public let ok: Bool
+    public let started: Bool?
+    public let stopped: Bool?
+    public let noop: Bool?
+    public let status: String?
+    public let message: String?
+    public let error: String?
+}
+
+public struct CommittedDecisionRecord: Identifiable, Hashable, Sendable {
+    public var id: String { "\(nodeId)::\(runKey)::\(questionId)::\(seq)::\(idempotencyKey)" }
+    public let nodeId: String
+    public let nodeName: String
+    public let runKey: String
+    public let runId: String
+    public let questionId: String
+    public let seq: Int
+    public let idempotencyKey: String
+    /// Authoritative answer committed in the runner's journal (NEVER a guessed client value!).
+    public let answer: String
+    /// True if a competing submission won the runner's journal instead of this device's submission.
+    public let wasSuperseded: Bool
+    public let committedAt: Date
+
+    public init(
+        nodeId: String,
+        nodeName: String,
+        runKey: String,
+        runId: String,
+        questionId: String,
+        seq: Int,
+        idempotencyKey: String,
+        answer: String,
+        wasSuperseded: Bool = false,
+        committedAt: Date = Date()
+    ) {
+        self.nodeId = nodeId
+        self.nodeName = nodeName
+        self.runKey = runKey
+        self.runId = runId
+        self.questionId = questionId
+        self.seq = seq
+        self.idempotencyKey = idempotencyKey
+        self.answer = answer
+        self.wasSuperseded = wasSuperseded
+        self.committedAt = committedAt
+    }
+}
+
+public struct SSEEvent: Equatable, Sendable {
+    public let id: String?
+    public let event: String
+    public let data: String
+    public let receivedAt: Date
+
+    public init(id: String?, event: String, data: String, receivedAt: Date = Date()) {
+        self.id = id
+        self.event = event
+        self.data = data
+        self.receivedAt = receivedAt
+    }
+
+    /// True for server-emitted SSE events that indicate state or timeline updates (`snapshot`, `activity`, `journal`, `snapshot_reset`).
+    public var shouldTriggerDetailRefresh: Bool {
+        switch event {
+        case "snapshot", "activity", "journal", "snapshot_reset":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Strictly non-secret read-only snapshot stored in protected offline cache.
+public struct CachedNodeSnapshot: Codable, Sendable {
+    public let nodeId: String
+    public let updatedAt: Date
+    public let runs: [RunSummary]
+    public let inbox: [InboxItem]
+    public let projects: [RegisteredProject]
+
+    public init(
+        nodeId: String,
+        updatedAt: Date = Date(),
+        runs: [RunSummary],
+        inbox: [InboxItem],
+        projects: [RegisteredProject]
+    ) {
+        self.nodeId = nodeId
+        self.updatedAt = updatedAt
+        self.runs = runs
+        self.inbox = inbox
+        self.projects = projects
+    }
+}

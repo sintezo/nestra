@@ -1,0 +1,456 @@
+import Foundation
+
+/// Per-node authenticated `/api/v1` client bound strictly to one approved origin and node_id.
+public final class NestraAPIClient: Sendable {
+    public let nodeId: String
+    public let approvedOrigin: String
+    private let tokenStore: any SecretTokenStore
+    private let session: URLSession
+    private let redirectDelegate: StrictRedirectDelegate
+    private let decoder: JSONDecoder
+
+    public init(
+        nodeId: String,
+        origin: String,
+        tokenStore: any SecretTokenStore,
+        allowHTTPLoopback: Bool = true
+    ) throws {
+        let norm = try OriginGuard.normalize(origin, allowHTTPLoopback: allowHTTPLoopback)
+        self.nodeId = nodeId
+        self.approvedOrigin = norm
+        self.tokenStore = tokenStore
+        let (sess, del) = EphemeralSessionFactory.makeSession(approvedOrigin: norm)
+        self.session = sess
+        self.redirectDelegate = del
+        self.decoder = JSONDecoder()
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    // MARK: - Unauthenticated Pairing Completion (single-use code in RAM only)
+
+    public static func completePairing(
+        payload: PairingPayload,
+        deviceLabel: String,
+        tokenStore: any SecretTokenStore,
+        allowHTTPLoopback: Bool = true
+    ) async throws -> PairedNodeConfig {
+        if payload.isExpired {
+            throw NestraError.expiredPairingCode
+        }
+        let origin = try OriginGuard.normalize(payload.origin, allowHTTPLoopback: allowHTTPLoopback)
+        let (session, delegate) = EphemeralSessionFactory.makeSession(approvedOrigin: origin, timeoutSeconds: 15)
+        defer { session.finishTasksAndInvalidate() }
+
+        guard let url = URL(string: "\(origin)/api/v1/pair/complete") else {
+            throw NestraError.invalidOrigin(origin)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(origin, forHTTPHeaderField: "Origin")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let body: [String: String] = [
+            "code": payload.code,
+            "label": deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? payload.label : deviceLabel,
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await perform(req, session: session, delegate: delegate)
+        guard response.statusCode == 200 else {
+            throw mapHTTPError(status: response.statusCode, data: data)
+        }
+        let decoded = try JSONDecoder().decode(PairCompleteResponse.self, from: data)
+        guard decoded.ok, !decoded.token.isEmpty else {
+            throw NestraError.decodingFailed("Pairing response missing token")
+        }
+        if !payload.nodeId.isEmpty && decoded.nodeId != payload.nodeId {
+            throw NestraError.nodeMismatch(expected: payload.nodeId, actual: decoded.nodeId)
+        }
+        try tokenStore.saveToken(decoded.token, for: decoded.nodeId)
+        let hostDisplay = (decoded.hostname ?? "").isEmpty ? decoded.label : (decoded.hostname ?? decoded.label)
+        return PairedNodeConfig(
+            nodeId: decoded.nodeId,
+            origin: origin,
+            displayName: hostDisplay,
+            deviceId: decoded.deviceId,
+            scopes: decoded.scopes
+        )
+    }
+
+    // MARK: - Authenticated Read Endpoints (`read` scope)
+
+    public func fetchHealth() async throws -> NodeHealth {
+        let data = try await sendJSON(method: "GET", path: "/api/v1/health")
+        let health = try decode(NodeHealth.self, from: data)
+        try assertNodeMatches(health.nodeId)
+        return health
+    }
+
+    public func fetchProjects() async throws -> [RegisteredProject] {
+        struct Wrapper: Codable {
+            let node_id: String
+            let projects: [RegisteredProject]
+        }
+        let data = try await sendJSON(method: "GET", path: "/api/v1/projects")
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.projects
+    }
+
+    public func fetchRuns() async throws -> [RunSummary] {
+        struct Wrapper: Codable {
+            let node_id: String
+            let runs: [RunSummary]
+        }
+        let data = try await sendJSON(method: "GET", path: "/api/v1/runs")
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.runs
+    }
+
+    public func fetchRunDetail(runKey: String) async throws -> RunDetail {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "GET", path: "/api/v1/runs/\(safeKey)")
+        let detail = try decode(RunDetail.self, from: data)
+        if let nid = detail.nodeId {
+            try assertNodeMatches(nid)
+        }
+        return detail
+    }
+
+    public func fetchRunChanges(runKey: String) async throws -> RunChanges {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "GET", path: "/api/v1/runs/\(safeKey)/changes")
+        return try decode(RunChanges.self, from: data)
+    }
+
+    /// Fetch Living Eyes PNG strictly verifying PNG magic bytes (`\x89PNG\r\n\x1a\n`).
+    public func fetchEvidencePNG(runKey: String, filename: String) async throws -> Data {
+        let safeKey = try encodePathSegment(runKey)
+        let safeFile = try encodePathSegment(filename)
+        let data = try await sendRaw(method: "GET", path: "/api/v1/runs/\(safeKey)/evidence/\(safeFile)", accept: "image/png")
+        let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard data.count >= 8, Array(data.prefix(8)) == pngMagic else {
+            throw NestraError.invalidImagePayload
+        }
+        return data
+    }
+
+    public func fetchInbox() async throws -> [InboxItem] {
+        struct Wrapper: Codable {
+            let node_id: String
+            let items: [InboxItem]
+        }
+        let data = try await sendJSON(method: "GET", path: "/api/v1/inbox")
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.items
+    }
+
+    // MARK: - Chat & Drafts (`chat` scope)
+
+    public func fetchChatHistory(runKey: String) async throws -> [ConsultMessage] {
+        struct Wrapper: Codable {
+            let node_id: String
+            let messages: [ConsultMessage]
+        }
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "GET", path: "/api/v1/runs/\(safeKey)/chat")
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.messages
+    }
+
+    public func sendConsult(runKey: String, message: String) async throws -> ConsultMessage {
+        let safeKey = try encodePathSegment(runKey)
+        let body = try JSONSerialization.data(withJSONObject: ["message": message])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/chat/consult", body: body)
+        return try decode(ConsultMessage.self, from: data)
+    }
+
+    public func listDrafts() async throws -> [PlanDraft] {
+        struct Wrapper: Codable {
+            let node_id: String
+            let drafts: [PlanDraft]
+        }
+        let data = try await sendJSON(method: "GET", path: "/api/v1/drafts")
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.drafts
+    }
+
+    public func createPlanDraft(
+        projectId: String,
+        vision: String,
+        secrets: [String] = []
+    ) async throws -> PlanDraft {
+        var payload: [String: Any] = [
+            "project_id": projectId,
+            "vision": vision,
+        ]
+        if !secrets.isEmpty {
+            payload["secrets"] = secrets
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/drafts", body: body, expectedStatuses: [200, 201])
+        let draft = try decode(PlanDraft.self, from: data)
+        try assertNodeMatches(draft.nodeId)
+        return draft
+    }
+
+    // MARK: - Explicit Mutations (`decide` scope — callers MUST gate with BiometricAuthorizer first!)
+
+    public func approveDraft(_ draft: PlanDraft, runId: String) async throws -> DraftApprovalResult {
+        try assertNodeMatches(draft.nodeId)
+        let safeDraft = try encodePathSegment(draft.draftId)
+        let payload: [String: String] = [
+            "node_id": draft.nodeId,
+            "base_commit": draft.baseCommit,
+            "plan_sha256": draft.planSha256,
+            "run_id": runId,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/drafts/\(safeDraft)/approve",
+            body: body,
+            expectedStatuses: [200, 201]
+        )
+        return try decode(DraftApprovalResult.self, from: data)
+    }
+
+    public func submitDecisionAnswer(
+        runKey: String,
+        questionId: String,
+        answer: String,
+        expectedStateSeq: Int,
+        idempotencyKey: String = UUID().uuidString.lowercased(),
+        resume: Bool = true
+    ) async throws -> DecisionAnswerResponse {
+        let safeKey = try encodePathSegment(runKey)
+        let safeQ = try encodePathSegment(questionId)
+        let payload: [String: Any] = [
+            "answer": answer,
+            "expected_state_seq": expectedStateSeq,
+            "idempotency_key": idempotencyKey,
+            "resume": resume,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/runs/\(safeKey)/questions/\(safeQ)/answer",
+            body: body,
+            expectedStatuses: [200, 202]
+        )
+        return try decode(DecisionAnswerResponse.self, from: data)
+    }
+
+    public func startRun(runKey: String) async throws -> RunActionResult {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/start", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        return try decode(RunActionResult.self, from: data)
+    }
+
+    public func resumeRun(runKey: String) async throws -> RunActionResult {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/resume", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        return try decode(RunActionResult.self, from: data)
+    }
+
+    public func stopRun(runKey: String) async throws -> RunActionResult {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/stop", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        return try decode(RunActionResult.self, from: data)
+    }
+
+    // MARK: - Authenticated SSE Streaming (`Last-Event-ID` replay, NEVER token in URL!)
+
+    public func streamEvents(runKey: String, lastEventId: String? = nil) -> AsyncThrowingStream<SSEEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let safeKey = try encodePathSegment(runKey)
+                    let req = try makeAuthenticatedRequest(
+                        method: "GET",
+                        path: "/api/v1/runs/\(safeKey)/events",
+                        accept: "text/event-stream",
+                        lastEventId: lastEventId
+                    )
+                    let (bytes, rawResponse) = try await session.bytes(for: req)
+                    guard let http = rawResponse as? HTTPURLResponse else {
+                        throw NestraError.networkFailure("Invalid SSE response")
+                    }
+                    if let blocked = redirectDelegate.consumeBlockedDestination() {
+                        throw NestraError.redirectBlocked(blocked)
+                    }
+                    guard http.statusCode == 200 else {
+                        throw Self.mapHTTPError(status: http.statusCode, data: Data())
+                    }
+
+                    var curId: String?
+                    var curEvent = "message"
+                    var curData: [String] = []
+                    var lineBytes: [UInt8] = []
+
+                    // Read raw bytes instead of `bytes.lines` because Foundation's AsyncLineSequence skips empty lines!
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            if lineBytes.last == 0x0D { lineBytes.removeLast() }
+                            let line = String(decoding: lineBytes, as: UTF8.self)
+                            lineBytes.removeAll(keepingCapacity: true)
+                            if line.isEmpty {
+                                if !curData.isEmpty {
+                                    continuation.yield(
+                                        SSEEvent(id: curId, event: curEvent, data: curData.joined(separator: "\n"))
+                                    )
+                                    curId = nil
+                                    curEvent = "message"
+                                    curData = []
+                                }
+                                continue
+                            }
+                            if line.hasPrefix(":") { continue }
+                            if line.hasPrefix("id:") {
+                                curId = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                            } else if line.hasPrefix("event:") {
+                                curEvent = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                            } else if line.hasPrefix("data:") {
+                                curData.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+                            }
+                        } else {
+                            lineBytes.append(byte)
+                        }
+                    }
+                    if !curData.isEmpty {
+                        continuation.yield(SSEEvent(id: curId, event: curEvent, data: curData.joined(separator: "\n")))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: - Internal Helpers
+
+    private func assertNodeMatches(_ actual: String) throws {
+        if actual != nodeId {
+            throw NestraError.nodeMismatch(expected: nodeId, actual: actual)
+        }
+    }
+
+    private func encodePathSegment(_ segment: String) throws -> String {
+        guard !segment.isEmpty, !segment.contains("/"), !segment.contains("\\"), segment != "..", segment != "." else {
+            throw NestraError.httpError(400, "Invalid path segment")
+        }
+        guard let encoded = segment.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            throw NestraError.httpError(400, "Unable to encode path segment")
+        }
+        return encoded
+    }
+
+    private func makeAuthenticatedRequest(
+        method: String,
+        path: String,
+        body: Data? = nil,
+        accept: String = "application/json",
+        lastEventId: String? = nil
+    ) throws -> URLRequest {
+        guard let token = try tokenStore.loadToken(for: nodeId), !token.isEmpty else {
+            throw NestraError.missingToken(nodeId)
+        }
+        guard let url = URL(string: "\(approvedOrigin)\(path)"),
+              OriginGuard.matchesApprovedOrigin(url, approvedOrigin: approvedOrigin) else {
+            throw NestraError.invalidOrigin(approvedOrigin)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue(approvedOrigin, forHTTPHeaderField: "Origin")
+        req.setValue(accept, forHTTPHeaderField: "Accept")
+        if let lastEventId, !lastEventId.isEmpty {
+            req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID")
+        }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func sendJSON(
+        method: String,
+        path: String,
+        body: Data? = nil,
+        expectedStatuses: Set<Int> = [200]
+    ) async throws -> Data {
+        try await sendRaw(method: method, path: path, body: body, accept: "application/json", expectedStatuses: expectedStatuses)
+    }
+
+    private func sendRaw(
+        method: String,
+        path: String,
+        body: Data? = nil,
+        accept: String,
+        expectedStatuses: Set<Int> = [200]
+    ) async throws -> Data {
+        let req = try makeAuthenticatedRequest(method: method, path: path, body: body, accept: accept)
+        let (data, response) = try await Self.perform(req, session: session, delegate: redirectDelegate)
+        guard expectedStatuses.contains(response.statusCode) else {
+            throw Self.mapHTTPError(status: response.statusCode, data: data)
+        }
+        return data
+    }
+
+    private static func perform(
+        _ request: URLRequest,
+        session: URLSession,
+        delegate: StrictRedirectDelegate
+    ) async throws -> (Data, HTTPURLResponse) {
+        let data: Data
+        let rawResponse: URLResponse
+        do {
+            (data, rawResponse) = try await session.data(for: request)
+        } catch {
+            if let blocked = delegate.consumeBlockedDestination() {
+                throw NestraError.redirectBlocked(blocked)
+            }
+            throw NestraError.networkFailure(error.localizedDescription)
+        }
+        if let blocked = delegate.consumeBlockedDestination() {
+            throw NestraError.redirectBlocked(blocked)
+        }
+        guard let http = rawResponse as? HTTPURLResponse else {
+            throw NestraError.networkFailure("Non-HTTP response")
+        }
+        if (300...399).contains(http.statusCode), let loc = http.value(forHTTPHeaderField: "Location") {
+            throw NestraError.redirectBlocked(loc)
+        }
+        return (data, http)
+    }
+
+    private static func mapHTTPError(status: Int, data: Data) -> NestraError {
+        var errMsg = HTTPURLResponse.localizedString(forStatusCode: status)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let code = obj["error"] as? String {
+            errMsg = code
+        }
+        if status == 401 { return .unauthorized(errMsg) }
+        if status == 403 { return .forbidden(errMsg) }
+        return .httpError(status, errMsg)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw NestraError.decodingFailed(error.localizedDescription)
+        }
+    }
+}

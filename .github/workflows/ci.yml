@@ -22,3 +22,17 @@ jobs:
         run: python3 -m py_compile skill/scripts/*.py benchmarks/*.py tests/*.py
       - name: Run unit and installer tests
         run: python3 -m unittest discover -s tests -v
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test NestraCore SwiftPM package (unit + live E2E)
+        run: cd apps/NestraMobile/Packages/NestraCore && swift test
+      - name: Build NestraMobile iOS app (unsigned generic iOS Simulator)
+        run: |
+          xcodebuild -project apps/NestraMobile/NestraMobile.xcodeproj \
+            -scheme NestraMobile \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build

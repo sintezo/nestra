@@ -61,10 +61,11 @@ import nestra_auth as na  # noqa: E402
 import nestra_chat as nc  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
 import nestra_push as np  # noqa: E402
+import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.9.0"
+VERSION = "0.10.0-rc.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -765,8 +766,34 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "digest": digest,
         "open_question": st.get("open_question"),
         "answered_questions": st.get("answered_questions", {}),
+        "committed_answers_by_idem": st.get("committed_answers_by_idem", {}),
+        "pending_answers": _pending_inbox_summary(st_dir, st.get("open_question")),
         "secrets": list(plan.get("secrets") or []),
     }
+
+
+def _pending_inbox_summary(state_dir: Path, open_question: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Strictly read-only summary of queued (uncommitted) inbox answers matching the open question."""
+    if not isinstance(open_question, dict):
+        return []
+    qid = str(open_question.get("question_id") or "")
+    try:
+        qseq = int(open_question.get("seq") or 0)
+    except (TypeError, ValueError):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in nr._read_inbox_queue(state_dir):
+        if str(item.get("question_id") or "") == qid and int(item.get("expected_state_seq") or 0) == qseq:
+            out.append(
+                {
+                    "question_id": qid,
+                    "expected_state_seq": qseq,
+                    "idempotency_key": str(item.get("idempotency_key") or ""),
+                    "queued_at": str(item.get("queued_at") or ""),
+                    "state": "queued",
+                }
+            )
+    return out
 
 
 def read_evidence_file(runs_root: Path, run_key: str, filename: str) -> tuple[bytes, str]:
@@ -2584,7 +2611,29 @@ byId("btn-pair-create").onclick = async () => {
     const scopes = byId("inp-pair-scopes").value.split(",").map(s => s.trim()).filter(Boolean);
     const ch = await apiPost("/api/v1/pair/start", { label, scopes });
     const out = byId("pair-code-out");
-    out.textContent = `${ch.code}  (valid ${ch.ttl_seconds}s · single-use)`;
+    out.textContent = "";
+    const codeLine = document.createElement("div");
+    codeLine.textContent = `${ch.code}  (valid ${ch.ttl_seconds}s · single-use)`;
+    out.appendChild(codeLine);
+    if (ch.qr_svg && String(ch.qr_svg).trim().startsWith("<svg")) {
+      const img = document.createElement("img");
+      img.alt = "Nestra pairing QR code";
+      img.width = 180;
+      img.height = 180;
+      img.style.display = "block";
+      img.style.marginTop = "10px";
+      img.style.borderRadius = "8px";
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ch.qr_svg);
+      out.appendChild(img);
+    }
+    if (ch.pairing_uri) {
+      const uriLine = document.createElement("div");
+      uriLine.className = "meta";
+      uriLine.style.wordBreak = "break-all";
+      uriLine.style.marginTop = "6px";
+      uriLine.textContent = ch.pairing_uri;
+      out.appendChild(uriLine);
+    }
     out.hidden = false;
   } catch (e) {
     byId("nodes-error").textContent = e.message;
@@ -3206,7 +3255,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             if ctx is None:
                 return
 
-            if path == "/api/health":
+            if path in ("/api/health", "/api/v1/health"):
                 payload: dict[str, Any] = {"ok": True, "version": VERSION, "node_id": self.server.node_id}
                 if ctx.principal and ctx.principal.is_loopback_owner:
                     payload["runs_root"] = str(self.server.runs_root)
@@ -3230,6 +3279,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 items = []
                 for r in runs:
                     if r.get("open_question"):
+                        st_d = resolve_run_dir(self.server.runs_root, r["run_key"])
+                        pending = _pending_inbox_summary(st_d, r["open_question"])
                         items.append(
                             {
                                 "node_id": self.server.node_id,
@@ -3238,6 +3289,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                                 "host_name": r["host_name"],
                                 "status": r["status"],
                                 "open_question": r["open_question"],
+                                "decision_state": "queued" if pending else "open",
+                                "pending_answers": pending,
                             }
                         )
                 self._send_json(200, {"node_id": self.server.node_id, "items": items}, ctx=ctx)
@@ -3418,6 +3471,32 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 challenge = self.server.device_store.create_pairing_challenge(
                     scopes=norm_scopes, label=label, ttl_seconds=ttl
                 )
+                raw_origin = str(body.get("origin") or "").strip()
+                pair_origin = ""
+                if raw_origin:
+                    cand = ng.normalize_origin(raw_origin, allow_http_loopback=True)
+                    is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                    allowed_origins = set(self.server.public_origins)
+                    if is_owner:
+                        allowed_origins.add(f"http://127.0.0.1:{self.server.server_port}")
+                        allowed_origins.add(f"http://localhost:{self.server.server_port}")
+                    if cand not in allowed_origins:
+                        raise ValueError("pairing_origin_not_allowed")
+                    pair_origin = cand
+                elif self.server.public_origins:
+                    pair_origin = self.server.public_origins[0]
+                if pair_origin:
+                    uri = nqr.build_pairing_uri(
+                        origin=pair_origin,
+                        node_id=self.server.node_id,
+                        code=challenge["code"],
+                        scopes=challenge["scopes"],
+                        expires_at=challenge["expires_at"],
+                        label=challenge["label"],
+                    )
+                    challenge["pairing_uri"] = uri
+                    challenge["origin"] = pair_origin
+                    challenge["qr_svg"] = nqr.render_qr_svg(uri)
                 self._send_json(201, challenge, ctx=ctx)
                 return
 
@@ -3898,6 +3977,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_pair.add_argument("--scopes", default="read", help="Comma-separated scopes: read,chat,decide,admin (default: read).")
     p_pair.add_argument("--label", default="Paired device", help="Human-readable device label (e.g. 'iPhone').")
     p_pair.add_argument("--ttl", type=int, default=na.DEFAULT_PAIR_TTL_SECONDS, help="Challenge TTL in seconds (30-900).")
+    p_pair.add_argument("--origin", default="", help="Approved HTTPS origin (e.g. https://host.ts.net) to emit QR & nestra://pair URI.")
     p_pair.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_pair.add_argument("--json", action="store_true", help="Emit JSON challenge payload.")
 
@@ -3961,13 +4041,29 @@ def main(argv: list[str] | None = None) -> int:
             store = na.DeviceStore(ad)
             scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
             ch = store.create_pairing_challenge(scopes=scopes, label=args.label, ttl_seconds=args.ttl)
+            if args.origin:
+                pair_origin = ng.normalize_origin(args.origin, allow_http_loopback=True)
+                uri = nqr.build_pairing_uri(
+                    origin=pair_origin,
+                    node_id=store.get_node_id(),
+                    code=ch["code"],
+                    scopes=ch["scopes"],
+                    expires_at=ch["expires_at"],
+                    label=ch["label"],
+                )
+                ch["origin"] = pair_origin
+                ch["pairing_uri"] = uri
             if args.json:
                 print(json.dumps(ch, indent=2, ensure_ascii=False))
             else:
                 print(f"Pairing code: {ch['code']}")
+                print(f"Node ID     : {store.get_node_id()}")
                 print(f"Label       : {ch['label']}")
                 print(f"Scopes      : {', '.join(ch['scopes'])}")
                 print(f"Expires     : {ch['expires_at']} ({ch['ttl_seconds']}s, single-use)")
+                if ch.get("pairing_uri"):
+                    print(f"Pairing URI : {ch['pairing_uri']}\n")
+                    print(nqr.render_qr_terminal(ch["pairing_uri"]))
             return 0
 
         if args.command == "devices":

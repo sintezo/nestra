@@ -4,3 +4,8 @@ __pycache__/
 *.bak
 .venv/
 .pytest_cache/
+apps/NestraMobile/Config/Local.xcconfig
+apps/NestraMobile/Packages/NestraCore/.build/
+apps/NestraMobile/.build/
+DerivedData/
+*.xcuserstate

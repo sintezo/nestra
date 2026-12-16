@@ -26,6 +26,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -269,13 +270,15 @@ def validate_gateway_request(
             if principal is None or principal.is_loopback_owner:
                 return 403, {"error": "missing_origin"}, None
         if principal is not None and principal.is_loopback_owner:
-            # Loopback session mutation requires exact same-origin + session CSRF token.
+            # Loopback session mutation requires exact same-origin + session CSRF token
+            # (unauthenticated pairing redemption uses a single-use cryptographic challenge code instead).
             if not origin_is_same:
                 return 403, {"error": "forbidden_origin"}, None
-            csrf_vals = _get_header_values(headers, "X-Nestra-CSRF")
-            supplied_csrf = csrf_vals[0].strip() if csrf_vals else ""
-            if not supplied_csrf or not hmac.compare_digest(supplied_csrf, csrf_token):
-                return 403, {"error": "invalid_csrf_token"}, None
+            if not (allow_unauthenticated_remote and required_scope is None):
+                csrf_vals = _get_header_values(headers, "X-Nestra-CSRF")
+                supplied_csrf = csrf_vals[0].strip() if csrf_vals else ""
+                if not supplied_csrf or not hmac.compare_digest(supplied_csrf, csrf_token):
+                    return 403, {"error": "invalid_csrf_token"}, None
 
     # 6. Capability scope enforcement (strictly orthogonal for paired devices).
     if required_scope is not None:
@@ -404,10 +407,41 @@ class ProjectRegistry:
             for rec in state["projects"].values():
                 if not isinstance(rec, dict):
                     continue
+                head_sha: str | None = None
+                has_plan = False
+                raw_repo = str(rec.get("repo_path") or "").strip()
+                if raw_repo:
+                    repo_p = Path(raw_repo)
+                    try:
+                        if repo_p.is_dir() and not repo_p.is_symlink():
+                            proc = subprocess.run(
+                                ["git", "--no-optional-locks", "rev-parse", "HEAD"],
+                                cwd=str(repo_p),
+                                capture_output=True,
+                                text=True,
+                                timeout=3,
+                                check=False,
+                            )
+                            cand = proc.stdout.strip()
+                            if proc.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", cand):
+                                head_sha = cand
+                            explicit_plan = str(rec.get("plan_path") or "").strip()
+                            if explicit_plan:
+                                pp = Path(explicit_plan)
+                                has_plan = pp.is_file() and not pp.is_symlink()
+                            else:
+                                dp = repo_p / ".nestra" / "plan.json"
+                                has_plan = dp.is_file() and not dp.is_symlink()
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                label = str(rec.get("label") or rec.get("project_id") or "")
                 out.append(
                     {
                         "project_id": rec.get("project_id"),
-                        "label": rec.get("label"),
+                        "name": label,
+                        "label": label,
+                        "head_sha": head_sha,
+                        "has_plan": has_plan,
                         "registered_at": rec.get("registered_at"),
                     }
                 )

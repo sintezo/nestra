@@ -243,6 +243,33 @@ def _sleep_quota_backoff(delay: float, wall_left: float, deadline_ts: float | No
     return round(time.monotonic() - start, 3)
 
 
+class EmptyMilestoneCommitError(RuntimeError):
+    """Raised when a milestone attempts to commit with zero worktree changes."""
+
+
+_TAUTOLOGICAL_BINARIES = frozenset({"true", ":", "echo", "printf", "pwd", "ls"})
+
+
+def is_tautological_check(argv: list[str]) -> bool:
+    """Detect trivial no-op checks that always pass without verifying behavior."""
+    if not argv:
+        return True
+    cmd = os.path.basename(argv[0]).lower()
+    if cmd in _TAUTOLOGICAL_BINARIES:
+        return True
+    if cmd == "git" and len(argv) >= 2 and argv[1].lower() in ("status", "rev-parse", "branch", "log"):
+        return True
+    if cmd in ("sh", "bash", "zsh") and len(argv) >= 3 and argv[1] == "-c":
+        body = argv[2].strip().lower()
+        if body in ("", "true", ":", "exit 0") or body.startswith("echo ") or body.startswith("git status"):
+            return True
+    if cmd in ("python", "python3") and len(argv) >= 3 and argv[1] == "-c":
+        body = argv[2].strip()
+        if body in ("", "pass", "print()", "raise SystemExit(0)") or body.startswith("print("):
+            return True
+    return False
+
+
 def _validate_argv(val: Any, name: str) -> list[str]:
     if not isinstance(val, list) or not val or not all(isinstance(x, str) and x.strip() for x in val):
         raise ValueError(f"{name} must be a non-empty list of non-empty strings (argv)")
@@ -277,7 +304,12 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         if not text:
             raise ValueError(f"criteria[{idx}].text must be non-empty")
         check = _validate_argv(c.get("check"), f"criteria[{idx}].check")
+        behavioral = bool(c.get("behavioral", False))
+        if behavioral and is_tautological_check(check):
+            raise ValueError(f"criteria[{idx}] ('{cid}') uses a tautological check command: {check}")
         item: dict[str, Any] = {"id": cid, "text": text, "check": check}
+        if behavioral:
+            item["behavioral"] = True
         if c.get("living_eyes_url"):
             url = str(c["living_eyes_url"]).strip()
             if not (url.startswith("http://") or url.startswith("https://")):
@@ -1132,6 +1164,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
     terminal_status: str | None = None
     terminal_reason: str | None = None
     last_error_by_ms: dict[str, str] = {}
+    base_red_by_ms: dict[str, dict[str, Any]] = {}
     last_done_sha: str = approval["base_sha"]
     open_question: dict[str, Any] | None = None
     answered_questions: dict[str, dict[str, Any]] = {}
@@ -1192,6 +1225,9 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                     if terminal_status == "WAITING_FOR_OWNER":
                         terminal_status = None
                         terminal_reason = None
+        elif ev == "BASE_RED_VERIFIED" and ms:
+            if isinstance(e.get("evidence"), dict):
+                base_red_by_ms[ms] = dict(e["evidence"])
         elif ev == "WORKER_QUOTA" and ms:
             # Count the worker once, even if SIGINT splits its wait across resumes.
             quota_hits += 1
@@ -1206,6 +1242,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                 done_milestones[ms] = {
                     "commit_sha": csha,
                     "evidence": e.get("evidence"),
+                    "base_red": base_red_by_ms.get(ms),
                     "attempt": e.get("attempt"),
                     "ts": e.get("ts"),
                 }
@@ -1258,6 +1295,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         "challenge_diff_history_by_ms": challenge_diff_history_by_ms,
         "last_challenge_fail_by_ms": last_challenge_fail_by_ms,
         "last_error_by_ms": last_error_by_ms,
+        "base_red_by_ms": base_red_by_ms,
         "sessions_used": sessions_used,
         "wall_used_s": round(wall_used_s, 3),
         "replan_added": replan_added,
@@ -1653,6 +1691,7 @@ def _run_verification_checks(
                 "elapsed_s": dur,
                 "timed_out": bool(to),
                 "interrupted": intr,
+                "launch_error": lerr,
                 "error": lerr or ((stderr or stdout).strip()[-400:] if not ok else ""),
             }
         )
@@ -1985,8 +2024,28 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
     }
 
 
-def _commit_milestone(wt: Path, run_id: str, ms: dict[str, Any], attempt: int) -> tuple[str, bool]:
-    """Commit worktree changes with Nestra trailers. Returns (new_head, created_new_commit)."""
+def _head_has_exact_milestone_trailer(wt: Path, run_id: str, ms_id: str) -> bool:
+    head_body = _git(wt, ["log", "-1", "--format=%B"]).stdout
+    m_run = _TRAILER_RUN_RE.search(head_body)
+    m_ms = _TRAILER_MS_RE.search(head_body)
+    return bool(m_run and m_ms and m_run.group(1).strip() == run_id and m_ms.group(1).strip() == ms_id)
+
+
+def _commit_tree_sha(wt: Path, rev: str) -> str:
+    return _git(wt, ["rev-parse", f"{rev}^{{tree}}"]).stdout.strip()
+
+
+def _has_parent_tree_delta(wt: Path, rev: str) -> bool:
+    """Return True iff `rev` has a parent commit and its tree differs from its immediate parent."""
+    parent_proc = _git(wt, ["rev-parse", "--verify", f"{rev}^"])
+    if parent_proc.returncode != 0:
+        return True
+    parent_sha = parent_proc.stdout.strip()
+    return _commit_tree_sha(wt, rev) != _commit_tree_sha(wt, parent_sha)
+
+
+def _commit_milestone(wt: Path, run_id: str, ms: dict[str, Any], attempt: int, *, base_sha: str | None = None) -> tuple[str, bool]:
+    """Commit worktree changes with Nestra trailers. Empty commits are unconditionally forbidden."""
     if _git_status_porcelain(wt).strip():
         _git(wt, ["add", "-A"])
         msg = (
@@ -1996,18 +2055,23 @@ def _commit_milestone(wt: Path, run_id: str, ms: dict[str, Any], attempt: int) -
             f"Nestra-Attempt: {attempt}\n"
         )
         _git(wt, ["commit", "-m", msg])
-        return _git_head(wt), True
-    head_body = _git(wt, ["log", "-1", "--format=%B"]).stdout
-    if f"Nestra-Run: {run_id}" not in head_body or f"Nestra-Milestone: {ms['id']}" not in head_body:
-        msg = (
-            f"chore({ms['id']}): verify {ms['title']}\n\n"
-            f"Nestra-Run: {run_id}\n"
-            f"Nestra-Milestone: {ms['id']}\n"
-            f"Nestra-Attempt: {attempt}\n"
-        )
-        _git(wt, ["commit", "--allow-empty", "-m", msg])
-        return _git_head(wt), True
-    return _git_head(wt), False
+        new_head = _git_head(wt)
+        if not _has_parent_tree_delta(wt, new_head) or (base_sha and _commit_tree_sha(wt, new_head) == _commit_tree_sha(wt, base_sha)):
+            _git(wt, ["reset", "--soft", f"{new_head}^"])
+            raise EmptyMilestoneCommitError(
+                f"empty_milestone_commit_forbidden: milestone {ms['id']} produced an empty tree delta"
+            )
+        return new_head, True
+    head = _git_head(wt)
+    if _head_has_exact_milestone_trailer(wt, run_id, ms["id"]):
+        if not _has_parent_tree_delta(wt, head) or (base_sha and _commit_tree_sha(wt, head) == _commit_tree_sha(wt, base_sha)):
+            raise EmptyMilestoneCommitError(
+                f"empty_milestone_commit_forbidden: existing milestone {ms['id']} commit has no tree delta"
+            )
+        return head, False
+    raise EmptyMilestoneCommitError(
+        f"empty_milestone_commit_forbidden: milestone {ms['id']} produced no worktree changes"
+    )
 
 
 def _build_worker_prompt(
@@ -2098,6 +2162,7 @@ def get_status(state_dir: Path) -> dict[str, Any]:
         "journal_truncated_tail": truncated_tail,
         "open_question": st.get("open_question"),
         "answered_questions": st.get("answered_questions", {}),
+        "committed_answers_by_idem": st.get("committed_answers_by_idem", {}),
         "secrets": list(st["plan"].get("secrets") or []),
     }
 
@@ -2528,7 +2593,57 @@ def execute_run(
             challenge_diff_history_by_ms: dict[str, list[str]] = st["challenge_diff_history_by_ms"]
             last_challenge_fail_by_ms: dict[str, dict[str, Any]] = st["last_challenge_fail_by_ms"]
             last_error_by_ms: dict[str, str] = st["last_error_by_ms"]
+            base_red_by_ms: dict[str, dict[str, Any]] = st["base_red_by_ms"]
             replan_added = st["replan_added"]
+            crit_by_id: dict[str, dict[str, Any]] = {c["id"]: c for c in plan["criteria"]}
+
+            def enforce_base_red(milestone_obj: dict[str, Any], base_sha: str) -> tuple[int, dict[str, Any]] | None:
+                """Fail-closed RED verification on `base_sha` before accepting behavioral milestones."""
+                nonlocal wall_used_s
+                m_id = milestone_obj["id"]
+                beh_cids = [cid for cid in milestone_obj.get("covers", []) if crit_by_id.get(cid, {}).get("behavioral")]
+                if not beh_cids or m_id in base_red_by_ms:
+                    return None
+                beh_plan = dict(plan, criteria=[crit_by_id[cid] for cid in beh_cids])
+                beh_ms = {"id": m_id, "covers": beh_cids}
+                with _clean_commit_checkout(wt, base_sha) as base_wt:
+                    red_res = _run_verification_checks(
+                        wt=base_wt,
+                        plan=beh_plan,
+                        milestones=[beh_ms],
+                        done_ids=set(),
+                        current_ms=beh_ms,
+                        include_all_criteria=False,
+                        interrupt_flag=interrupt_flag,
+                        remaining_wall_s=remaining_wall(),
+                        deadline_ts=deadline_ts,
+                    )
+                wall_used_s = round(wall_used_s + red_res["elapsed_s"], 3)
+                if red_res.get("interrupted") or interrupt_flag[0]:
+                    record("INTERRUPTED", milestone=m_id, elapsed_s=red_res["elapsed_s"], evidence=red_res, note="SIGINT during base RED check")
+                    return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": m_id}
+                if red_res.get("timed_out") or verification_expired(red_res):
+                    return time_stop("wall_s exhausted during base RED check", m_id, evidence=red_res)
+                passed_on_base = [r["key"] for r in red_res.get("results", []) if r.get("ok")]
+                if passed_on_base:
+                    msg = f"tautological_behavioral_check: {passed_on_base} already passed on base commit {base_sha[:12]} before implementation"
+                    record("BASE_RED_FAIL", milestone=m_id, elapsed_s=red_res["elapsed_s"], evidence={"base_sha": base_sha, **red_res}, note=msg)
+                    record("BLOCKED", milestone=m_id, note=msg)
+                    return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": m_id, "reason": msg, "human_summary": f"BLOCKED: {msg}"}
+                unexecuted = [
+                    r["key"]
+                    for r in red_res.get("results", [])
+                    if not isinstance(r.get("rc"), int) or r.get("rc") == 0 or r.get("launch_error") is not None
+                ]
+                if not red_res.get("results") or unexecuted:
+                    msg = f"base_red_check_unexecutable: {unexecuted or beh_cids} did not execute cleanly on base commit {base_sha[:12]}"
+                    record("BASE_RED_FAIL", milestone=m_id, elapsed_s=red_res["elapsed_s"], evidence={"base_sha": base_sha, **red_res}, note=msg)
+                    record("BLOCKED", milestone=m_id, note=msg)
+                    return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": m_id, "reason": msg, "human_summary": f"BLOCKED: {msg}"}
+                red_ev = {"base_sha": base_sha, "verified_red": True, "results": red_res["results"], "elapsed_s": red_res["elapsed_s"]}
+                base_red_by_ms[m_id] = red_ev
+                record("BASE_RED_VERIFIED", milestone=m_id, rc=1, elapsed_s=red_res["elapsed_s"], evidence=red_ev, note=f"Verified base RED on {base_sha[:12]} for {beh_cids}")
+                return None
 
             challenge_idle = timeout_seconds(os.environ.get("NESTRA_CHALLENGE_IDLE_TIMEOUT_S", str(idle_timeout_seconds)))
             max_extended = timeout_seconds(os.environ.get("NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S", "600"))
@@ -2620,6 +2735,14 @@ def execute_run(
                 if remaining_wall() <= _CHECK_START_MARGIN_S:
                     return time_stop("wall_s exhausted before trailer reconciliation", mid)
 
+                # Unconditionally reject empty milestone commits even during git-trailer reconciliation
+                # (check BOTH immediate parent delta AND milestone base delta!).
+                if not _has_parent_tree_delta(wt, latest_sha) or _commit_tree_sha(wt, latest_sha) == _commit_tree_sha(wt, last_done_sha):
+                    msg = f"empty_milestone_commit_forbidden: reconciled commit {latest_sha[:12]} for {mid} has no tree delta"
+                    record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=0.0, evidence={"reconciled_sha": latest_sha}, note=msg)
+                    record("BLOCKED", milestone=mid, note=msg)
+                    return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg, "human_summary": f"BLOCKED: {msg}"}
+
                 with _clean_commit_checkout(wt, latest_sha) as clean_wt:
                     # Verify plan integrity and allowed scope inside the committed tree itself
                     c_tamper = _check_worktree_plan_integrity(clean_wt, approval)
@@ -2670,6 +2793,9 @@ def execute_run(
                             record("CHALLENGE_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note=ch_rec["reason"])
                             continue
 
+                    red_block = enforce_base_red(m, last_done_sha)
+                    if red_block is not None:
+                        return red_block
                     if ch_rec is not None:
                         record("CHALLENGE_PASS", milestone=mid, attempt=att_num, rc=0, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note="Reconcile CHALLENGE approved")
                     record(
@@ -2678,10 +2804,10 @@ def execute_run(
                         attempt=att_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": v, "challenge": ch_rec, "reconciled_sha": latest_sha},
+                        evidence={"verify": v, "base_red": base_red_by_ms.get(mid), "challenge": ch_rec, "reconciled_sha": latest_sha},
                         note=f"Reconciled commit {latest_sha[:12]} from git trailer without re-running worker",
                     )
-                    done_milestones[mid] = {"commit_sha": latest_sha, "attempt": att_num, "evidence": v}
+                    done_milestones[mid] = {"commit_sha": latest_sha, "attempt": att_num, "evidence": v, "base_red": base_red_by_ms.get(mid)}
                     last_done_sha = latest_sha
 
             # Main milestone loop
@@ -2704,6 +2830,9 @@ def execute_run(
 
                 # Baseline for diff-risk & scope checks is ALWAYS the last completed milestone SHA (never reset by failed attempts!)
                 ms_base_sha = last_done_sha
+                red_block = enforce_base_red(ms, ms_base_sha)
+                if red_block is not None:
+                    return red_block
 
                 quota_retry_pending = mid in quota_slept_by_ms
                 if quota_retry_pending:
@@ -2843,8 +2972,14 @@ def execute_run(
                             if _deadline_left(deadline_ts) <= 0:
                                 return time_stop("deadline_utc reached before recovery commit", mid, att_num)
                             prev_head = _git_head(wt, read_only=True)
-                            csha, created_commit = _commit_milestone(wt, run_id, ms, att_num)
-                            if _git_has_ignored_files(wt):
+                            try:
+                                csha, created_commit = _commit_milestone(wt, run_id, ms, att_num, base_sha=ms_base_sha)
+                            except EmptyMilestoneCommitError as exc:
+                                record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=0.0, evidence={"passed_checks": 0, "error": str(exc)}, note=str(exc))
+                                last_error_by_ms[mid] = str(exc)
+                                rec_can_commit = False
+                                csha, created_commit = prev_head, False
+                            if rec_can_commit and _git_has_ignored_files(wt):
                                 with _clean_commit_checkout(wt, csha) as clean_wt:
                                     v_clean = verify(clean_wt, ms)
                                 if verification_expired(v_clean):
@@ -2866,10 +3001,10 @@ def execute_run(
                                     attempt=att_num,
                                     rc=0,
                                     elapsed_s=0.0,
-                                    evidence={"verify": v_rec, "challenge": ch_evidence, "recovered_without_worker": True},
+                                    evidence={"verify": v_rec, "base_red": base_red_by_ms.get(mid), "challenge": ch_evidence, "recovered_without_worker": True},
                                     note=f"Recovered dirty work passed verification and committed {csha[:12]}",
                                 )
-                                done_milestones[mid] = {"commit_sha": csha, "attempt": att_num}
+                                done_milestones[mid] = {"commit_sha": csha, "attempt": att_num, "base_red": base_red_by_ms.get(mid)}
                                 last_done_sha = csha
                                 idx += 1
                                 continue
@@ -3293,7 +3428,16 @@ def execute_run(
                     if _deadline_left(deadline_ts) <= 0:
                         return time_stop("deadline_utc reached before commit", mid, attempt_num)
                     prev_head = _git_head(wt, read_only=True)
-                    commit_sha, created_commit = _commit_milestone(wt, run_id, ms, attempt_num)
+                    try:
+                        commit_sha, created_commit = _commit_milestone(wt, run_id, ms, attempt_num, base_sha=ms_base_sha)
+                    except EmptyMilestoneCommitError as exc:
+                        msg = str(exc)
+                        record("VERIFY_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=0.0, evidence={"passed_checks": 0, "error": msg}, note=msg)
+                        last_error_by_ms[mid] = msg
+                        stalled = check_stagnation(mid, attempt_num, 0)
+                        if stalled is not None:
+                            return EXIT_STALLED, stalled
+                        continue
                     if _git_has_ignored_files(wt):
                         with _clean_commit_checkout(wt, commit_sha) as clean_wt:
                             v_clean = verify(clean_wt, ms)
@@ -3324,10 +3468,10 @@ def execute_run(
                         attempt=attempt_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": verify_res, "challenge": ch_res, "worker_log": str(ev_log)},
+                        evidence={"verify": verify_res, "base_red": base_red_by_ms.get(mid), "challenge": ch_res, "worker_log": str(ev_log)},
                         note=f"Milestone {mid} verified and committed at {commit_sha[:12]}",
                     )
-                    done_milestones[mid] = {"commit_sha": commit_sha, "attempt": attempt_num, "evidence": verify_res}
+                    done_milestones[mid] = {"commit_sha": commit_sha, "attempt": attempt_num, "evidence": verify_res, "base_red": base_red_by_ms.get(mid)}
                     last_done_sha = commit_sha
 
                     # Optional bounded REPLAN after milestone completion
