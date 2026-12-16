@@ -1,0 +1,5 @@
+// Copy this file to `Local.xcconfig` (gitignored) to sign and run on your physical iPhone.
+// Works with both a free Personal Team and a paid Apple Developer Program membership.
+DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+// Optional: override bundle ID if your Personal Team needs a unique reverse-DNS suffix:
+// PRODUCT_BUNDLE_IDENTIFIER = dev.nestra.mobile.yourname

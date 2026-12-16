@@ -330,6 +330,20 @@ nestra push vapid-key
 
 ---
 
+## v0.10 — Native SwiftUI Mobile App (`apps/NestraMobile`) & Honest Verification
+
+`v0.10` adds a native SwiftUI iOS / iPadOS app ([`apps/NestraMobile`](apps/NestraMobile/README.md)) powered by the zero-dependency SwiftPM core (`NestraCore`), plus backend and Autopilot verification upgrades:
+
+- **Native SwiftUI App (`apps/NestraMobile`, Swift 6, iOS 17+, zero 3rd-party Swift deps):**
+  - **QR & Deep-Link Pairing (`nestra_qr.py`):** pure-stdlib ISO 18004 QR generator (`nestra pair --origin https://...`), native camera scanner, and mandatory confirmation screen displaying origin, `node_id`, TTL, and scopes. Per-node tokens live strictly in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`); cross-origin redirects are blocked.
+  - **3-Second Federated Dashboard & Project Detail:** parallel multi-node refresh, protected read-only offline summary cache (`NSFileProtectionComplete`), live authenticated SSE streaming (`Last-Event-ID`), pinch-to-zoom Living Eyes gallery, and colored What Changed diff viewer.
+  - **Biometric-Gated Decision Inbox & Chat (`Consult` + `Vision → Plan`):** mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions; explicit `Open` → `Queued (202)` → `Committed` states; best-effort zero-content local notifications deduplicated by `(node_id, notification_id)` (APNs arrives in `v0.10.1`).
+- **Backend `/api/v1` & Honest Autopilot Verification:**
+  - `GET /api/v1/health`, enriched `GET /api/v1/projects` (`name`, `head_sha`, `has_plan`, zero host paths), host-side read-only `HostLLMAdapter` with explicit `model_status` (`llm` vs `model_unavailable`).
+  - Unconditional ban on empty milestone commits, ban on tautological checks (`git status`, `true`, `echo`), and fail-closed **RED on base commit → GREEN after change** verification for behavioral criteria.
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:

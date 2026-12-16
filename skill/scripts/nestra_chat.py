@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Nestra v0.9.0 — Two-Way Project Chat (`Consult` Read-Only + `Plan` Immutable Drafts).
+"""Nestra v0.10.0 — Two-Way Project Chat (`Consult` Read-Only + `Plan` Immutable Drafts).
 
 Security invariants:
-- `Consult` mode is strictly read-only over redacted run snapshots (status, digest,
-  diff stats, recent events). It has ZERO execution tools, ZERO writes to any
-  worktree, and CANNOT approve plans, start/stop runs, or answer blocking questions.
+- `Consult` mode is strictly read-only over redacted, bounded run snapshots
+  (status, digest, diff stats, recent events). It has ZERO execution tools, ZERO
+  writes to any worktree, and CANNOT approve plans, start/stop runs, or answer
+  blocking questions.
+- Host-side LLM adapter (`HostLLMAdapter`) invokes a configured read-only LLM
+  backend with minimal env & strict timeout, returning explicit
+  `model_status: "llm"` or `"model_unavailable"` (never faking LLM output).
 - `Plan` mode (`Vision -> Plan`) generates an immutable versioned draft stored in
   `<auth_dir>/drafts/<draft_id>.json` (`0o600`, `O_NOFOLLOW`, `flock`) bound to:
   `node_id`, target `project_id`/`repo`, `base_commit`, canonical `plan_sha256`,
   `permissions`, `limits`, and secret reference names (`secrets`).
+- Tautological checks (e.g. `git status --porcelain`, `true`, `echo`) are banned;
+  behavioral criteria require RED on base commit -> GREEN after implementation.
 - Chat messages NEVER approve or execute a plan. Turning a draft into an approved
   Autopilot run requires a separate explicit `decide`-scoped approval call binding
   `(node_id, base_commit, plan_sha256, run_id)`.
@@ -23,11 +29,13 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import nestra_auth as na
 import nestra_run as nr
@@ -37,6 +45,187 @@ _DRAFT_ID_RE = re.compile(r"^draft_[a-f0-9]{16}$")
 _SCOPE_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_MESSAGE_CHARS = 4000
 _MAX_CHAT_HISTORY = 100
+_MAX_LLM_CONTEXT_CHARS = 6000
+_LLM_TIMEOUT_S = 35.0
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+
+
+def _bounded_repo_summary(repo_path: Path | None, redactor: ns.RedactionGuard) -> str:
+    """Return a bounded, read-only top-level file listing (no file contents, no secrets)."""
+    if repo_path is None or not repo_path.is_dir():
+        return "(no repository context)"
+    proc = subprocess.run(
+        ["git", "--no-optional-locks", "ls-files"],
+        cwd=str(repo_path),
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return "(git file list unavailable)"
+    files = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()][:80]
+    return redactor.scrub_text("\n".join(files))[:2000]
+
+
+def _extract_json_object(raw: str) -> dict[str, Any] | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S)
+    cand = fenced.group(1) if fenced else text
+    start = cand.find("{")
+    end = cand.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed = json.loads(cand[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+class HostLLMAdapter:
+    """Read-only host-side LLM adapter for Consult and Vision -> Plan (zero execution tools).
+
+    Supports:
+    - injected `runner(mode, prompt, timeout_s) -> str` for deterministic tests,
+    - explicit `NESTRA_CHAT_LLM_ARGV` JSON command,
+    - or read-only `run_neon.py` / `run_astra.py` when enabled (`NESTRA_CHAT_LLM_ENABLE=1`).
+    Explicitly returns `model_unavailable` when no LLM is configured or reachable.
+    """
+
+    def __init__(
+        self,
+        runner: Callable[[str, str, float], str] | None = None,
+        *,
+        timeout_s: float = _LLM_TIMEOUT_S,
+    ) -> None:
+        self._runner = runner
+        self.timeout_s = max(1.0, float(timeout_s))
+
+    def _invoke_prompt(self, mode: str, prompt: str) -> tuple[str | None, str]:
+        if self._runner is not None:
+            try:
+                out = self._runner(mode, prompt, self.timeout_s)
+                clean = (out or "").strip()
+                if clean:
+                    return clean, "llm"
+                return None, "model_unavailable"
+            except Exception:
+                return None, "model_unavailable"
+
+        if os.environ.get("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
+            return None, "model_unavailable"
+
+        argv: list[str] | None = None
+        raw_cmd = os.environ.get("NESTRA_CHAT_LLM_ARGV", "").strip()
+        if raw_cmd:
+            try:
+                parsed = json.loads(raw_cmd)
+                if isinstance(parsed, list) and parsed and all(isinstance(x, str) and x for x in parsed):
+                    argv = list(parsed)
+            except json.JSONDecodeError:
+                return None, "model_unavailable"
+        elif os.environ.get("NESTRA_CHAT_LLM_ENABLE", "").strip() == "1":
+            neon = _SCRIPTS_DIR / "run_neon.py"
+            astra = _SCRIPTS_DIR / "run_astra.py"
+            if neon.is_file() and shutil.which("agy"):
+                argv = [sys.executable, str(neon), "--effort", "medium", "--prompt", prompt]
+            elif astra.is_file() and shutil.which("codex"):
+                argv = [sys.executable, str(astra), "--effort", "medium", "--sandbox", "read-only", "--prompt", prompt]
+
+        if not argv:
+            return None, "model_unavailable"
+
+        try:
+            env = ns.build_minimal_subprocess_env()
+            proc = subprocess.run(
+                argv,
+                input=prompt if raw_cmd else None,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_s,
+                env=env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return None, "model_unavailable"
+            out = (proc.stdout or "").strip()
+            return (out, "llm") if out else (None, "model_unavailable")
+        except (OSError, subprocess.SubprocessError):
+            return None, "model_unavailable"
+
+    def consult(
+        self,
+        *,
+        question: str,
+        run_snapshot: dict[str, Any],
+        changes: dict[str, Any] | None,
+        redactor: ns.RedactionGuard,
+    ) -> tuple[str, str]:
+        safe_snap = redactor.scrub_obj(run_snapshot)
+        safe_changes = redactor.scrub_obj(changes) if changes else None
+        context = json.dumps({"run": safe_snap, "changes": safe_changes}, ensure_ascii=False)[:_MAX_LLM_CONTEXT_CHARS]
+        prompt = (
+            "You are Nestra Consult (strictly read-only advisor). You have NO tools and CANNOT execute, approve, "
+            "or modify files. Answer concisely and truthfully based ONLY on the redacted JSON snapshot below.\n"
+            f"SNAPSHOT:\n{context}\n\nOWNER QUESTION:\n{redactor.scrub_text(question)}\n"
+        )
+        raw, status = self._invoke_prompt("consult", prompt)
+        if status == "llm" and raw:
+            return redactor.scrub_text(raw)[:_MAX_MESSAGE_CHARS], "llm"
+        fallback = _synthesize_consult_reply(
+            question=question,
+            run_snapshot=safe_snap,
+            changes=safe_changes,
+            redactor=redactor,
+        )
+        return fallback, "model_unavailable"
+
+    def draft_plan(
+        self,
+        *,
+        vision: str,
+        repo_path: Path | None,
+        allowed_scope: list[str],
+        limits: dict[str, Any],
+        secret_refs: list[str],
+        redactor: ns.RedactionGuard,
+    ) -> tuple[dict[str, Any] | None, str]:
+        repo_files = _bounded_repo_summary(repo_path, redactor)
+        prompt = (
+            "You are Nestra Architect (strictly read-only). Convert the owner's vision into a strict JSON plan "
+            "with schema_version '0.6', goal, criteria[{id, text, check (argv list), behavioral: true}], "
+            "milestones[{id, title, task, covers, risk}], limits, permissions. "
+            "NEVER use tautological checks like git status, true, or echo. Every behavioral criterion MUST fail "
+            "on the base commit (RED) and pass only after real implementation (GREEN). Output JSON ONLY.\n"
+            f"REPO FILES:\n{repo_files}\n\nALLOWED_SCOPE: {json.dumps(allowed_scope)}\n"
+            f"LIMITS: {json.dumps(limits)}\nSECRETS: {json.dumps(secret_refs)}\n"
+            f"VISION:\n{redactor.scrub_text(vision)}\n"
+        )
+        raw, status = self._invoke_prompt("plan", prompt)
+        if status != "llm" or not raw:
+            return None, "model_unavailable"
+        parsed = _extract_json_object(raw)
+        if not parsed:
+            return None, "model_unavailable"
+        # Enforce immutable owner boundaries & non-tautological behavioral criteria on LLM output.
+        parsed["schema_version"] = "0.6"
+        parsed["permissions"] = {"allowed_scope": list(allowed_scope)}
+        parsed["limits"] = dict(limits)
+        if secret_refs:
+            parsed["secrets"] = list(secret_refs)
+        else:
+            parsed.pop("secrets", None)
+        for c in parsed.get("criteria") or []:
+            if isinstance(c, dict):
+                c["behavioral"] = True
+        try:
+            validated = nr.normalize_and_validate_plan(parsed)
+        except ValueError:
+            return None, "model_unavailable"
+        return validated, "llm"
 
 
 def _git_head_sha(repo_path: Path) -> str:
@@ -121,14 +310,37 @@ def _synthesize_consult_reply(
     return redactor.scrub_text("\n".join(lines))
 
 
+def _behavioral_check_for_milestone(idx: int) -> list[str]:
+    """Return a non-tautological behavioral check that is RED on base and GREEN only when >=1 test records addSuccess."""
+    pattern = f"test_m{idx}_*.py"
+    code = (
+        f"import pathlib, sys, unittest\n"
+        f"class R(unittest.TextTestResult):\n"
+        f"    def __init__(self, *a, **k): super().__init__(*a, **k); self.passed = 0\n"
+        f"    def addSuccess(self, t): super().addSuccess(t); self.passed += 1\n"
+        f"tdir = pathlib.Path('tests')\n"
+        f"suite = unittest.defaultTestLoader.discover(str(tdir), pattern={pattern!r}) if tdir.is_dir() else unittest.TestSuite()\n"
+        f"res = unittest.TextTestRunner(verbosity=1, resultclass=R).run(suite)\n"
+        f"sys.exit(0 if (res.passed >= 1 and res.wasSuccessful()) else 1)"
+    )
+    return ["python3", "-c", code]
+
+
 def build_plan_from_vision(
     *,
     vision: str,
     allowed_scope: list[str] | None = None,
     limits: dict[str, Any] | None = None,
     secret_refs: list[str] | None = None,
-) -> dict[str, Any]:
-    """Build a valid canonical v0.6/v0.9 Autopilot plan draft from an owner's vision."""
+    repo_path: Path | None = None,
+    llm_adapter: HostLLMAdapter | None = None,
+    redactor: ns.RedactionGuard | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Build a valid canonical Autopilot plan draft from an owner's vision.
+
+    Returns `(canonical_plan, planner_status)` where `planner_status` is `'llm'` or `'model_unavailable'`.
+    Never emits tautological checks such as `git status --porcelain`.
+    """
     clean_vision = " ".join((vision or "").split()).strip()
     if len(clean_vision) < 8:
         raise ValueError("vision must be at least 8 characters describing the desired outcome")
@@ -148,6 +360,27 @@ def build_plan_from_vision(
     sessions = int(lim.get("sessions") or max(4, len(clauses) * 2))
     retries = int(lim.get("retries") or 2)
     session_s = int(lim.get("session_s") or 900)
+    norm_limits: dict[str, Any] = {
+        "wall_s": wall_s,
+        "sessions": sessions,
+        "retries": retries,
+        "session_s": session_s,
+    }
+    if lim.get("deadline_utc"):
+        norm_limits["deadline_utc"] = str(lim["deadline_utc"])
+
+    guard = redactor or ns.RedactionGuard()
+    adapter = llm_adapter or HostLLMAdapter()
+    llm_plan, planner_status = adapter.draft_plan(
+        vision=clean_vision,
+        repo_path=repo_path,
+        allowed_scope=scope,
+        limits=norm_limits,
+        secret_refs=validated_secrets,
+        redactor=guard,
+    )
+    if llm_plan is not None and planner_status == "llm":
+        return llm_plan, "llm"
 
     criteria = []
     milestones = []
@@ -155,50 +388,44 @@ def build_plan_from_vision(
         cid = f"C{idx}"
         mid = f"M{idx}"
         title = clause[:72].rstrip(".,;:")
+        check_cmd = _behavioral_check_for_milestone(idx)
         criteria.append(
             {
                 "id": cid,
                 "text": clause[:240],
-                "check": ["git", "status", "--porcelain"],
+                "check": check_cmd,
+                "behavioral": True,
             }
         )
         milestones.append(
             {
                 "id": mid,
                 "title": title or f"Milestone {idx}",
-                "task": clause[:500],
+                "task": f"{clause[:420]} Include passing unit tests in tests/test_m{idx}_*.py proving this behavior.",
                 "covers": [cid],
-                "allowed_scope": list(scope),
-                "verify": [["git", "status", "--porcelain"]],
                 "risk": ["logic"] if idx == len(clauses) else [],
             }
         )
 
     plan_raw: dict[str, Any] = {
-        "version": "0.6",
+        "schema_version": "0.6",
         "goal": clean_vision[:500],
         "criteria": criteria,
-        "limits": {
-            "wall_s": wall_s,
-            "sessions": sessions,
-            "retries": retries,
-            "session_s": session_s,
-        },
+        "limits": norm_limits,
         "permissions": {"allowed_scope": list(scope)},
         "milestones": milestones,
     }
     if validated_secrets:
         plan_raw["secrets"] = validated_secrets
-    if lim.get("deadline_utc"):
-        plan_raw["limits"]["deadline_utc"] = str(lim["deadline_utc"])
-    return nr.normalize_and_validate_plan(plan_raw)
+    return nr.normalize_and_validate_plan(plan_raw), "model_unavailable"
 
 
 class ChatAndDraftStore:
     """Flock-serialized, `0o600` + `O_NOFOLLOW` store for redacted chat logs and immutable plan drafts."""
 
-    def __init__(self, auth_dir: Path) -> None:
+    def __init__(self, auth_dir: Path, *, llm_adapter: HostLLMAdapter | None = None) -> None:
         self.auth_dir = auth_dir.expanduser()
+        self.llm_adapter = llm_adapter or HostLLMAdapter()
         self._mem_lock = threading.Lock()
 
     @property
@@ -259,7 +486,7 @@ class ChatAndDraftStore:
             raise ValueError(f"message exceeds {_MAX_MESSAGE_CHARS} characters")
         guard = redactor or ns.RedactionGuard()
         scrubbed_q = guard.scrub_text(clean_q)
-        reply = _synthesize_consult_reply(
+        reply, model_status = self.llm_adapter.consult(
             question=scrubbed_q,
             run_snapshot=guard.scrub_obj(run_snapshot),
             changes=guard.scrub_obj(changes) if changes else None,
@@ -271,6 +498,7 @@ class ChatAndDraftStore:
             "author": author[:64],
             "question": scrubbed_q,
             "reply": reply,
+            "model_status": model_status,
             "authorized_execution": False,
         }
         with self._locked():
@@ -313,11 +541,14 @@ class ChatAndDraftStore:
         base_commit = _git_head_sha(resolved_repo)
         guard = redactor or ns.RedactionGuard()
         scrubbed_vision = guard.scrub_text(vision)
-        plan = build_plan_from_vision(
+        plan, planner_status = build_plan_from_vision(
             vision=scrubbed_vision,
             allowed_scope=allowed_scope,
             limits=limits,
             secret_refs=secret_refs,
+            repo_path=resolved_repo,
+            llm_adapter=self.llm_adapter,
+            redactor=guard,
         )
         plan_sha = nr._canonical_hash(plan)
         draft_id = f"draft_{secrets.token_hex(8)}"
@@ -334,6 +565,7 @@ class ChatAndDraftStore:
             "base_commit": base_commit,
             "plan_sha256": plan_sha,
             "suggested_run_id": suggested_run_id,
+            "planner_status": planner_status,
             "plan": plan,
             "permissions": plan["permissions"],
             "limits": plan["limits"],
@@ -388,9 +620,13 @@ class ChatAndDraftStore:
             "base_commit": draft["base_commit"],
             "plan_sha256": draft["plan_sha256"],
             "suggested_run_id": draft.get("suggested_run_id"),
+            "planner_status": draft.get("planner_status", "model_unavailable"),
             "goal": draft["plan"]["goal"],
             "milestones": [{k: m[k] for k in ("id", "title", "task", "covers", "risk")} for m in draft["plan"]["milestones"]],
-            "criteria": [{"id": c["id"], "text": c["text"]} for c in draft["plan"]["criteria"]],
+            "criteria": [
+                {"id": c["id"], "text": c["text"], "check": c["check"], "behavioral": bool(c.get("behavioral", False))}
+                for c in draft["plan"]["criteria"]
+            ],
             "permissions": draft["permissions"],
             "limits": draft["limits"],
             "secrets": list(draft.get("secrets") or []),
