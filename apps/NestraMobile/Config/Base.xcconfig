@@ -6,6 +6,7 @@ SWIFT_VERSION = 6.0
 IPHONEOS_DEPLOYMENT_TARGET = 17.0
 TARGETED_DEVICE_FAMILY = 1,2
 CODE_SIGN_STYLE = Automatic
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 
 // Optional gitignored personal signing overrides (copy Local.xcconfig.example -> Local.xcconfig).
 #include? "Local.xcconfig"

@@ -37,6 +37,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Nestra uses the camera solely to scan single-use pairing QR codes from your Mac.</string>
 	<key>NSFaceIDUsageDescription</key>

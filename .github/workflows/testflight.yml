@@ -1,0 +1,72 @@
+name: TestFlight Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Registered App Store Connect Bundle ID (e.g. com.example.nestra)"
+        required: true
+        type: string
+      marketing_version:
+        description: "Marketing version (CFBundleShortVersionString)"
+        required: false
+        default: "0.10.0"
+        type: string
+      build_number:
+        description: "Monotonic build number (CFBundleVersion); defaults to GitHub run number"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  upload-testflight:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify NestraCore SwiftPM tests
+        run: cd apps/NestraMobile/Packages/NestraCore && swift test
+
+      - name: Validate required Apple secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+        run: |
+          for var in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_P8; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub Actions secret: $var"
+              exit 1
+            fi
+          done
+
+      - name: Archive and upload to TestFlight (App Store Connect API Key)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+        run: |
+          set -euo pipefail
+          KEY_DIR=$(mktemp -d)
+          trap 'rm -rf "$KEY_DIR"' EXIT
+          KEY_FILE="$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          if printf '%s' "$ASC_PRIVATE_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_PRIVATE_KEY_P8" > "$KEY_FILE"
+          else
+            printf '%s' "$ASC_PRIVATE_KEY_P8" | base64 --decode > "$KEY_FILE"
+          fi
+          chmod 600 "$KEY_FILE"
+
+          bash apps/NestraMobile/scripts/upload_testflight.sh \
+            --team-id "$APPLE_TEAM_ID" \
+            --bundle-id "$BUNDLE_ID" \
+            --version "$MARKETING_VERSION" \
+            --build "$BUILD_NUMBER" \
+            --key-path "$KEY_FILE" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer-id "$ASC_ISSUER_ID"
