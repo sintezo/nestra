@@ -335,6 +335,34 @@ raise SystemExit(0)
             self.assertEqual(p_pre.returncode, 0, p_pre.stdout + "\n" + p_pre.stderr)
             self.assertIn("Preflight passed cleanly", p_pre.stdout)
 
+    def test_promote_detects_xcode26_apple_id_lists_account_key(self) -> None:
+        script_text = PROMOTE_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("DVTDeveloperAccountManagerAccounts", script_text)
+        self.assertIn("DVTDeveloperAccountManagerAppleIDLists", script_text)
+
+        # Exercise count_xcode_accounts with mocked `defaults` returning only Xcode 26 key
+        fake_bin = self.tmp / "xcode26-bin"
+        fake_bin.mkdir()
+        defaults_stub = fake_bin / "defaults"
+        defaults_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ \"$2\" == \"com.apple.dt.Xcode\" && \"$3\" == \"DVTDeveloperAccountManagerAppleIDLists\" ]]; then\n"
+            "  echo '{\"IDE.Identifiers.Prod\" = ({ identifier = \"dev@example.com\"; });}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        defaults_stub.chmod(0o755)
+        func_src = script_text.split("count_xcode_accounts() {", 1)[1].split("\n}\n", 1)[0]
+        res = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"count_xcode_accounts() {{{func_src}\n}}\ncount_xcode_accounts"],
+            env=_clean_env({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "1")
+
 
 if __name__ == "__main__":
     unittest.main()
