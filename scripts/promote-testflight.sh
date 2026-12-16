@@ -281,6 +281,13 @@ for k, expected in checks.items():
 print(f"  [ok] ExportOptions.plist verified: method=app-store-connect, destination={expected_dest}, signingStyle=automatic, testFlightInternalTestingOnly=true, manageAppVersionAndBuildNumber=false")
 PY
 
+count_xcode_accounts() {
+  local legacy modern
+  legacy="$(defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAccounts 2>/dev/null | grep -icE 'username|identifier' || true)"
+  modern="$(defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists 2>/dev/null | grep -icE 'username|identifier' || true)"
+  printf '%s\n' $(( ${legacy:-0} + ${modern:-0} ))
+}
+
 if [[ "$PREFLIGHT_ONLY" -eq 1 ]]; then
   echo "==> [5/5] Preflight-only mode: compiling Swift 6 iOS Device target & checking Mac signing readiness..."
   DEV_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -299,8 +306,7 @@ if [[ "$PREFLIGHT_ONLY" -eq 1 ]]; then
   # Non-blocking host readiness diagnostics for Xcode signing & iOS platform runtime
   ID_COUNT="$(security find-identity -v -p codesigning 2>/dev/null | awk '/valid identities found/ {print $1}' | head -n 1 || true)"
   ID_COUNT="${ID_COUNT:-0}"
-  XCODE_ACCT_LINES="$(defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAccounts 2>/dev/null | grep -icE 'username|identifier' || true)"
-  XCODE_ACCT_LINES="${XCODE_ACCT_LINES:-0}"
+  XCODE_ACCT_LINES="$(count_xcode_accounts)"
   echo "  [info] Local Keychain codesigning identities : ${ID_COUNT}"
   echo "  [info] Xcode signed-in account entries       : ${XCODE_ACCT_LINES}"
   echo "  [info] Local.xcconfig present                : $( [[ -f "$LOCAL_XCCONFIG" ]] && echo "yes" || echo "no" )"
@@ -315,8 +321,7 @@ fi
 if [[ -z "$KEY_PATH" ]]; then
   ID_COUNT="$(security find-identity -v -p codesigning 2>/dev/null | awk '/valid identities found/ {print $1}' | head -n 1 || true)"
   ID_COUNT="${ID_COUNT:-0}"
-  XCODE_ACCT_LINES="$(defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAccounts 2>/dev/null | grep -icE 'username|identifier' || true)"
-  XCODE_ACCT_LINES="${XCODE_ACCT_LINES:-0}"
+  XCODE_ACCT_LINES="$(count_xcode_accounts)"
   if [[ "$ID_COUNT" == "0" && "$XCODE_ACCT_LINES" == "0" ]]; then
     echo "ERROR: Local Xcode signing selected (no --key-path), but no Apple Developer account or signing identity is configured on this Mac." >&2
     echo "Next step: Open Xcode -> Settings -> Accounts -> Sign in with your Apple Developer ID (and install iOS platform under Settings -> Components), then re-run." >&2
