@@ -92,11 +92,17 @@ public final class NestraCoordinator {
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
+    public private(set) var ideasByProject: [String: [ProjectIdea]] = [:]
+    public private(set) var ideaCaptureMutedByProject: [String: Bool] = [:]
     public private(set) var isRefreshing: Bool = false
     public var lastError: String?
 
     private var nodeRefreshGeneration: [String: Int] = [:]
     private var draftFetchGeneration: [String: Int] = [:]
+    private var ideaFetchGeneration: [String: Int] = [:]
+    /// Tracks last-known immutable `project_uid` per `(nodeId, projectId)` slug so rebinding
+    /// a slug to a different repository immediately evicts stale cached ideas.
+    private var knownProjectUidBySlug: [String: String] = [:]
     /// Authoritative in-session ledger of confirmed `201` draft approvals so a failed
     /// or stale `/drafts` refresh can NEVER regress an approved draft back to `.draft`.
     private var approvedDraftRunKeys: [String: String] = [:]
@@ -186,7 +192,14 @@ public final class NestraCoordinator {
         inboxByNode.removeValue(forKey: node.nodeId)
         projectsByNode.removeValue(forKey: node.nodeId)
         draftsByNode.removeValue(forKey: node.nodeId)
+        nodeRefreshGeneration.removeValue(forKey: node.nodeId)
         draftFetchGeneration.removeValue(forKey: node.nodeId)
+        let prefix = "\(node.nodeId)::"
+        ideasByProject = ideasByProject.filter { !$0.key.hasPrefix(prefix) }
+        ideaCaptureMutedByProject = ideaCaptureMutedByProject.filter { !$0.key.hasPrefix(prefix) }
+        ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
+        knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
+        approvedDraftRunKeys = approvedDraftRunKeys.filter { !$0.key.hasPrefix(prefix) }
         submittedDecisions = submittedDecisions.filter { $0.value.nodeId != node.nodeId }
         recentlyCommittedDecisions.removeAll { $0.nodeId == node.nodeId }
         metadataStore.saveNodes(nodes)
@@ -384,6 +397,7 @@ public final class NestraCoordinator {
         nodeStatuses[node.nodeId] = status
         runsByNode[node.nodeId] = nodeRuns
         inboxByNode[node.nodeId] = nodeInbox
+        reconcileProjectIdeaIdentities(nodeId: node.nodeId, incomingProjects: nodeProjects)
         projectsByNode[node.nodeId] = nodeProjects
         if let nodeDrafts, draftFetchGeneration[node.nodeId] == draftGen {
             draftsByNode[node.nodeId] = normalizeDrafts(nodeDrafts, for: node.nodeId)
@@ -803,6 +817,282 @@ public final class NestraCoordinator {
         default: throw NestraError.httpError(400, "Unknown run action \(action)")
         }
         await refreshAll()
+        return res
+    }
+
+    // MARK: - Idea Hive (`v0.11.0`)
+
+    private func slugKey(nodeId: String, projectId: String) -> String {
+        "\(nodeId)::\(projectId)"
+    }
+
+    /// Cache key bound to immutable `project_uid` whenever known (falls back to `projectId` only on legacy hosts).
+    public func ideaProjectKey(nodeId: String, projectId: String, projectUid: String? = nil) -> String {
+        let resolvedUid: String?
+        if let explicit = projectUid, !explicit.isEmpty {
+            resolvedUid = explicit
+        } else if let known = (projectsByNode[nodeId] ?? []).first(where: { $0.projectId == projectId })?.projectUid,
+                  !known.isEmpty {
+            resolvedUid = known
+        } else if let tracked = knownProjectUidBySlug[slugKey(nodeId: nodeId, projectId: projectId)],
+                  !tracked.isEmpty {
+            resolvedUid = tracked
+        } else {
+            resolvedUid = nil
+        }
+        if let uid = resolvedUid {
+            return "\(nodeId)::uid::\(uid)"
+        }
+        return "\(nodeId)::slug::\(projectId)"
+    }
+
+    private func reconcileProjectIdeaIdentities(nodeId: String, incomingProjects: [RegisteredProject]) {
+        let activeSlugs = Set(incomingProjects.map(\.projectId))
+        let nodePrefix = "\(nodeId)::"
+        // Evict caches for removed slugs on this node
+        for (sKey, oldUid) in knownProjectUidBySlug where sKey.hasPrefix(nodePrefix) {
+            let slug = String(sKey.dropFirst(nodePrefix.count))
+            if !activeSlugs.contains(slug) {
+                evictIdeaCache(nodeId: nodeId, slug: slug, uid: oldUid)
+                knownProjectUidBySlug.removeValue(forKey: sKey)
+            }
+        }
+        for proj in incomingProjects {
+            let sKey = slugKey(nodeId: nodeId, projectId: proj.projectId)
+            let newUid = proj.projectUid?.isEmpty == false ? proj.projectUid : nil
+            if let oldUid = knownProjectUidBySlug[sKey], let newUid, oldUid != newUid {
+                // Project slug was rebound to a DIFFERENT repo -> evict old immutable UID cache immediately!
+                evictIdeaCache(nodeId: nodeId, slug: proj.projectId, uid: oldUid)
+            }
+            if let newUid {
+                knownProjectUidBySlug[sKey] = newUid
+                // Drop any legacy slug-only entry now that immutable UID is known
+                let legacyKey = "\(nodeId)::slug::\(proj.projectId)"
+                ideasByProject.removeValue(forKey: legacyKey)
+                ideaCaptureMutedByProject.removeValue(forKey: legacyKey)
+                ideaFetchGeneration.removeValue(forKey: legacyKey)
+            }
+        }
+    }
+
+    private func evictIdeaCache(nodeId: String, slug: String, uid: String?) {
+        let legacyKey = "\(nodeId)::slug::\(slug)"
+        ideasByProject.removeValue(forKey: legacyKey)
+        ideaCaptureMutedByProject.removeValue(forKey: legacyKey)
+        ideaFetchGeneration.removeValue(forKey: legacyKey)
+        if let uid, !uid.isEmpty {
+            let uidKey = "\(nodeId)::uid::\(uid)"
+            ideasByProject.removeValue(forKey: uidKey)
+            ideaCaptureMutedByProject.removeValue(forKey: uidKey)
+            ideaFetchGeneration.removeValue(forKey: uidKey)
+        }
+    }
+
+    @discardableResult
+    private func bumpIdeaGeneration(for key: String) -> Int {
+        let next = (ideaFetchGeneration[key] ?? 0) + 1
+        ideaFetchGeneration[key] = next
+        return next
+    }
+
+    public func ideas(for nodeId: String, projectId: String?) -> [ProjectIdea] {
+        guard let pid = projectId, !pid.isEmpty else { return [] }
+        guard let proj = (projectsByNode[nodeId] ?? []).first(where: { $0.projectId == pid }) else {
+            return ideasByProject[ideaProjectKey(nodeId: nodeId, projectId: pid)] ?? []
+        }
+        return ideasByProject[ideaProjectKey(nodeId: nodeId, projectId: pid, projectUid: proj.projectUid)] ?? []
+    }
+
+    public func isIdeaCaptureMuted(nodeId: String, projectId: String?) -> Bool {
+        guard let pid = projectId, !pid.isEmpty else { return false }
+        let proj = (projectsByNode[nodeId] ?? []).first(where: { $0.projectId == pid })
+        let key = ideaProjectKey(nodeId: nodeId, projectId: pid, projectUid: proj?.projectUid)
+        if let explicit = ideaCaptureMutedByProject[key] {
+            return explicit
+        }
+        return proj?.ideaCaptureMuted ?? false
+    }
+
+    @discardableResult
+    public func refreshIdeas(
+        for node: PairedNodeConfig,
+        projectId: String,
+        source: String = "all",
+        state: String = "active",
+        recurringOnly: Bool = false,
+        includeStale: Bool = false
+    ) async throws -> [ProjectIdea] {
+        let startKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
+        let startGen = bumpIdeaGeneration(for: startKey)
+        let api = try client(for: node)
+        let res = try await api.fetchIdeas(
+            projectId: projectId,
+            source: source,
+            state: state,
+            recurringOnly: recurringOnly,
+            includeStale: includeStale
+        )
+        // Guard against node removal, rebind, or any newer refresh/mutation that happened while GET was in flight!
+        guard nodes.contains(where: { $0.nodeId == node.nodeId }) else { return [] }
+        let respUid = res.projectUid.isEmpty ? nil : res.projectUid
+        let finalKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
+        // Check generation FIRST before mutating any slug->UID mappings so a stale GET can NEVER revert a rebind!
+        if finalKey == startKey {
+            guard ideaFetchGeneration[startKey] == startGen else {
+                return ideasByProject[finalKey] ?? []
+            }
+        } else {
+            guard ideaFetchGeneration[startKey] == startGen, (ideaFetchGeneration[finalKey] ?? 0) == 0 else {
+                return ideasByProject[finalKey] ?? []
+            }
+        }
+        if let respUid {
+            let sKey = slugKey(nodeId: node.nodeId, projectId: projectId)
+            if let liveUid = (projectsByNode[node.nodeId] ?? []).first(where: { $0.projectId == projectId })?.projectUid,
+               !liveUid.isEmpty, liveUid != respUid {
+                // Live project list already moved to a newer UID; discard this stale GET response!
+                return ideasByProject[ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: liveUid)] ?? []
+            }
+            if let prevUid = knownProjectUidBySlug[sKey], prevUid != respUid {
+                evictIdeaCache(nodeId: node.nodeId, slug: projectId, uid: prevUid)
+            }
+            knownProjectUidBySlug[sKey] = respUid
+        }
+        ideasByProject[finalKey] = res.ideas
+        ideaCaptureMutedByProject[finalKey] = res.ideaCaptureMuted
+        return res.ideas
+    }
+
+    private func shouldCommitIdeaMutation(nodeId: String, projectId: String, responseUid: String?) -> Bool {
+        guard nodes.contains(where: { $0.nodeId == nodeId }) else {
+            return false
+        }
+        if let projs = projectsByNode[nodeId] {
+            guard let liveProj = projs.first(where: { $0.projectId == projectId }) else {
+                return false
+            }
+            if let liveUid = liveProj.projectUid, !liveUid.isEmpty,
+               let respUid = responseUid, !respUid.isEmpty,
+               respUid != liveUid {
+                return false
+            }
+        }
+        if let knownUid = knownProjectUidBySlug[slugKey(nodeId: nodeId, projectId: projectId)],
+           !knownUid.isEmpty,
+           let respUid = responseUid, !respUid.isEmpty,
+           respUid != knownUid {
+            return false
+        }
+        return true
+    }
+
+    /// Quick 3-second capture (`chat` scope — intentionally requires NO Face ID and creates NO task!).
+    public func captureIdea(
+        on node: PairedNodeConfig,
+        projectId: String,
+        text: String,
+        kind: String = "idea",
+        why: String = ""
+    ) async throws -> IdeaCreateResponse {
+        let preKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
+        bumpIdeaGeneration(for: preKey)
+        let api = try client(for: node)
+        let res = try await api.createIdea(projectId: projectId, text: text, kind: kind, why: why)
+        let respUid = res.idea.projectUid.isEmpty ? nil : res.idea.projectUid
+        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+            return res
+        }
+        let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
+        if let respUid {
+            knownProjectUidBySlug[slugKey(nodeId: node.nodeId, projectId: projectId)] = respUid
+        }
+        // Invalidate any earlier in-flight refreshIdeas on BOTH preKey and resolved immutable key!
+        bumpIdeaGeneration(for: preKey)
+        bumpIdeaGeneration(for: key)
+        var current = ideasByProject[key] ?? []
+        if let idx = current.firstIndex(where: { $0.id == res.idea.id }) {
+            current[idx] = res.idea
+        } else {
+            current.insert(res.idea, at: 0)
+        }
+        ideasByProject[key] = current
+        return res
+    }
+
+    /// Project-level read-only exploration ("Rozkmiń" / "Rozkmiń razem", 1-5 ideas, works with 0 runs!).
+    public func exploreIdeas(
+        on node: PairedNodeConfig,
+        projectId: String,
+        ideaIds: [String],
+        question: String = ""
+    ) async throws -> ProjectConsultExchange {
+        let api = try client(for: node)
+        let res = try await api.exploreIdeas(projectId: projectId, ideaIds: ideaIds, question: question)
+        return res.exchange
+    }
+
+    /// Mark Candidate / Restore / Archive (`decide` scope — biometric-gated!).
+    public func setIdeaState(
+        on node: PairedNodeConfig,
+        projectId: String,
+        ideaId: String,
+        state: String,
+        candidateVersion: String? = nil,
+        candidateNote: String? = nil
+    ) async throws -> ProjectIdea {
+        try await biometricGate.authorize(reason: "Update Nestra Idea Hive state (\(state))")
+        let preKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
+        bumpIdeaGeneration(for: preKey)
+        let api = try client(for: node)
+        let updated = try await api.updateIdeaState(
+            projectId: projectId,
+            ideaId: ideaId,
+            state: state,
+            candidateVersion: candidateVersion,
+            candidateNote: candidateNote
+        )
+        let respUid = updated.projectUid.isEmpty ? nil : updated.projectUid
+        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+            return updated
+        }
+        let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
+        if let respUid {
+            knownProjectUidBySlug[slugKey(nodeId: node.nodeId, projectId: projectId)] = respUid
+        }
+        bumpIdeaGeneration(for: preKey)
+        bumpIdeaGeneration(for: key)
+        var current = ideasByProject[key] ?? []
+        if let idx = current.firstIndex(where: { $0.id == updated.id }) {
+            current[idx] = updated
+        } else {
+            current.insert(updated, at: 0)
+        }
+        ideasByProject[key] = current
+        return updated
+    }
+
+    /// Per-project mute switch for agent observations (`decide` scope — biometric-gated!).
+    public func setIdeaCaptureMuted(
+        on node: PairedNodeConfig,
+        projectId: String,
+        muted: Bool
+    ) async throws -> IdeaSettingsResponse {
+        try await biometricGate.authorize(reason: muted ? "Mute agent observations for \(projectId)" : "Enable agent observations for \(projectId)")
+        let preKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
+        bumpIdeaGeneration(for: preKey)
+        let api = try client(for: node)
+        let res = try await api.setIdeaCaptureMuted(projectId: projectId, muted: muted)
+        let respUid = res.projectUid.isEmpty ? nil : res.projectUid
+        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+            return res
+        }
+        let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
+        if let respUid {
+            knownProjectUidBySlug[slugKey(nodeId: node.nodeId, projectId: projectId)] = respUid
+        }
+        bumpIdeaGeneration(for: preKey)
+        bumpIdeaGeneration(for: key)
+        ideaCaptureMutedByProject[key] = res.ideaCaptureMuted
         return res
     }
 

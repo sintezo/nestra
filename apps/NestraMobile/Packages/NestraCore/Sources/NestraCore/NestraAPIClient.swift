@@ -185,7 +185,8 @@ public final class NestraAPIClient: Sendable {
     public func createPlanDraft(
         projectId: String,
         vision: String,
-        secrets: [String] = []
+        secrets: [String] = [],
+        sourceIdeaIds: [String] = []
     ) async throws -> PlanDraft {
         var payload: [String: Any] = [
             "project_id": projectId,
@@ -194,11 +195,127 @@ public final class NestraAPIClient: Sendable {
         if !secrets.isEmpty {
             payload["secrets"] = secrets
         }
+        if !sourceIdeaIds.isEmpty {
+            payload["source_idea_ids"] = sourceIdeaIds
+        }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let data = try await sendJSON(method: "POST", path: "/api/v1/drafts", body: body, expectedStatuses: [200, 201])
         let draft = try decode(PlanDraft.self, from: data)
         try assertNodeMatches(draft.nodeId)
         return draft
+    }
+
+    // MARK: - Idea Hive (`read` / `chat` / `decide` scopes)
+
+    public func fetchIdeas(
+        projectId: String,
+        source: String = "all",
+        state: String = "active",
+        recurringOnly: Bool = false,
+        includeStale: Bool = false
+    ) async throws -> IdeaListResponse {
+        let safeProject = try encodePathSegment(projectId)
+        let q = "source=\(source)&state=\(state)&recurring=\(recurringOnly ? "1" : "0")&include_stale=\(includeStale ? "1" : "0")"
+        let data = try await sendJSON(method: "GET", path: "/api/v1/projects/\(safeProject)/ideas?\(q)")
+        let res = try decode(IdeaListResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
+    }
+
+    public func createIdea(
+        projectId: String,
+        text: String,
+        kind: String = "idea",
+        why: String = ""
+    ) async throws -> IdeaCreateResponse {
+        let safeProject = try encodePathSegment(projectId)
+        var payload: [String: Any] = ["text": text, "kind": kind]
+        let cleanWhy = why.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanWhy.isEmpty {
+            payload["why"] = cleanWhy
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/projects/\(safeProject)/ideas",
+            body: body,
+            expectedStatuses: [200, 201]
+        )
+        let res = try decode(IdeaCreateResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
+    }
+
+    public func exploreIdeas(
+        projectId: String,
+        ideaIds: [String],
+        question: String = ""
+    ) async throws -> IdeaExploreResponse {
+        let safeProject = try encodePathSegment(projectId)
+        var payload: [String: Any] = ["idea_ids": ideaIds]
+        let cleanQ = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanQ.isEmpty {
+            payload["question"] = cleanQ
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/projects/\(safeProject)/ideas/explore",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let res = try decode(IdeaExploreResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
+    }
+
+    public func updateIdeaState(
+        projectId: String,
+        ideaId: String,
+        state: String,
+        candidateVersion: String? = nil,
+        candidateNote: String? = nil
+    ) async throws -> ProjectIdea {
+        struct Wrapper: Codable {
+            let node_id: String
+            let idea: ProjectIdea
+        }
+        let safeProject = try encodePathSegment(projectId)
+        let safeIdea = try encodePathSegment(ideaId)
+        var payload: [String: Any] = ["state": state]
+        if let candidateVersion {
+            payload["candidate_version"] = candidateVersion
+        }
+        if let candidateNote {
+            payload["candidate_note"] = candidateNote
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/projects/\(safeProject)/ideas/\(safeIdea)/state",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let wrapped = try decode(Wrapper.self, from: data)
+        try assertNodeMatches(wrapped.node_id)
+        return wrapped.idea
+    }
+
+    public func setIdeaCaptureMuted(
+        projectId: String,
+        muted: Bool
+    ) async throws -> IdeaSettingsResponse {
+        let safeProject = try encodePathSegment(projectId)
+        let body = try JSONSerialization.data(withJSONObject: ["idea_capture_muted": muted])
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/projects/\(safeProject)/ideas/settings",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let res = try decode(IdeaSettingsResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
     }
 
     // MARK: - Explicit Mutations (`decide` scope — callers MUST gate with BiometricAuthorizer first!)

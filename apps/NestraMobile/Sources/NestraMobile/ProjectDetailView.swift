@@ -128,6 +128,17 @@ struct ProjectDetailView: View {
                     }
                 }
             }
+            if digest.observationsCaptured > 0 {
+                Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "lightbulb")
+                        .font(.caption)
+                        .foregroundStyle(NestraTheme.muted)
+                    Text("Idea Hive: \(digest.observationsCaptured) observation\(digest.observationsCaptured == 1 ? "" : "s") captured during this run")
+                        .font(.caption)
+                        .foregroundStyle(NestraTheme.muted)
+                }
+            }
         }
         .padding()
         .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))

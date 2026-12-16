@@ -344,6 +344,27 @@ nestra push vapid-key
 
 ---
 
+## v0.11 — Idea Hive (Pre-Decision Project Memory)
+
+`v0.11` adds [`skill/scripts/nestra_ideas.py`](skill/scripts/nestra_ideas.py), project-level `Consult` (works from day 0 with zero runs), non-blocking runner observation staging, Mission Control Web UI + Mobile `Ideas` tab, and `nestra idea` CLI commands:
+
+- **Project-Owned Memory Outside Git (`~/.nestra/auth/ideas/<project_uid>/ideas.json`):** bound to an immutable `project_uid` in `ProjectRegistry` (never touches repo/worktree or runner locks).
+- **Non-Blocking Agent Observations (ON by default, per-project mute toggle):** workers and reviewers optionally write at most **1 observation / milestone** and **3 unique observations / run** (combined across retries, 0 extra LLM calls) to `NESTRA_OBSERVATIONS_OUT_FILE`. Runner validates, redacts (`RedactionGuard`), clamps size, stamps provenance, and stages into `evidence/observations/` without ever affecting verdicts, budgets, or journal sequencing. Gateway / CLI imports idempotently by `event_id` while separately counting recurring normalized observations (`occurrences ≥ 2`).
+- **Zero Prompt Injection & Zero Attention Spam:** Idea Hive notes NEVER auto-inject into worker/reviewer/planner prompts, NEVER auto-create tasks/drafts, and emit zero push notifications, red badges, or Decision Inbox noise (only one quiet footer line in Morning Digest when observations were captured).
+- **Explore → Optional Editable Vision → Plan:** select 1–5 ideas for read-only **Project Consult** (`Explore together`), mark soft `candidate` labels (`decide` scope + Face ID on iOS), or consciously hand off into an editable `Vision → Plan` draft (recording informational `linked_draft_ids`).
+
+```bash
+nestra idea add --project my-app "Unify retry handling across adapters" --kind hypothesis --why "Seen in 3 modules"
+nestra idea list --project my-app --source agent --recurring
+nestra idea show --project my-app idea_8fe2a1b4
+nestra idea explore --project my-app idea_8fe2a1b4
+nestra idea candidate --project my-app idea_8fe2a1b4 --version v0.12
+nestra idea archive --project my-app idea_8fe2a1b4
+nestra idea mute --project my-app           # or --unmute
+```
+
+---
+
 ## Nestra Arena (Blind Human Benchmark & Raw Mode)
 
 Don't guess whether dual-model collaboration pays off — test it **blind** on visual and code tasks:

@@ -41,6 +41,12 @@ struct StatusPill: View {
             return ("Approved · Ready", NestraTheme.amber, NestraTheme.amberSoft)
         case "STARTED":
             return ("Started", NestraTheme.teal, NestraTheme.tealSoft)
+        case "CAPTURED":
+            return ("Captured", NestraTheme.muted, Color.gray.opacity(0.14))
+        case "CANDIDATE":
+            return ("Candidate", NestraTheme.amber, NestraTheme.amberSoft)
+        case "ARCHIVED":
+            return ("Archived", NestraTheme.muted, Color.gray.opacity(0.10))
         default:
             return (status.replacingOccurrences(of: "_", with: " ").capitalized, NestraTheme.muted, Color.gray.opacity(0.14))
         }

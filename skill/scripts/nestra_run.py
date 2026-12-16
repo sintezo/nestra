@@ -1727,6 +1727,44 @@ def _clean_commit_checkout(repo_or_wt: Path, commit_sha: str) -> Iterator[Path]:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+_OBSERVATION_RULE = (
+    'Optional, silence preferred: never interrupt work or change your verdict. If permitted, write at most '
+    'one short JSON {"text":"...","why":"..."} to NESTRA_OBSERVATIONS_OUT_FILE.\n'
+)
+
+
+@contextlib.contextmanager
+def _observation_outputs(
+    state_dir: Path, role: str, run_id: str, ms_id: str, attempt: int,
+    commit_sha: str, redactor: ns.RedactionGuard,
+) -> Iterator[Callable[[], str]]:
+    """Stage outputs in invocation order after the worker or entire review gate is timed."""
+    outputs: list[Path] = []
+    safe_mid = re.sub(r"[^a-zA-Z0-9._-]", "_", ms_id)[:160]
+
+    def allocate() -> str:
+        path = state_dir / f".obs_{role}_{safe_mid}_{attempt}_{secrets.token_hex(4)}.json"
+        outputs.append(path)
+        return str(path)
+
+    try:
+        yield allocate
+    finally:
+        for path in outputs:
+            try:
+                import nestra_ideas
+                nestra_ideas.stage_observations_from_file(
+                    out_file=path, evidence_dir=state_dir / "evidence", role=role, run_id=run_id,
+                    milestone=ms_id, attempt_id=f"{role}-{ms_id}-a{attempt}",
+                    commit_sha=commit_sha, redactor=redactor,
+                )
+            except Exception:
+                pass  # Optional observations must never influence execution or journal events.
+            finally:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+
+
 def _challenge_prompt(wt: Path, ms: dict[str, Any], risk_reasons: list[str], diff_base_sha: str | None) -> str:
     # Inline git status + diff safely (refusing symlinks!) so headless read-only agy needs zero shell commands.
     status_txt = _git_status_porcelain(wt, read_only=True).strip() or "(clean)"
@@ -1758,6 +1796,7 @@ def _challenge_prompt(wt: Path, ms: dict[str, Any], risk_reasons: list[str], dif
         f"## git status --porcelain\n```\n{status_txt}\n```\n\n"
         f"## git diff {base_ref}\n```diff\n{diff_txt}\n```\n"
         f"{untracked_block}\n"
+        f"{_OBSERVATION_RULE}"
         "End your response with exactly one line: `CHALLENGE_VERDICT: APPROVE` or `CHALLENGE_VERDICT: FIX_REQUIRED`."
     )
 
@@ -1812,6 +1851,7 @@ def _run_challenge_gate(
     max_extended_idle_s: float = 600.0,
     extended_retry_used: bool = False,
     checkpoint: Callable[..., None] | None = None,
+    observation_output: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
     """All stages share one absolute wall deadline, including evidence and journal writes."""
     accounted = time.monotonic()
@@ -1834,6 +1874,11 @@ def _run_challenge_gate(
         review = stage in ("review", "retry")
         cap = left() if review else min(left(), 60.0)
         env = os.environ.copy()
+        env.pop("NESTRA_OBSERVATIONS_OUT_FILE", None)
+        if review and observation_output:
+            env["NESTRA_OBSERVATIONS_OUT_FILE"] = observation_output()
+            if hook is not None:
+                prompt = _OBSERVATION_RULE
         env["NESTRA_CHALLENGE_MILESTONE"] = ms["id"]
         env["NESTRA_CHALLENGE_RISKS"] = ",".join(risk_reasons)
         env["NESTRA_CHALLENGE_IDLE_TIMEOUT_S"] = str(idle)
@@ -2121,6 +2166,7 @@ def _build_worker_prompt(
         f"3. Optional bounded retrospection: if you discover a missing technical step for a FUTURE milestone, you may write a JSON object to `{replan_out_path}` "
         "with `add_milestones` and/or `adjust_milestones` (max 3 added steps total; no new unapproved check commands; immutable criteria/risk/limits/scope).\n"
         f"{q_rule}"
+        f"{_OBSERVATION_RULE}"
     )
 
 
@@ -2248,6 +2294,11 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
             md.append("    " + " ".join(row.splitlines()))
             page.append(f"<li>{html.escape(row)}</li>")
         page.append("</ul>")
+    count = digest.get("observations_captured", 0)
+    if count:
+        footer = f"Idea Hive: {count} observation{'s' if count != 1 else ''} captured during this run."
+        md.append(f"\n{footer}")
+        page.append(f"<footer>{footer}</footer>")
     page.append("</main></body></html>")
     return "\n".join(md) + "\n", "\n".join(page) + "\n"
 
@@ -2271,6 +2322,11 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
             images = sorted(f.name for f in files if f.name.startswith("living_eyes_")
                             and f.name.lower().endswith(".png") and f.is_file(follow_symlinks=False))
         digest = _morning_digest(approval, entries, images)
+        try:
+            import nestra_ideas
+            digest["observations_captured"] = nestra_ideas.count_staged_observations(state_dir / "evidence")[0]
+        except Exception:
+            digest["observations_captured"] = 0
         markdown, page = _render_digest(digest)
         outputs = {"digest.md": markdown, "digest.html": page, "digest.json": json.dumps(digest, indent=2) + "\n"}
         for name, body in outputs.items():
@@ -2678,14 +2734,17 @@ def execute_run(
                     if event == "CHALLENGE_RETRY_APPROVED":
                         used_extensions.add(key)
 
-                return _run_challenge_gate(
-                    wt=worktree, state_dir=resolved_state, ms=milestone, risk_reasons=risks,
-                    challenge_argv=challenge_argv, challenge_justify_argv=challenge_justify_argv,
-                    challenge_approver_argv=challenge_approver_argv, remaining_wall_s=remaining_wall(),
-                    interrupt_flag=interrupt_flag, diff_base_sha=base, idle_timeout_s=challenge_idle,
-                    max_extended_idle_s=max_extended, extended_retry_used=key in used_extensions,
-                    checkpoint=checkpoint, deadline_ts=deadline_ts,
-                )
+                with _observation_outputs(
+                    resolved_state, "reviewer", run_id, key[0], attempt, base, redactor,
+                ) as observation_output:
+                    return _run_challenge_gate(
+                        wt=worktree, state_dir=resolved_state, ms=milestone, risk_reasons=risks,
+                        challenge_argv=challenge_argv, challenge_justify_argv=challenge_justify_argv,
+                        challenge_approver_argv=challenge_approver_argv, remaining_wall_s=remaining_wall(),
+                        interrupt_flag=interrupt_flag, diff_base_sha=base, idle_timeout_s=challenge_idle,
+                        max_extended_idle_s=max_extended, extended_retry_used=key in used_extensions,
+                        checkpoint=checkpoint, deadline_ts=deadline_ts, observation_output=observation_output,
+                    )
 
             def check_stagnation(mid: str, attempt_num: int, passed_score: int) -> dict[str, Any] | None:
                 challenge_diff_history_by_ms.pop(mid, None)
@@ -3109,9 +3168,14 @@ def execute_run(
                     if worker_budget <= 0:
                         return time_stop("deadline_utc reached before launch", mid, attempt_num)
                     event_path = resolved_state / "evidence" / f"events_{mid}_a{attempt_num}.jsonl"
-                    with ns.secret_delivery_context(resolved_secrets, mode=secret_delivery) as (sec_env, sec_fds):
+                    with _observation_outputs(
+                        resolved_state, "worker", run_id, mid, attempt_num, ms_base_sha, redactor,
+                    ) as observation_output, ns.secret_delivery_context(
+                        resolved_secrets, mode=secret_delivery,
+                    ) as (sec_env, sec_fds):
                         launch_env = dict(env)
                         launch_env.update(sec_env)
+                        launch_env["NESTRA_OBSERVATIONS_OUT_FILE"] = observation_output()
                         worker = _run_bounded_argv(
                             cmd,
                             cwd=wt,
