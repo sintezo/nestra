@@ -80,7 +80,7 @@ Xcode scheme under **Run → Arguments Passed On Launch**.
 --demo-preview --demo-screen detail --demo-appearance dark
 ```
 
-Choose `onboarding`, `command` (default), `projects`, `ideas` or `detail` and
+Choose `onboarding`, `command` (default), `chat`, `projects`, `ideas` or `detail` and
 `dark` (default) or `light`. The environment variable `NESTRA_DEMO_PREVIEW=1`
 or the argument `NESTRA_DEMO_PREVIEW` also enables preview. Screen and appearance
 flags alone never enable it. Device builds exclude the fixtures.
@@ -104,6 +104,22 @@ xcodebuild -project apps/NestraMobile/NestraMobile.xcodeproj \
   -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+## Native Push Notifications (APNs) & Live Mobile Chat
+
+Configure Apple Push Notification Service locally on each Mac host (credentials are stored under `~/.nestra/` with `0600` permissions — NEVER commit `.p8` keys, Key IDs, or Team IDs):
+
+```bash
+nestra push configure \
+  --key-path ~/.nestra/AuthKey_XXXXXXXXXX.p8 \
+  --key-id XXXXXXXXXX \
+  --team-id YOUR_APPLE_TEAM_ID \
+  --bundle-id dev.example.nestra
+
+nestra push status
+```
+
+Live multi-turn mobile **Chat** connects to `/api/v1/chat/threads` on paired Mac hosts (ensure `NESTRA_CHAT_LLM_ENABLE=1` or an installed local `run_neon.py`/`run_astra.py` adapter is available on the host).
 
 ## Internal TestFlight Promotion (Single Command)
 

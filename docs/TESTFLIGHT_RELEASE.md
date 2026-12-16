@@ -95,3 +95,4 @@ Optional overrides (for example, promoting a pre-release tag or using an optiona
 - **Missing Apple Developer login in Xcode:** `promote-testflight.sh` exits with code `3` and tells you to sign into Xcode → Settings → Accounts before archiving.
 - **`error: iOS XX.Y is not installed`:** Open Xcode → Settings → Components (or run `xcodebuild -downloadPlatform iOS`) to install the iOS platform image for your Xcode version.
 - **Duplicate build number rejected by Apple:** Increment the second argument (`<build-number>`, e.g., `2` → `3`) — Apple requires monotonically increasing `CFBundleVersion` per marketing version train.
+- **Native APNs Push Notifications:** `NestraMobile.entitlements` enables `aps-environment`. On each Mac host, configure an APNs Auth Key (`.p8`) locally via `nestra push configure --key-path <path> --key-id <key-id> --team-id <team-id> --bundle-id <bundle-id>` (never commit keys or IDs to git).
