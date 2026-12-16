@@ -2352,6 +2352,19 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
         os.close(directory)
 
 
+def _notify_run_event(event: str, run_id: str, seq: int, *, web_push: bool = False) -> None:
+    """Only journal identifiers cross into the detached notification worker."""
+    try:
+        import nestra_auth
+        import nestra_push
+        nestra_push.notify_run_event(
+            nestra_auth.default_auth_dir(), event, run_id, seq=seq, background=True, web_push=web_push,
+        )
+    except Exception:
+        # Even a failed import or process launch must leave the run outcome intact.
+        pass
+
+
 def execute_run(
     *,
     state_dir: Path,
@@ -2378,6 +2391,9 @@ def execute_run(
                 labels = {"run_id": exc.run_id, "branch": exc.branch, "base_sha": "", "plan_snapshot": {"milestones": []}}
                 journal.append({"event": "BLOCKED", "note": str(exc)})
                 _write_morning_digest(resolved_state, labels, journal)
+                # Rejected approvals have no trusted labels or committed sequence.
+                if _RUN_ID_RE.fullmatch(resolved_state.name):
+                    _notify_run_event("BLOCKED", resolved_state.name, -1)
         return EXIT_BLOCKED, {"status": "BLOCKED", "reason": str(exc), "human_summary": f"BLOCKED: {exc}"}
 
     wt = Path(approval["worktree_path"])
@@ -2454,6 +2470,8 @@ def execute_run(
                 if event == "COMPLETED":
                     _write_morning_digest(resolved_state, approval, [*entries, entry])
                 _append_journal_entry(journal_path, entry)
+                if event in ("COMPLETED", "BLOCKED", "STALLED", "BUDGET_EXHAUSTED"):
+                    _notify_run_event(event, run_id, seq)
                 entries.append(entry)
                 seq += 1
                 if event in _NEXT_DECISION and event != "COMPLETED":
@@ -3268,20 +3286,14 @@ def execute_run(
                             q_ev = {"question_id": qid, "prompt": q_prompt, "options": q_opts}
                             record("QUESTION_OPENED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, evidence=q_ev, note=q_prompt[:200])
                             _write_morning_digest(resolved_state, approval, entries)
-                            # Best-effort zero-content push notification (NEVER includes project name or question text!).
-                            # Measure & charge push duration strictly against wall_s / deadline_utc!
+                            # Charge enqueue time and any synchronous test notifier to the wall budget.
                             push_t0 = time.monotonic()
-                            try:
-                                if push_notifier is not None:
+                            _notify_run_event("WAITING_FOR_OWNER", run_id, q_seq, web_push=push_notifier is None)
+                            if push_notifier is not None:
+                                try:
                                     push_notifier()
-                                else:
-                                    import nestra_auth as _na
-                                    import nestra_push as _np
-                                    _np.PushManager(_na.default_auth_dir()).notify_decision_needed(
-                                        timeout_s=max(0.2, min(5.0, remaining_wall()))
-                                    )
-                            except Exception:
-                                pass
+                                except Exception:
+                                    pass
                             push_dur = round(time.monotonic() - push_t0, 3)
                             if push_dur > 0:
                                 wall_used_s = round(wall_used_s + push_dur, 3)

@@ -3,11 +3,6 @@ import NestraCore
 import UserNotifications
 
 enum LocalNotificationBridge {
-    static func requestPermissionIfNeeded() async {
-        let center = UNUserNotificationCenter.current()
-        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-    }
-
     /// Schedule strictly zero-content local notifications (`Nestra czeka na decyzję` + opaque ID).
     static func postZeroContent(_ payloads: [ZeroContentNotificationPayload]) async {
         guard !payloads.isEmpty else { return }

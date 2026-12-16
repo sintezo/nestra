@@ -89,6 +89,8 @@ capture 03 command light
 capture 04 projects dark
 capture 05 ideas dark
 capture 06 detail dark
+capture 08 chat dark
+capture 09 chat light
 
 swift "$mobile/scripts/verify_simulator_screenshots.swift" "$work"
 

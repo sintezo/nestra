@@ -266,15 +266,18 @@ EOF
 
   log ""
   log "==> Environment check"
-  for bin in python3 codex agy; do
+  for bin in python3 codex agy openssl curl; do
     if command -v "$bin" >/dev/null 2>&1; then
       log "  [ready] $bin -> $(command -v "$bin")"
     elif [[ -x "$HOME/.local/bin/$bin" ]]; then
       log "  [ready] $bin -> $HOME/.local/bin/$bin"
     else
-      log "  [missing] $bin (not in PATH; optional unless using this CLI runtime)"
+      log "  [missing] $bin (not in PATH; optional unless using the associated feature)"
     fi
   done
+  if ! curl --disable --version 2>/dev/null | grep -qw HTTP2; then
+    log "  [optional] Native APNs delivery requires curl with HTTP/2 support."
+  fi
 
   log ""
   log "Done! Start a new T3 Code, Codex, or Antigravity session to use Nestra."

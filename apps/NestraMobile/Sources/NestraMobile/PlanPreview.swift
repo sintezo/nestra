@@ -150,7 +150,7 @@ struct PlanPreview: View {
             }
             .nestraCard()
             Button { Task { await approve(node) } } label: {
-                Label("Approve & Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+                Label("Approve & Launch with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle())
             .disabled(!online || !allowed)

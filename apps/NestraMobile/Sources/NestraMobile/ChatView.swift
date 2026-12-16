@@ -1,0 +1,372 @@
+import NestraCore
+import SwiftUI
+
+struct ChatView: View {
+    let coordinator: NestraCoordinator
+    let onPlan: (IdeaVisionHandoff?) -> Void
+    @State private var hostID: String?
+
+    var body: some View {
+        if let node = coordinator.nodes.first(where: { $0.id == hostID }) ?? coordinator.nodes.first {
+            ConversationView(coordinator: coordinator, node: node, hostID: $hostID, onPlan: onPlan)
+                .id(node) // Never carry a thread, composer or draft across pairings.
+        }
+    }
+}
+
+private struct ConversationView: View {
+    let coordinator: NestraCoordinator
+    let node: PairedNodeConfig
+    @Binding var hostID: String?
+    let onPlan: (IdeaVisionHandoff?) -> Void
+    @Environment(\.demoPreview) private var preview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var thread: ChatThread?
+    @State private var threads: [ChatThread] = []
+    @State private var messages: [ChatMessage] = []
+    @State private var projectID: String?
+    @State private var text = ""
+    @State private var showingThreads = false
+    @State private var choosingTarget = false
+    @State private var draft: PlanDraft?
+    @State private var loaded = false
+    @State private var busy: Activity?
+    @State private var failure: String?
+    @FocusState private var editing: Bool
+
+    private enum Activity: Equatable { case loading, sending(String), drafting }
+    private var projects: [RegisteredProject] { coordinator.projectsByNode[node.id] ?? [] }
+    private var projectName: String {
+        projects.first { $0.id == projectID }?.name ?? projectID ?? "Cluster"
+    }
+    private var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canWrite: Bool { preview == nil && node.hasScope("chat") }
+    private var canSend: Bool { canWrite && busy == nil && !input.isEmpty && input.unicodeScalars.count <= 4000 }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                actions
+                transcript
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(NestraTheme.amber)
+                        .font(.footnote.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                }
+                composer
+            }
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle("Chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { navigation }
+            .sheet(isPresented: $showingThreads) { threadPicker }
+            .confirmationDialog("Draft for which project?", isPresented: $choosingTarget, titleVisibility: .visible) {
+                ForEach(projects) { project in
+                    Button(project.name) { draftPlan(for: project.id) }
+                }
+            }
+            .navigationDestination(item: $draft) { plan in
+                PlanPreview(coordinator: coordinator, draft: plan)
+            }
+            .task {
+                if let preview {
+                    threads = [preview.chatThread]
+                    thread = preview.chatThread
+                    projectID = thread?.projectId
+                    messages = preview.chatMessages
+                } else if !loaded {
+                    await reload()
+                }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder private var navigation: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { showingThreads = true } label: { Label("Threads", systemImage: "sidebar.left") }
+                .disabled(busy != nil)
+        }
+        ToolbarItem(placement: .principal) {
+            Menu {
+                ForEach(coordinator.nodes) { host in
+                    Button(host.displayName) { hostID = host.id }
+                }
+            } label: {
+                VStack(spacing: 1) {
+                    Text("Chat").font(.headline).foregroundStyle(NestraTheme.ink)
+                    HStack(spacing: 4) {
+                        Text(node.displayName).lineLimit(1)
+                        if coordinator.nodes.count > 1 { Image(systemName: "chevron.down") }
+                    }
+                    .font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
+                }
+            }
+            .disabled(busy != nil || coordinator.nodes.count == 1)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { newChat(projectID) } label: { Label("New chat", systemImage: "square.and.pencil") }
+                .disabled(busy != nil)
+            Button {
+                onPlan((projectID ?? projects.first?.id).map {
+                    IdeaVisionHandoff(nodeId: node.id, projectId: $0, ideaIds: [], suggestedVision: "")
+                })
+            } label: {
+                Label("New Plan", systemImage: "plus")
+            }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Section("Start a new chat in") {
+                    Button { newChat(nil) } label: { Label("Cluster", systemImage: "square.grid.2x2") }
+                    ForEach(projects) { project in
+                        Button { newChat(project.id) } label: { Label(project.name, systemImage: "folder") }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: projectID == nil ? "square.grid.2x2" : "folder.fill")
+                    Text(projectName).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2.bold())
+                }
+                .foregroundStyle(NestraTheme.ink).padding(.horizontal, 12).padding(.vertical, 9)
+                .background(NestraTheme.secondarySurface, in: Capsule())
+            }
+            .accessibilityLabel("Chat context, \(projectName)")
+            Spacer(minLength: 0)
+            Button {
+                if let projectID { draftPlan(for: projectID) }
+                else if projects.count == 1 { draftPlan(for: projects[0].id) }
+                else if projects.isEmpty { failure = "Add a project on this Mac to draft a plan." }
+                else { choosingTarget = true }
+            } label: {
+                Label("Draft Plan", systemImage: "doc.badge.plus")
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(messages.isEmpty || (!canWrite && preview == nil))
+        }
+        .font(.subheadline.weight(.semibold))
+        .disabled(busy != nil)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    if messages.isEmpty && busy == nil {
+                        VStack(spacing: 12) {
+                            NestraBrandMark().frame(width: 84, height: 84)
+                            Text("Ask Nestra").font(NestraTheme.Typography.title)
+                            Text("Explore an idea or check progress. You’ll review any plan before it runs.")
+                                .foregroundStyle(NestraTheme.muted).multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal, 24).padding(.top, 40)
+                    }
+                    ForEach(messages) { message in
+                        ChatBubble(content: message.content, user: message.role == .user)
+                    }
+                    if case .sending(let pending) = busy { ChatBubble(content: pending, user: true) }
+                    if let busy {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(busy == .loading ? "Loading chat…" : busy == .drafting ? "Drafting plan…" : "Nestra is thinking…")
+                                .font(.subheadline).foregroundStyle(NestraTheme.muted)
+                            Spacer()
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .padding(.horizontal, 16).padding(.top, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await reload() }
+            .onChange(of: messages.last?.id) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+            .onChange(of: busy) { _, _ in
+                withAnimation(reduceMotion ? nil : .snappy) { reader.scrollTo("end", anchor: .bottom) }
+            }
+        }
+    }
+
+    private var composer: some View {
+        VStack(spacing: 6) {
+            if !canWrite && preview == nil {
+                Text("Pair with Chat access to send messages.").font(.footnote)
+            } else if input.unicodeScalars.count > 4000 {
+                Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Message Nestra", text: $text,
+                          prompt: Text("Message Nestra").foregroundColor(NestraTheme.muted), axis: .vertical)
+                    .lineLimit(1...5).focused($editing)
+                    .padding(.leading, 10).padding(.vertical, 11)
+                    .disabled(!canWrite || busy != nil)
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.title3.bold())
+                        .frame(width: 42, height: 42)
+                        .foregroundStyle(canSend ? NestraTheme.onAction : NestraTheme.muted)
+                        .background(canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
+                }
+                .accessibilityLabel("Send message").disabled(!canSend)
+            }
+            .nestraCard(padding: 6, radius: 26)
+        }
+        .padding(.horizontal, 14).padding(.bottom, 8)
+    }
+
+    private var threadPicker: some View {
+        NavigationStack {
+            List {
+                Button {
+                    showingThreads = false
+                    newChat(nil)
+                } label: { Label("New cluster chat", systemImage: "square.and.pencil") }
+                ForEach(threads) { item in
+                    Button {
+                        showingThreads = false
+                        Task { await open(item) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(item.title).font(.headline).lineLimit(1)
+                                if item.id == thread?.id { Image(systemName: "checkmark") }
+                            }
+                            Text(item.lastMessagePreview).lineLimit(2).foregroundStyle(NestraTheme.muted)
+                            Text("\(item.projectId ?? "Cluster") · \(item.messageCount) messages")
+                                .font(NestraTheme.Typography.label)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Threads")
+            .toolbar { Button("Done") { showingThreads = false } }
+            .task {
+                guard preview == nil else { return }
+                do { threads = try await coordinator.listChatThreads(on: node) }
+                catch { if !Task.isCancelled { failure = mobileMessage(error) } }
+            }
+        }
+    }
+
+    private func newChat(_ project: String?) {
+        guard busy == nil, preview == nil else { return }
+        loaded = true
+        projectID = project
+        if thread != nil { text = "" }
+        thread = nil
+        messages = []
+        failure = nil
+        editing = true
+    }
+
+    private func reload() async {
+        guard busy == nil, preview == nil else { return }
+        busy = .loading
+        defer { busy = nil }
+        do {
+            threads = try await coordinator.listChatThreads(on: node)
+            if let target = thread ?? (loaded || !text.isEmpty ? nil : threads.first) {
+                try await loadMessages(target)
+            }
+            failure = nil
+            loaded = true
+        } catch { if !Task.isCancelled { failure = mobileMessage(error) } }
+    }
+
+    private func open(_ item: ChatThread) async {
+        guard busy == nil, preview == nil else { return }
+        busy = .loading
+        defer { busy = nil }
+        do {
+            try await loadMessages(item)
+            failure = nil
+        } catch { failure = mobileMessage(error) }
+    }
+
+    private func loadMessages(_ item: ChatThread) async throws {
+        let history = try await coordinator.listChatMessages(on: node, threadId: item.id)
+        if item.id != thread?.id { text = "" }
+        thread = item
+        projectID = item.projectId
+        messages = history
+    }
+
+    private func send() {
+        guard canSend else { return }
+        let message = input
+        editing = false
+        busy = .sending(message)
+        text = ""
+        failure = nil
+        Task {
+            defer { busy = nil }
+            do {
+                if thread == nil {
+                    thread = try await coordinator.createChatThread(on: node, title: String(message.unicodeScalars.prefix(80)),
+                                                                   projectId: projectID)
+                }
+                guard let thread else { return }
+                let turn = try await coordinator.sendChatMessage(on: node, threadId: thread.id, message: message)
+                messages.append(contentsOf: turn)
+            } catch {
+                text = message
+                report(error)
+            }
+        }
+    }
+
+    private func draftPlan(for target: String) {
+        guard let thread, busy == nil, canWrite else { return }
+        busy = .drafting
+        editing = false
+        failure = nil
+        Task {
+            defer { busy = nil }
+            do {
+                draft = try await coordinator.createPlanFromChatThread(on: node, threadId: thread.id, projectId: target)
+            } catch { report(error) }
+        }
+    }
+
+    private func report(_ error: Error) {
+        if case NestraError.httpError(503, "model_unavailable") = error {
+            failure = "Model unavailable. On \(node.displayName), start the host with NESTRA_CHAT_LLM_ENABLE=1, then try again."
+        } else {
+            failure = mobileMessage(error)
+        }
+    }
+}
+
+private struct ChatBubble: View {
+    let content: String
+    let user: Bool
+
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 19, bottomLeadingRadius: user ? 19 : 5,
+                                           bottomTrailingRadius: user ? 5 : 19, topTrailingRadius: 19)
+        VStack(alignment: .leading, spacing: 7) {
+            if !user {
+                HStack(spacing: 6) {
+                    NestraBrandMark().frame(width: 22, height: 22).accessibilityHidden(true)
+                    Text("Nestra").font(.subheadline.bold()).foregroundStyle(NestraTheme.cyan)
+                }
+            }
+            Text(verbatim: content)
+                .lineSpacing(3).textSelection(.enabled)
+                .foregroundStyle(user ? NestraTheme.onSignal : NestraTheme.ink)
+                .padding(.horizontal, 15).padding(.vertical, 12)
+                .background(user ? NestraTheme.cyan : NestraTheme.surface, in: shape)
+                .overlay { shape.strokeBorder(user ? .clear : NestraTheme.hairline, lineWidth: 0.5) }
+        }
+        .padding(user ? .leading : .trailing, 42)
+        .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(user ? "You" : "Nestra"), \(content)")
+    }
+}

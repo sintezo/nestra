@@ -152,6 +152,80 @@ public final class NestraAPIClient: Sendable {
 
     // MARK: - Chat & Drafts (`chat` scope)
 
+    public func listChatThreads() async throws -> [ChatThread] {
+        struct Response: Decodable { let node_id: String; let threads: [ChatThread] }
+        let data = try await sendJSON(method: "GET", path: "/api/v1/chat/threads")
+        let response = try decode(Response.self, from: data)
+        try assertNodeMatches(response.node_id)
+        return response.threads
+    }
+
+    public func createChatThread(title: String = "", projectId: String? = nil) async throws -> ChatThread {
+        struct Response: Decodable { let node_id: String; let thread: ChatThread }
+        var fields = ["title": title]
+        fields["project_id"] = projectId
+        let body = try JSONSerialization.data(withJSONObject: fields)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/chat/threads", body: body, expectedStatuses: [201])
+        let response = try decode(Response.self, from: data)
+        try assertNodeMatches(response.node_id)
+        guard response.thread.projectId == projectId else { throw NestraError.decodingFailed("Wrong chat project") }
+        return response.thread
+    }
+
+    public func listChatMessages(threadId: String) async throws -> [ChatMessage] {
+        struct Response: Decodable { let node_id: String; let thread_id: String; let messages: [ChatMessage] }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/messages"
+        let data = try await sendJSON(method: "GET", path: path)
+        let response = try decode(Response.self, from: data)
+        try assertNodeMatches(response.node_id)
+        guard response.thread_id == threadId else { throw NestraError.decodingFailed("Wrong chat thread") }
+        return response.messages
+    }
+
+    /// The server commits both halves of a turn together. Never synthesize a reply on failure.
+    public func sendChatMessage(threadId: String, message: String) async throws -> [ChatMessage] {
+        struct Response: Decodable { let node_id: String; let thread: ChatThread; let messages: [ChatMessage] }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/messages"
+        let body = try JSONSerialization.data(withJSONObject: ["message": message])
+        let data = try await sendJSON(method: "POST", path: path, body: body)
+        let response = try decode(Response.self, from: data)
+        try assertNodeMatches(response.node_id)
+        guard response.thread.id == threadId, response.messages.map(\.role) == [.user, .assistant] else {
+            throw NestraError.decodingFailed("Invalid chat turn")
+        }
+        return response.messages
+    }
+
+    public func createPlanFromChatThread(threadId: String, projectId: String) async throws -> PlanDraft {
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/plan"
+        let body = try JSONSerialization.data(withJSONObject: ["project_id": projectId])
+        let data = try await sendJSON(method: "POST", path: path, body: body, expectedStatuses: [201])
+        let draft = try decode(PlanDraft.self, from: data)
+        try assertNodeMatches(draft.nodeId)
+        guard draft.projectId == projectId, !draft.approved, draft.immutable else {
+            throw NestraError.decodingFailed("Unexpected chat draft")
+        }
+        return draft
+    }
+
+    @discardableResult
+    public func registerPushToken(_ deviceToken: String, environment: String) async throws -> PushStatus {
+        let body = try JSONSerialization.data(withJSONObject: ["device_token": deviceToken, "environment": environment])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/push/register", body: body)
+        return try decode(PushStatus.self, from: data)
+    }
+
+    @discardableResult
+    public func unregisterPushToken() async throws -> PushStatus {
+        let data = try await sendJSON(method: "DELETE", path: "/api/v1/push/unregister")
+        return try decode(PushStatus.self, from: data)
+    }
+
+    public func fetchPushStatus() async throws -> PushStatus {
+        let data = try await sendJSON(method: "GET", path: "/api/v1/push/status")
+        return try decode(PushStatus.self, from: data)
+    }
+
     public func fetchChatHistory(runKey: String) async throws -> [ConsultMessage] {
         struct Wrapper: Codable {
             let node_id: String
@@ -488,6 +562,9 @@ public final class NestraAPIClient: Sendable {
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        // HostLLMAdapter can take 35 seconds, longer than the ordinary session timeout.
+        if method == "POST", path.hasPrefix("/api/v1/chat/threads/") { req.timeoutInterval = 60 }
+        if path.hasPrefix("/api/v1/push/") { req.timeoutInterval = 5 }
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(approvedOrigin, forHTTPHeaderField: "Origin")
         req.setValue(accept, forHTTPHeaderField: "Accept")

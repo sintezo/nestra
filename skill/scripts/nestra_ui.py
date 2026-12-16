@@ -125,6 +125,7 @@ def _schedule_handoff_resume_watcher(
     *,
     worker_argv: list[str] | None,
     challenge_argv: list[str] | None,
+    auth_dir: Path | None = None,
 ) -> bool:
     """Block on the runner's `lock` + exiting runner PID teardown, then resume if an open question has a queued answer.
 
@@ -179,6 +180,7 @@ def _schedule_handoff_resume_watcher(
                     force_resume=True,
                     worker_argv=worker_argv,
                     challenge_argv=challenge_argv,
+                    auth_dir=auth_dir,
                 )
                 if code != 409:
                     with _HANDOFF_WATCHERS_LOCK:
@@ -975,6 +977,7 @@ def launch_detached_run(
     run_key: str,
     *,
     force_resume: bool = False,
+    auth_dir: Path | None = None,
     worker_argv: list[str] | None = None,
     challenge_argv: list[str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -1034,6 +1037,7 @@ def launch_detached_run(
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(st_dir),
+                    env={**os.environ, "NESTRA_AUTH_DIR": str(auth_dir.absolute())} if auth_dir else None,
                     stdin=subprocess.DEVNULL,
                     stdout=log_fd,
                     stderr=subprocess.STDOUT,
@@ -3212,6 +3216,57 @@ def _build_project_snapshot(proj_rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _chat_snapshot(server: MissionControlServer, project: dict[str, Any] | None) -> dict[str, Any]:
+    """Collect live, path-free evidence. A project thread only sees its own runs and ideas."""
+    projects = [project] if project else server.project_registry.list_public()
+    guard = ns.RedactionGuard()
+
+    def excerpt(value: Any, limit: int) -> str:
+        return guard.scrub_text(str(value or ""))[:limit]
+
+    runs = discover_runs(server.runs_root)
+    if project:
+        def belongs_to_project(run: dict[str, Any]) -> bool:
+            try:
+                approval = na._read_json_nofollow(Path(run["state_dir"]) / "approval.json") or {}
+                repo = approval.get("repo_root") or approval.get("repo_path")
+                return bool(repo and Path(repo).resolve() == Path(project["repo_path"]))
+            except (OSError, ValueError, TypeError):
+                return False
+
+        runs = [r for r in runs if belongs_to_project(r)]
+    runs.sort(key=lambda r: r["approved_at"], reverse=True)
+    pending = [r for r in runs if r.get("open_question")]
+    active = [r for r in runs if r["is_running"]]
+    recent = [r for r in runs if not r["is_running"]]
+    ideas = []
+    for proj in projects:
+        for idea in server.idea_store.list_ideas(project_uid=proj["project_uid"])[:4]:
+            ideas.append({
+                "project_id": proj["project_id"], "updated_at": idea["updated_at"],
+                "text": excerpt(idea["text"], 160),
+            })
+    ideas.sort(key=lambda idea: idea["updated_at"], reverse=True)
+    snapshot = {
+        "scope": "project" if project else "cluster",
+        "registered_projects": [{"project_id": p["project_id"], "label": p["label"]} for p in projects[:8]],
+        "project_count": len(projects), "active_count": len(active), "pending_count": len(pending),
+        "pending_decisions": [
+            {"run_id": r["run_id"], "prompt": excerpt(r["open_question"].get("prompt"), 180)}
+            for r in pending[:3]
+        ],
+        "recent_ideas": ideas[:4],
+        "active_and_recent_runs": [
+            {"run_id": r["run_id"], "status": r["status"], "goal": excerpt(r["goal"], 120),
+             "progress": f'{r["milestones_done"]}/{r["milestones_total"]}'}
+            for r in active[:3] + recent[:3]
+        ],
+    }
+    if project:
+        snapshot["repo_summary"] = _build_project_snapshot(project)
+    return snapshot
+
+
 def _sync_project_observations(
     idea_store: ni.IdeaStore,
     runs_root: Path,
@@ -3301,9 +3356,10 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.device_store = na.DeviceStore(resolved_auth_dir)
         self.node_id = self.device_store.get_node_id()
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
-        self.chat_store = nc.ChatAndDraftStore(self.device_store.auth_dir)
+        self.chat_store = nc.ChatDraftStore(self.device_store.auth_dir)
         self.idea_store = ni.IdeaStore(self.device_store.auth_dir)
         self.push_manager = np.PushManager(self.device_store.auth_dir)
+        self.push_store = np.PushStore(self.device_store.auth_dir)
         self.public_origins = tuple(
             dict.fromkeys(
                 ng.normalize_origin(o, allow_http_loopback=False, reject_loopback=True)
@@ -3355,7 +3411,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "Access-Control-Allow-Origin": ctx.cors_origin,
             "Vary": "Origin",
             "Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
-            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         }
 
     def _send_bytes(
@@ -3438,7 +3494,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "project_registry",
-                "pwa", "project_chat", "plan_drafts", "decision_inbox", "zero_content_push", "secret_refs",
+                "pwa", "project_chat", "chat_threads", "plan_drafts", "decision_inbox", "zero_content_push", "apns", "secret_refs",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "scopes": sorted(principal.scopes) if principal else [],
@@ -3579,6 +3635,42 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return
         self._send_bytes(204, b"", "text/plain; charset=utf-8", ctx=ctx)
 
+    def _handle_device_push(self, path: str) -> None:
+        ctx = self._authorize(method=self.command, path=path, required_scope=None)
+        if ctx is None:
+            return
+        if not ctx.principal or not ctx.principal.device_id:
+            self._send_json(403, {"error": "paired_device_required"}, ctx=ctx)
+            return
+        device_id = ctx.principal.device_id
+        store = self.server.push_store
+        try:
+            if self.command == "POST":
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                environment = body.get("environment")
+                if "environment" in body and environment not in ("production", "sandbox"):
+                    raise ValueError("invalid environment")
+                store.register_token(device_id, body.get("device_token"), environment,
+                                     device_store=self.server.device_store)
+            elif self.command == "DELETE":
+                store.unregister_token(device_id)
+            self._send_json(200, store.get_device_status(device_id), ctx=ctx)
+        except PermissionError:
+            self._send_json(403, {"error": "device_revoked"}, ctx=ctx)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_push_registration"}, ctx=ctx)
+        except OSError:
+            self._send_json(500, {"error": "push_store_unavailable"}, ctx=ctx)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/v1/push/unregister":
+            self._handle_device_push(path)
+        else:
+            self._send_json(404, {"error": "not_found"})
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -3674,6 +3766,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/v1/push/status":
+                self._handle_device_push(path)
+                return
+
             if path == "/api/v1/push/subscriptions":
                 ctx = self._authorize(method="GET", path=path, required_scope="admin")
                 if ctx is None:
@@ -3683,6 +3779,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     {"node_id": self.server.node_id, "subscriptions": self.server.push_manager.list_subscriptions()},
                     ctx=ctx,
                 )
+                return
+
+            if parts[:4] == ["api", "v1", "chat", "threads"]:
+                self._handle_chat_threads(path, parts[4:])
                 return
 
             # Chat history requires `chat` scope (or loopback owner).
@@ -3923,6 +4023,97 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             raise ValueError("A repository path is required. Plan must be a path if supplied.")
         return repo.strip(), plan.strip()
 
+    def _thread_project(self, project_id: Any, thread: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Resolve only registered projects and pin existing threads to the original registration."""
+        bound_id = thread.get("project_id") if thread else None
+        if project_id is None:
+            project_id = bound_id
+        if project_id is None:
+            return None
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("invalid project_id")
+        project = self.server.project_registry.get(project_id)
+        if not project:
+            raise FileNotFoundError("project_not_found")
+        if bound_id and (bound_id != project["project_id"] or thread["project_uid"] != project["project_uid"]):
+            raise ValueError("thread_project_mismatch")
+        return project
+
+    def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
+        mutate = self.command == "POST"
+        # Unlike the public loopback shell, transcripts always require credentials.
+        # Report absent credentials consistently before the gateway's POST CSRF check.
+        if not self.headers.get("Authorization") and not self.headers.get("X-Nestra-CSRF"):
+            self._send_json(401, {"error": "authentication_required"})
+            return
+        ctx = self._authorize(method=self.command, path=path, required_scope="chat" if mutate else "read")
+        if ctx is None:
+            return
+        principal = ctx.principal
+        if principal is None or (principal.is_loopback_owner and not hmac.compare_digest(
+            self.headers.get("X-Nestra-CSRF", ""), self.server.csrf_token
+        )):
+            self._send_json(401, {"error": "authentication_required"}, ctx=ctx)
+            return
+        store = self.server.chat_store
+        node_id = self.server.node_id
+        if not mutate:
+            if not tail:
+                self._send_json(200, {"node_id": node_id, "threads": store.list_threads()}, ctx=ctx)
+            elif len(tail) == 2 and tail[1] == "messages":
+                messages = store.get_thread_messages(tail[0])
+                self._send_json(200, {"node_id": node_id, "thread_id": tail[0], "messages": messages}, ctx=ctx)
+            else:
+                self._send_json(404, {"error": "not_found"}, ctx=ctx)
+            return
+
+        # Native chat clients also pin Origin. A missing or different allowlisted
+        # origin cannot authorize a mutation on this node.
+        host = ctx.canonical_host
+        host = f"[{host}]" if ":" in host else host
+        scheme = "https" if ctx.is_public_host else "http"
+        explicit = f"{scheme}://{host}:{ctx.effective_host_port}"
+        expected = ng.normalize_origin(explicit, allow_http_loopback=True)
+        origin = self.headers.get("Origin", "").strip().lower()
+        if origin not in (expected, explicit):
+            self._send_json(403, {"error": "forbidden_origin"}, ctx=ctx)
+            return
+        body = self._read_json_body(ctx)
+        if body is None:
+            return
+        if not tail:
+            project = self._thread_project(body.get("project_id"))
+            thread = store.create_thread(
+                title=body.get("title", ""),
+                project_id=project["project_id"] if project else None,
+                project_uid=project["project_uid"] if project else None,
+            )
+            self._send_json(201, {"node_id": node_id, "thread": thread}, ctx=ctx)
+            return
+        if len(tail) != 2 or tail[1] not in ("messages", "plan"):
+            self._send_json(404, {"error": "not_found"}, ctx=ctx)
+            return
+        thread_id, action = tail
+        try:
+            if action == "messages":
+                result = store.send_thread_message(
+                    thread_id, body.get("message"),
+                    snapshot=lambda thread: _chat_snapshot(self.server, self._thread_project(None, thread)),
+                )
+                self._send_json(200, {"node_id": node_id, **result}, ctx=ctx)
+                return
+            thread = store.get_thread(thread_id)
+            project = self._thread_project(body.get("project_id"), thread)
+            if not project:
+                raise ValueError("project_id required for cluster chat plan")
+            draft = store.create_plan_from_thread(
+                thread_id, project["project_id"], project_uid=project["project_uid"],
+                node_id=node_id, repo_path=Path(project["repo_path"]), author=principal.label,
+            )
+            self._send_json(201, store.public_draft_view(draft, include_paths=principal.is_loopback_owner), ctx=ctx)
+        except nc.ModelUnavailable:
+            self._send_json(503, {"error": "model_unavailable", "thread_id": thread_id}, ctx=ctx)
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -4034,6 +4225,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(201, rec, ctx=ctx)
                 return
 
+            if path == "/api/v1/push/register":
+                self._handle_device_push(path)
+                return
+
             if path == "/api/v1/push/test":
                 ctx = self._authorize(method="POST", path=path, required_scope="admin")
                 if ctx is None:
@@ -4055,6 +4250,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     keys=body.get("keys") if isinstance(body.get("keys"), dict) else None,
                 )
                 self._send_json(201, sub, ctx=ctx)
+                return
+
+            if parts[:4] == ["api", "v1", "chat", "threads"]:
+                self._handle_chat_threads(path, parts[4:])
                 return
 
             # Project Chat (`chat` scope ONLY: read-only Consult + immutable Plan drafts; NEVER executes or approves!).
@@ -4327,6 +4526,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         run_key,
                         force_resume=True,
                         worker_argv=self.server.worker_argv,
+                        auth_dir=self.server.device_store.auth_dir,
                         challenge_argv=self.server.challenge_argv,
                     )
                     # If a runner is still holding `lock` (e.g. exiting WAITING_FOR_OWNER),
@@ -4337,6 +4537,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             run_key,
                             st_dir,
                             worker_argv=self.server.worker_argv,
+                            auth_dir=self.server.device_store.auth_dir,
                             challenge_argv=self.server.challenge_argv,
                         )
                         launch_res = dict(launch_res, handoff_scheduled=True)
@@ -4390,6 +4591,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     run_key,
                     force_resume=(action == "resume"),
                     worker_argv=self.server.worker_argv,
+                    auth_dir=self.server.device_store.auth_dir,
                     challenge_argv=self.server.challenge_argv,
                 )
                 self._send_json(code, payload, ctx=ctx)
@@ -4651,8 +4853,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_sec.add_argument("--backend", default="", help="Optional backend override: auto, keychain, secret-tool, op, env.")
     p_sec.add_argument("--json", action="store_true", help="Emit JSON output.")
 
-    p_push = sub.add_parser("push", help="Manage zero-content WebPush VAPID keys and subscriptions.")
-    p_push.add_argument("action", choices=("vapid-key", "subscriptions", "test"), help="Sub-action.")
+    p_push = sub.add_parser("push", help="Configure local APNs delivery or manage Web Push.")
+    p_push.add_argument("action", choices=("configure", "status", "test", "vapid-key", "subscriptions"))
+    p_push.add_argument("--key-path", help="Local APNs .p8 file. Only its path is saved.")
+    p_push.add_argument("--key-id", help="Apple signing key ID.")
+    p_push.add_argument("--team-id", help="Apple developer team ID.")
+    p_push.add_argument("--bundle-id", help="Application bundle ID for the apns-topic header.")
+    p_push.add_argument("--sandbox", action="store_true", help="Default new registrations to the sandbox.")
     p_push.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_push.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -4954,8 +5161,29 @@ def main(argv: list[str] | None = None) -> int:
                 subs = pm.list_subscriptions()
                 print(json.dumps({"subscriptions": subs}, indent=2) if args.json else f"Registered push subscriptions: {len(subs)}")
                 return 0
-            res = pm.notify_decision_needed()
-            print(json.dumps(res, indent=2, ensure_ascii=False) if args.json else f"Sent zero-content notification {res['notification_id']} ({res['delivered']}/{res['attempted']}).")
+            store = np.PushStore(ad)
+            if args.action == "configure":
+                if not all((args.key_path, args.key_id, args.team_id, args.bundle_id)):
+                    raise ValueError("configure requires --key-path, --key-id, --team-id and --bundle-id")
+                store.configure(args.key_path, args.key_id, args.team_id, args.bundle_id, args.sandbox)
+            config = store.get_config()
+            if args.action == "test":
+                if not config and pm.list_subscriptions():
+                    # Preserve the existing Web Push test for Web Push-only installations.
+                    res = pm.notify_decision_needed()
+                    message = f"Web Push delivered {res['delivered']}/{res['attempted']}."
+                else:
+                    res = np.notify_run_event(ad, "TEST", "test")
+                    message = f"APNs accepted {res['delivered']}/{res['attempted']}."
+                    if res.get("error"):
+                        message += f" {res['error']}"
+                print(json.dumps(res, indent=2) if args.json else message)
+                return 0 if res["delivered"] else 1
+            count = len(store.list_active_tokens(na.DeviceStore(ad)))
+            default = "sandbox" if config.get("sandbox") else "production"
+            status = {"apns_configured": bool(config), "registered_devices": count, "environment": default}
+            label = f"configured (default {default})" if config else "unconfigured"
+            print(json.dumps(status, indent=2) if args.json else f"APNs {label}. Registered devices: {count}.")
             return 0
 
         if args.command == "gateway":

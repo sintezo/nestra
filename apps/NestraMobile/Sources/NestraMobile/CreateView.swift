@@ -5,7 +5,8 @@ struct CreateView: View {
     private enum Mode { case plan, consult }
 
     let coordinator: NestraCoordinator
-    @Binding var pendingVisionHandoff: IdeaVisionHandoff?
+    @Environment(\.dismiss) private var dismiss
+    let pendingVisionHandoff: IdeaVisionHandoff?
     @State private var mode = Mode.plan
     @State private var path = NavigationPath()
     @State private var macID: String?
@@ -50,6 +51,9 @@ struct CreateView: View {
             }
             .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Create")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+            }
             .navigationDestination(for: PlanDraft.self) { draft in
                 PlanPreview(coordinator: coordinator, draft: draft)
             }
@@ -70,7 +74,6 @@ struct CreateView: View {
             select(mac: handoff.nodeId, project: handoff.projectId)
             vision = handoff.suggestedVision
             ideaIDs = handoff.ideaIds
-            pendingVisionHandoff = nil
         }
     }
 

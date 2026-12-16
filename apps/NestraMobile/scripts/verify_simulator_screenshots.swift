@@ -16,7 +16,9 @@ let screens = [
     ("03_command_light", "Decision needed"),
     ("04_projects_dark", "Field Notes"),
     ("05_ideas_dark", "Idea Hive"),
-    ("06_detail_dark", "Activity")
+    ("06_detail_dark", "Activity"),
+    ("08_chat_dark", "Draft Plan"),
+    ("09_chat_light", "Draft Plan")
 ]
 
 for (screen, landmark) in screens {

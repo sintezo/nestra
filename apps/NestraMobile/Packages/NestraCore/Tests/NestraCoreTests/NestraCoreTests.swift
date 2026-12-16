@@ -1536,3 +1536,163 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertTrue(coord.ideaCaptureMutedByProject.isEmpty, "removeNode must purge and keep ideaCaptureMutedByProject empty after delayed POST")
     }
 }
+
+extension NestraCoreTests {
+    /// Real gateway, pairing, registry and chat store. Only model inference is substituted.
+    @MainActor
+    private func withChatHosts(_ body: ([PairingPayload]) async throws -> Void) async throws {
+        let harness = #"""
+        import json, subprocess, sys, tempfile, threading
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import nestra_chat as chat, nestra_qr as qr, nestra_ui as ui
+
+        def model(mode, prompt, timeout):
+            if "simulate outage" in prompt:
+                return ""
+            if mode == "plan" and "planner down" in prompt:
+                return ""
+            if mode == "plan":
+                return json.dumps({"goal":"Offline maps",
+                    "criteria":[{"id":"C1","text":"Loads offline","check":["python3","test_map.py"]}],
+                    "milestones":[{"id":"M1","task":"Cache tiles","covers":["C1"]}]})
+            if "Which format?" in prompt and "Cache tiles" in prompt and "Use a local pack" in prompt:
+                return "MBTiles"
+            return "Use a local pack"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "maps"
+            subprocess.run(["git","init","-q",str(repo)],check=True)
+            subprocess.run(["git","-C",str(repo),"-c","user.name=Test","-c","user.email=test@example.com",
+                            "commit","-qm","init","--allow-empty"],check=True)
+            hosts, uris = [], []
+            for name, scopes in [("studio",["read","chat","decide"]), ("mini",["read"])]:
+                root = Path(tmp) / name
+                srv, url = ui.start_ui_server(runs_root=root/"runs", auth_dir=root/"auth", host="127.0.0.1", port=0)
+                srv.project_registry.register(project_id="maps", repo_path=repo)
+                srv.chat_store.llm_adapter = chat.HostLLMAdapter(runner=model)
+                ch = srv.device_store.create_pairing_challenge(scopes=scopes, label="Phone")
+                uris.append(qr.build_pairing_uri(origin=url, node_id=srv.node_id, code=ch["code"],
+                            scopes=ch["scopes"], expires_at=ch["expires_at"], label="Phone"))
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval":0.05}, daemon=True).start()
+                hosts.append(srv)
+            print(json.dumps(uris), flush=True)
+            sys.stdin.readline()
+            for srv in hosts:
+                srv.shutdown()
+                srv.server_close()
+            print(json.dumps([len(s.push_store.list_active_tokens(s.device_store)) for s in hosts]), flush=True)
+        """#
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", harness, repoRoot().appendingPathComponent("skill/scripts").path]
+        let input = Pipe(), output = Pipe()
+        server.standardInput = input
+        server.standardOutput = output
+        try server.run()
+        defer { if server.isRunning { server.terminate() } }
+        func line() -> Data {
+            var data = Data()
+            while let byte = output.fileHandleForReading.readData(ofLength: 1).first, byte != 10 { data.append(byte) }
+            return data
+        }
+        let uris = try JSONDecoder().decode([String].self, from: line())
+        try await body(uris.map { try PairingURIParser.parse($0) })
+        try input.fileHandleForWriting.close()
+        let counts = try JSONDecoder().decode([Int].self, from: line())
+        XCTAssertEqual(counts, [0, 0], "Unpair must unregister before discarding the credential")
+        server.waitUntilExit()
+        XCTAssertEqual(server.terminationStatus, 0)
+    }
+
+    @MainActor
+    func testChatThreadsMultiTurnModelUnavailableAndPlanPreview() async throws {
+        try await withChatHosts { payloads in
+            let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
+                                          biometricGate: MockBiometricGate(shouldApprove: false))
+            let node = try await coord.confirmAndCompletePairing(payload: payloads[0], deviceLabel: "Phone")
+            let initial = try await coord.listChatThreads(on: node)
+            XCTAssertTrue(initial.isEmpty)
+            let cluster = try await coord.createChatThread(on: node, title: "Cluster")
+            XCTAssertNil(cluster.projectId)
+            let thread = try await coord.createChatThread(on: node, title: "Tiles", projectId: "maps")
+            XCTAssertEqual(thread.projectId, "maps")
+            XCTAssertNotNil(thread.projectUid)
+            let first = try await coord.sendChatMessage(on: node, threadId: thread.id, message: "Cache tiles")
+            XCTAssertEqual(first.map(\.role), [.user, .assistant])
+            let next = try await coord.sendChatMessage(on: node, threadId: thread.id, message: "Which format?")
+            XCTAssertEqual(next.last?.content, "MBTiles")
+            do {
+                _ = try await coord.sendChatMessage(on: node, threadId: thread.id, message: "simulate outage")
+                XCTFail("Expected model_unavailable")
+            } catch let error as NestraError {
+                XCTAssertEqual(error, .httpError(503, "model_unavailable"))
+            }
+            let history = try await coord.listChatMessages(on: node, threadId: thread.id)
+            XCTAssertEqual(history, first + next)
+            let empty = try await coord.listChatMessages(on: node, threadId: cluster.id)
+            XCTAssertTrue(empty.isEmpty)
+            let draft = try await coord.createPlanFromChatThread(on: node, threadId: thread.id, projectId: "maps")
+            XCTAssertEqual(coord.drafts(for: node.id, projectId: "maps"), [draft])
+            XCTAssertEqual(draft.goal, "Offline maps")
+            XCTAssertFalse(draft.approved)
+            XCTAssertTrue(coord.runs.isEmpty)
+            let summary = try await coord.listChatThreads(on: node)
+            XCTAssertEqual(summary.first?.linkedDraftIds, [draft.id])
+            XCTAssertEqual(summary.first?.messageCount, 4)
+            do {
+                _ = try await coord.approveDraft(node: node, draft: draft, runId: "test")
+                XCTFail("Chat must not bypass biometric approval")
+            } catch NestraError.biometricsFailed {}
+            _ = try await coord.sendChatMessage(on: node, threadId: cluster.id, message: "Cache tiles")
+            let fromCluster = try await coord.createPlanFromChatThread(on: node, threadId: cluster.id, projectId: "maps")
+            XCTAssertEqual(fromCluster.projectId, "maps")
+            _ = try await coord.sendChatMessage(on: node, threadId: cluster.id, message: "planner down")
+            do {
+                _ = try await coord.createPlanFromChatThread(on: node, threadId: cluster.id, projectId: "maps")
+                XCTFail("No fallback draft when the host model fails")
+            } catch let error as NestraError {
+                XCTAssertEqual(error, .httpError(503, "model_unavailable"))
+            }
+            XCTAssertEqual(coord.drafts(for: node.id, projectId: "maps").count, 2)
+            let read = try await coord.confirmAndCompletePairing(payload: payloads[1], deviceLabel: "Reader")
+            do {
+                _ = try await coord.createChatThread(on: read)
+                XCTFail("Read-only pairing cannot create threads")
+            } catch NestraError.forbidden {}
+            let swapped = PairedNodeConfig(nodeId: node.id, origin: read.origin, displayName: node.displayName,
+                                           deviceId: node.deviceId, scopes: node.scopes, pairedAt: node.pairedAt)
+            XCTAssertThrowsError(try coord.client(for: swapped))
+        }
+    }
+
+    @MainActor
+    func testPushTokenLaunchPairingRotationAndUnregister() async throws {
+        try await withChatHosts { payloads in
+            let tokens = InMemoryTokenStore(), metadata = InMemoryMetadataStore()
+            let coord = NestraCoordinator(tokenStore: tokens, metadataStore: metadata)
+            await coord.registerPushToken(String(repeating: "ab", count: 32), environment: "sandbox")
+            for payload in payloads {
+                let node = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+                XCTAssertEqual(coord.pushStatuses[node.id]?.environment, "sandbox")
+                XCTAssertEqual(coord.pushStatuses[node.id]?.registered, true)
+                XCTAssertEqual(coord.pushStatuses[node.id]?.active, false)
+            }
+            let first = try XCTUnwrap(coord.nodes.first)
+            let removed = try await coord.unregisterPushToken(on: first)
+            XCTAssertFalse(removed.registered)
+            XCTAssertNil(removed.environment)
+            let launched = NestraCoordinator(tokenStore: tokens, metadataStore: metadata)
+            await launched.registerPushToken(String(repeating: "cd", count: 32), environment: "production")
+            XCTAssertEqual(launched.pushStatuses.count, 2)
+            for node in launched.nodes {
+                let status = try await launched.fetchPushStatus(on: node)
+                XCTAssertEqual(status.environment, "production")
+                XCTAssertFalse(status.apnsConfigured)
+                await launched.removeNode(node)
+                XCTAssertNil(try tokens.loadToken(for: node.id))
+                XCTAssertNil(launched.pushStatuses[node.id])
+            }
+        }
+    }
+}

@@ -51,6 +51,9 @@ struct CommandView: View {
                             NestraBrandMark().frame(width: 30, height: 30)
                         }
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: onCreate) { Label("New Plan", systemImage: "plus") }
+                    }
                     ToolbarItem(placement: .topBarTrailing) { ClusterButton(coordinator: coordinator) }
                 }
                 .scrollDismissesKeyboard(.interactively)

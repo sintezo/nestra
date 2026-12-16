@@ -555,6 +555,13 @@ class DeviceStore(IdentityProvider):
                 self._save_state_unlocked(state)
             listeners = list(self._revocation_listeners)
             revoked_at = dev["revoked_at"]
+        # Never acquire the push lock while holding the auth lock. A failed
+        # cleanup cannot reactivate a device. Dispatch also prunes stale entries.
+        try:
+            from nestra_push import PushStore
+            PushStore(self.auth_dir).purge_device(target)
+        except (OSError, ValueError):
+            pass
         for fn in listeners:
             try:
                 fn(target)
