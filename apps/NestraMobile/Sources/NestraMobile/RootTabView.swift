@@ -48,10 +48,10 @@ struct RootTabView: View {
             }
         }
         .tint(NestraTheme.cyan)
-        .sheet(item: $pairing) { entry in
+        .fullScreenCover(item: $pairing) { entry in
             PairingFlowSheet(coordinator: coordinator, scanFirst: entry == .scan)
         }
-        .sheet(isPresented: Binding(
+        .fullScreenCover(isPresented: Binding(
             get: { pendingDeepLinkPayload != nil },
             set: { if !$0 { pendingDeepLinkPayload = nil } }
         )) {

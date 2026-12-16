@@ -273,7 +273,7 @@ private struct ConsultView: View {
     }
 }
 
-private struct ConsultThread: View {
+struct ConsultThread: View {
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     @State private var question = ""

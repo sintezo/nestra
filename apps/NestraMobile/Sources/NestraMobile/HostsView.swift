@@ -57,7 +57,7 @@ private struct HostsView: View {
             .navigationTitle("Hosts & Pairing")
             .toolbar { Button("Done") { dismiss() } }
             .refreshable { await coordinator.refreshAndNotify() }
-            .sheet(item: $pairing) { entry in
+            .fullScreenCover(item: $pairing) { entry in
                 PairingFlowSheet(coordinator: coordinator, scanFirst: entry == .scan)
             }
             .alert("Unpair this Mac?", isPresented: Binding(
