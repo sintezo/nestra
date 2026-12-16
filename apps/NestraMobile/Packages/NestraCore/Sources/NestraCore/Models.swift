@@ -204,6 +204,8 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
     public let sessionsUsed: Int
     public let sessionsLimit: Int
     public let openQuestion: OpenQuestion?
+    public let rawIsRunning: Bool?
+    public let rawSessionsUsed: Int?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -229,14 +231,48 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         runId = try c.decode(String.self, forKey: .runId)
         status = try c.decode(String.self, forKey: .status)
         persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
-        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        let decodedRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning)
+        rawIsRunning = decodedRunning
+        isRunning = decodedRunning ?? false
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
         milestonesTotal = try c.decodeIfPresent(Int.self, forKey: .milestonesTotal) ?? 0
-        sessionsUsed = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed) ?? 0
+        let decodedSessions = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed)
+        rawSessionsUsed = decodedSessions
+        sessionsUsed = decodedSessions ?? 0
         sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
         openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encode(runKey, forKey: .runKey)
+        try c.encode(hostName, forKey: .hostName)
+        try c.encode(runId, forKey: .runId)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(persistedStatus, forKey: .persistedStatus)
+        try c.encodeIfPresent(rawIsRunning, forKey: .isRunning)
+        try c.encode(goal, forKey: .goal)
+        try c.encodeIfPresent(reason, forKey: .reason)
+        try c.encode(milestonesDone, forKey: .milestonesDone)
+        try c.encode(milestonesTotal, forKey: .milestonesTotal)
+        try c.encodeIfPresent(rawSessionsUsed, forKey: .sessionsUsed)
+        try c.encode(sessionsLimit, forKey: .sessionsLimit)
+        try c.encodeIfPresent(openQuestion, forKey: .openQuestion)
+    }
+
+    public var isExplicitlyReadyForInitialStart: Bool {
+        guard rawIsRunning == false,
+              rawSessionsUsed == 0,
+              status == "READY" else {
+            return false
+        }
+        if let persisted = persistedStatus, persisted != "READY" {
+            return false
+        }
+        return true
     }
 
     public var ownerPriority: Int {
@@ -342,6 +378,47 @@ public struct AnsweredQuestionRecord: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
+    public let runId: String?
+    public let status: String?
+    public let branch: String?
+    public let milestone: String?
+    public let blockers: [String]
+    public let nextDecision: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, branch, milestone, blockers
+        case runId = "run_id"
+        case nextDecision = "next_decision"
+    }
+
+    public init(
+        runId: String? = nil,
+        status: String? = nil,
+        branch: String? = nil,
+        milestone: String? = nil,
+        blockers: [String] = [],
+        nextDecision: String? = nil
+    ) {
+        self.runId = runId
+        self.status = status
+        self.branch = branch
+        self.milestone = milestone
+        self.blockers = blockers
+        self.nextDecision = nextDecision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runId = try c.decodeIfPresent(String.self, forKey: .runId)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        milestone = try c.decodeIfPresent(String.self, forKey: .milestone)
+        blockers = (try c.decodeIfPresent([String].self, forKey: .blockers) ?? []).filter { !$0.isEmpty }
+        nextDecision = try c.decodeIfPresent(String.self, forKey: .nextDecision)
+    }
+}
+
 public struct RunDetail: Codable, Sendable {
     public let nodeId: String?
     public let runKey: String
@@ -362,10 +439,13 @@ public struct RunDetail: Codable, Sendable {
     public let wallLimitS: Double
     public let evidence: EvidenceSummary
     public let journal: [JournalEntryView]
+    public let digest: MorningDigest?
     public let openQuestion: OpenQuestion?
     public let pendingAnswers: [PendingInboxAnswer]
     public let answeredQuestions: [String: AnsweredQuestionRecord]
     public let committedAnswersByIdem: [String: AnsweredQuestionRecord]
+    public let rawIsRunning: Bool?
+    public let rawSessionsUsed: Int?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -375,7 +455,7 @@ public struct RunDetail: Codable, Sendable {
         case status
         case persistedStatus = "persisted_status"
         case isRunning = "is_running"
-        case reason, goal, branch, milestones, evidence, journal
+        case reason, goal, branch, milestones, evidence, journal, digest
         case milestonesDone = "milestones_done"
         case milestonesTotal = "milestones_total"
         case sessionsUsed = "sessions_used"
@@ -396,23 +476,93 @@ public struct RunDetail: Codable, Sendable {
         runId = try c.decode(String.self, forKey: .runId)
         status = try c.decode(String.self, forKey: .status)
         persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
-        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        let decodedRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning)
+        rawIsRunning = decodedRunning
+        isRunning = decodedRunning ?? false
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         milestones = try c.decodeIfPresent([MilestoneView].self, forKey: .milestones) ?? []
         milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
         milestonesTotal = try c.decodeIfPresent(Int.self, forKey: .milestonesTotal) ?? 0
-        sessionsUsed = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed) ?? 0
+        let decodedSessions = try c.decodeIfPresent(Int.self, forKey: .sessionsUsed)
+        rawSessionsUsed = decodedSessions
+        sessionsUsed = decodedSessions ?? 0
         sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
         wallUsedS = try c.decodeIfPresent(Double.self, forKey: .wallUsedS) ?? 0
         wallLimitS = try c.decodeIfPresent(Double.self, forKey: .wallLimitS) ?? 0
         evidence = try c.decode(EvidenceSummary.self, forKey: .evidence)
         journal = try c.decodeIfPresent([JournalEntryView].self, forKey: .journal) ?? []
+        do {
+            digest = try c.decodeIfPresent(MorningDigest.self, forKey: .digest)
+        } catch {
+            digest = nil
+        }
         openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
         pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
         answeredQuestions = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .answeredQuestions) ?? [:]
         committedAnswersByIdem = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .committedAnswersByIdem) ?? [:]
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encode(runKey, forKey: .runKey)
+        try c.encode(hostName, forKey: .hostName)
+        try c.encode(runId, forKey: .runId)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(persistedStatus, forKey: .persistedStatus)
+        try c.encodeIfPresent(rawIsRunning, forKey: .isRunning)
+        try c.encodeIfPresent(reason, forKey: .reason)
+        try c.encode(goal, forKey: .goal)
+        try c.encodeIfPresent(branch, forKey: .branch)
+        try c.encode(milestones, forKey: .milestones)
+        try c.encode(milestonesDone, forKey: .milestonesDone)
+        try c.encode(milestonesTotal, forKey: .milestonesTotal)
+        try c.encodeIfPresent(rawSessionsUsed, forKey: .sessionsUsed)
+        try c.encode(sessionsLimit, forKey: .sessionsLimit)
+        try c.encode(wallUsedS, forKey: .wallUsedS)
+        try c.encode(wallLimitS, forKey: .wallLimitS)
+        try c.encode(evidence, forKey: .evidence)
+        try c.encode(journal, forKey: .journal)
+        try c.encodeIfPresent(digest, forKey: .digest)
+        try c.encodeIfPresent(openQuestion, forKey: .openQuestion)
+        try c.encode(pendingAnswers, forKey: .pendingAnswers)
+        try c.encode(answeredQuestions, forKey: .answeredQuestions)
+        try c.encode(committedAnswersByIdem, forKey: .committedAnswersByIdem)
+    }
+
+    /// Strict fail-closed readiness predicate for initial Start / Retry Start:
+    /// requires explicit `is_running == false`, explicit `sessions_used == 0`,
+    /// live `status == "READY"`, and matching `persisted_status == "READY"` when present.
+    public var isExplicitlyReadyForInitialStart: Bool {
+        guard rawIsRunning == false,
+              rawSessionsUsed == 0,
+              status == "READY" else {
+            return false
+        }
+        if let persisted = persistedStatus, persisted != "READY" {
+            return false
+        }
+        return true
+    }
+
+    /// Mirrors Web UI `morningDigest()` stale-evidence guard:
+    /// hidden while running, if `nextDecision` is missing, or if `status`/`runId` disagree with live detail.
+    public var validMorningDigest: MorningDigest? {
+        guard !isRunning,
+              let g = digest,
+              let next = g.nextDecision,
+              !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if let gStatus = g.status, !gStatus.isEmpty, gStatus != status {
+            return nil
+        }
+        if let gRunId = g.runId, !gRunId.isEmpty, gRunId != runId {
+            return nil
+        }
+        return g
     }
 }
 
@@ -633,9 +783,72 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
     }
+
+    public init(
+        draftId: String,
+        version: Int,
+        immutable: Bool,
+        nodeId: String,
+        projectId: String?,
+        baseCommit: String,
+        planSha256: String,
+        suggestedRunId: String?,
+        plannerStatus: String,
+        goal: String,
+        milestones: [MilestoneView],
+        criteria: [CriterionView],
+        permissions: DraftPermissions?,
+        limits: DraftLimits?,
+        secrets: [String],
+        createdAt: String?,
+        approved: Bool,
+        approvedRunKey: String?
+    ) {
+        self.draftId = draftId
+        self.version = version
+        self.immutable = immutable
+        self.nodeId = nodeId
+        self.projectId = projectId
+        self.baseCommit = baseCommit
+        self.planSha256 = planSha256
+        self.suggestedRunId = suggestedRunId
+        self.plannerStatus = plannerStatus
+        self.goal = goal
+        self.milestones = milestones
+        self.criteria = criteria
+        self.permissions = permissions
+        self.limits = limits
+        self.secrets = secrets
+        self.createdAt = createdAt
+        self.approved = approved
+        self.approvedRunKey = approvedRunKey
+    }
+
+    public func markingApproved(runKey: String) -> PlanDraft {
+        PlanDraft(
+            draftId: draftId,
+            version: version,
+            immutable: immutable,
+            nodeId: nodeId,
+            projectId: projectId,
+            baseCommit: baseCommit,
+            planSha256: planSha256,
+            suggestedRunId: suggestedRunId,
+            plannerStatus: plannerStatus,
+            goal: goal,
+            milestones: milestones,
+            criteria: criteria,
+            permissions: permissions,
+            limits: limits,
+            secrets: secrets,
+            createdAt: createdAt,
+            approved: true,
+            approvedRunKey: runKey
+        )
+    }
 }
 
-public struct DraftApprovalResult: Codable, Sendable {
+public struct DraftApprovalResult: Codable, Equatable, Sendable {
     public let approved: Bool
     public let runKey: String
     public let runId: String
@@ -645,6 +858,43 @@ public struct DraftApprovalResult: Codable, Sendable {
         case approved, branch
         case runKey = "run_key"
         case runId = "run_id"
+    }
+}
+
+public enum DraftLifecyclePhase: Equatable, Sendable {
+    case draft
+    case approvedReady(runKey: String)
+    case started(runKey: String, status: String)
+    case approvedUnlinked(runKey: String)
+
+    public var runKey: String? {
+        switch self {
+        case .draft: return nil
+        case .approvedReady(let k), .started(let k, _), .approvedUnlinked(let k): return k
+        }
+    }
+}
+
+public struct DraftApproveAndStartResult: Equatable, Sendable {
+    public let approval: DraftApprovalResult
+    public let startAttempted: Bool
+    public let started: Bool
+    public let startError: String?
+
+    public var needsManualRetryStart: Bool {
+        startAttempted && !started
+    }
+
+    public init(
+        approval: DraftApprovalResult,
+        startAttempted: Bool,
+        started: Bool,
+        startError: String? = nil
+    ) {
+        self.approval = approval
+        self.startAttempted = startAttempted
+        self.started = started
+        self.startError = startError
     }
 }
 
