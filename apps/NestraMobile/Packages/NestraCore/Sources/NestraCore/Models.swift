@@ -1213,3 +1213,49 @@ public struct IdeaVisionHandoff: Equatable, Sendable {
         self.suggestedVision = suggestedVision
     }
 }
+
+// MARK: - Host chat and per-device push
+
+public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { threadId }
+    public let threadId: String
+    public let title: String
+    public let projectId: String?
+    public let projectUid: String?
+    public let createdAt: String
+    public let updatedAt: String
+    public let messageCount: Int
+    public let lastMessagePreview: String
+    public let linkedDraftIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case threadId = "thread_id", title, projectId = "project_id", projectUid = "project_uid"
+        case createdAt = "created_at", updatedAt = "updated_at", messageCount = "message_count"
+        case lastMessagePreview = "last_message_preview", linkedDraftIds = "linked_draft_ids"
+    }
+}
+
+public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
+    public enum Role: String, Codable, Sendable { case user, assistant }
+    public var id: String { messageId }
+    public let messageId: String
+    public let role: Role
+    public let content: String
+    public let createdAt: String
+    public let modelStatus: String?
+
+    enum CodingKeys: String, CodingKey {
+        case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
+    }
+}
+
+public struct PushStatus: Codable, Equatable, Sendable {
+    public let registered: Bool
+    public let apnsConfigured: Bool
+    public let environment: String?
+    public var active: Bool { registered && apnsConfigured }
+
+    enum CodingKeys: String, CodingKey {
+        case registered, apnsConfigured = "apns_configured", environment
+    }
+}

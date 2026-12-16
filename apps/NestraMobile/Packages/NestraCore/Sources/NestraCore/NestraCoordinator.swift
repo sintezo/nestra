@@ -189,6 +189,7 @@ public final class NestraCoordinator {
         #if targetEnvironment(simulator)
         guard !(metadataStore is PreviewStore) else { throw NestraError.forbidden("Read-only preview") }
         #endif
+        guard nodes.contains(node) else { throw NestraError.forbidden("Unknown or replaced pairing") }
         if let existing = clients[node.nodeId], existing.approvedOrigin == node.origin {
             return existing
         }
@@ -218,13 +219,21 @@ public final class NestraCoordinator {
         metadataStore.saveNodes(nodes)
         clients.removeValue(forKey: paired.nodeId)
         nodeStatuses[paired.nodeId] = NodeRuntimeStatus(node: paired, online: true, lastUpdated: Date())
+        pushStatuses[paired.id] = nil
+        async let registration: Void = registerCachedPushToken(on: paired)
         await refreshAll()
+        await registration
         return paired
     }
 
     public func removeNode(_ node: PairedNodeConfig) async {
+        guard nodes.contains(node), removingNodes.insert(node.id).inserted else { return }
+        defer { removingNodes.remove(node.id) }
+        // Keep the pairing credential until the host has had a chance to unregister this device.
+        _ = try? await unregisterPushToken(on: node)
+        guard nodes.contains(node) else { return }
         try? tokenStore.deleteToken(for: node.nodeId)
-        await cache.clear(nodeId: node.nodeId)
+        pushStatuses[node.id] = nil
         clients.removeValue(forKey: node.nodeId)
         nodes.removeAll { $0.nodeId == node.nodeId }
         nodeStatuses.removeValue(forKey: node.nodeId)
@@ -244,6 +253,7 @@ public final class NestraCoordinator {
         recentlyCommittedDecisions.removeAll { $0.nodeId == node.nodeId }
         metadataStore.saveNodes(nodes)
         rebuildFederatedLists()
+        await cache.clear(nodeId: node.nodeId)
     }
 
     /// Independent per-node foreground polling loop so a slow host NEVER delays healthy hosts' refresh cadence!
@@ -252,19 +262,19 @@ public final class NestraCoordinator {
         onNewNotifications: (@Sendable ([ZeroContentNotificationPayload]) async -> Void)? = nil
     ) async {
         let sleepNs = UInt64(max(0.1, intervalSeconds) * 1_000_000_000)
-        var activeNodeTasks: [String: Task<Void, Never>] = [:]
+        var activeNodeTasks: [PairedNodeConfig: Task<Void, Never>] = [:]
         defer {
             for t in activeNodeTasks.values { t.cancel() }
         }
         while !Task.isCancelled {
-            let currentIds = Set(nodes.map(\.nodeId))
-            for (nid, task) in activeNodeTasks where !currentIds.contains(nid) {
+            let currentPairings = Set(nodes)
+            for (pairing, task) in activeNodeTasks where !currentPairings.contains(pairing) {
                 task.cancel()
-                activeNodeTasks.removeValue(forKey: nid)
+                activeNodeTasks.removeValue(forKey: pairing)
             }
-            for node in nodes where activeNodeTasks[node.nodeId] == nil {
+            for node in nodes where activeNodeTasks[node] == nil {
                 let targetNode = node
-                activeNodeTasks[node.nodeId] = Task { @MainActor [weak self] in
+                activeNodeTasks[node] = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
                         guard let self else { return }
                         let alerts = await self.refreshNode(targetNode)
@@ -325,6 +335,7 @@ public final class NestraCoordinator {
     /// Refresh a single node and immediately publish its updated state + authoritative decision commitments.
     @discardableResult
     public func refreshNode(_ node: PairedNodeConfig) async -> [ZeroContentNotificationPayload] {
+        guard nodes.contains(node) else { return [] }
         let apiOpt = try? client(for: node)
         let cacheRef = self.cache
         let refreshGen = (nodeRefreshGeneration[node.nodeId] ?? 0) + 1
@@ -434,8 +445,12 @@ public final class NestraCoordinator {
     ) async -> [ZeroContentNotificationPayload] {
         // Guard the entire node snapshot against out-of-order delayed responses so older state
         // can NEVER overwrite newer `RUNNING`/`COMPLETED` runs, offline cache, or draft lifecycle!
-        guard nodeRefreshGeneration[node.nodeId] == refreshGen else {
+        guard nodes.contains(node), nodeRefreshGeneration[node.nodeId] == refreshGen else {
             return []
+        }
+        if status.online, nodeStatuses[node.id]?.online != true, cachedPushToken != nil,
+           pushStatuses[node.id] == nil, pushOperations[node.id] == nil {
+            Task { await registerCachedPushToken(on: node) }
         }
         nodeStatuses[node.nodeId] = status
         runsByNode[node.nodeId] = nodeRuns
@@ -861,6 +876,94 @@ public final class NestraCoordinator {
         }
         await refreshAll()
         return res
+    }
+
+    // MARK: - Host conversations
+
+    public func listChatThreads(on node: PairedNodeConfig) async throws -> [ChatThread] {
+        try await client(for: node).listChatThreads()
+    }
+
+    public func createChatThread(on node: PairedNodeConfig, title: String = "",
+                                 projectId: String? = nil) async throws -> ChatThread {
+        try await client(for: node).createChatThread(title: title, projectId: projectId)
+    }
+
+    public func listChatMessages(on node: PairedNodeConfig, threadId: String) async throws -> [ChatMessage] {
+        try await client(for: node).listChatMessages(threadId: threadId)
+    }
+
+    public func sendChatMessage(on node: PairedNodeConfig, threadId: String,
+                                message: String) async throws -> [ChatMessage] {
+        try await client(for: node).sendChatMessage(threadId: threadId, message: message)
+    }
+
+    public func createPlanFromChatThread(on node: PairedNodeConfig, threadId: String,
+                                         projectId: String) async throws -> PlanDraft {
+        let draft = try await client(for: node).createPlanFromChatThread(threadId: threadId, projectId: projectId)
+        guard nodes.contains(node) else { throw CancellationError() }
+        draftFetchGeneration[node.id, default: 0] += 1
+        draftsByNode[node.id, default: []].removeAll { $0.id == draft.id }
+        draftsByNode[node.id, default: []].insert(draft, at: 0)
+        return draft
+    }
+
+    // MARK: - APNs
+
+    public private(set) var pushStatuses: [String: PushStatus] = [:]
+    // iOS supplies the current token on every launch. Keep it only in RAM for subsequent pairings.
+    @ObservationIgnored private var cachedPushToken: (token: String, environment: String)?
+    @ObservationIgnored private var pushOperations: [String: Task<PushStatus, Error>] = [:]
+    @ObservationIgnored private var removingNodes: Set<String> = []
+
+    public func registerPushToken(_ deviceToken: String, environment: String) async {
+        cachedPushToken = (deviceToken, environment)
+        await withTaskGroup(of: Void.self) { group in
+            for node in nodes {
+                group.addTask { await self.registerCachedPushToken(on: node) }
+            }
+        }
+    }
+
+    private func registerCachedPushToken(on node: PairedNodeConfig) async {
+        guard let cachedPushToken, !removingNodes.contains(node.id) else { return }
+        _ = try? await pushOperation(on: node) { api in
+            try await api.registerPushToken(cachedPushToken.token, environment: cachedPushToken.environment)
+        }
+    }
+
+    @discardableResult
+    public func unregisterPushToken(on node: PairedNodeConfig) async throws -> PushStatus {
+        try await pushOperation(on: node) { try await $0.unregisterPushToken() }
+    }
+
+    @discardableResult
+    public func fetchPushStatus(on node: PairedNodeConfig) async throws -> PushStatus {
+        try await pushOperation(on: node) { try await $0.fetchPushStatus() }
+    }
+
+    // Serialize per pairing so a token rotation or late register cannot race the final DELETE.
+    private func pushOperation(on node: PairedNodeConfig,
+                               perform: @escaping @Sendable (NestraAPIClient) async throws -> PushStatus) async throws -> PushStatus {
+        let api = try client(for: node)
+        let previous = pushOperations[node.id]
+        let operation = Task {
+            _ = await previous?.result
+            guard nodes.contains(node) else { throw CancellationError() }
+            do {
+                let status = try await perform(api)
+                if nodes.contains(node) { pushStatuses[node.id] = status }
+                return status
+            } catch {
+                if nodes.contains(node) { pushStatuses[node.id] = nil }
+                throw error
+            }
+        }
+        pushOperations[node.id] = operation
+        defer {
+            if pushOperations[node.id] == operation { pushOperations[node.id] = nil }
+        }
+        return try await operation.value
     }
 
     // MARK: - Idea Hive (`v0.11.0`)

@@ -9,7 +9,7 @@ extension EnvironmentValues {
 /// normal views and the same wire decoders as a paired Mac.
 @MainActor
 final class DemoPreviewState {
-    enum Screen: String { case onboarding, command, projects, ideas, detail }
+    enum Screen: String { case onboarding, command, chat, projects, ideas, detail }
 
     let screen: Screen
     let appearance: ColorScheme
@@ -17,6 +17,8 @@ final class DemoPreviewState {
     let details: [String: RunDetail]
     let changes: [String: RunChanges]
     let image: UIImage
+    let chatThread: ChatThread
+    let chatMessages: [ChatMessage]
 
     init?(process: ProcessInfo) {
         #if targetEnvironment(simulator)
@@ -41,6 +43,8 @@ final class DemoPreviewState {
                                     scopes: ["read", "chat", "decide"])
         do {
             let decoder = JSONDecoder()
+            chatThread = try decoder.decode(ChatThread.self, from: Data(Self.thread.utf8))
+            chatMessages = try decoder.decode([ChatMessage].self, from: Data(Self.conversation.utf8))
             let missions = [Data(Self.trails.utf8), Data(Self.notes.utf8)]
             let runs = try missions.map { try decoder.decode(RunSummary.self, from: $0) }
             let records = try missions.map { try decoder.decode(RunDetail.self, from: $0) }
@@ -79,6 +83,25 @@ final class DemoPreviewState {
             try Data("ready".utf8).write(to: url, options: .atomic)
         } catch { /* Cancellation or a failed write leaves the harness waiting for its timeout. */ }
     }
+
+    private static let thread = """
+    {
+      "thread_id":"trail","project_id":"summit","project_uid":"summit","title":"Offline trail maps",
+      "created_at":"09:38","updated_at":"09:41","message_count":4,
+      "last_message_preview":"Keep the last complete map.","linked_draft_ids":[]
+    }
+    """
+
+    private static let conversation = """
+    [
+      {"message_id":"1","role":"user","created_at":"09:38","content":"Can hikers use North Ridge without a signal?"},
+      {"message_id":"2","role":"assistant","created_at":"09:39","model_status":"llm",
+       "content":"Yes. All 48 tiles are saved. The route stayed visible in airplane mode."},
+      {"message_id":"3","role":"user","created_at":"09:40","content":"What if a new download stops halfway?"},
+      {"message_id":"4","role":"assistant","created_at":"09:41","model_status":"llm",
+       "content":"Keep the last complete map. Resume missing tiles when the signal returns, then switch maps once all 48 are verified."}
+    ]
+    """
 
     private static let projects = """
     [

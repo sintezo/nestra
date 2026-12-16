@@ -1,9 +1,73 @@
 import BackgroundTasks
 import NestraCore
 import SwiftUI
+import UIKit
+import UserNotifications
+
+struct NotificationRoute: Equatable, Sendable {
+    let id = UUID()
+    let nodeID: String?
+    let runID: String?
+    let event: String?
+}
+
+@MainActor
+final class NestraAppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
+    enum Registration { case pending, denied, failed, ready }
+    @Published private(set) var registration = Registration.pending
+    @Published var route: NotificationRoute?
+    private weak var coordinator: NestraCoordinator?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func enableNotifications(for coordinator: NestraCoordinator) async {
+        self.coordinator = coordinator
+        do {
+            let allowed = try await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound, .badge])
+            guard allowed else {
+                registration = .denied
+                return
+            }
+            UIApplication.shared.registerForRemoteNotifications()
+        } catch {
+            registration = .failed
+        }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        #if DEBUG
+        let environment = "sandbox"
+        #else
+        let environment = "production"
+        #endif
+        registration = .ready
+        Task { await coordinator?.registerPushToken(token, environment: environment) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        registration = .failed
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let info = response.notification.request.content.userInfo["nestra"] as? [String: Any]
+        let target = NotificationRoute(nodeID: info?["node_id"] as? String,
+                                       runID: info?["run_id"] as? String,
+                                       event: info?["event"] as? String)
+        await MainActor.run { self.route = target }
+    }
+}
 
 @main
 struct NestraMobileApp: App {
+    @UIApplicationDelegateAdaptor(NestraAppDelegate.self) private var appDelegate
     @State private var coordinator: NestraCoordinator
     private let preview: DemoPreviewState?
     @Environment(\.scenePhase) private var phase
@@ -56,6 +120,16 @@ struct NestraMobileApp: App {
 
     private var liveRoot: some View {
         RootTabView(coordinator: coordinator, pendingDeepLinkPayload: $pendingDeepLinkPayload)
+            .environmentObject(appDelegate)
+            .task(id: coordinator.nodes.isEmpty) {
+                guard !coordinator.nodes.isEmpty else { return }
+                await appDelegate.enableNotifications(for: coordinator)
+            }
+            .onChange(of: phase) { _, phase in
+                if phase == .active, !coordinator.nodes.isEmpty, appDelegate.registration != .pending {
+                    Task { await appDelegate.enableNotifications(for: coordinator) }
+                }
+            }
             .onOpenURL { url in
                 // Deep links NEVER auto-redeem; always open explicit confirmation sheet!
                 do {

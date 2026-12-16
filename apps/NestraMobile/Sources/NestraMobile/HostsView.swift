@@ -29,6 +29,7 @@ struct ClusterButton: View {
 }
 
 private struct HostsView: View {
+    @EnvironmentObject private var appDelegate: NestraAppDelegate
     let coordinator: NestraCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var pairing: PairingEntry?
@@ -57,7 +58,10 @@ private struct HostsView: View {
             .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Hosts & Pairing")
             .toolbar { Button("Done") { dismiss() } }
-            .refreshable { await coordinator.refreshAndNotify() }
+            .refreshable {
+                await coordinator.refreshAndNotify()
+                await appDelegate.enableNotifications(for: coordinator)
+            }
             .fullScreenCover(item: $pairing) { entry in
                 PairingFlowSheet(coordinator: coordinator, scanFirst: entry == .scan)
             }
@@ -71,6 +75,26 @@ private struct HostsView: View {
             } message: { node in
                 Text("You’ll need a new code to reconnect to \(node.displayName).")
             }
+        }
+    }
+
+    @ViewBuilder private func pushStatus(_ node: PairedNodeConfig) -> some View {
+        let status = coordinator.pushStatuses[node.id]
+        switch appDelegate.registration {
+        case .denied:
+            Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
+                Label("Notifications off · Open Settings", systemImage: "bell.slash")
+            }
+        case .failed:
+            Label("Local only · Pull to retry push", systemImage: "bell.slash")
+        case .ready where status?.active == true:
+            Label("Push Active", systemImage: "bell.badge.fill").foregroundStyle(NestraTheme.emerald)
+        case _ where status?.apnsConfigured == false:
+            Label("Local only · Configure APNs on Mac", systemImage: "bell")
+        case .pending:
+            Label("Connecting to Apple…", systemImage: "bell")
+        default:
+            Label("Push unconfirmed · Pull to retry", systemImage: "bell.slash")
         }
     }
 
@@ -91,6 +115,9 @@ private struct HostsView: View {
                     .font(.footnote).foregroundStyle(NestraTheme.muted)
             }
             Text(pairingAccess(node.scopes)).font(.subheadline)
+            pushStatus(node)
+                .font(.footnote.weight(.medium))
+                .task(id: node) { _ = try? await coordinator.fetchPushStatus(on: node) }
             Divider()
             DisclosureGroup("Diagnostics") {
                 VStack(alignment: .leading, spacing: 8) {
