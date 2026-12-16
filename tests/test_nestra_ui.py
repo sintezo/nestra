@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -607,6 +608,61 @@ const [modulePath, url, repo] = process.argv.slice(1);
                      "Copy brainstorm prompt", "Copied NEGOTIATE prompt."):
             self.assertIn(text, ui.HTML_TEMPLATE)
 
+    def test_runner_commands_require_run_or_resume_and_exact_state_directory(self) -> None:
+        directory = "/tmp/example run"
+        for script in ("nestra_run.py", "nestra_ui.py"):
+            for action in ("run", "resume"):
+                cmd = f"/usr/bin/python3 /x/{script} {action} --json --state-dir"
+                for suffix in (f" {directory}/", f"={directory} --json"):
+                    self.assertTrue(ui._cmdline_matches_runner(cmd + suffix, directory))
+                for suffix in ("-2", "/child", " other"):
+                    self.assertFalse(ui._cmdline_matches_runner(f"{cmd} {directory}{suffix}", directory))
+        for command in ("nestra_ui.py ui", "nestra_ui.py status", "nestra_run.py approve",
+                        "other_nestra_run.py run", "worker.py nestra_ui.py run", "nestra_ui.py ui nestra_run.py run"):
+            self.assertFalse(ui._cmdline_matches_runner(f"python3 {command} --state-dir {directory}", directory))
+
+    def test_cli_run_and_resume_are_live_only_until_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo, runs = root / "repo", root / "my runs"
+            _init_git_repo(repo)
+            runs.mkdir()
+            plan = _base_plan()
+            plan["milestones"].pop()
+            plan["criteria"].pop()
+            approved = ui.approve_via_cockpit(runs_root=runs, repo_path=str(repo),
+                                              plan_path=str(_write_plan(repo, plan)), run_id="cli")
+            state, key = Path(approved["state_dir"]), approved["run_key"]
+            worker = _make_worker(root, """
+import time
+from pathlib import Path
+gate = Path(__file__).with_name("release")
+while not gate.exists():
+    time.sleep(0.02)
+Path("m1.txt").write_text("OK1")
+""")
+            gate = root / "release"
+            for action in ("run", "resume"):
+                with subprocess.Popen([sys.executable, ui.__file__, action, "--state-dir", str(state) + "/",
+                                       "--worker-argv", json.dumps(worker), "--json"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                    try:
+                        for _ in range(100):
+                            if (state / "active_worker.json").is_file() or proc.poll() is not None:
+                                break
+                            time.sleep(0.03)
+                        self.assertEqual(ui._find_active_runner_pid(state), proc.pid)
+                        self.assertTrue(ui.get_run_detail(runs, key)["is_running"])
+                        self.assertTrue(ui.discover_runs(runs)[0]["is_running"])
+                    finally:
+                        if action == "run":
+                            proc.send_signal(signal.SIGINT)
+                        else:
+                            gate.touch()
+                        out, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, nr.EXIT_INTERRUPTED if action == "run" else nr.EXIT_OK, (out, err))
+                self.assertFalse(ui.get_run_detail(runs, key)["is_running"])
+
     def test_detached_runner_survives_ui_restart_blocks_double_start_and_matches_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -1119,10 +1175,6 @@ else:
             # P2.1: run_id containing `__` round-trips cleanly through run_key and watch --once!
             app_u = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_path), run_id="a__b")
             self.assertEqual(ui.get_run_detail(runs_root, app_u["run_key"])["run_id"], "a__b")
-
-            # P1.3: exact argv matching rejects `example-2` for `example`
-            self.assertFalse(ui._cmdline_matches_run("python3 /x/nestra_run.py run --state-dir /tmp/example-2 --json", Path("/tmp/example")))
-            self.assertTrue(ui._cmdline_matches_run("python3 /x/nestra_run.py run --state-dir /tmp/example --json", Path("/tmp/example")))
 
             # P1.7: symlinked runner_pid.json rejected BEFORE spawning child!
             st_u = Path(app_u["state_dir"])

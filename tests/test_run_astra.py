@@ -34,6 +34,8 @@ def item(event, kind, **fields):
 item('completed', 'agent_message', text='done')
 """)
             env = dict(os.environ, NESTRA_CODEX_BIN=str(binary), NESTRA_DEPTH="0")
+            # This exercises standalone CLI output even when Autopilot runs the suite.
+            env.pop("NESTRA_RUNTIME_RELAY", None)
             return subprocess.run(
                 [sys.executable, str(RUN_ASTRA), "--workspace", tmp, "--task", "review", *options],
                 capture_output=True, text=True, timeout=5, env=env,

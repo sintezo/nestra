@@ -29,7 +29,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -137,7 +136,7 @@ class HostLLMAdapter:
     Supports:
     - injected `runner(mode, prompt, timeout_s) -> str` for deterministic tests,
     - explicit `NESTRA_CHAT_LLM_ARGV` JSON command,
-    - or read-only `run_neon.py` / `run_astra.py` when enabled (`NESTRA_CHAT_LLM_ENABLE=1`).
+    - or read-only `run_neon.py` / `run_astra.py` by default unless `NESTRA_CHAT_LLM_DISABLED=1`.
     Explicitly returns `model_unavailable` when no LLM is configured or reachable.
     """
 
@@ -150,14 +149,38 @@ class HostLLMAdapter:
         self._runner = runner
         self.timeout_s = max(1.0, float(timeout_s))
 
+    def _resolve_default_argv(self) -> list[str] | None:
+        """Use the launchers' own binary discovery, including non-PATH installs."""
+        if os.environ.get("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
+            return None
+        options = ["--task-file", "-", "--mode", "read-only", "--nestra-mode", "SOLO",
+                   "--timeout-seconds", str(max(1, self.timeout_s - 3))]
+        neon = _SCRIPTS_DIR / "run_neon.py"
+        if neon.is_file():
+            from run_neon import find_agy_binary
+            if find_agy_binary():
+                return [sys.executable, str(neon), *options]
+        astra = _SCRIPTS_DIR / "run_astra.py"
+        if astra.is_file():
+            from run_astra import find_codex_binary
+            if find_codex_binary():
+                return [sys.executable, str(astra), "--effort", "medium", *options]
+        return None
+
+    @staticmethod
+    def _model_reply(output: str) -> tuple[str | None, str]:
+        text = (output or "").strip()
+        # Some stdin adapters return a failure envelope with a zero exit code.
+        if text and text != "model_unavailable":
+            result = _extract_json_object(text) if text.startswith("{") else None
+            if not result or "model_unavailable" not in (result.get("error"), result.get("model_status")):
+                return text, "llm"
+        return None, "model_unavailable"
+
     def _invoke_prompt(self, mode: str, prompt: str) -> tuple[str | None, str]:
         if self._runner is not None:
             try:
-                out = self._runner(mode, prompt, self.timeout_s)
-                clean = (out or "").strip()
-                if clean:
-                    return clean, "llm"
-                return None, "model_unavailable"
+                return self._model_reply(self._runner(mode, prompt, self.timeout_s))
             except Exception:
                 return None, "model_unavailable"
 
@@ -174,24 +197,16 @@ class HostLLMAdapter:
                     argv = list(parsed)
             except json.JSONDecodeError:
                 return None, "model_unavailable"
-        elif os.environ.get("NESTRA_CHAT_LLM_ENABLE", "").strip() == "1":
-            neon = _SCRIPTS_DIR / "run_neon.py"
-            astra = _SCRIPTS_DIR / "run_astra.py"
-            if neon.is_file() and shutil.which("agy"):
-                wrapper = "NEON"
-                argv = [sys.executable, str(neon)]
-            elif astra.is_file() and shutil.which("codex"):
-                wrapper = "ASTRA"
-                argv = [sys.executable, str(astra), "--effort", "medium"]
+        else:
+            argv = self._resolve_default_argv()
+            if argv:
+                wrapper = "NEON" if Path(argv[1]).name == "run_neon.py" else "ASTRA"
 
         if not argv:
             return None, "model_unavailable"
 
         try:
             env = ns.build_minimal_subprocess_env()
-            if wrapper:
-                argv.extend(["--task-file", "-", "--mode", "read-only", "--nestra-mode", "SOLO",
-                             "--timeout-seconds", str(max(1, self.timeout_s - 3))])
             # Keep prompts off the process command line and built-in clients out of the host repo.
             with (tempfile.TemporaryDirectory(prefix="nestra-chat-") if wrapper else nullcontext()) as workspace:
                 proc = subprocess.run(
@@ -206,7 +221,7 @@ class HostLLMAdapter:
                 _, start, body = out.partition(f"=== {wrapper} RESPONSE ===\n")
                 reply, end, _ = body.rpartition(f"\n=== END {wrapper} RESPONSE ===")
                 out = reply.strip() if start and end else ""
-            return (out, "llm") if out else (None, "model_unavailable")
+            return self._model_reply(out)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None, "model_unavailable"
 
@@ -227,13 +242,8 @@ class HostLLMAdapter:
             f"CURRENT USER: {_quoted_json(redactor.scrub_text(message))}\n"
         )
         raw, status = self._invoke_prompt("chat", prompt)
-        if status != "llm" or not raw or raw == "model_unavailable":
+        if status != "llm" or not raw:
             return None, "model_unavailable"
-        # Some stdin adapters report failure as a JSON response with a zero exit code.
-        if raw.startswith("{"):
-            result = _extract_json_object(raw) or {}
-            if "model_unavailable" in (result.get("error"), result.get("model_status")):
-                return None, "model_unavailable"
         return redactor.scrub_text(raw)[:_MAX_MESSAGE_CHARS], "llm"
 
     def consult(
@@ -392,63 +402,56 @@ def _synthesize_consult_reply(
     changes: dict[str, Any] | None = None,
     redactor: ns.RedactionGuard,
 ) -> str:
-    """Grounded, strictly read-only consultation reply (zero tool execution, zero writes)."""
-    q_low = question.lower()
-    run_id = str(run_snapshot.get("run_id") or "project")
-    status = str(run_snapshot.get("status") or "UNKNOWN")
+    """Report only recorded facts when the host cannot answer the question."""
+    status = run_snapshot.get("status")
+    summary = {
+        "READY": "The run is ready to start.",
+        "RUNNING": "The run is active.",
+        "IN_PROGRESS": "The run is unfinished.",
+        "COMPLETED": "The run has finished.",
+        "INTERRUPTED": "The run was interrupted.",
+        "BLOCKED": "The run is blocked.",
+        "STALLED": "The run stopped making progress.",
+        "WAITING_FOR_OWNER": "The run is waiting for your decision.",
+        "BUDGET_EXHAUSTED": "The run reached one of its limits.",
+    }.get(status, "The run status is unknown.")
     done = int(run_snapshot.get("milestones_done") or 0)
     total = int(run_snapshot.get("milestones_total") or 0)
-    goal = str(run_snapshot.get("goal") or "")
-    reason = str(run_snapshot.get("reason") or "")
-    digest = run_snapshot.get("digest") if isinstance(run_snapshot.get("digest"), dict) else None
-    milestones = run_snapshot.get("milestones") if isinstance(run_snapshot.get("milestones"), list) else []
-    open_q = run_snapshot.get("open_question") if isinstance(run_snapshot.get("open_question"), dict) else None
+    if total:
+        summary += f" {done} of {total} steps complete."
+    lines = ["The host model did not respond. Here’s the latest recorded status.", summary]
 
-    lines: list[str] = [f"Project `{run_id}` is currently **{status}** ({done}/{total} steps complete)."]
-    if goal:
-        lines.append(f"Goal: {goal[:240]}")
+    # Omit long fields as a whole instead of cutting through a word or sentence.
+    def add_detail(label: str, value: str | None) -> None:
+        plain = " ".join((value or "").replace("**", "").replace("`", "").split())
+        if plain and len(plain) <= 400:
+            lines.append(f"{label}: {plain}")
 
-    if open_q:
-        lines.append(
-            f"Waiting for owner decision (`{open_q.get('question_id')}`): {open_q.get('prompt', '')}. "
-            "Use the explicit Decision Inbox action (`decide` scope) to submit your answer — chat text alone does not submit decisions."
-        )
+    pending = run_snapshot.get("open_question") or {}
+    if pending:
+        add_detail("Question", pending.get("prompt"))
+        lines.append("Open the Decision Inbox to answer.")
+    elif status in ("BLOCKED", "STALLED", "INTERRUPTED", "BUDGET_EXHAUSTED"):
+        add_detail("Last update", run_snapshot.get("reason"))
+        digest = run_snapshot.get("digest")
+        if isinstance(digest, dict):
+            add_detail("Next step", digest.get("next_decision"))
+    else:
+        current = next((m for m in run_snapshot.get("milestones") or [] if m.get("status") != "DONE"), None)
+        if current:
+            add_detail("Next unfinished step", current.get("title"))
 
+    q_low = question.lower()
+    if any(k in q_low for k in ("goal", "plan", "cel")):
+        add_detail("Goal", run_snapshot.get("goal"))
     if any(k in q_low for k in ("diff", "change", "file", "commit", "zmian")):
         if changes and changes.get("available"):
             files = changes.get("files") or []
-            commits = changes.get("commits") or []
-            lines.append(
-                f"Changes: {len(files)} file(s), +{int(changes.get('total_insertions') or 0)}/-{int(changes.get('total_deletions') or 0)}, "
-                f"{len(commits)} commit(s)."
-            )
-            if files:
-                top = ", ".join(str(f.get("path")) for f in files[:6])
-                lines.append(f"Touched files: {top}")
+            lines.append(f"Files changed: {len(files)}. Commits: {len(changes.get('commits') or [])}.")
+            lines.append(f"Lines added: {changes.get('total_insertions', 0)}. Lines removed: {changes.get('total_deletions', 0)}.")
+            add_detail("Changed files", ", ".join(f["path"] for f in files[:6] if f.get("path")))
         else:
-            lines.append("No committed diff is available yet for this run.")
-
-    if any(k in q_low for k in ("block", "fail", "error", "why", "dlacz", "problem", "stop", "next", "co dalej", "digest", "raport")):
-        if reason:
-            lines.append(f"Latest status note: {reason}")
-        if digest:
-            if digest.get("blockers"):
-                lines.append("Blockers: " + "; ".join(str(b) for b in digest["blockers"][:3]))
-            if digest.get("next_decision"):
-                lines.append(f"Recommended next decision: {digest['next_decision']}")
-
-    if any(k in q_low for k in ("step", "milestone", "plan", "etap", "krok", "progress", "postęp")):
-        for m in milestones[:8]:
-            lines.append(f"- {m.get('id')} ({m.get('status')}): {m.get('title')}")
-
-    if len(lines) <= 2:
-        current = next((m for m in milestones if m.get("status") != "DONE"), None)
-        if current:
-            lines.append(f"Current step: {current.get('id')} — {current.get('title')} (attempt {current.get('attempt', 0)}).")
-        elif digest and digest.get("next_decision"):
-            lines.append(f"Next decision: {digest['next_decision']}")
-        if reason:
-            lines.append(f"Status detail: {reason}")
+            lines.append("No committed changes are available to review yet.")
 
     return redactor.scrub_text("\n".join(lines))
 

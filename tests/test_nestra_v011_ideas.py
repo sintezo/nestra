@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skill" / "scripts"
@@ -56,6 +57,9 @@ def _req(url: str, *, method: str = "GET", token: str | None = None, body: dict 
 
 class TestIdeaHiveV011(unittest.TestCase):
     def setUp(self) -> None:
+        offline = mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1")
+        offline.start()
+        self.addCleanup(offline.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="nestra-v011-"))
         self.repo_a = _init_repo(self.tmp / "repo_a")
         self.repo_b = _init_repo(self.tmp / "repo_b")

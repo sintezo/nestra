@@ -69,6 +69,7 @@ SCHEMA_VERSION = "0.6"
 MAX_REPLAN_ADDED_STEPS = 3
 _WORKER_START_MARGIN_S = 0.1
 _CHECK_START_MARGIN_S = 0.05
+_CHECK_TIMEOUT_S = 120.0
 _NEXT_DECISION = {
     "COMPLETED": "Review the verified commits and decide whether to merge the branch.",
     "STALLED": "Inspect the failed checks or reviews and decide whether to start a fresh NEGOTIATE session.",
@@ -1661,12 +1662,14 @@ def _run_verification_checks(
     passed = 0
     failed = 0
     timed_out = False
+    insufficient_start_budget = False
     interrupted = False
 
     for key, argv in checks_to_run:
         left = min(remaining_wall_s - (time.monotonic() - t0), _deadline_left(deadline_ts))
         if left <= _CHECK_START_MARGIN_S:
             timed_out = True
+            insufficient_start_budget = True
             results.append({"key": key, "ok": False, "rc": 124, "error": "wall_budget_exhausted_during_verify"})
             failed += 1
             break
@@ -1674,11 +1677,13 @@ def _run_verification_checks(
             argv,
             cwd=wt,
             env=env,
-            timeout_seconds=min(left, 120.0),
+            timeout_seconds=min(left, _CHECK_TIMEOUT_S),
             deadline_ts=deadline_ts,
             interrupt_flag=interrupt_flag,
         )
-        ok = (rc == 0) and not to and not intr and lerr is None
+        # A check may enforce its own deadline and exit 124 before our watchdog.
+        check_timeout = bool(to) or rc == 124
+        ok = (rc == 0) and not check_timeout and not intr and lerr is None
         if ok:
             passed += 1
         else:
@@ -1689,13 +1694,13 @@ def _run_verification_checks(
                 "ok": ok,
                 "rc": rc,
                 "elapsed_s": dur,
-                "timed_out": bool(to),
+                "timed_out": check_timeout,
                 "interrupted": intr,
                 "launch_error": lerr,
                 "error": lerr or ((stderr or stdout).strip()[-400:] if not ok else ""),
             }
         )
-        if to:
+        if check_timeout:
             timed_out = True
             break
         if intr:
@@ -1709,6 +1714,7 @@ def _run_verification_checks(
         "current_ms_checks": current_ms_checks,
         "elapsed_s": round(time.monotonic() - t0, 3),
         "timed_out": timed_out,
+        "insufficient_start_budget": insufficient_start_budget,
         "interrupted": interrupted,
         "results": results,
     }
@@ -2671,6 +2677,22 @@ def execute_run(
             replan_added = st["replan_added"]
             crit_by_id: dict[str, dict[str, Any]] = {c["id"]: c for c in plan["criteria"]}
 
+            def verification_expired(result: dict[str, Any]) -> bool:
+                # Only a refused launch uses the start margin. A running check
+                # can hit its own cap with time still left on the run clock.
+                return remaining_wall() <= 0 or result.get("insufficient_start_budget", False)
+
+            def check_timeout_stop(result: dict[str, Any], reason: str, stage: str,
+                                   milestone: str | None = None) -> tuple[int, dict[str, Any]]:
+                key = next((r["key"] for r in result.get("results", []) if r.get("timed_out")), None)
+                note = f"{stage} timed out" + (f" ({key})" if key else "") + "."
+                record("BLOCKED", milestone=milestone, rc=124, elapsed_s=result["elapsed_s"],
+                       evidence=result, note=note)
+                return EXIT_BLOCKED, {
+                    "status": "BLOCKED", "run_id": run_id, "milestone": milestone,
+                    "reason": reason, "human_summary": note,
+                }
+
             def enforce_base_red(milestone_obj: dict[str, Any], base_sha: str) -> tuple[int, dict[str, Any]] | None:
                 """Fail-closed RED verification on `base_sha` before accepting behavioral milestones."""
                 nonlocal wall_used_s
@@ -2694,10 +2716,13 @@ def execute_run(
                     )
                 wall_used_s = round(wall_used_s + red_res["elapsed_s"], 3)
                 if red_res.get("interrupted") or interrupt_flag[0]:
-                    record("INTERRUPTED", milestone=m_id, elapsed_s=red_res["elapsed_s"], evidence=red_res, note="SIGINT during base RED check")
+                    record("INTERRUPTED", milestone=m_id, elapsed_s=red_res["elapsed_s"], evidence=red_res, note="SIGINT during the pre-check")
                     return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": m_id}
-                if red_res.get("timed_out") or verification_expired(red_res):
-                    return time_stop("wall_s exhausted during base RED check", m_id, evidence=red_res)
+                if verification_expired(red_res):
+                    return time_stop("Run time limit reached during the pre-check", m_id, evidence=red_res)
+                if red_res.get("timed_out"):
+                    return check_timeout_stop({"base_sha": base_sha, **red_res}, "base_red_check_timeout",
+                                              "The pre-check on the original code", m_id)
                 passed_on_base = [r["key"] for r in red_res.get("results", []) if r.get("ok")]
                 if passed_on_base:
                     msg = f"tautological_behavioral_check: {passed_on_base} already passed on base commit {base_sha[:12]} before implementation"
@@ -2735,10 +2760,6 @@ def execute_run(
                 )
                 wall_used_s = round(wall_used_s + result["elapsed_s"], 3)
                 return result
-
-            def verification_expired(result: dict[str, Any]) -> bool:
-                # A deadline stop must never count as a failed check or trigger stagnation.
-                return _deadline_left(deadline_ts) <= (_CHECK_START_MARGIN_S if result["timed_out"] else 0.0)
 
             def challenge(worktree: Path, milestone: dict[str, Any], risks: list[str],
                           base: str, attempt: int) -> dict[str, Any]:
@@ -2837,7 +2858,7 @@ def execute_run(
                         record("INTERRUPTED", milestone=mid, elapsed_s=v["elapsed_s"], evidence=v, note="SIGINT during trailer reconcile")
                         return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
                     if verification_expired(v):
-                        return time_stop("deadline_utc reached during verification", mid, att_num, v)
+                        return time_stop("Run time limit reached during verification", mid, att_num, v)
                     if not v["ok"]:
                         record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=v["elapsed_s"], evidence=v, note="Trailer commit failed clean verification")
                         continue
@@ -3005,7 +3026,7 @@ def execute_run(
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_after_rec}
 
                     if verification_expired(v_rec):
-                        return time_stop("deadline_utc reached during verification", mid, attempts_by_ms[mid], v_rec)
+                        return time_stop("Run time limit reached during verification", mid, attempts_by_ms[mid], v_rec)
 
                     if v_rec["ok"] and v_rec["current_ms_checks"] > 0:
                         att_num = attempts_by_ms.get(mid, 1)
@@ -3062,7 +3083,7 @@ def execute_run(
                                 if verification_expired(v_clean):
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
-                                    return time_stop("deadline_utc reached during clean verification", mid, att_num, v_clean)
+                                    return time_stop("Run time limit reached during clean verification", mid, att_num, v_clean)
                                 if not v_clean["ok"]:
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
@@ -3363,7 +3384,7 @@ def execute_run(
                             record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=sc_after_to)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_to}
                         if verification_expired(v_after_to):
-                            return time_stop("deadline_utc reached during verification", mid, attempt_num, v_after_to)
+                            return time_stop("Run time limit reached during verification", mid, attempt_num, v_after_to)
                         # Never mark a zero-check technical milestone complete after a timeout (even if prior regression checks passed)!
                         if not v_after_to["ok"] or v_after_to["current_ms_checks"] == 0:
                             note_msg = (
@@ -3434,7 +3455,7 @@ def execute_run(
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_v}
 
                     if verification_expired(verify_res):
-                        return time_stop("deadline_utc reached during verification", mid, attempt_num, verify_res)
+                        return time_stop("Run time limit reached during verification", mid, attempt_num, verify_res)
 
                     # Zero-own-check technical milestone with non-zero worker rc cannot pass (even if prior regression checks passed)!
                     if not verify_res["ok"] or (verify_res["current_ms_checks"] == 0 and rc != 0):
@@ -3525,7 +3546,7 @@ def execute_run(
                         if verification_expired(v_clean):
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
-                            return time_stop("deadline_utc reached during clean verification", mid, attempt_num, v_clean)
+                            return time_stop("Run time limit reached during clean verification", mid, attempt_num, v_clean)
                         if not v_clean["ok"]:
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
@@ -3631,8 +3652,10 @@ def execute_run(
                     "run_id": run_id,
                     "human_summary": "INTERRUPTED during final verification; resume to finish.",
                 }
-            if final_verify.get("timed_out") or verification_expired(final_verify):
-                return time_stop("wall_s exhausted during final verification", evidence=final_verify)
+            if verification_expired(final_verify):
+                return time_stop("Run time limit reached during final verification", evidence=final_verify)
+            if final_verify.get("timed_out"):
+                return check_timeout_stop(final_verify, "final_check_timeout", "The final check")
             if not final_verify["ok"]:
                 record("BLOCKED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note="Final criteria verification failed")
                 return EXIT_BLOCKED, {
@@ -3672,10 +3695,11 @@ def execute_run(
                     except Exception:
                         eyes_item["error"] = lerr or (stderr or stdout)[-300:]
                     eyes_reports.append(eyes_item)
-                    if to or _deadline_left(deadline_ts) <= 0:
-                        return time_stop(f"Living Eyes timed out for {c['id']}", evidence=eyes_item)
-                    if rc != 0:
-                        record("BLOCKED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes failed for {c['id']}")
+                    if remaining_wall() <= 0:
+                        return time_stop(f"Run time limit reached during Living Eyes for {c['id']}", evidence=eyes_item)
+                    if to or rc != 0:
+                        failure = "timed out" if to else "failed"
+                        record("BLOCKED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes {failure} for {c['id']}")
                         return EXIT_BLOCKED, {
                             "status": "BLOCKED",
                             "run_id": run_id,

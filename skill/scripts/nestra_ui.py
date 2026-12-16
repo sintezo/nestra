@@ -444,14 +444,27 @@ def _browse(path: str) -> dict[str, Any]:
         raise ValueError("folder_unavailable") from exc
 
 
-def _cmdline_matches_run(cmdline: str, state_dir: Path) -> bool:
-    """Exact argv check: matches `nestra_run.py` + `--state-dir <exact state_dir>` (handles spaces & rejects prefixes)."""
-    text = cmdline.strip()
-    if not text:
+# Anchor the executable so a worker mentioning a command in its arguments
+# cannot be mistaken for the process to signal.
+_RUNNER_COMMAND = re.compile(
+    r"^(?:(?:\S*/)?(?i:python)[\d.]*(?:\s+-[BEIous]+)*\s+)?"
+    rf"(?:(?:{re.escape(str(SCRIPT_DIR))}|\S*)/)?nestra_(?:run|ui)\.py\s+(?:run|resume)\s+"
+)
+
+
+def _cmdline_matches_runner(cmd: str, state_dir: str) -> bool:
+    """Match nestra_run.py or the nestra_ui.py run/resume forwarder in ps output."""
+    text = cmd.strip()
+    runner = _RUNNER_COMMAND.match(text)
+    if not runner or not state_dir:
         return False
-    for target in {str(state_dir), str(state_dir.resolve())}:
-        pattern = r"(?:^|\s)\S*nestra_run\.py\s+.*?(?:--state-dir(?:\s+|=))" + re.escape(target) + r"(?:\s+--|\s*$)"
-        if re.search(pattern, text):
+    args = text[runner.end():]
+    directory = Path(state_dir)
+    for target in {str(directory), str(directory.resolve())}:
+        # ps drops argv quoting. A following option or end of line delimits a
+        # directory containing spaces, and a trailing slash is immaterial.
+        pattern = r"(?:^|\s)--state-dir(?:\s+|=)" + re.escape(target) + r"/*(?=\s+--|$)"
+        if re.search(pattern, args):
             return True
     return False
 
@@ -468,7 +481,7 @@ def _find_active_runner_pid(state_dir: Path) -> int | None:
                 if isinstance(pid, int) and pid > 1 and pid != os.getpid():
                     os.kill(pid, 0)
                     ps_proc = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False)
-                    if _cmdline_matches_run(ps_proc.stdout.strip(), state_dir):
+                    if _cmdline_matches_runner(ps_proc.stdout, str(state_dir)):
                         return pid
             except Exception:
                 pass
@@ -482,7 +495,7 @@ def _find_active_runner_pid(state_dir: Path) -> int | None:
                 pid = int(parts[0])
             except ValueError:
                 continue
-            if pid > 1 and pid != os.getpid() and _cmdline_matches_run(parts[1], state_dir):
+            if pid > 1 and pid != os.getpid() and _cmdline_matches_runner(parts[1], str(state_dir)):
                 return pid
     return None
 
@@ -1105,7 +1118,7 @@ def stop_detached_run(runs_root: Path, run_key: str) -> tuple[int, dict[str, Any
     if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
         return 409, {"ok": False, "error": "invalid_runner_pid"}
     ps_proc = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, check=False)
-    if not _cmdline_matches_run(ps_proc.stdout.strip(), st_dir):
+    if not _cmdline_matches_runner(ps_proc.stdout, str(st_dir)):
         return 409, {"ok": False, "error": "runner_pid_mismatch", "message": "PID no longer matches this Autopilot run."}
     try:
         os.kill(pid, signal.SIGINT)
