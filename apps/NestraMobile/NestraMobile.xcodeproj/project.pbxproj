@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* NestraMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* NestraMobileApp.swift */; };
+		AA000001000000000000001B /* DemoPreviewState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000001000000000000001B /* DemoPreviewState.swift */; };
 		AA0000010000000000000002 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000002 /* Theme.swift */; };
 		AA0000010000000000000003 /* LocalNotificationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000003 /* LocalNotificationBridge.swift */; };
 		AA0000010000000000000004 /* PairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000004 /* PairingViews.swift */; };
@@ -27,6 +28,7 @@
 
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* NestraMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestraMobileApp.swift; sourceTree = "<group>"; };
+		BB000001000000000000001B /* DemoPreviewState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoPreviewState.swift; sourceTree = "<group>"; };
 		BB0000010000000000000002 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		BB0000010000000000000003 /* LocalNotificationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNotificationBridge.swift; sourceTree = "<group>"; };
 		BB0000010000000000000004 /* PairingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingViews.swift; sourceTree = "<group>"; };
@@ -82,6 +84,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000010000000000000001 /* NestraMobileApp.swift */,
+				BB000001000000000000001B /* DemoPreviewState.swift */,
 				BB0000010000000000000002 /* Theme.swift */,
 				BB0000010000000000000014 /* render_app_icon.swift */,
 				BB0000010000000000000003 /* LocalNotificationBridge.swift */,
@@ -195,6 +198,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000010000000000000001 /* NestraMobileApp.swift in Sources */,
+				AA000001000000000000001B /* DemoPreviewState.swift in Sources */,
 				AA0000010000000000000002 /* Theme.swift in Sources */,
 				AA0000010000000000000009 /* render_app_icon.swift in Sources */,
 				AA0000010000000000000003 /* LocalNotificationBridge.swift in Sources */,

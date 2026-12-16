@@ -2,6 +2,7 @@ import NestraCore
 import SwiftUI
 
 struct IdeaHiveView: View {
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let onHandoffToVision: (IdeaVisionHandoff) -> Void
 
@@ -512,6 +513,7 @@ struct IdeaHiveView: View {
     }
 
     private func reloadIdeas() async {
+        guard preview == nil else { return }
         guard let node = selectedNode, let pid = activeProjectId else { return }
         let epoch = selectionEpoch
         isLoading = true

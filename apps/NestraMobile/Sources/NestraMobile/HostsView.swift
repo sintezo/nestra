@@ -2,13 +2,14 @@ import NestraCore
 import SwiftUI
 
 struct ClusterButton: View {
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     @State private var presented = false
 
     var body: some View {
         let online = coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.online == true }.count
         let connected = online == coordinator.nodes.count
-        Button { presented = true } label: {
+        Button { if preview == nil { presented = true } } label: {
             HStack(spacing: 7) {
                 Circle().fill(connected ? NestraTheme.emerald : NestraTheme.amber).frame(width: 8, height: 8)
                 Text("Cluster").font(.subheadline.weight(.semibold))

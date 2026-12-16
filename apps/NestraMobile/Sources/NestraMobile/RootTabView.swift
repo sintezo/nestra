@@ -6,15 +6,29 @@ struct RootTabView: View {
 
     let coordinator: NestraCoordinator
     @Binding var pendingDeepLinkPayload: PairingPayload?
-    @State private var selectedTab = Destination.command
+    private let preview: DemoPreviewState?
+    @State private var selectedTab: Destination
     @State private var pendingVisionHandoff: IdeaVisionHandoff?
     @State private var pairing: PairingEntry?
     @Environment(\.scenePhase) private var phase
 
+    init(coordinator: NestraCoordinator, pendingDeepLinkPayload: Binding<PairingPayload?>,
+         preview: DemoPreviewState? = nil) {
+        self.coordinator = coordinator
+        _pendingDeepLinkPayload = pendingDeepLinkPayload
+        self.preview = preview
+        let tab: Destination = switch preview?.screen {
+        case .ideas: .ideas
+        case .projects, .detail: .projects
+        default: .command
+        }
+        _selectedTab = State(initialValue: tab)
+    }
+
     var body: some View {
         Group {
             if coordinator.nodes.isEmpty {
-                OnboardingHero { pairing = $0 }
+                OnboardingHero { if preview == nil { pairing = $0 } }
                     .onAppear {
                         selectedTab = .command
                         pendingVisionHandoff = nil
@@ -26,7 +40,8 @@ struct RootTabView: View {
                         .badge(coordinator.inboxItems.filter { $0.deliveryState == .open }.count)
                         .tag(Destination.command)
 
-                    ProjectsView(coordinator: coordinator, onPlan: createPlan)
+                    ProjectsView(coordinator: coordinator, onPlan: createPlan,
+                                 initialMission: preview?.screen == .detail ? coordinator.runs.first { $0.run.isRunning } : nil)
                         .tabItem { Label("Projects", systemImage: "square.stack.3d.up") }
                         .tag(Destination.projects)
 
@@ -38,9 +53,11 @@ struct RootTabView: View {
                         .tabItem { Label("Create", systemImage: "plus.circle.fill") }
                         .tag(Destination.create)
                 }
-                .task { await LocalNotificationBridge.requestPermissionIfNeeded() }
+                .task {
+                    if preview == nil { await LocalNotificationBridge.requestPermissionIfNeeded() }
+                }
                 .task(id: phase == .background) {
-                    guard phase != .background else { return }
+                    guard preview == nil, phase != .background else { return }
                     await coordinator.runIndependentForegroundPolling { notes in
                         await LocalNotificationBridge.postZeroContent(notes)
                     }

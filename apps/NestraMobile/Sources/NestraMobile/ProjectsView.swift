@@ -5,6 +5,7 @@ struct ProjectsView: View {
     let coordinator: NestraCoordinator
     let onPlan: (IdeaVisionHandoff) -> Void
     @State private var search = ""
+    @State var initialMission: FederatedRunItem?
 
     var body: some View {
         NavigationStack {
@@ -59,6 +60,9 @@ struct ProjectsView: View {
             }
             .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Projects")
+            .navigationDestination(item: $initialMission) { item in
+                ProjectDetailView(coordinator: coordinator, item: item)
+            }
             .searchable(text: $search, prompt: "Project, mission or Mac")
             .toolbar { ClusterButton(coordinator: coordinator) }
             .refreshable { await coordinator.refreshAndNotify() }

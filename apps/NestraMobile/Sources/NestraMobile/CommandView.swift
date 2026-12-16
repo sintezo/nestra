@@ -222,6 +222,7 @@ private struct MissionHeader: View {
 }
 
 private struct DigestLink: View {
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     let refreshID: UUID
@@ -260,6 +261,10 @@ private struct DigestLink: View {
         }
         .buttonStyle(.plain)
         .task(id: Snapshot(item: item, online: online, refresh: refreshID)) {
+            if let preview {
+                digest = preview.details[item.run.runKey]?.validMorningDigest
+                return
+            }
             digest = nil
             guard online, let api = try? coordinator.client(for: item.node),
                   let detail = try? await api.fetchRunDetail(runKey: item.run.runKey),

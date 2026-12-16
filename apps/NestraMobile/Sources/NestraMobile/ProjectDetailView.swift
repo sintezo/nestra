@@ -6,6 +6,7 @@ struct ProjectDetailView: View {
         case live = "Live", diff = "Diff", eyes = "Eyes", digest = "Digest"
     }
 
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     @State private var studio: Studio = .live
@@ -51,7 +52,7 @@ struct ProjectDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: item.id) {
             await reload()
-            await listenSSE()
+            if preview == nil { await listenSSE() }
         }
         .refreshable {
             await reload()
@@ -190,6 +191,11 @@ struct ProjectDetailView: View {
     }
 
     private func reload() async {
+        if let preview {
+            detail = preview.details[item.run.runKey]
+            connected = item.run.isRunning
+            return
+        }
         let request = UUID()
         requestID = request
         do {
@@ -400,6 +406,7 @@ private struct MorningReport: View {
 }
 
 private struct MissionDiff: View {
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     let lastEvent: JournalEntryView?
@@ -435,7 +442,7 @@ private struct MissionDiff: View {
                             }
                         }
                     }
-                    let patch = preview(changes)
+                    let patch = patchPreview(changes)
                     if !patch.isEmpty {
                         ScrollView(.horizontal) {
                             Text(tinted(patch))
@@ -463,6 +470,10 @@ private struct MissionDiff: View {
             }
         }
         .task(id: Revision(event: lastEvent, refresh: refreshID)) {
+            if let preview {
+                changes = preview.changes[item.run.runKey]
+                return
+            }
             do {
                 let api = try coordinator.client(for: item.node)
                 let updated = try await api.fetchRunChanges(runKey: item.run.runKey)
@@ -488,7 +499,7 @@ private struct MissionDiff: View {
         .accessibilityAddTraits(file == path ? .isSelected : [])
     }
 
-    private func preview(_ changes: RunChanges) -> String {
+    private func patchPreview(_ changes: RunChanges) -> String {
         guard let file, let index = changes.files.firstIndex(where: { $0.path == file }) else {
             return changes.diffPreview
         }
@@ -524,6 +535,7 @@ private struct MissionDiff: View {
 }
 
 private struct EvidenceTile: View {
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     let name: String
@@ -559,6 +571,10 @@ private struct EvidenceTile: View {
         .disabled(image == nil)
         .task(id: name) {
             guard image == nil else { return }
+            if let preview {
+                image = preview.image
+                return
+            }
             do {
                 let api = try coordinator.client(for: item.node)
                 let data = try await api.fetchEvidencePNG(runKey: item.run.runKey, filename: name)

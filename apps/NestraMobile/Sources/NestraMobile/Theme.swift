@@ -121,6 +121,7 @@ private struct NestraButtonSurface: ViewModifier {
 }
 
 struct LivePulseDot: View {
+    @Environment(\.demoPreview) private var preview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     var color: Color = NestraTheme.cyan
@@ -130,7 +131,7 @@ struct LivePulseDot: View {
             .fill(color)
             .frame(width: 7, height: 7)
             .background {
-                if !reduceMotion && phase == .active {
+                if preview == nil && !reduceMotion && phase == .active {
                     Circle().fill(color)
                         .phaseAnimator([false, true]) { halo, expanded in
                             halo.scaleEffect(expanded ? 2 : 1).opacity(expanded ? 0 : 0.36)

@@ -1,11 +1,28 @@
-# Nestra Mobile (iOS / iPadOS — v0.10.0)
+# Nestra Mobile for iPhone and iPad
 
 Native SwiftUI companion app (Swift 6, iOS 17+, zero third-party dependencies) powered by the local `NestraCore` SwiftPM package.
 
+## Design system
+
+`Sources/NestraMobile/Theme.swift` defines Obsidian Dark and Porcelain Light. Use
+`NestraTheme.canvas`, `surface` and `secondarySurface` for depth, `ink` and `muted` for
+text, and `NestraTheme.Typography` for Dynamic Type. Use `.nestraCard()` and
+`NestraPrimaryButtonStyle` or `NestraSecondaryButtonStyle` for controls.
+`StatusPill` pairs human-readable states with signal colors and symbols. Cyan marks
+live work, amber calls for attention, emerald marks success and rose marks errors.
+
+`NestraBrandMark` and the app icon share the twin-orbit artwork in
+`scripts/render_app_icon.swift`. Run the following from the repository root on macOS
+to regenerate the opaque 1024 × 1024 RGB source in the AppIcon asset catalog.
+
+```bash
+swift apps/NestraMobile/scripts/render_app_icon.swift
+```
+
 ## Features
 - **Zero-Trust Multi-Node Pairing:** Camera QR scan, `nestra://pair` deep link (mandatory confirmation screen — never auto-redeems), or manual code entry. Bearer tokens live exclusively in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
-- **3-Second Owner Dashboard:** Parallel federated polling across paired Nestra nodes, owner-priority sorting, protected read-only offline summary cache (`NSFileProtectionComplete`), and live authenticated SSE streaming (`Last-Event-ID`).
-- **Decision Inbox:** Explicitly distinguishes `Open`, `Queued (HTTP 202)`, and `Committed` decisions. Mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
+- **Command** — Parallel federated polling across paired Nestra nodes, owner-priority sorting, protected read-only offline summary cache (`NSFileProtectionComplete`), and live authenticated SSE streaming (`Last-Event-ID`).
+- **Decision Deck** — Review options, send an answer and track confirmation from your Mac. Mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
 - **Project Detail:** Progress bar, milestones, authenticated Living Eyes gallery with pinch-to-zoom, colored What Changed diff viewer, and biometric-gated Start / Resume / Stop.
 - **Project Chat (`Consult` + `Vision → Plan`):** Read-only consultation with explicit `model_status`, plus immutable draft creation over registered projects (`GET /api/v1/projects`) and explicit biometric-gated `Approve & Start`.
 - **Zero-Content Local Notifications:** Best-effort local alerts (`"Nestra czeka na decyzję"` + opaque `notification_id`, deduplicated by `(node_id, notification_id)`). Native APNs arrives in `v0.10.1`.
@@ -23,10 +40,62 @@ Native SwiftUI companion app (Swift 6, iOS 17+, zero third-party dependencies) p
    ```
 4. Scan the QR code from **Nestra Mobile**, verify origin / `node_id` / scopes, and confirm.
 
+## Living Eyes simulator captures
+
+On macOS with Xcode, Python 3 and the iOS 26.5 Simulator runtime installed, run
+the following from the repository root. For a Nestra run, use its `evidence`
+directory as the output directory so the gallery picks up the PNGs.
+
+```bash
+apps/NestraMobile/scripts/capture_simulator_screenshots.sh --output-dir apps/NestraMobile/.build/evidence
+```
+
+The harness creates a temporary iPhone 17 Pro on iOS 26.5 when available.
+It can use a different installed runtime or another available iPhone. The
+unsigned build targets that simulator by its unique ID. Each capture waits
+for the app to become active, then uses `simctl io` to save a full-resolution
+PNG with the status bar set to 9:41.
+
+Before publishing, `verify_simulator_screenshots.swift` checks resolution and
+brightness and uses Apple Vision locally to find a distinctive label on each
+screen. Update the expected labels alongside intentional copy changes.
+A failed launch, timeout, missing image or failed check exits nonzero. On exit,
+the harness terminates the app and removes its temporary device and build files.
+A successful run replaces these seven files.
+
+| Living Eyes file | What to check |
+| --- | --- |
+| `living_eyes_01_onboarding_dark.png` | Twin orbits, headline and QR action |
+| `living_eyes_02_command_dark.png` | Decision options and active mission |
+| `living_eyes_03_command_light.png` | Same content with the Porcelain palette |
+| `living_eyes_04_projects_dark.png` | Both projects and mission progress |
+| `living_eyes_05_ideas_dark.png` | Quick capture, filters and idea provenance |
+| `living_eyes_06_detail_dark.png` | Live milestone rail and activity |
+| `living_eyes_07_app_icon.png` | Original RGB asset, copied without resampling |
+
+For interactive inspection on a simulator, add the following arguments to the
+Xcode scheme under **Run → Arguments Passed On Launch**.
+
+```text
+--demo-preview --demo-screen detail --demo-appearance dark
+```
+
+Choose `onboarding`, `command` (default), `projects`, `ideas` or `detail` and
+`dark` (default) or `light`. The environment variable `NESTRA_DEMO_PREVIEW=1`
+or the argument `NESTRA_DEMO_PREVIEW` also enables preview. Screen and appearance
+flags alone never enable it. Device builds exclude the fixtures.
+
+Open **Diff** and **Eyes** on the running mission to inspect the patch and zoom
+the sample trail card. Open **Share a field journal → Digest** for the paused
+mission. Preview uses isolated in-memory stores and blocks pairing and network
+requests. It skips notifications, background refresh, foreground polling and
+pairing links. Remove the opt-in flag or variable to resume normal launches.
+
 ## Automated Build & Verification
 ```bash
 # SwiftPM core + Apple CoreImage QR + live Swift-to-Python E2E
-cd apps/NestraMobile/Packages/NestraCore && swift test
+swift test --package-path apps/NestraMobile/Packages/NestraCore
+python3 -m unittest tests/test_testflight_promotion.py
 
 # Unsigned iOS Simulator build verification
 xcodebuild -project apps/NestraMobile/NestraMobile.xcodeproj \
