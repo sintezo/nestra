@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum NestraTheme {
     static let canvas = Color(red: 0.980, green: 0.969, blue: 0.949)
@@ -30,6 +33,14 @@ struct StatusPill: View {
             return ("Queued (202)", NestraTheme.amber, NestraTheme.amberSoft)
         case "COMMITTED":
             return ("Committed", NestraTheme.teal, NestraTheme.tealSoft)
+        case "SUPERSEDED":
+            return ("Superseded", NestraTheme.amber, NestraTheme.amberSoft)
+        case "DRAFT":
+            return ("Draft", NestraTheme.muted, Color.gray.opacity(0.14))
+        case "APPROVED_READY":
+            return ("Approved · Ready", NestraTheme.amber, NestraTheme.amberSoft)
+        case "STARTED":
+            return ("Started", NestraTheme.teal, NestraTheme.tealSoft)
         default:
             return (status.replacingOccurrences(of: "_", with: " ").capitalized, NestraTheme.muted, Color.gray.opacity(0.14))
         }
@@ -43,5 +54,20 @@ struct StatusPill: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(bg, in: Capsule())
+    }
+}
+
+@MainActor
+enum NestraHaptics {
+    static func success() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+    }
+
+    static func warning() {
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
     }
 }

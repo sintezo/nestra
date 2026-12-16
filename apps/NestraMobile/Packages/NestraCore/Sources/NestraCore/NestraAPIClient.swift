@@ -250,19 +250,19 @@ public final class NestraAPIClient: Sendable {
 
     public func startRun(runKey: String) async throws -> RunActionResult {
         let safeKey = try encodePathSegment(runKey)
-        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/start", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/actions/start", body: Data("{}".utf8), expectedStatuses: [200, 202])
         return try decode(RunActionResult.self, from: data)
     }
 
     public func resumeRun(runKey: String) async throws -> RunActionResult {
         let safeKey = try encodePathSegment(runKey)
-        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/resume", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/actions/resume", body: Data("{}".utf8), expectedStatuses: [200, 202])
         return try decode(RunActionResult.self, from: data)
     }
 
     public func stopRun(runKey: String) async throws -> RunActionResult {
         let safeKey = try encodePathSegment(runKey)
-        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/stop", body: Data("{}".utf8), expectedStatuses: [200, 202])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/actions/stop", body: Data("{}".utf8), expectedStatuses: [200, 202])
         return try decode(RunActionResult.self, from: data)
     }
 

@@ -152,6 +152,7 @@ struct PairingFlowSheet: View {
         errorMessage = nil
         do {
             pendingPayload = try PairingURIParser.parse(raw)
+            NestraHaptics.success()
         } catch {
             errorMessage = error.localizedDescription
         }

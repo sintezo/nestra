@@ -6,6 +6,7 @@ public actor OfflineSummaryCache {
     private let directory: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private var lastSavedGeneration: [String: Int] = [:]
 
     public init(directory: URL? = nil) {
         if let directory {
@@ -23,7 +24,10 @@ public actor OfflineSummaryCache {
         self.decoder = dec
     }
 
-    public func save(_ snapshot: CachedNodeSnapshot) throws {
+    public func save(_ snapshot: CachedNodeSnapshot, generation: Int? = nil) throws {
+        if let generation, let last = lastSavedGeneration[snapshot.nodeId], generation < last {
+            return
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = fileURL(for: snapshot.nodeId)
         let data = try encoder.encode(snapshot)
@@ -33,6 +37,9 @@ public actor OfflineSummaryCache {
         try data.write(to: file, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         #endif
+        if let generation {
+            lastSavedGeneration[snapshot.nodeId] = generation
+        }
     }
 
     public func load(nodeId: String) -> CachedNodeSnapshot? {
@@ -42,6 +49,7 @@ public actor OfflineSummaryCache {
     }
 
     public func clear(nodeId: String) {
+        lastSavedGeneration.removeValue(forKey: nodeId)
         try? FileManager.default.removeItem(at: fileURL(for: nodeId))
     }
 

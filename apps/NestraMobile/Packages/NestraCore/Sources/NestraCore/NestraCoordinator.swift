@@ -91,8 +91,15 @@ public final class NestraCoordinator {
     public private(set) var inboxItems: [FederatedInboxItem] = []
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
+    public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
     public private(set) var isRefreshing: Bool = false
     public var lastError: String?
+
+    private var nodeRefreshGeneration: [String: Int] = [:]
+    private var draftFetchGeneration: [String: Int] = [:]
+    /// Authoritative in-session ledger of confirmed `201` draft approvals so a failed
+    /// or stale `/drafts` refresh can NEVER regress an approved draft back to `.draft`.
+    private var approvedDraftRunKeys: [String: String] = [:]
 
     private struct SubmittedDecisionInfo: Sendable {
         let nodeId: String
@@ -178,6 +185,8 @@ public final class NestraCoordinator {
         runsByNode.removeValue(forKey: node.nodeId)
         inboxByNode.removeValue(forKey: node.nodeId)
         projectsByNode.removeValue(forKey: node.nodeId)
+        draftsByNode.removeValue(forKey: node.nodeId)
+        draftFetchGeneration.removeValue(forKey: node.nodeId)
         submittedDecisions = submittedDecisions.filter { $0.value.nodeId != node.nodeId }
         recentlyCommittedDecisions.removeAll { $0.nodeId == node.nodeId }
         metadataStore.saveNodes(nodes)
@@ -217,11 +226,58 @@ public final class NestraCoordinator {
         }
     }
 
+    /// Refresh drafts for a specific node with a monotonic generation guard so stale async responses are discarded.
+    public func refreshDrafts(for node: PairedNodeConfig) async {
+        let nextGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
+        draftFetchGeneration[node.nodeId] = nextGen
+        guard let api = try? client(for: node) else { return }
+        if let fetched = try? await api.listDrafts() {
+            guard draftFetchGeneration[node.nodeId] == nextGen else { return }
+            draftsByNode[node.nodeId] = normalizeDrafts(fetched, for: node.nodeId)
+        }
+    }
+
+    /// Filter cached host drafts strictly by node AND an explicitly selected project_id.
+    /// Returns empty when no project is selected so unrelated projects can never bleed together.
+    public func drafts(for nodeId: String, projectId: String?) -> [PlanDraft] {
+        guard let pid = projectId, !pid.isEmpty else {
+            return []
+        }
+        let all = draftsByNode[nodeId] ?? []
+        return all.filter { $0.nodeId == nodeId && $0.projectId == pid }
+    }
+
+    /// Authoritative lifecycle phase derived from draft approval status and live host run state.
+    public func lifecyclePhase(for draft: PlanDraft) -> DraftLifecyclePhase {
+        let ledgerKey = draftApprovalKey(nodeId: draft.nodeId, draftId: draft.draftId)
+        let effectiveRunKey = (draft.approvedRunKey?.isEmpty == false ? draft.approvedRunKey : nil) ?? approvedDraftRunKeys[ledgerKey]
+        let effectiveApproved = draft.approved || (approvedDraftRunKeys[ledgerKey] != nil)
+        guard effectiveApproved, let rk = effectiveRunKey, !rk.isEmpty else {
+            return .draft
+        }
+        guard let live = (runsByNode[draft.nodeId] ?? []).first(where: { $0.runKey == rk }) else {
+            return .approvedUnlinked(runKey: rk)
+        }
+        if live.isExplicitlyReadyForInitialStart {
+            return .approvedReady(runKey: rk)
+        }
+        return .started(runKey: rk, status: live.status)
+    }
+
+    /// Resolve a live `FederatedRunItem` by `(nodeId, runKey)` for direct `Open Run` navigation.
+    public func federatedRun(nodeId: String, runKey: String) -> FederatedRunItem? {
+        runs.first { $0.node.nodeId == nodeId && $0.run.runKey == runKey }
+    }
+
     /// Refresh a single node and immediately publish its updated state + authoritative decision commitments.
     @discardableResult
     public func refreshNode(_ node: PairedNodeConfig) async -> [ZeroContentNotificationPayload] {
         let apiOpt = try? client(for: node)
         let cacheRef = self.cache
+        let refreshGen = (nodeRefreshGeneration[node.nodeId] ?? 0) + 1
+        nodeRefreshGeneration[node.nodeId] = refreshGen
+        let draftGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
+        draftFetchGeneration[node.nodeId] = draftGen
         let res = await Self.fetchSingleNodeOffMain(node: node, api: apiOpt, cache: cacheRef)
         return await applyNodeFetchResult(
             node: res.node,
@@ -229,7 +285,10 @@ public final class NestraCoordinator {
             status: res.status,
             runs: res.runs,
             inbox: res.inbox,
-            projects: res.projects
+            projects: res.projects,
+            drafts: res.drafts,
+            refreshGen: refreshGen,
+            draftGen: draftGen
         )
     }
 
@@ -247,9 +306,13 @@ public final class NestraCoordinator {
         defer { isRefreshing = false }
 
         let currentNodes = nodes
-        var prepared: [(PairedNodeConfig, NestraAPIClient?)] = []
+        var prepared: [(PairedNodeConfig, NestraAPIClient?, Int, Int)] = []
         for node in currentNodes {
-            prepared.append((node, try? client(for: node)))
+            let rGen = (nodeRefreshGeneration[node.nodeId] ?? 0) + 1
+            nodeRefreshGeneration[node.nodeId] = rGen
+            let dGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
+            draftFetchGeneration[node.nodeId] = dGen
+            prepared.append((node, try? client(for: node), rGen, dGen))
         }
         let cacheRef = self.cache
 
@@ -260,11 +323,14 @@ public final class NestraCoordinator {
             let runs: [RunSummary]
             let inbox: [InboxItem]
             let projects: [RegisteredProject]
+            let drafts: [PlanDraft]?
+            let refreshGen: Int
+            let draftGen: Int
         }
 
         var newNotifications: [ZeroContentNotificationPayload] = []
         await withTaskGroup(of: NodeFetchOutcome.self) { group in
-            for (node, apiOpt) in prepared {
+            for (node, apiOpt, rGen, dGen) in prepared {
                 group.addTask {
                     let res = await Self.fetchSingleNodeOffMain(node: node, api: apiOpt, cache: cacheRef)
                     return NodeFetchOutcome(
@@ -273,7 +339,10 @@ public final class NestraCoordinator {
                         status: res.status,
                         runs: res.runs,
                         inbox: res.inbox,
-                        projects: res.projects
+                        projects: res.projects,
+                        drafts: res.drafts,
+                        refreshGen: rGen,
+                        draftGen: dGen
                     )
                 }
             }
@@ -284,7 +353,10 @@ public final class NestraCoordinator {
                     status: out.status,
                     runs: out.runs,
                     inbox: out.inbox,
-                    projects: out.projects
+                    projects: out.projects,
+                    drafts: out.drafts,
+                    refreshGen: out.refreshGen,
+                    draftGen: out.draftGen
                 )
                 newNotifications.append(contentsOf: alerts)
             }
@@ -299,12 +371,33 @@ public final class NestraCoordinator {
         status: NodeRuntimeStatus,
         runs nodeRuns: [RunSummary],
         inbox nodeInbox: [InboxItem],
-        projects nodeProjects: [RegisteredProject]
+        projects nodeProjects: [RegisteredProject],
+        drafts nodeDrafts: [PlanDraft]?,
+        refreshGen: Int,
+        draftGen: Int
     ) async -> [ZeroContentNotificationPayload] {
+        // Guard the entire node snapshot against out-of-order delayed responses so older state
+        // can NEVER overwrite newer `RUNNING`/`COMPLETED` runs, offline cache, or draft lifecycle!
+        guard nodeRefreshGeneration[node.nodeId] == refreshGen else {
+            return []
+        }
         nodeStatuses[node.nodeId] = status
         runsByNode[node.nodeId] = nodeRuns
         inboxByNode[node.nodeId] = nodeInbox
         projectsByNode[node.nodeId] = nodeProjects
+        if let nodeDrafts, draftFetchGeneration[node.nodeId] == draftGen {
+            draftsByNode[node.nodeId] = normalizeDrafts(nodeDrafts, for: node.nodeId)
+        }
+        if status.online {
+            let snapshot = CachedNodeSnapshot(
+                nodeId: node.nodeId,
+                updatedAt: status.lastUpdated ?? Date(),
+                runs: nodeRuns,
+                inbox: nodeInbox,
+                projects: nodeProjects
+            )
+            try? await cache.save(snapshot, generation: refreshGen)
+        }
 
         if status.online, let api {
             let openKeysOnNode = Set(nodeInbox.map {
@@ -416,7 +509,8 @@ public final class NestraCoordinator {
         status: NodeRuntimeStatus,
         runs: [RunSummary],
         inbox: [InboxItem],
-        projects: [RegisteredProject]
+        projects: [RegisteredProject],
+        drafts: [PlanDraft]?
     ) {
         do {
             guard let api else {
@@ -426,11 +520,11 @@ public final class NestraCoordinator {
             async let runsTask = api.fetchRuns()
             async let inboxTask = api.fetchInbox()
             async let projTask = api.fetchProjects()
-            let (health, nodeRuns, nodeInbox, nodeProjects) = try await (healthTask, runsTask, inboxTask, projTask)
-            let now = Date()
-            try? await cache.save(
-                CachedNodeSnapshot(nodeId: node.nodeId, updatedAt: now, runs: nodeRuns, inbox: nodeInbox, projects: nodeProjects)
+            async let draftsTask = try? api.listDrafts()
+            let (health, nodeRuns, nodeInbox, nodeProjects, nodeDrafts) = try await (
+                healthTask, runsTask, inboxTask, projTask, draftsTask
             )
+            let now = Date()
             let st = NodeRuntimeStatus(
                 node: node,
                 online: true,
@@ -439,7 +533,7 @@ public final class NestraCoordinator {
                 usingOfflineCache: false,
                 errorMessage: nil
             )
-            return (node, st, nodeRuns, nodeInbox, nodeProjects)
+            return (node, st, nodeRuns, nodeInbox, nodeProjects, nodeDrafts)
         } catch {
             if let cached = await cache.load(nodeId: node.nodeId) {
                 let st = NodeRuntimeStatus(
@@ -450,7 +544,7 @@ public final class NestraCoordinator {
                     usingOfflineCache: true,
                     errorMessage: error.localizedDescription
                 )
-                return (node, st, cached.runs, cached.inbox, cached.projects)
+                return (node, st, cached.runs, cached.inbox, cached.projects, nil)
             }
             let st = NodeRuntimeStatus(
                 node: node,
@@ -460,7 +554,7 @@ public final class NestraCoordinator {
                 usingOfflineCache: false,
                 errorMessage: error.localizedDescription
             )
-            return (node, st, [], [], [])
+            return (node, st, [], [], [], nil)
         }
     }
 
@@ -514,20 +608,188 @@ public final class NestraCoordinator {
         return res
     }
 
+    /// Separates approval and start outcomes so a partial success (approved=true, start failed)
+    /// NEVER loses `runKey` or tricks the user into re-approving (`409 draft_already_approved`).
+    public func approveAndStartDraft(
+        node: PairedNodeConfig,
+        draft: PlanDraft,
+        runId: String,
+        startImmediately: Bool = true
+    ) async throws -> DraftApproveAndStartResult {
+        guard draft.nodeId == node.nodeId else {
+            throw NestraError.httpError(409, "draft_node_mismatch")
+        }
+        try await biometricGate.authorize(reason: "Approve immutable Nestra plan \(draft.draftId)")
+        let api = try client(for: node)
+        let approval = try await api.approveDraft(draft, runId: runId)
+        // Immediately record approval in authoritative local ledger & draft cache BEFORE start/refresh,
+        // so even `201 approve -> 500 start -> 503 drafts` NEVER leaves the cached draft as `.draft`!
+        recordApprovedDraft(draft, on: node.nodeId, runKey: approval.runKey)
+
+        if !startImmediately {
+            await refreshNode(node)
+            return DraftApproveAndStartResult(approval: approval, startAttempted: false, started: false, startError: nil)
+        }
+        do {
+            let startRes = try await api.startRun(runKey: approval.runKey)
+            await refreshNode(node)
+            let didStart = startRes.ok && startRes.noop != true && (startRes.started == true || startRes.status == "RUNNING")
+            return DraftApproveAndStartResult(
+                approval: approval,
+                startAttempted: true,
+                started: didStart,
+                startError: didStart ? nil : (startRes.error ?? startRes.message ?? "Run did not report started (\(startRes.status ?? "noop"))")
+            )
+        } catch {
+            // Confirm host state without auto-retrying the mutation!
+            await refreshNode(node)
+            if let live = (runsByNode[node.nodeId] ?? []).first(where: { $0.runKey == approval.runKey }),
+               (live.isRunning || live.sessionsUsed > 0 || live.status == "RUNNING" || live.status == "COMPLETED") {
+                return DraftApproveAndStartResult(
+                    approval: approval,
+                    startAttempted: true,
+                    started: true,
+                    startError: nil
+                )
+            }
+            return DraftApproveAndStartResult(
+                approval: approval,
+                startAttempted: true,
+                started: false,
+                startError: error.localizedDescription
+            )
+        }
+    }
+
     public func approveDraft(
         node: PairedNodeConfig,
         draft: PlanDraft,
         runId: String,
         startImmediately: Bool = false
     ) async throws -> DraftApprovalResult {
-        try await biometricGate.authorize(reason: "Approve immutable Nestra plan \(draft.draftId)")
-        let api = try client(for: node)
-        let res = try await api.approveDraft(draft, runId: runId)
-        if startImmediately {
-            _ = try await api.startRun(runKey: res.runKey)
+        let outcome = try await approveAndStartDraft(
+            node: node,
+            draft: draft,
+            runId: runId,
+            startImmediately: startImmediately
+        )
+        return outcome.approval
+    }
+
+    /// Retry starting an ALREADY-APPROVED draft ONLY after confirming explicit host truth
+    /// (`is_running == false`, `sessions_used == 0`, live `status == READY`, matching identity),
+    /// obtaining a fresh biometric authorization, AND revalidating host truth post-biometrics!
+    /// Never re-approves or auto-retries.
+    public func retryStartApprovedDraft(
+        node: PairedNodeConfig,
+        draft: PlanDraft
+    ) async throws -> RunActionResult {
+        guard draft.nodeId == node.nodeId else {
+            throw NestraError.httpError(409, "draft_node_mismatch")
         }
-        await refreshAll()
+        let ledgerKey = draftApprovalKey(nodeId: node.nodeId, draftId: draft.draftId)
+        let resolvedRunKey = (draft.approvedRunKey?.isEmpty == false ? draft.approvedRunKey : nil) ?? approvedDraftRunKeys[ledgerKey]
+        let isApproved = draft.approved || (approvedDraftRunKeys[ledgerKey] != nil)
+        guard isApproved, let runKey = resolvedRunKey, !runKey.isEmpty else {
+            throw NestraError.httpError(409, "draft_not_approved")
+        }
+
+        await refreshNode(node)
+        try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
+        let api = try client(for: node)
+        let preAuthDetail = try await api.fetchRunDetail(runKey: runKey)
+        try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
+        try assertReadyForRetryStart(preAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
+
+        try await biometricGate.authorize(reason: "Start approved Nestra run \(preAuthDetail.runId)")
+
+        // Revalidate BOTH fresh run summary AND live detail AFTER biometric authorization to close mid-prompt transitions.
+        await refreshNode(node)
+        try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
+        let postAuthDetail = try await api.fetchRunDetail(runKey: runKey)
+        // Revalidate live summary synchronously AFTER awaiting detail (zero suspension points before startRun!)
+        // so a concurrent refresh publishing RUNNING while detail was in flight blocks POST /actions/start.
+        try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
+        try assertReadyForRetryStart(postAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
+
+        let res = try await api.startRun(runKey: runKey)
+        await refreshNode(node)
+        guard res.ok && res.noop != true && (res.started == true || res.status == "RUNNING") else {
+            throw NestraError.httpError(409, res.error ?? res.message ?? "run_not_started_\(res.status ?? "noop")")
+        }
         return res
+    }
+
+    private func assertSummaryReadyForRetryStart(nodeId: String, runKey: String) throws {
+        guard nodeStatuses[nodeId]?.online == true else {
+            throw NestraError.httpError(503, "node_offline_for_retry_start")
+        }
+        guard let summary = (runsByNode[nodeId] ?? []).first(where: { $0.runKey == runKey }) else {
+            throw NestraError.httpError(409, "run_not_ready_for_retry_start")
+        }
+        if let summaryNodeId = summary.nodeId, summaryNodeId != nodeId {
+            throw NestraError.httpError(409, "run_identity_mismatch")
+        }
+        guard summary.isExplicitlyReadyForInitialStart else {
+            throw NestraError.httpError(409, "run_not_ready_for_retry_start")
+        }
+    }
+
+    private func assertReadyForRetryStart(
+        _ detail: RunDetail,
+        expectedRunKey: String,
+        expectedNodeId: String
+    ) throws {
+        guard detail.runKey == expectedRunKey else {
+            throw NestraError.httpError(409, "run_identity_mismatch")
+        }
+        if let detailNodeId = detail.nodeId, detailNodeId != expectedNodeId {
+            throw NestraError.httpError(409, "run_identity_mismatch")
+        }
+        guard detail.isExplicitlyReadyForInitialStart else {
+            throw NestraError.httpError(409, "run_not_ready_for_retry_start")
+        }
+    }
+
+    private func draftApprovalKey(nodeId: String, draftId: String) -> String {
+        "\(nodeId)::\(draftId)"
+    }
+
+    private func recordApprovedDraft(_ draft: PlanDraft, on nodeId: String, runKey: String) {
+        approvedDraftRunKeys[draftApprovalKey(nodeId: nodeId, draftId: draft.draftId)] = runKey
+        let updated = draft.markingApproved(runKey: runKey)
+        var list = draftsByNode[nodeId] ?? []
+        if let idx = list.firstIndex(where: { $0.draftId == draft.draftId }) {
+            list[idx] = updated
+        } else {
+            list.insert(updated, at: 0)
+        }
+        draftsByNode[nodeId] = list
+    }
+
+    private func normalizeDrafts(_ incoming: [PlanDraft], for nodeId: String) -> [PlanDraft] {
+        var result: [PlanDraft] = []
+        var seen = Set<String>()
+        for d in incoming where d.nodeId == nodeId {
+            let key = draftApprovalKey(nodeId: nodeId, draftId: d.draftId)
+            if d.approved, let rk = d.approvedRunKey, !rk.isEmpty {
+                approvedDraftRunKeys[key] = rk
+                result.append(d)
+            } else if let knownRk = approvedDraftRunKeys[key] {
+                result.append(d.markingApproved(runKey: knownRk))
+            } else {
+                result.append(d)
+            }
+            seen.insert(d.draftId)
+        }
+        // Preserve any locally confirmed approved draft that wasn't yet returned by a lagging host list.
+        for existing in draftsByNode[nodeId] ?? [] where existing.nodeId == nodeId && !seen.contains(existing.draftId) {
+            let key = draftApprovalKey(nodeId: nodeId, draftId: existing.draftId)
+            if let knownRk = approvedDraftRunKeys[key] {
+                result.insert(existing.markingApproved(runKey: knownRk), at: 0)
+            }
+        }
+        return result
     }
 
     public func triggerRunAction(node: PairedNodeConfig, runKey: String, action: String) async throws -> RunActionResult {

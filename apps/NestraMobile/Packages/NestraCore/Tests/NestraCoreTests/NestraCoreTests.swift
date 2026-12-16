@@ -622,4 +622,591 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(committed.answer, "Hold", "Must display runner's authoritative committed answer, NEVER the superseded mobile answer!")
         XCTAssertTrue(committed.wasSuperseded, "Must explicitly flag that mobile's submission was superseded!")
     }
+
+    func testMorningDigestDecodingAndStaleEvidenceGuard() throws {
+        func makeDetailJSON(isRunning: Bool, status: String, runId: String, digestJSON: String?) -> Data {
+            let dig = digestJSON ?? "null"
+            return Data("""
+            {
+              "run_key": "rk1",
+              "host_name": "mini",
+              "run_id": "\(runId)",
+              "status": "\(status)",
+              "persisted_status": "\(status)",
+              "is_running": \(isRunning ? "true" : "false"),
+              "goal": "Ship cleanly",
+              "milestones": [],
+              "milestones_done": 1,
+              "milestones_total": 2,
+              "sessions_used": 1,
+              "sessions_limit": 4,
+              "wall_used_s": 12.5,
+              "wall_limit_s": 600.0,
+              "evidence": {"images": [], "challenges": [], "worker_logs": [], "has_final_report": false, "has_digest": true},
+              "journal": [],
+              "digest": \(dig),
+              "pending_answers": [],
+              "answered_questions": {},
+              "committed_answers_by_idem": {}
+            }
+            """.utf8)
+        }
+
+        let validDigest = """
+        {"run_id": "demo-run", "status": "BLOCKED", "branch": "nestra/autopilot-demo-run", "milestone": "M2", "blockers": ["CHALLENGE unavailable"], "next_decision": "Check reviewer availability and resume."}
+        """
+        let dec = JSONDecoder()
+
+        // 1) Matching stopped run -> validMorningDigest is visible
+        let dOk = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: false, status: "BLOCKED", runId: "demo-run", digestJSON: validDigest))
+        XCTAssertEqual(dOk.validMorningDigest?.nextDecision, "Check reviewer availability and resume.")
+        XCTAssertEqual(dOk.validMorningDigest?.blockers, ["CHALLENGE unavailable"])
+
+        // 2) Active running run -> stale digest MUST be hidden
+        let dRunning = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: true, status: "BLOCKED", runId: "demo-run", digestJSON: validDigest))
+        XCTAssertNil(dRunning.validMorningDigest)
+
+        // 3) Status mismatch (e.g. resumed & completed while old BLOCKED digest lingers) -> MUST be hidden
+        let dStatusMismatch = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: false, status: "COMPLETED", runId: "demo-run", digestJSON: validDigest))
+        XCTAssertNil(dStatusMismatch.validMorningDigest)
+
+        // 4) Run ID mismatch -> MUST be hidden
+        let dRunMismatch = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: false, status: "BLOCKED", runId: "other-run", digestJSON: validDigest))
+        XCTAssertNil(dRunMismatch.validMorningDigest)
+
+        // 5) Malformed optional digest payloads MUST NOT break RunDetail decoding
+        for malformed in [
+            #"{"run_id": "demo-run", "status": "BLOCKED", "blockers": [null], "next_decision": "Resume"}"#,
+            #"{"run_id": "demo-run", "status": "BLOCKED", "blockers": "not-an-array", "next_decision": "Resume"}"#,
+            #"{"run_id": "demo-run", "status": "BLOCKED", "blockers": [], "next_decision": 12345}"#,
+            #""not-an-object""#
+        ] {
+            let decoded = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: false, status: "BLOCKED", runId: "demo-run", digestJSON: malformed))
+            XCTAssertEqual(decoded.runId, "demo-run")
+            XCTAssertNil(decoded.digest)
+            XCTAssertNil(decoded.validMorningDigest)
+        }
+    }
+
+    @MainActor
+    func testPlanToRunRecoveryPartialStartRetryAndProjectIsolation() async throws {
+        let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
+        let harness = #"""
+        import http.server, json, shutil, subprocess, sys, tempfile, threading, urllib.request, urllib.error
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import nestra_qr as nqr, nestra_ui as ui
+
+        tmp = Path(tempfile.mkdtemp(prefix="nestra-p2r-"))
+        def mkrepo(name):
+            r = tmp / name; r.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(r), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(r), check=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(r), check=True)
+            (r / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(r), check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(r), check=True, capture_output=True)
+            return r
+
+        repo_a = mkrepo("repo_a")
+        repo_b = mkrepo("repo_b")
+        w = tmp / "w.py"
+        w.write_text("from pathlib import Path\nPath('tests').mkdir(exist_ok=True)\nPath('tests/test_m1_ok.py').write_text('import unittest\\nclass T(unittest.TestCase):\\n    def test_a(self): self.assertTrue(True)\\n')\n", encoding="utf-8")
+
+        runs_root = tmp / "runs"; auth_dir = tmp / "auth"
+        srv, _ = ui.start_ui_server(runs_root=runs_root, auth_dir=auth_dir, host="127.0.0.1", port=0)
+        srv.worker_argv = [sys.executable, str(w)]
+        srv.project_registry.register(project_id="proj-a", repo_path=repo_a, label="Project A")
+        srv.project_registry.register(project_id="proj-b", repo_path=repo_b, label="Project B")
+        ch = srv.device_store.create_pairing_challenge(scopes=["read", "chat", "decide"], label="Phone")
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+        # Thin reverse proxy that can fail /start ONCE to test partial-success approve-then-retry-start!
+        fail_next_start = [True]
+        backend_port = srv.server_port
+
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def _forward(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length > 0 else None
+                if self.command == "POST" and self.path.endswith("/start") and fail_next_start[0]:
+                    fail_next_start[0] = False
+                    raw = json.dumps({"error": "injected_start_failure"}).encode()
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                req = urllib.request.Request(f"http://127.0.0.1:{backend_port}{self.path}", data=body, method=self.command)
+                for k in ("Authorization", "Content-Type", "Accept"):
+                    v = self.headers.get(k)
+                    if v: req.add_header(k, v)
+                req.add_header("Origin", f"http://127.0.0.1:{backend_port}")
+                req.add_header("Host", f"127.0.0.1:{backend_port}")
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        raw = resp.read()
+                        self.send_response(resp.status)
+                        self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                except urllib.error.HTTPError as e:
+                    raw = e.read()
+                    self.send_response(e.code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+            def do_GET(self): self._forward()
+            def do_POST(self): self._forward()
+            def log_message(self, *a): pass
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{proxy.server_port}"
+        pair_uri = nqr.build_pairing_uri(origin=origin, node_id=srv.node_id, code=ch["code"], scopes=ch["scopes"], expires_at=ch["expires_at"], label="Phone")
+        print(json.dumps({"pair_uri": pair_uri}), flush=True)
+        sys.stdin.readline()
+        proxy.shutdown(); srv.shutdown(); srv.server_close(); shutil.rmtree(tmp, ignore_errors=True)
+        """#
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", harness, scriptsDir]
+        let outPipe = Pipe(); let inPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardInput = inPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data("q\n".utf8))
+                proc.terminate()
+            }
+        }
+        var buf = Data()
+        while true {
+            let b = outPipe.fileHandleForReading.readData(ofLength: 1)
+            if b.isEmpty || b[0] == 0x0A { break }
+            buf.append(b)
+        }
+        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let payload = try PairingURIParser.parse(try XCTUnwrap(boot["pair_uri"] as? String))
+
+        let tokenStore = InMemoryTokenStore()
+        let metaStore = InMemoryMetadataStore()
+        let biometrics = MockBiometricGate(shouldApprove: true)
+        let coord1 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics)
+        let paired = try await coord1.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+        let api = try coord1.client(for: paired)
+
+        // Create drafts across two distinct projects -> verify strict project isolation
+        let draftA = try await api.createPlanDraft(projectId: "proj-a", vision: "Build feature alpha cleanly.")
+        let draftB = try await api.createPlanDraft(projectId: "proj-b", vision: "Build feature beta cleanly.")
+        await coord1.refreshDrafts(for: paired)
+        XCTAssertEqual(coord1.drafts(for: paired.nodeId, projectId: "proj-a").map(\.draftId), [draftA.draftId])
+        XCTAssertEqual(coord1.drafts(for: paired.nodeId, projectId: "proj-b").map(\.draftId), [draftB.draftId])
+
+        // Partial success: approve succeeds (201), start fails (500 injected) -> runKey preserved, NO re-approval!
+        let outcome = try await coord1.approveAndStartDraft(node: paired, draft: draftA, runId: "p2r-alpha", startImmediately: true)
+        XCTAssertTrue(outcome.approval.approved)
+        XCTAssertTrue(outcome.needsManualRetryStart)
+        XCTAssertFalse(outcome.approval.runKey.isEmpty)
+
+        // Simulate COLD APP RESTART (brand-new coordinator sharing only Keychain + metadata!)
+        let coord2 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics)
+        await coord2.refreshAll()
+        let recoveredA = try XCTUnwrap(coord2.drafts(for: paired.nodeId, projectId: "proj-a").first(where: { $0.draftId == draftA.draftId }))
+        XCTAssertTrue(recoveredA.approved)
+        XCTAssertEqual(recoveredA.approvedRunKey, outcome.approval.runKey)
+        XCTAssertEqual(coord2.lifecyclePhase(for: recoveredA), .approvedReady(runKey: outcome.approval.runKey))
+        XCTAssertNotNil(coord2.federatedRun(nodeId: paired.nodeId, runKey: outcome.approval.runKey), "Open Run must resolve immediately after restart")
+
+        // Biometric denial MUST block Retry Start
+        biometrics.setApproved(false)
+        do {
+            _ = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
+            XCTFail("Expected biometric failure to block Retry Start")
+        } catch let err as NestraError {
+            if case .biometricsFailed = err {} else { XCTFail("Expected .biometricsFailed, got \(err)") }
+        }
+
+        // Biometric approval -> Retry Start succeeds cleanly (second call fails closed once run is no longer READY!)
+        biometrics.setApproved(true)
+        let startRes = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
+        XCTAssertTrue(startRes.ok)
+        // Wait briefly for worker to run/complete and verify Retry Start is refused when no longer READY
+        try await Task.sleep(nanoseconds: 700_000_000)
+        await coord2.refreshAll()
+        do {
+            _ = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
+            XCTFail("Retry Start must fail closed once run is no longer READY")
+        } catch let err as NestraError {
+            if case .httpError(409, let msg) = err {
+                XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+            } else {
+                XCTFail("Expected 409 run_not_ready_for_retry_start, got \(err)")
+            }
+        }
+    }
+
+    @MainActor
+    func testHardenedPlanToRunGuardsOutOfOrderRefreshAndStrictProjectIsolation() async throws {
+        // Controlled Python mock host testing all 6 adversarial state/race invariants:
+        // 1) 201 approve -> 500 start -> 503 drafts still records approval locally (never regresses to .draft)
+        // 2) Retry Start rejects: BLOCKED+persisted READY, missing is_running/sessions_used,
+        //    mismatched detail.run_key, mid-FaceID transition READY->BLOCKED, and 200 noop COMPLETED
+        // 3) Out-of-order slow READY refresh cannot regress newer RUNNING lifecycle
+        // 4) Empty project selection returns [] and foreign-node drafts are excluded
+        let serverCode = #"""
+        import http.server, json, sys, threading, time
+
+        state = {
+            "mode": "approve_500_drafts_503",
+            "detail_override": None,
+            "detail_seq": [],
+            "detail_delay_on_call": 0,
+            "detail_calls": 0,
+            "start_response": None,
+            "runs_calls": 0,
+            "start_posts": 0,
+            "approve_posts": 0,
+            "node_id": "node-primary",
+        }
+        lock = threading.Lock()
+
+        def base_draft(did="d-1", pid="proj-a", nid="node-primary", approved=False, rk=None):
+            return {
+                "draft_id": did, "version": 1, "immutable": True, "node_id": nid,
+                "project_id": pid, "base_commit": "abc123def456", "plan_sha256": "deadbeef1234",
+                "suggested_run_id": "r-1", "planner_status": "ok", "goal": f"Goal {did}",
+                "milestones": [], "criteria": [], "secrets": [],
+                "approved": approved, "approved_run_key": rk,
+            }
+
+        def base_run(rk="rk-1", status="READY", persisted="READY", running=False, sessions=0):
+            return {
+                "node_id": "node-primary", "run_key": rk, "host_name": "mini", "run_id": "r-1",
+                "status": status, "persisted_status": persisted, "is_running": running,
+                "goal": "Goal d-1", "milestones_done": 0, "milestones_total": 1,
+                "sessions_used": sessions, "sessions_limit": 4,
+            }
+
+        def base_detail(rk="rk-1", nid="node-primary", status="READY", persisted="READY", running=False, sessions=0, omit=()):
+            d = {
+                "node_id": nid, "run_key": rk, "host_name": "mini", "run_id": "r-1",
+                "status": status, "persisted_status": persisted, "is_running": running,
+                "goal": "Goal d-1", "milestones": [], "milestones_done": 0, "milestones_total": 1,
+                "sessions_used": sessions, "sessions_limit": 4, "wall_used_s": 0.0, "wall_limit_s": 300.0,
+                "evidence": {"images": [], "challenges": [], "worker_logs": [], "has_final_report": False, "has_digest": False},
+                "journal": [], "pending_answers": [], "answered_questions": {}, "committed_answers_by_idem": {},
+            }
+            for k in omit:
+                d.pop(k, None)
+            return d
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _send(self, code, obj):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                if self.path == "/__control":
+                    with lock:
+                        for k, v in body.items():
+                            state[k] = v
+                    return self._send(200, {"ok": True, "start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
+                if self.path.endswith("/approve"):
+                    with lock:
+                        state["approve_posts"] += 1
+                    return self._send(201, {"approved": True, "run_key": "rk-1", "run_id": "r-1", "branch": "nestra/r-1"})
+                if self.path.endswith("/actions/start"):
+                    with lock:
+                        state["start_posts"] += 1
+                        sr = state["start_response"]
+                    if sr is not None:
+                        return self._send(sr["code"], sr["body"])
+                    return self._send(500, {"error": "injected_start_500"})
+                return self._send(404, {"error": "not_found"})
+
+            def do_GET(self):
+                if self.path == "/__stats":
+                    with lock:
+                        return self._send(200, {"start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
+                if self.path == "/api/v1/health":
+                    with lock:
+                        mode = state["mode"]
+                    if mode == "offline_all":
+                        return self._send(503, {"error": "node_temporarily_offline"})
+                    return self._send(200, {"ok": True, "version": "0.10.0-test", "node_id": "node-primary"})
+                if self.path == "/api/v1/inbox":
+                    return self._send(200, {"node_id": "node-primary", "items": []})
+                if self.path == "/api/v1/projects":
+                    return self._send(200, {"node_id": "node-primary", "projects": [{"project_id": "proj-a", "name": "A", "has_plan": False}]})
+                if self.path == "/api/v1/drafts":
+                    with lock:
+                        mode = state["mode"]
+                    if mode == "approve_500_drafts_503":
+                        return self._send(503, {"error": "drafts_temporarily_unavailable"})
+                    if mode == "foreign_drafts":
+                        return self._send(200, {"node_id": "node-primary", "drafts": [
+                            base_draft("d-1", "proj-a", "node-primary", True, "rk-1"),
+                            base_draft("d-foreign", "proj-a", "node-other", False, None),
+                            base_draft("d-b", "proj-b", "node-primary", False, None),
+                        ]})
+                    return self._send(200, {"node_id": "node-primary", "drafts": [base_draft("d-1", "proj-a", "node-primary", True, "rk-1")]})
+                if self.path == "/api/v1/runs":
+                    with lock:
+                        mode = state["mode"]
+                        state["runs_calls"] += 1
+                        call_no = state["runs_calls"]
+                    if mode == "summary_running":
+                        return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "RUNNING", "RUNNING", True, 1)]})
+                    if mode == "ooo_refresh":
+                        if call_no == 1:
+                            time.sleep(0.35)
+                            return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "READY", "READY", False, 0)]})
+                        return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "RUNNING", "RUNNING", True, 1)]})
+                    return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "READY", "READY", False, 0)]})
+                if self.path == "/api/v1/runs/rk-1":
+                    with lock:
+                        state["detail_calls"] += 1
+                        dc = state["detail_calls"]
+                        delay_on = state["detail_delay_on_call"]
+                        if state["detail_seq"]:
+                            d = state["detail_seq"].pop(0)
+                        elif state["detail_override"] is not None:
+                            d = state["detail_override"]
+                        else:
+                            d = base_detail()
+                    if delay_on and dc == delay_on:
+                        time.sleep(0.28)
+                    return self._send(200, d)
+                return self._send(404, {"error": "not_found"})
+
+            def log_message(self, *a): pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        print(json.dumps({"origin": f"http://127.0.0.1:{srv.server_port}"}), flush=True)
+        sys.stdin.readline()
+        srv.shutdown(); srv.server_close()
+        """#
+
+        final class CallbackBiometricGate: BiometricAuthorizer, @unchecked Sendable {
+            var onAuthorize: (@Sendable () -> Void)?
+            func authorize(reason: String) async throws {
+                onAuthorize?()
+            }
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", serverCode]
+        let outPipe = Pipe(); let inPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardInput = inPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data("q\n".utf8))
+                proc.terminate()
+            }
+        }
+        var buf = Data()
+        while true {
+            let b = outPipe.fileHandleForReading.readData(ofLength: 1)
+            if b.isEmpty || b[0] == 0x0A { break }
+            buf.append(b)
+        }
+        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let origin = try XCTUnwrap(boot["origin"] as? String)
+
+        func postControl(_ body: [String: Any]) async throws {
+            var req = URLRequest(url: URL(string: "\(origin)/__control")!)
+            req.httpMethod = "POST"
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            _ = try await URLSession.shared.data(for: req)
+        }
+        func fetchStartPosts() async throws -> Int {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: "\(origin)/__stats")!)
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return obj["start_posts"] as? Int ?? -1
+        }
+
+        let tokenStore = InMemoryTokenStore()
+        try tokenStore.saveToken("tok-primary", for: "node-primary")
+        let node = PairedNodeConfig(
+            nodeId: "node-primary",
+            origin: origin,
+            displayName: "Primary",
+            deviceId: "dev-primary",
+            scopes: ["read", "chat", "decide"]
+        )
+        let meta = InMemoryMetadataStore()
+        meta.saveNodes([node])
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("nestra-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let bioGate = CallbackBiometricGate()
+        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: meta, biometricGate: bioGate, cache: OfflineSummaryCache(directory: cacheDir))
+
+        let unapprovedDraft = PlanDraft(
+            draftId: "d-1", version: 1, immutable: true, nodeId: "node-primary", projectId: "proj-a",
+            baseCommit: "abc123def456", planSha256: "deadbeef1234", suggestedRunId: "r-1",
+            plannerStatus: "ok", goal: "Goal d-1", milestones: [], criteria: [],
+            permissions: nil, limits: nil, secrets: [], createdAt: nil,
+            approved: false, approvedRunKey: nil
+        )
+
+        // 1) P1 #1: 201 approve -> 500 start -> 503 drafts MUST record approval immediately & never stay .draft!
+        let outcome = try await coord.approveAndStartDraft(node: node, draft: unapprovedDraft, runId: "r-1", startImmediately: true)
+        XCTAssertTrue(outcome.approval.approved)
+        XCTAssertTrue(outcome.needsManualRetryStart)
+        let cachedAfter503 = try XCTUnwrap(coord.drafts(for: "node-primary", projectId: "proj-a").first(where: { $0.draftId == "d-1" }))
+        XCTAssertTrue(cachedAfter503.approved, "Approval must survive 503 /drafts refresh failure")
+        XCTAssertEqual(cachedAfter503.approvedRunKey, "rk-1")
+        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .approvedReady(runKey: "rk-1"))
+        // Even passing the OLD unapprovedDraft struct must resolve via coordinator's authoritative ledger!
+        XCTAssertEqual(coord.lifecyclePhase(for: unapprovedDraft), .approvedReady(runKey: "rk-1"))
+
+        let postsAfterApprove = try await fetchStartPosts()
+        XCTAssertEqual(postsAfterApprove, 1)
+
+        // 2) P1 #2: Retry Start MUST reject contradictory/missing/mismatched/mid-FaceID-changed states with ZERO POSTs!
+        let baseDetailDict: [String: Any] = [
+            "node_id": "node-primary", "run_key": "rk-1", "host_name": "mini", "run_id": "r-1",
+            "status": "READY", "persisted_status": "READY", "is_running": false, "goal": "Goal d-1",
+            "milestones": [], "milestones_done": 0, "milestones_total": 1,
+            "sessions_used": 0, "sessions_limit": 4, "wall_used_s": 0.0, "wall_limit_s": 300.0,
+            "evidence": ["images": [], "challenges": [], "worker_logs": [], "has_final_report": false, "has_digest": false],
+            "journal": [], "pending_answers": [], "answered_questions": [:], "committed_answers_by_idem": [:]
+        ]
+
+        // 2a) BLOCKED + persisted READY
+        var blockedPersistedReady = baseDetailDict
+        blockedPersistedReady["status"] = "BLOCKED"
+        try await postControl(["mode": "normal", "detail_override": blockedPersistedReady])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject BLOCKED + persisted READY")
+        } catch NestraError.httpError(409, _) {}
+
+        // 2b) Missing is_running
+        var missingRunning = baseDetailDict
+        missingRunning.removeValue(forKey: "is_running")
+        try await postControl(["detail_override": missingRunning])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject missing is_running")
+        } catch NestraError.httpError(409, _) {}
+
+        // 2c) Missing sessions_used
+        var missingSessions = baseDetailDict
+        missingSessions.removeValue(forKey: "sessions_used")
+        try await postControl(["detail_override": missingSessions])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject missing sessions_used")
+        } catch NestraError.httpError(409, _) {}
+
+        // 2d) Mismatched detail.run_key
+        var wrongRunKey = baseDetailDict
+        wrongRunKey["run_key"] = "rk-other"
+        try await postControl(["detail_override": wrongRunKey])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject mismatched run_key")
+        } catch NestraError.httpError(409, let msg) {
+            XCTAssertEqual(msg, "run_identity_mismatch")
+        }
+
+        // 2e) Transition READY -> BLOCKED DURING Face ID prompt -> post-biometric revalidation blocks POST!
+        try await postControl(["detail_override": NSNull(), "detail_seq": [baseDetailDict, blockedPersistedReady]])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject mid-FaceID READY -> BLOCKED transition")
+        } catch NestraError.httpError(409, let msg) {
+            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+        }
+
+        // 2e-2) Explicitly empty persisted_status "" MUST be rejected
+        var emptyPersisted = baseDetailDict
+        emptyPersisted["persisted_status"] = ""
+        try await postControl(["mode": "normal", "detail_override": emptyPersisted, "detail_seq": []])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject explicitly empty persisted_status")
+        } catch NestraError.httpError(409, let msg) {
+            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+        }
+
+        // 2e-3) Contradictory fresh run summary (RUNNING, sessions=1) while detail says READY MUST be rejected!
+        try await postControl(["mode": "summary_running", "detail_override": baseDetailDict, "detail_seq": []])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject contradictory RUNNING run summary even when detail says READY")
+        } catch NestraError.httpError(409, let msg) {
+            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+        }
+
+        // 2e-4) Concurrent refresh publishes RUNNING while post-auth detail (delayed READY) is suspended -> MUST block POST!
+        try await postControl(["mode": "normal", "detail_override": baseDetailDict, "detail_seq": [], "detail_calls": 0, "detail_delay_on_call": 2])
+        let concurrentRefreshTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            try? await postControl(["mode": "summary_running"])
+            _ = await coord.refreshNode(node)
+        }
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject retry when concurrent refresh publishes RUNNING during suspended post-auth detail fetch")
+        } catch NestraError.httpError(409, let msg) {
+            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+        }
+        await concurrentRefreshTask.value
+        try await postControl(["mode": "normal", "detail_delay_on_call": 0])
+
+        // Confirm ZERO additional /actions/start POSTs across all eight rejected attempts!
+        let postsAfterRejects = try await fetchStartPosts()
+        XCTAssertEqual(postsAfterRejects, 1, "Rejected retries must NEVER hit POST /actions/start")
+
+        // 2f) Backend returns 200 { ok: true, noop: true, status: "COMPLETED" } -> must NOT report success!
+        try await postControl([
+            "detail_override": baseDetailDict,
+            "detail_seq": [],
+            "start_response": ["code": 200, "body": ["ok": true, "noop": true, "status": "COMPLETED"]]
+        ])
+        do {
+            _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
+            XCTFail("Must reject 200 noop COMPLETED as non-started")
+        } catch NestraError.httpError(409, _) {}
+
+        // 3) P2 #1: Out-of-order delayed READY refresh MUST NOT regress newer RUNNING lifecycle OR offline cache!
+        try await postControl(["mode": "ooo_refresh", "runs_calls": 0])
+        let slowTask = Task { @MainActor in
+            _ = await coord.refreshNode(node) // call 1: sleeps 350ms then returns READY
+        }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        _ = await coord.refreshNode(node) // call 2: returns RUNNING immediately
+        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"))
+        await slowTask.value
+        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"), "Delayed READY response must NEVER overwrite newer RUNNING state")
+
+        // Next refresh goes offline -> OfflineSummaryCache MUST still restore RUNNING, NEVER stale READY!
+        try await postControl(["mode": "offline_all"])
+        _ = await coord.refreshNode(node)
+        XCTAssertEqual(coord.nodeStatuses["node-primary"]?.usingOfflineCache, true)
+        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"), "Offline recovery must NEVER regress to stale READY snapshot")
+
+        // 4) P2 #2: Strict project isolation (nil/empty returns []) & foreign-node drafts excluded!
+        try await postControl(["mode": "foreign_drafts"])
+        await coord.refreshDrafts(for: node)
+        XCTAssertTrue(coord.drafts(for: "node-primary", projectId: nil).isEmpty, "Nil project must not expose drafts")
+        XCTAssertTrue(coord.drafts(for: "node-primary", projectId: "").isEmpty, "Empty project must not expose drafts")
+        XCTAssertEqual(coord.drafts(for: "node-primary", projectId: "proj-a").map(\.draftId), ["d-1"], "Foreign-node draft must be excluded")
+    }
 }

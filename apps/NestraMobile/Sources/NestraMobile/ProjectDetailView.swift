@@ -19,6 +19,9 @@ struct ProjectDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
+                if let digest = detail?.validMorningDigest {
+                    morningDigestCard(digest)
+                }
                 controlsCard
                 if !livingEyesImages.isEmpty {
                     livingEyesCard
@@ -82,6 +85,48 @@ struct ProjectDetailView: View {
                 Text(reason)
                     .font(.footnote)
                     .foregroundStyle(NestraTheme.amber)
+            }
+        }
+        .padding()
+        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func morningDigestCard(_ digest: MorningDigest) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Morning Digest", systemImage: "sun.horizon.fill")
+                    .font(.headline)
+                    .foregroundStyle(NestraTheme.slate)
+                Spacer()
+                if let st = digest.status {
+                    StatusPill(status: st)
+                }
+            }
+            if let next = digest.nextDecision, !next.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Next Decision")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NestraTheme.muted)
+                    Text(next)
+                        .font(.subheadline)
+                        .foregroundStyle(NestraTheme.slate)
+                }
+            }
+            if !digest.blockers.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Blockers")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NestraTheme.amber)
+                    ForEach(Array(digest.blockers.prefix(4).enumerated()), id: \.offset) { _, blocker in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text("•")
+                                .foregroundStyle(NestraTheme.amber)
+                            Text(digest.milestone.map { "\($0) — \(blocker)" } ?? blocker)
+                                .font(.caption)
+                                .foregroundStyle(NestraTheme.slate)
+                        }
+                    }
+                }
             }
         }
         .padding()

@@ -315,6 +315,7 @@ struct InboxView: View {
         defer { submittingId = nil }
         do {
             _ = try await coordinator.submitDecision(item: fed, answer: text, resume: true)
+            NestraHaptics.success()
             answersById.removeValue(forKey: fed.id)
         } catch {
             errorMessage = error.localizedDescription
@@ -331,9 +332,12 @@ struct ChatAndPlanView: View {
     @State private var question = ""
     @State private var vision = ""
     @State private var messages: [ConsultMessage] = []
-    @State private var activeDraft: PlanDraft?
+    @State private var selectedDraftId: String?
+    @State private var fallbackDraft: PlanDraft?
     @State private var draftRunId = ""
     @State private var statusBanner: String?
+    @State private var openedRun: FederatedRunItem?
+    @State private var selectionEpoch = 0
     @State private var isBusy = false
 
     var body: some View {
@@ -354,6 +358,9 @@ struct ChatAndPlanView: View {
             }
             .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Chat")
+            .navigationDestination(item: $openedRun) { runItem in
+                ProjectDetailView(coordinator: coordinator, item: runItem)
+            }
         }
     }
 
@@ -421,7 +428,17 @@ struct ChatAndPlanView: View {
             Section("Target Node & Registered Project") {
                 Picker("Node", selection: Binding(
                     get: { selectedNode?.nodeId ?? "" },
-                    set: { selectedNodeId = $0; selectedProjectId = nil }
+                    set: { newId in
+                        selectionEpoch += 1
+                        selectedNodeId = newId
+                        selectedProjectId = nil
+                        selectedDraftId = nil
+                        fallbackDraft = nil
+                        statusBanner = nil
+                        if let node = coordinator.nodes.first(where: { $0.nodeId == newId }) {
+                            Task { await coordinator.refreshDrafts(for: node) }
+                        }
+                    }
                 )) {
                     ForEach(coordinator.nodes) { n in
                         Text(n.displayName).tag(n.nodeId)
@@ -435,8 +452,14 @@ struct ChatAndPlanView: View {
                             .foregroundStyle(NestraTheme.muted)
                     } else {
                         Picker("Project", selection: Binding(
-                            get: { selectedProjectId ?? projs.first?.projectId ?? "" },
-                            set: { selectedProjectId = $0 }
+                            get: { activeProjectId ?? "" },
+                            set: { newPid in
+                                selectionEpoch += 1
+                                selectedProjectId = newPid
+                                selectedDraftId = nil
+                                fallbackDraft = nil
+                                statusBanner = nil
+                            }
                         )) {
                             ForEach(projs) { p in
                                 Text(p.name).tag(p.projectId)
@@ -456,8 +479,60 @@ struct ChatAndPlanView: View {
                 .tint(NestraTheme.teal)
             }
 
-            if let draft = activeDraft {
+            if let node = selectedNode {
+                let recent = coordinator.drafts(for: node.nodeId, projectId: activeProjectId)
+                if !recent.isEmpty {
+                    Section("Recent Plans") {
+                        ForEach(recent) { item in
+                            let phase = coordinator.lifecyclePhase(for: item)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button {
+                                    selectionEpoch += 1
+                                    selectedDraftId = item.draftId
+                                    fallbackDraft = item
+                                    draftRunId = item.suggestedRunId ?? "mobile-\(Int(Date().timeIntervalSince1970))"
+                                    statusBanner = nil
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(item.draftId)
+                                                .font(.caption.monospaced().weight(.semibold))
+                                                .foregroundStyle(NestraTheme.muted)
+                                            Spacer()
+                                            StatusPill(status: phaseBadgeStatus(phase))
+                                        }
+                                        Text(item.goal)
+                                            .font(.subheadline)
+                                            .foregroundStyle(NestraTheme.slate)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                if let rk = phase.runKey, let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: rk) {
+                                    Button {
+                                        openedRun = fedRun
+                                    } label: {
+                                        Label("Open Run (\(fedRun.run.runId))", systemImage: "arrow.up.right.square")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .tint(NestraTheme.teal)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
+
+            if let draft = resolvedActiveDraft, let node = selectedNode {
+                let phase = coordinator.lifecyclePhase(for: draft)
                 Section("Draft Review (\(draft.draftId))") {
+                    HStack {
+                        Text("State").font(.caption.weight(.semibold)).foregroundStyle(NestraTheme.muted)
+                        Spacer()
+                        StatusPill(status: phaseBadgeStatus(phase))
+                    }
                     if draft.plannerStatus == "model_unavailable" {
                         Text("Host planner LLM unavailable — deterministic behavioral draft generated. Inspect checks before approving.")
                             .font(.caption)
@@ -516,17 +591,64 @@ struct ChatAndPlanView: View {
                             Text(ms.task).font(.caption).foregroundStyle(NestraTheme.muted)
                         }
                     }
-                    TextField("Run ID", text: $draftRunId)
-                        .textInputAutocapitalization(.never)
-                    Button {
-                        Task { await approveActiveDraft(draft) }
-                    } label: {
-                        Label("Approve with Face ID & Start", systemImage: "faceid")
-                            .frame(maxWidth: .infinity)
+
+                    switch phase {
+                    case .draft:
+                        TextField("Run ID", text: $draftRunId)
+                            .textInputAutocapitalization(.never)
+                        Button {
+                            Task { await approveActiveDraft(draft) }
+                        } label: {
+                            Label("Approve with Face ID & Start", systemImage: "faceid")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(NestraTheme.teal)
+                        .disabled(isBusy || draftRunId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    case .approvedReady(let rk):
+                        Button {
+                            Task { await retryStartDraft(draft, on: node) }
+                        } label: {
+                            Label("Retry Start with Face ID", systemImage: "faceid")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(NestraTheme.amber)
+                        .disabled(isBusy)
+
+                        if let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: rk) {
+                            Button {
+                                openedRun = fedRun
+                            } label: {
+                                Label("Open Run", systemImage: "arrow.up.right.square")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(NestraTheme.teal)
+                        }
+
+                    case .started(let rk, _):
+                        if let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: rk) {
+                            Button {
+                                openedRun = fedRun
+                            } label: {
+                                Label("Open Run (\(fedRun.run.runId))", systemImage: "arrow.up.right.square")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(NestraTheme.teal)
+                        }
+
+                    case .approvedUnlinked:
+                        Button {
+                            Task { _ = await coordinator.refreshNode(node) }
+                        } label: {
+                            Label("Refresh Host State", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
-                    .disabled(isBusy || draftRunId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
 
@@ -537,6 +659,39 @@ struct ChatAndPlanView: View {
                         .foregroundStyle(NestraTheme.slate)
                 }
             }
+        }
+        .task(id: selectedNode?.nodeId) {
+            if let node = selectedNode {
+                await coordinator.refreshDrafts(for: node)
+            }
+        }
+    }
+
+    private var activeProjectId: String? {
+        guard let node = selectedNode else { return nil }
+        let projs = coordinator.projectsByNode[node.nodeId] ?? []
+        if let pid = selectedProjectId, projs.contains(where: { $0.projectId == pid }) {
+            return pid
+        }
+        return projs.first?.projectId
+    }
+
+    private var resolvedActiveDraft: PlanDraft? {
+        guard let node = selectedNode, let pid = activeProjectId, let did = selectedDraftId else { return nil }
+        if let live = coordinator.drafts(for: node.nodeId, projectId: pid).first(where: { $0.draftId == did }) {
+            return live
+        }
+        if let fb = fallbackDraft, fb.draftId == did, fb.nodeId == node.nodeId, fb.projectId == pid {
+            return fb
+        }
+        return nil
+    }
+
+    private func phaseBadgeStatus(_ phase: DraftLifecyclePhase) -> String {
+        switch phase {
+        case .draft: return "DRAFT"
+        case .approvedReady, .approvedUnlinked: return "APPROVED_READY"
+        case .started(_, let st): return st
         }
     }
 
@@ -577,34 +732,121 @@ struct ChatAndPlanView: View {
     }
 
     private func generateDraft() async {
-        guard let node = selectedNode else { return }
-        let projs = coordinator.projectsByNode[node.nodeId] ?? []
-        guard let pid = selectedProjectId ?? projs.first?.projectId else { return }
+        guard let node = selectedNode, let pid = activeProjectId else { return }
+        let epoch = selectionEpoch
+        let targetNodeId = node.nodeId
+        let targetPid = pid
+        let submittedVision = vision
         isBusy = true
         statusBanner = nil
         defer { isBusy = false }
         do {
             let api = try coordinator.client(for: node)
-            let draft = try await api.createPlanDraft(projectId: pid, vision: vision)
-            activeDraft = draft
+            let draft = try await api.createPlanDraft(projectId: targetPid, vision: submittedVision)
+            await coordinator.refreshDrafts(for: node)
+            guard selectionEpoch == epoch,
+                  selectedNode?.nodeId == targetNodeId,
+                  activeProjectId == targetPid else {
+                return
+            }
+            selectedDraftId = draft.draftId
+            fallbackDraft = draft
             draftRunId = draft.suggestedRunId ?? "mobile-\(Int(Date().timeIntervalSince1970))"
         } catch {
-            statusBanner = error.localizedDescription
+            if selectionEpoch == epoch && selectedNode?.nodeId == targetNodeId {
+                statusBanner = error.localizedDescription
+            }
         }
     }
 
     private func approveActiveDraft(_ draft: PlanDraft) async {
-        guard let node = selectedNode else { return }
+        guard let node = selectedNode, draft.nodeId == node.nodeId else { return }
+        let epoch = selectionEpoch
+        let targetNodeId = node.nodeId
+        let targetPid = activeProjectId
+        let capturedVision = vision
         isBusy = true
         statusBanner = nil
         defer { isBusy = false }
         do {
-            let res = try await coordinator.approveDraft(node: node, draft: draft, runId: draftRunId, startImmediately: true)
-            statusBanner = "Approved and started run \(res.runId)."
-            activeDraft = nil
-            vision = ""
+            let outcome = try await coordinator.approveAndStartDraft(
+                node: node,
+                draft: draft,
+                runId: draftRunId,
+                startImmediately: true
+            )
+            let updatedDraft = draft.markingApproved(runKey: outcome.approval.runKey)
+            let stillOnSameSelection = (
+                selectionEpoch == epoch &&
+                selectedNode?.nodeId == targetNodeId &&
+                activeProjectId == targetPid &&
+                selectedDraftId == draft.draftId
+            )
+            if stillOnSameSelection {
+                fallbackDraft = updatedDraft
+            }
+            if stillOnSameSelection && vision == capturedVision {
+                vision = ""
+            }
+            if outcome.started {
+                NestraHaptics.success()
+                if stillOnSameSelection {
+                    statusBanner = "Approved and started run \(outcome.approval.runId)."
+                    if let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: outcome.approval.runKey) {
+                        openedRun = fedRun
+                    }
+                }
+            } else if outcome.needsManualRetryStart {
+                NestraHaptics.warning()
+                if stillOnSameSelection {
+                    statusBanner = "Plan approved (\(outcome.approval.runId)), but start did not complete: \(outcome.startError ?? "unknown error"). Tap Retry Start with Face ID below."
+                }
+            } else {
+                NestraHaptics.success()
+                if stillOnSameSelection {
+                    statusBanner = "Approved run \(outcome.approval.runId)."
+                }
+            }
         } catch {
-            statusBanner = error.localizedDescription
+            if selectionEpoch == epoch && selectedNode?.nodeId == targetNodeId {
+                statusBanner = error.localizedDescription
+            }
+        }
+    }
+
+    private func retryStartDraft(_ draft: PlanDraft, on node: PairedNodeConfig) async {
+        let epoch = selectionEpoch
+        let targetNodeId = node.nodeId
+        let targetPid = activeProjectId
+        isBusy = true
+        statusBanner = nil
+        defer { isBusy = false }
+        do {
+            let res = try await coordinator.retryStartApprovedDraft(node: node, draft: draft)
+            guard res.ok && res.noop != true && (res.started == true || res.status == "RUNNING") else {
+                NestraHaptics.warning()
+                if selectionEpoch == epoch && selectedNode?.nodeId == targetNodeId {
+                    statusBanner = "Run did not start (\(res.status ?? "noop")). Host state refreshed."
+                }
+                return
+            }
+            NestraHaptics.success()
+            guard selectionEpoch == epoch,
+                  selectedNode?.nodeId == targetNodeId,
+                  activeProjectId == targetPid,
+                  selectedDraftId == draft.draftId else {
+                return
+            }
+            if let rk = coordinator.lifecyclePhase(for: draft).runKey,
+               let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: rk) {
+                statusBanner = "Started run \(fedRun.run.runId)."
+                openedRun = fedRun
+            }
+        } catch {
+            NestraHaptics.warning()
+            if selectionEpoch == epoch && selectedNode?.nodeId == targetNodeId {
+                statusBanner = error.localizedDescription
+            }
         }
     }
 }
