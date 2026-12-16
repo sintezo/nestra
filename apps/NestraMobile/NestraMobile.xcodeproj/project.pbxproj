@@ -13,7 +13,7 @@
 		AA0000010000000000000004 /* PairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000004 /* PairingViews.swift */; };
 		AA0000010000000000000005 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000005 /* ProjectDetailView.swift */; };
 		AA0000010000000000000006 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000006 /* RootTabView.swift */; };
-		AA0000010000000000000007 /* IdeaHiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000007 /* IdeaHiveView.swift */; };
+		AA0000010000000000000008 /* IdeaHiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000007 /* IdeaHiveView.swift */; };
 		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
 /* End PBXBuildFile section */
@@ -179,7 +179,7 @@
 				AA0000010000000000000004 /* PairingViews.swift in Sources */,
 				AA0000010000000000000005 /* ProjectDetailView.swift in Sources */,
 				AA0000010000000000000006 /* RootTabView.swift in Sources */,
-				AA0000010000000000000007 /* IdeaHiveView.swift in Sources */,
+				AA0000010000000000000008 /* IdeaHiveView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
