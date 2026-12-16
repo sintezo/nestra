@@ -1,0 +1,154 @@
+import NestraCore
+import SwiftUI
+
+struct ClusterButton: View {
+    let coordinator: NestraCoordinator
+    @State private var presented = false
+
+    var body: some View {
+        let online = coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.online == true }.count
+        let connected = online == coordinator.nodes.count
+        Button { presented = true } label: {
+            HStack(spacing: 7) {
+                Circle().fill(connected ? NestraTheme.emerald : NestraTheme.amber).frame(width: 8, height: 8)
+                Text("Cluster").font(.subheadline.weight(.semibold))
+                Text("\(online)/\(coordinator.nodes.count)").monospacedDigit().foregroundStyle(NestraTheme.muted)
+            }
+            .font(NestraTheme.Typography.label)
+            .foregroundStyle(NestraTheme.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.thinMaterial, in: Capsule())
+        }
+        .accessibilityLabel("Mac hosts, \(online) of \(coordinator.nodes.count) online")
+        .sheet(isPresented: $presented) {
+            HostsView(coordinator: coordinator)
+        }
+    }
+}
+
+private struct HostsView: View {
+    let coordinator: NestraCoordinator
+    @Environment(\.dismiss) private var dismiss
+    @State private var pairing: PairingEntry?
+    @State private var removing: PairedNodeConfig?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    ForEach(coordinator.nodes) { node in
+                        hostCard(node)
+                    }
+                    Button { pairing = .scan } label: {
+                        Label("Scan Mac QR", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle())
+                    Button("Enter code manually") { pairing = .manual }
+                        .frame(minHeight: 44)
+                    Label("Pairing stays in Keychain. Approvals require Face ID or Touch ID. Notifications hide project details.",
+                          systemImage: "lock.shield")
+                        .font(.footnote)
+                        .foregroundStyle(NestraTheme.muted)
+                }
+                .padding()
+            }
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle("Hosts & Pairing")
+            .toolbar { Button("Done") { dismiss() } }
+            .refreshable { await coordinator.refreshAndNotify() }
+            .sheet(item: $pairing) { entry in
+                PairingFlowSheet(coordinator: coordinator, scanFirst: entry == .scan)
+            }
+            .alert("Unpair this Mac?", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }
+            ), presenting: removing) { node in
+                Button("Unpair", role: .destructive) {
+                    Task { await coordinator.removeNode(node) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { node in
+                Text("You’ll need a new code to reconnect to \(node.displayName).")
+            }
+        }
+    }
+
+    private func hostCard(_ node: PairedNodeConfig) -> some View {
+        let status = coordinator.nodeStatuses[node.id]
+        let online = status?.online == true
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Image(systemName: "desktopcomputer").foregroundStyle(NestraTheme.cyan)
+                Text(node.displayName).font(.headline)
+                Spacer()
+                Text(online ? "Online" : status?.errorMessage == nil ? "Connecting" : "Offline")
+                    .font(NestraTheme.Typography.label)
+                    .foregroundStyle(online ? NestraTheme.emerald : NestraTheme.amber)
+            }
+            if let date = status?.lastUpdated {
+                Text("Last update \(date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.footnote).foregroundStyle(NestraTheme.muted)
+            }
+            Text(pairingAccess(node.scopes)).font(.subheadline)
+            Divider()
+            DisclosureGroup("Diagnostics") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(node.origin)
+                    Text("Mac ID: \(node.nodeId)")
+                    Text("Access: \(node.scopes.joined(separator: ", "))")
+                    if let version = status?.version { Text("Version: \(version)") }
+                    ForEach(coordinator.draftsByNode[node.id] ?? []) { plan in
+                        Text("\(plan.goal) · \(plan.draftId)")
+                        Text("Base commit · \(plan.baseCommit)")
+                        Text("Plan fingerprint · \(plan.planSha256)")
+                    }
+                    ForEach(coordinator.runs.filter { $0.node.id == node.id }) { item in
+                        Text("\(item.run.runId) · \(item.run.runKey)")
+                    }
+                }
+                .font(NestraTheme.Typography.code)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+            }
+            Button("Unpair Mac", role: .destructive) { removing = node }
+                .frame(minHeight: 44)
+        }
+        .font(.subheadline)
+        .nestraCard()
+    }
+}
+
+func pairingAccess(_ permissions: [String]) -> String {
+    permissions.map {
+        switch $0 {
+        case "read": "View projects"
+        case "chat": "Consult and plan"
+        case "decide": "Approve decisions"
+        case "admin": "Manage Mac access"
+        default: $0
+        }
+    }.joined(separator: " · ")
+}
+
+extension NestraCoordinator {
+    func refreshAndNotify() async {
+        let notes = await refreshAll()
+        await LocalNotificationBridge.postZeroContent(notes)
+    }
+}
+
+func mobileMessage(_ error: Error) -> String {
+    switch error as? NestraError {
+    case .biometricsUnavailable: "Enable Face ID or Touch ID on this device to continue."
+    case .biometricsFailed: "Verification didn’t finish. Try again when ready."
+    case .unauthorized, .missingToken: "Pair this device with your Mac again."
+    case .forbidden: "Your Mac hasn’t granted this device permission for that action."
+    case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
+    case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."
+    case .nodeMismatch, .redirectBlocked: "Couldn’t verify this Mac. Check the pairing details."
+    case .httpError(409, _): "The project changed. Refresh and review it before trying again."
+    case .httpError(400, _): "Check your entry and try again."
+    default: "Couldn’t confirm the result. Check your Mac and refresh."
+    }
+}

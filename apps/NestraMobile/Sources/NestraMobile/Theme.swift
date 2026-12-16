@@ -104,17 +104,17 @@ private struct NestraButtonSurface: ViewModifier {
         content
             .font(NestraTheme.Typography.action)
             .multilineTextAlignment(.center)
-            .foregroundStyle(ink)
-            .tint(ink)
+            .foregroundStyle(enabled ? ink : NestraTheme.muted)
+            .tint(enabled ? ink : NestraTheme.muted)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(minWidth: 44, minHeight: 48)
-            .background(fill ?? NestraTheme.secondarySurface, in: shape)
+            .background(enabled ? (fill ?? NestraTheme.secondarySurface) : NestraTheme.secondarySurface, in: shape)
             .overlay {
-                if fill == nil { shape.strokeBorder(NestraTheme.hairline, lineWidth: pixel) }
+                if fill == nil || !enabled { shape.strokeBorder(NestraTheme.hairline, lineWidth: pixel) }
             }
             .contentShape(shape)
-            .opacity(enabled ? (pressed ? 0.78 : 1) : 0.46)
+            .opacity(enabled && pressed ? 0.78 : 1)
             .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: pressed)
     }

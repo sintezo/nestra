@@ -89,6 +89,8 @@ public final class NestraCoordinator {
     public private(set) var nodeStatuses: [String: NodeRuntimeStatus] = [:]
     public private(set) var runs: [FederatedRunItem] = []
     public private(set) var inboxItems: [FederatedInboxItem] = []
+    /// An answer can leave the inbox before the Mac confirms which answer was saved.
+    public var pendingDecisionCount: Int { submittedDecisions.count }
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
@@ -579,7 +581,7 @@ public final class NestraCoordinator {
         answer: String,
         resume: Bool = true
     ) async throws -> DecisionAnswerResponse {
-        try await biometricGate.authorize(reason: "Authorize Nestra decision for \(item.item.runId)")
+        try await biometricGate.authorize(reason: "Confirm your answer on \(item.node.displayName)")
         let api = try client(for: item.node)
         let idemKey = UUID().uuidString.lowercased()
         let res = try await api.submitDecisionAnswer(
@@ -633,7 +635,7 @@ public final class NestraCoordinator {
         guard draft.nodeId == node.nodeId else {
             throw NestraError.httpError(409, "draft_node_mismatch")
         }
-        try await biometricGate.authorize(reason: "Approve immutable Nestra plan \(draft.draftId)")
+        try await biometricGate.authorize(reason: "Approve this plan on \(node.displayName)")
         let api = try client(for: node)
         let approval = try await api.approveDraft(draft, runId: runId)
         // Immediately record approval in authoritative local ledger & draft cache BEFORE start/refresh,
@@ -715,7 +717,7 @@ public final class NestraCoordinator {
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         try assertReadyForRetryStart(preAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
 
-        try await biometricGate.authorize(reason: "Start approved Nestra run \(preAuthDetail.runId)")
+        try await biometricGate.authorize(reason: "Start the approved mission on \(node.displayName)")
 
         // Revalidate BOTH fresh run summary AND live detail AFTER biometric authorization to close mid-prompt transitions.
         await refreshNode(node)

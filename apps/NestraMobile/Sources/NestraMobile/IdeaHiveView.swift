@@ -128,7 +128,7 @@ struct IdeaHiveView: View {
 
     private var selectorSection: some View {
         Section("Project") {
-            Picker("Node", selection: Binding(
+            Picker("Mac", selection: Binding(
                 get: { selectedNode?.nodeId ?? "" },
                 set: { newId in
                     selectionEpoch += 1
@@ -146,7 +146,7 @@ struct IdeaHiveView: View {
             if let node = selectedNode {
                 let projs = coordinator.projectsByNode[node.nodeId] ?? []
                 if projs.isEmpty {
-                    Text("Register a project on \(node.displayName) via `nestra projects add --id <slug> --repo <path>` to use Idea Hive before your first run.")
+                    Text("Add a project on \(node.displayName) to start collecting ideas.")
                         .font(.caption)
                         .foregroundStyle(NestraTheme.muted)
                 } else {
@@ -175,7 +175,7 @@ struct IdeaHiveView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Agent observations")
                                     .font(.subheadline)
-                                Text(muted ? "Muted for this project" : "On by default (max 1/step, 3/run, zero noise)")
+                                Text(muted ? "Muted for this project" : "Up to one per milestone and three per mission")
                                     .font(.caption2)
                                     .foregroundStyle(NestraTheme.muted)
                             }
@@ -292,15 +292,17 @@ struct IdeaHiveView: View {
                             .foregroundStyle(NestraTheme.muted)
                     }
 
-                    if let runId = idea.source.runId, !runId.isEmpty {
-                        Text("From run \(runId)\(idea.source.milestone.map { " · \($0)" } ?? "")")
-                            .font(.caption2.monospaced())
+                    if let runId = idea.source.runId, let mission = coordinator.runs.first(where: {
+                        $0.node.id == selectedNode?.id && $0.run.runId == runId
+                    }) {
+                        Text("From \(mission.missionTitle)")
+                            .font(.caption2).lineLimit(1)
                             .foregroundStyle(NestraTheme.muted)
                     }
 
                     if !idea.linkedDraftIds.isEmpty {
-                        Text("Linked drafts: \(idea.linkedDraftIds.joined(separator: ", "))")
-                            .font(.caption2.monospaced())
+                        Text("Linked plans · \(idea.linkedDraftIds.count)")
+                            .font(.caption2)
                             .foregroundStyle(NestraTheme.cyan)
                     }
                 }
@@ -395,7 +397,7 @@ struct IdeaHiveView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if exchange.modelStatus == "model_unavailable" {
-                        Text("Host LLM unavailable — grounded read-only exploration snapshot.")
+                        Text("The model is unavailable. Showing your project snapshot.")
                             .font(.caption)
                             .foregroundStyle(NestraTheme.amber)
                     }
@@ -427,7 +429,7 @@ struct IdeaHiveView: View {
                         activeExploreResult = nil
                         handoffToVision(ideas: ideas)
                     } label: {
-                        Label("Turn into Editable Vision → Plan", systemImage: "wand.and.stars")
+                        Label("Create a plan from these notes", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NestraPrimaryButtonStyle())
@@ -517,7 +519,7 @@ struct IdeaHiveView: View {
             }
         } catch {
             if selectionEpoch == epoch {
-                statusMessage = error.localizedDescription
+                statusMessage = mobileMessage(error)
             }
         }
     }
@@ -548,7 +550,7 @@ struct IdeaHiveView: View {
             statusMessage = res.created ? "Saved to Idea Hive." : "Merged with existing idea (×\(res.idea.occurrences))."
         } catch {
             NestraHaptics.warning()
-            captureError = error.localizedDescription
+            captureError = mobileMessage(error)
         }
     }
 
@@ -571,7 +573,7 @@ struct IdeaHiveView: View {
             activeExploreResult = (ideas: Array(ideas.prefix(5)), exchange: exchange)
         } catch {
             if selectionEpoch == epoch {
-                statusMessage = error.localizedDescription
+                statusMessage = mobileMessage(error)
             }
         }
     }
@@ -592,7 +594,7 @@ struct IdeaHiveView: View {
             await reloadIdeas()
         } catch {
             NestraHaptics.warning()
-            statusMessage = error.localizedDescription
+            statusMessage = mobileMessage(error)
         }
     }
 
@@ -602,7 +604,7 @@ struct IdeaHiveView: View {
             NestraHaptics.success()
         } catch {
             NestraHaptics.warning()
-            statusMessage = error.localizedDescription
+            statusMessage = mobileMessage(error)
         }
     }
 

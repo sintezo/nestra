@@ -35,7 +35,7 @@ struct ProjectDetailView: View {
             .padding()
         }
         .background(NestraTheme.canvas.ignoresSafeArea())
-        .navigationTitle(item.run.runId)
+        .navigationTitle("Mission")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await loadAll()
@@ -80,7 +80,7 @@ struct ProjectDetailView: View {
                 }
             }
             if let reason = detail?.reason, !reason.isEmpty {
-                Text(reason)
+                Text(missionNote(reason))
                     .font(.footnote)
                     .foregroundStyle(NestraTheme.amber)
             }
@@ -104,7 +104,7 @@ struct ProjectDetailView: View {
                     Text("Next Decision")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(NestraTheme.muted)
-                    Text(next)
+                    Text(missionNote(next))
                         .font(.subheadline)
                         .foregroundStyle(NestraTheme.ink)
                 }
@@ -118,7 +118,7 @@ struct ProjectDetailView: View {
                         HStack(alignment: .top, spacing: 6) {
                             Text("•")
                                 .foregroundStyle(NestraTheme.amber)
-                            Text(digest.milestone.map { "\($0) — \(blocker)" } ?? blocker)
+                            Text(missionNote(blocker))
                                 .font(.caption)
                                 .foregroundStyle(NestraTheme.ink)
                         }
@@ -142,7 +142,7 @@ struct ProjectDetailView: View {
 
     private var controlsCard: some View {
         let isRunning = detail?.isRunning ?? item.run.isRunning
-        let canDecide = item.node.hasScope("decide")
+        let canDecide = item.node.hasScope("decide") && coordinator.nodeStatuses[item.node.id]?.online == true
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -166,8 +166,11 @@ struct ProjectDetailView: View {
                     .disabled(!canDecide || isMutating || (detail?.status == "COMPLETED"))
                 }
             }
-            if !canDecide {
-                Text("This device does not have the `decide` scope on \(item.node.displayName).")
+            if coordinator.nodeStatuses[item.node.id]?.online != true {
+                Text("Reconnect to your Mac to make changes.")
+                    .font(.caption).foregroundStyle(NestraTheme.muted)
+            } else if !canDecide {
+                Text("This device needs approval access on \(item.node.displayName).")
                     .font(.caption)
                     .foregroundStyle(NestraTheme.muted)
             }
@@ -334,7 +337,7 @@ struct ProjectDetailView: View {
             }
             livingEyesImages = loaded
         } catch {
-            actionError = error.localizedDescription
+            actionError = mobileMessage(error)
         }
     }
 
@@ -354,7 +357,7 @@ struct ProjectDetailView: View {
             } catch let err as NestraError {
                 sseConnected = false
                 if case .unauthorized = err {
-                    actionError = err.localizedDescription
+                    actionError = mobileMessage(err)
                     return
                 }
             } catch {
@@ -372,7 +375,7 @@ struct ProjectDetailView: View {
             _ = try await coordinator.triggerRunAction(node: item.node, runKey: item.run.runKey, action: action)
             await loadAll()
         } catch {
-            actionError = error.localizedDescription
+            actionError = mobileMessage(error)
         }
     }
 }

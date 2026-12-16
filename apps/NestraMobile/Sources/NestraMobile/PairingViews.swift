@@ -5,7 +5,6 @@ import SwiftUI
 struct PairingFlowSheet: View {
     @Environment(\.dismiss) private var dismiss
     let coordinator: NestraCoordinator
-    var initialPayload: PairingPayload?
 
     @State private var pendingPayload: PairingPayload?
     @State private var manualOrigin = "https://"
@@ -17,32 +16,34 @@ struct PairingFlowSheet: View {
     @State private var errorMessage: String?
     @State private var isRedeeming = false
 
-    init(coordinator: NestraCoordinator, initialPayload: PairingPayload? = nil) {
+    init(coordinator: NestraCoordinator, initialPayload: PairingPayload? = nil, scanFirst: Bool = false) {
         self.coordinator = coordinator
-        self.initialPayload = initialPayload
+        _showCamera = State(initialValue: scanFirst && initialPayload == nil)
         _pendingPayload = State(initialValue: initialPayload)
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let payload = pendingPayload {
-                    confirmationView(payload)
-                } else {
-                    entryView
-                }
+        if showCamera {
+            QRScannerSheet { scanned in
+                guard showCamera else { return }
+                showCamera = false
+                handleScannedURI(scanned)
             }
-            .navigationTitle(pendingPayload == nil ? "Pair Nestra Node" : "Confirm Pairing")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        } else {
+            NavigationStack {
+                Group {
+                    if let payload = pendingPayload {
+                        confirmationView(payload)
+                    } else {
+                        entryView
+                    }
                 }
-            }
-            .sheet(isPresented: $showCamera) {
-                QRScannerSheet { scanned in
-                    showCamera = false
-                    handleScannedURI(scanned)
+                .navigationTitle(pendingPayload == nil ? "Pair a Mac" : "Confirm Pairing")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
                 }
             }
         }
@@ -50,34 +51,12 @@ struct PairingFlowSheet: View {
 
     private var entryView: some View {
         Form {
-            Section {
-                Button {
-                    showCamera = true
-                } label: {
-                    Label("Scan QR Code from Nestra", systemImage: "qrcode.viewfinder")
-                        .font(.headline)
-                        .foregroundStyle(NestraTheme.cyan)
-                }
-            } footer: {
-                Text("Run `nestra pair --scopes read,chat,decide --origin https://<your-node>.ts.net` on your Mac to display a single-use QR code.")
-            }
-
-            Section("Paste nestra://pair URI") {
-                TextField("nestra://pair?v=1&...", text: $manualURI)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Review Pairing URI") {
-                    handleScannedURI(manualURI)
-                }
-                .disabled(manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
             Section("Manual Entry") {
-                TextField("HTTPS Origin (https://host.ts.net)", text: $manualOrigin)
+                TextField("Mac address", text: $manualOrigin)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                TextField("Node ID (optional)", text: $manualNodeId)
+                TextField("Mac ID (optional)", text: $manualNodeId)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("One-Time Pairing Code", text: $manualCode)
@@ -87,6 +66,18 @@ struct PairingFlowSheet: View {
                     prepareManualPayload()
                 }
                 .disabled(manualCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Section("Pairing link") {
+                TextField("Paste a link from your Mac", text: $manualURI)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Review Link") { handleScannedURI(manualURI) }
+                    .disabled(manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Button { showCamera = true } label: {
+                Label("Scan Mac QR", systemImage: "qrcode.viewfinder")
             }
 
             if let errorMessage {
@@ -101,10 +92,10 @@ struct PairingFlowSheet: View {
 
     private func confirmationView(_ payload: PairingPayload) -> some View {
         Form {
-            Section("Verify Node Identity Before Pairing") {
-                LabeledContent("Origin", value: payload.origin)
-                LabeledContent("Node ID", value: payload.nodeId.isEmpty ? "(verified on redeem)" : payload.nodeId)
-                LabeledContent("Scopes", value: payload.scopes.joined(separator: ", "))
+            Section("Verify your Mac") {
+                LabeledContent("Address", value: payload.origin)
+                LabeledContent("Mac ID", value: payload.nodeId.isEmpty ? "Checked when pairing" : payload.nodeId)
+                LabeledContent("Access", value: pairingAccess(payload.scopes))
                 if !payload.expiresAtRaw.isEmpty {
                     LabeledContent("Expires", value: payload.expiresAtRaw)
                 }
@@ -122,7 +113,7 @@ struct PairingFlowSheet: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                     } else {
-                        Text("Confirm & Store Token in Keychain")
+                        Text("Confirm Pairing")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                     }
@@ -135,7 +126,7 @@ struct PairingFlowSheet: View {
                     errorMessage = nil
                 }
             } footer: {
-                Text("The single-use code stays in RAM only. The resulting per-node token is stored exclusively in iOS Keychain (WhenUnlockedThisDeviceOnly).")
+                Text("Your device saves access in Keychain and discards the pairing code.")
             }
 
             if let errorMessage {
@@ -154,7 +145,7 @@ struct PairingFlowSheet: View {
             pendingPayload = try PairingURIParser.parse(raw)
             NestraHaptics.success()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = mobileMessage(error)
         }
     }
 
@@ -178,7 +169,7 @@ struct PairingFlowSheet: View {
                 label: deviceLabel
             )
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = mobileMessage(error)
         }
     }
 
@@ -190,7 +181,7 @@ struct PairingFlowSheet: View {
             _ = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: deviceLabel)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = mobileMessage(error)
         }
     }
 }

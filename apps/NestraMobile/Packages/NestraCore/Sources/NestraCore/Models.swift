@@ -170,10 +170,11 @@ public struct OpenQuestion: Codable, Equatable, Hashable, Sendable {
     public let milestone: String?
     public let seq: Int
     public let openedAt: String?
+    public let options: [String]?
 
     enum CodingKeys: String, CodingKey {
         case questionId = "question_id"
-        case prompt, milestone, seq
+        case prompt, milestone, seq, options
         case openedAt = "opened_at"
     }
 }
@@ -210,6 +211,8 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
     public let sessionsUsed: Int
     public let sessionsLimit: Int
     public let openQuestion: OpenQuestion?
+    public let wallUsedS: Double?
+    public let approvedAt: String?
     public let rawIsRunning: Bool?
     public let rawSessionsUsed: Int?
 
@@ -226,6 +229,8 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         case milestonesTotal = "milestones_total"
         case sessionsUsed = "sessions_used"
         case sessionsLimit = "sessions_limit"
+        case wallUsedS = "wall_used_s"
+        case approvedAt = "approved_at"
         case openQuestion = "open_question"
     }
 
@@ -248,6 +253,8 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         rawSessionsUsed = decodedSessions
         sessionsUsed = decodedSessions ?? 0
         sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
+        wallUsedS = try c.decodeIfPresent(Double.self, forKey: .wallUsedS)
+        approvedAt = try c.decodeIfPresent(String.self, forKey: .approvedAt)
         openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
     }
 
@@ -266,6 +273,8 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         try c.encode(milestonesTotal, forKey: .milestonesTotal)
         try c.encodeIfPresent(rawSessionsUsed, forKey: .sessionsUsed)
         try c.encode(sessionsLimit, forKey: .sessionsLimit)
+        try c.encodeIfPresent(wallUsedS, forKey: .wallUsedS)
+        try c.encodeIfPresent(approvedAt, forKey: .approvedAt)
         try c.encodeIfPresent(openQuestion, forKey: .openQuestion)
     }
 

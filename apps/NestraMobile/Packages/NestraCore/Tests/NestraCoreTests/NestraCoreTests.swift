@@ -35,6 +35,28 @@ final class NestraCoreTests: XCTestCase {
             .deletingLastPathComponent() // repo root
     }
 
+    func testCommandSummaryAndOptionsSurviveOfflineRoundTrip() throws {
+        let data = Data("""
+        {"run_key":"k","run_id":"r","status":"WAITING_FOR_OWNER","wall_used_s":127.5,
+         "approved_at":"2026-10-12T09:00:00Z","open_question":{"question_id":"q","seq":7,
+         "prompt":"Choose a color","options":["Blue","Violet"]}}
+        """.utf8)
+        let summary = try JSONDecoder().decode(RunSummary.self, from: data)
+        let cached = try JSONDecoder().decode(RunSummary.self, from: JSONEncoder().encode(summary))
+        XCTAssertEqual(cached.openQuestion?.options, ["Blue", "Violet"])
+        XCTAssertEqual(cached.wallUsedS, 127.5)
+        XCTAssertEqual(cached.approvedAt, "2026-10-12T09:00:00Z")
+
+        let legacy = Data("""
+        {"run_key":"k","run_id":"r","status":"WAITING_FOR_OWNER",
+         "open_question":{"question_id":"q","seq":7,"prompt":"Choose a color"}}
+        """.utf8)
+        let previous = try JSONDecoder().decode(RunSummary.self, from: legacy)
+        XCTAssertNil(previous.openQuestion?.options)
+        XCTAssertNil(previous.wallUsedS)
+        XCTAssertFalse(previous.isExplicitlyReadyForInitialStart)
+    }
+
     func testOriginGuardAndPairingURIValidation() throws {
         XCTAssertEqual(try OriginGuard.normalize("https://mini.tailnet.ts.net:443"), "https://mini.tailnet.ts.net")
         XCTAssertEqual(try OriginGuard.normalize("http://127.0.0.1:8787"), "http://127.0.0.1:8787")
@@ -223,7 +245,7 @@ final class NestraCoreTests: XCTestCase {
             "import json, os\nfrom pathlib import Path\n"
             "p = Path(os.environ['NESTRA_PROMPT_FILE']).read_text(encoding='utf-8')\n"
             "if 'Owner answer:' not in p:\n"
-            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q-mob', 'prompt': 'Ship mobile build?'}), encoding='utf-8')\n"
+            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q-mob', 'prompt': 'Ship mobile build?', 'options': ['Ship it', 'Hold']}), encoding='utf-8')\n"
             "else:\n"
             "    Path('choice.txt').write_text('shipped\\n', encoding='utf-8')\n",
             encoding="utf-8",
@@ -254,7 +276,18 @@ final class NestraCoreTests: XCTestCase {
             cmd = line.strip()
             if cmd == "commit_decision":
                 rc2, _ = nr.execute_run(state_dir=st_dir, is_resume=True, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
+                # Simulate one detail response lagging behind the updated inbox.
+                live_detail = ui.get_run_detail
+                def delayed_detail(root, key):
+                    result = live_detail(root, key)
+                    result["answered_questions"] = {}
+                    result["committed_answers_by_idem"] = {}
+                    return result
+                ui.get_run_detail = delayed_detail
                 print(json.dumps({"rc": rc2}), flush=True)
+            elif cmd == "publish_confirmation":
+                ui.get_run_detail = live_detail
+                print(json.dumps({"ready": True}), flush=True)
             elif cmd.startswith("revoke:"):
                 dev_id = cmd.split(":", 1)[1]
                 srv.device_store.revoke_device(dev_id)
@@ -327,6 +360,8 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(coord.runs.count, 1)
         XCTAssertEqual(coord.inboxItems.count, 1)
         XCTAssertEqual(coord.inboxItems[0].deliveryState, .open)
+        XCTAssertEqual(coord.inboxItems[0].item.openQuestion.options, ["Ship it", "Hold"])
+        XCTAssertNotNil(coord.runs.first?.run.wallUsedS)
         XCTAssertEqual(coord.projectsByNode[paired.nodeId]?.first?.projectId, "demo-proj")
 
         // 2) Verify offline cache saved read-only summary with ZERO bearer tokens on disk
@@ -382,6 +417,8 @@ final class NestraCoreTests: XCTestCase {
         biometrics.setApproved(true)
         let ansRes = try await coord.submitDecision(item: coord.inboxItems[0], answer: "Ship it", resume: false)
         XCTAssertEqual(ansRes.deliveryState, .queued)
+        XCTAssertEqual(coord.pendingDecisionCount, 1)
+        XCTAssertTrue(coord.recentlyCommittedDecisions.isEmpty)
         XCTAssertEqual(coord.inboxItems.first?.deliveryState, .queued)
 
         // Approve draft with biometrics enabled
@@ -393,7 +430,14 @@ final class NestraCoreTests: XCTestCase {
         let commitReply = try readLineJSON()
         XCTAssertEqual(commitReply["rc"] as? Int, 0)
         await coord.refreshAll()
+        XCTAssertTrue(coord.inboxItems.isEmpty)
+        XCTAssertEqual(coord.pendingDecisionCount, 1)
+        XCTAssertTrue(coord.recentlyCommittedDecisions.isEmpty, "A missing question alone cannot confirm delivery")
+        inPipe.fileHandleForWriting.write(Data("publish_confirmation\n".utf8))
+        XCTAssertEqual(try readLineJSON()["ready"] as? Bool, true)
+        await coord.refreshAll()
         XCTAssertTrue(coord.inboxItems.isEmpty, "Committed decision must clear Decision Inbox")
+        XCTAssertEqual(coord.pendingDecisionCount, 0)
         XCTAssertEqual(coord.recentlyCommittedDecisions.count, 1, "Runner commit must be explicitly visible!")
         XCTAssertEqual(coord.recentlyCommittedDecisions.first?.questionId, "q-mob")
         XCTAssertEqual(coord.recentlyCommittedDecisions.first?.answer, "Ship it")
@@ -619,6 +663,7 @@ final class NestraCoreTests: XCTestCase {
         await coord.refreshAll()
 
         let committed = try XCTUnwrap(coord.recentlyCommittedDecisions.first)
+        XCTAssertEqual(coord.pendingDecisionCount, 0)
         XCTAssertEqual(committed.answer, "Hold", "Must display runner's authoritative committed answer, NEVER the superseded mobile answer!")
         XCTAssertTrue(committed.wasSuperseded, "Must explicitly flag that mobile's submission was superseded!")
     }
