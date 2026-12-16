@@ -13,6 +13,7 @@
 		AA0000010000000000000004 /* PairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000004 /* PairingViews.swift */; };
 		AA0000010000000000000005 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000005 /* ProjectDetailView.swift */; };
 		AA0000010000000000000006 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000006 /* RootTabView.swift */; };
+		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
 /* End PBXBuildFile section */
 
@@ -26,6 +27,7 @@
 		BB0000010000000000000010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000010000000000000011 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		BB0000010000000000000012 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
+		BB0000010000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000010000000000000020 /* NestraMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NestraMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -45,6 +47,7 @@
 			isa = PBXGroup;
 			children = (
 				DD0000010000000000000002 /* Sources */,
+				DD0000010000000000000006 /* Resources */,
 				DD0000010000000000000004 /* Config */,
 				BB0000010000000000000010 /* Info.plist */,
 				DD0000010000000000000005 /* Products */,
@@ -89,6 +92,14 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		DD0000010000000000000006 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000010000000000000013 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -98,6 +109,7 @@
 			buildPhases = (
 				CC0000010000000000000002 /* Sources */,
 				CC0000010000000000000001 /* Frameworks */,
+				CC0000010000000000000003 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -141,6 +153,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CC0000010000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000007 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		CC0000010000000000000002 /* Sources */ = {
