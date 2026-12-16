@@ -56,7 +56,7 @@ struct PairingFlowSheet: View {
                 } label: {
                     Label("Scan QR Code from Nestra", systemImage: "qrcode.viewfinder")
                         .font(.headline)
-                        .foregroundStyle(NestraTheme.teal)
+                        .foregroundStyle(NestraTheme.cyan)
                 }
             } footer: {
                 Text("Run `nestra pair --scopes read,chat,decide --origin https://<your-node>.ts.net` on your Mac to display a single-use QR code.")
@@ -92,7 +92,7 @@ struct PairingFlowSheet: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage)
-                        .foregroundStyle(NestraTheme.crimson)
+                        .foregroundStyle(NestraTheme.rose)
                         .font(.footnote)
                 }
             }
@@ -128,7 +128,7 @@ struct PairingFlowSheet: View {
                     }
                 }
                 .disabled(isRedeeming || payload.isExpired)
-                .tint(NestraTheme.teal)
+                .tint(NestraTheme.cyan)
 
                 Button("Back", role: .cancel) {
                     pendingPayload = nil
@@ -141,7 +141,7 @@ struct PairingFlowSheet: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage)
-                        .foregroundStyle(NestraTheme.crimson)
+                        .foregroundStyle(NestraTheme.rose)
                         .font(.footnote)
                 }
             }

@@ -38,7 +38,7 @@ struct RootTabView: View {
                         .tabItem { Label("Nodes", systemImage: "server.rack") }
                         .tag(4)
                 }
-                .tint(NestraTheme.teal)
+                .tint(NestraTheme.cyan)
             }
         }
         .sheet(isPresented: $showPairSheet) {
@@ -57,27 +57,24 @@ struct RootTabView: View {
     private var onboardingView: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "waveform.path.ecg.rectangle")
-                .font(.system(size: 58))
-                .foregroundStyle(NestraTheme.teal)
+            NestraBrandMark()
+                .frame(width: 128, height: 128)
+                .accessibilityHidden(true)
             Text("Nestra Mobile")
-                .font(.largeTitle.bold())
-                .foregroundStyle(NestraTheme.slate)
-            Text("Pair with your Nestra hosts over Tailscale HTTPS to observe projects, chat with Nestra, and approve decisions with Face ID.")
-                .font(.body)
+                .font(NestraTheme.Typography.display)
+                .foregroundStyle(NestraTheme.ink)
+            Text("Track projects, chat with Nestra, and approve decisions with Face ID.")
+                .font(NestraTheme.Typography.body)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(NestraTheme.muted)
                 .padding(.horizontal, 28)
             Button {
                 showPairSheet = true
             } label: {
-                Label("Pair First Node", systemImage: "qrcode.viewfinder")
-                    .font(.headline)
+                Label("Pair your Mac", systemImage: "qrcode.viewfinder")
                     .frame(maxWidth: 260)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(NestraTheme.teal)
-            .controlSize(.large)
+            .buttonStyle(NestraPrimaryButtonStyle())
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -101,8 +98,8 @@ struct TodayView: View {
                                     .foregroundStyle(NestraTheme.amber)
                                 VStack(alignment: .leading) {
                                     Text("\(coordinator.inboxItems.count) decision(s) waiting")
-                                        .font(.headline)
-                                        .foregroundStyle(NestraTheme.slate)
+                                        .font(NestraTheme.Typography.heading)
+                                        .foregroundStyle(NestraTheme.ink)
                                     Text("Tap to review and authorize with Face ID.")
                                         .font(.caption)
                                         .foregroundStyle(NestraTheme.muted)
@@ -112,7 +109,7 @@ struct TodayView: View {
                                     .foregroundStyle(NestraTheme.muted)
                             }
                             .padding()
-                            .background(NestraTheme.amberSoft, in: RoundedRectangle(cornerRadius: 16))
+                            .background(NestraTheme.amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
                         }
                     }
 
@@ -159,7 +156,7 @@ struct TodayView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(node.displayName) offline")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(NestraTheme.slate)
+                            .foregroundStyle(NestraTheme.ink)
                         if st.usingOfflineCache, let updated = st.lastUpdated {
                             Text("Showing read-only cache from \(updated.formatted(date: .abbreviated, time: .shortened))")
                                 .font(.caption)
@@ -173,8 +170,7 @@ struct TodayView: View {
                     }
                     Spacer()
                 }
-                .padding(12)
-                .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                .nestraCard(padding: 12)
             }
         }
     }
@@ -187,8 +183,8 @@ private struct RunSummaryCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(item.run.runId)
-                    .font(.headline)
-                    .foregroundStyle(NestraTheme.slate)
+                    .font(NestraTheme.Typography.heading)
+                    .foregroundStyle(NestraTheme.ink)
                 Spacer()
                 StatusPill(status: item.run.status)
             }
@@ -196,8 +192,7 @@ private struct RunSummaryCard: View {
                 .font(.subheadline)
                 .foregroundStyle(NestraTheme.muted)
                 .lineLimit(2)
-            ProgressView(value: item.run.progressFraction)
-                .tint(NestraTheme.teal)
+            MilestoneProgressBar(completed: item.run.milestonesDone, total: item.run.milestonesTotal)
             HStack {
                 Text("\(item.run.milestonesDone)/\(item.run.milestonesTotal) steps")
                     .font(.caption)
@@ -205,11 +200,10 @@ private struct RunSummaryCard: View {
                 Spacer()
                 Text(item.node.displayName)
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(NestraTheme.teal)
+                    .foregroundStyle(NestraTheme.cyan)
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 }
 
@@ -225,7 +219,7 @@ struct InboxView: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
-                        .foregroundStyle(NestraTheme.crimson)
+                        .foregroundStyle(NestraTheme.rose)
                 }
                 if coordinator.inboxItems.isEmpty && coordinator.recentlyCommittedDecisions.isEmpty {
                     ContentUnavailableView(
@@ -240,15 +234,15 @@ struct InboxView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
                                         Text(fed.item.runId)
-                                            .font(.headline)
+                                            .font(NestraTheme.Typography.heading)
                                         Spacer()
                                         StatusPill(status: fed.deliveryState == .queued ? "QUEUED" : "WAITING_FOR_OWNER")
                                     }
                                     Text(fed.item.openQuestion.prompt)
-                                        .font(.body)
-                                        .foregroundStyle(NestraTheme.slate)
+                                        .font(NestraTheme.Typography.body)
+                                        .foregroundStyle(NestraTheme.ink)
                                     if fed.deliveryState == .queued {
-                                        Label("Queued (HTTP 202) — waiting for runner to commit into journal.", systemImage: "clock.arrow.circlepath")
+                                        Label("Waiting for confirmation that your answer was saved.", systemImage: "clock.arrow.circlepath")
                                             .font(.caption)
                                             .foregroundStyle(NestraTheme.amber)
                                     } else {
@@ -270,8 +264,7 @@ struct InboxView: View {
                                                     .frame(maxWidth: .infinity)
                                             }
                                         }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(NestraTheme.teal)
+                                        .buttonStyle(NestraPrimaryButtonStyle())
                                         .disabled((answersById[fed.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || submittingId != nil)
                                     }
                                 }
@@ -281,7 +274,7 @@ struct InboxView: View {
                     }
 
                     if !coordinator.recentlyCommittedDecisions.isEmpty {
-                        Section("Committed by Runner") {
+                        Section("Recent decisions") {
                             ForEach(coordinator.recentlyCommittedDecisions) { rec in
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack {
@@ -292,11 +285,11 @@ struct InboxView: View {
                                     }
                                     Text(
                                         rec.wasSuperseded
-                                            ? "Question \(rec.questionId) · Runner committed competing answer: \(rec.answer)"
+                                            ? "Question \(rec.questionId) · Another answer was saved: \(rec.answer)"
                                             : "Question \(rec.questionId) · Answer: \(rec.answer)"
                                     )
                                     .font(.caption)
-                                    .foregroundStyle(rec.wasSuperseded ? NestraTheme.amber : NestraTheme.slate)
+                                    .foregroundStyle(rec.wasSuperseded ? NestraTheme.amber : NestraTheme.ink)
                                     Text("Confirmed by \(rec.nodeName) at \(rec.committedAt.formatted(date: .omitted, time: .standard))")
                                         .font(.caption2)
                                         .foregroundStyle(NestraTheme.muted)
@@ -417,7 +410,7 @@ struct ChatAndPlanView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(msg.question)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(NestraTheme.slate)
+                                    .foregroundStyle(NestraTheme.ink)
                                 Text(msg.reply)
                                     .font(.subheadline)
                                     .foregroundStyle(NestraTheme.muted)
@@ -427,9 +420,8 @@ struct ChatAndPlanView: View {
                                         .foregroundStyle(NestraTheme.amber)
                                 }
                             }
-                            .padding()
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                            .nestraCard()
                         }
                     }
                     .padding(.horizontal)
@@ -441,8 +433,7 @@ struct ChatAndPlanView: View {
                     Button("Send") {
                         Task { await sendConsult(current) }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
+                    .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
                 }
                 .padding()
@@ -508,7 +499,7 @@ struct ChatAndPlanView: View {
                     Task { await generateDraft() }
                 }
                 .disabled(vision.trimmingCharacters(in: .whitespacesAndNewlines).count < 8 || isBusy)
-                .tint(NestraTheme.teal)
+                .tint(NestraTheme.cyan)
             }
 
             if let node = selectedNode {
@@ -535,7 +526,7 @@ struct ChatAndPlanView: View {
                                         }
                                         Text(item.goal)
                                             .font(.subheadline)
-                                            .foregroundStyle(NestraTheme.slate)
+                                            .foregroundStyle(NestraTheme.ink)
                                             .lineLimit(2)
                                     }
                                 }
@@ -548,7 +539,7 @@ struct ChatAndPlanView: View {
                                         Label("Open Run (\(fedRun.run.runId))", systemImage: "arrow.up.right.square")
                                             .font(.caption.weight(.semibold))
                                     }
-                                    .tint(NestraTheme.teal)
+                                    .tint(NestraTheme.cyan)
                                 }
                             }
                             .padding(.vertical, 4)
@@ -572,7 +563,7 @@ struct ChatAndPlanView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Goal").font(.caption.weight(.semibold)).foregroundStyle(NestraTheme.muted)
-                        Text(draft.goal).font(.subheadline).foregroundStyle(NestraTheme.slate)
+                        Text(draft.goal).font(.subheadline).foregroundStyle(NestraTheme.ink)
                     }
                     LabeledContent("Base Commit", value: String(draft.baseCommit.prefix(12)))
                     LabeledContent("Plan SHA", value: String(draft.planSha256.prefix(12)))
@@ -599,11 +590,11 @@ struct ChatAndPlanView: View {
                                     HStack {
                                         Text("\(c.id): \(c.text)")
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(NestraTheme.slate)
+                                            .foregroundStyle(NestraTheme.ink)
                                         if c.behavioral == true {
                                             Text("RED→GREEN")
                                                 .font(.caption2.weight(.bold))
-                                                .foregroundStyle(NestraTheme.teal)
+                                                .foregroundStyle(NestraTheme.cyan)
                                         }
                                     }
                                     if let check = c.check, !check.isEmpty {
@@ -634,8 +625,7 @@ struct ChatAndPlanView: View {
                             Label("Approve with Face ID & Start", systemImage: "faceid")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(NestraTheme.teal)
+                        .buttonStyle(NestraPrimaryButtonStyle())
                         .disabled(isBusy || draftRunId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     case .approvedReady(let rk):
@@ -645,8 +635,7 @@ struct ChatAndPlanView: View {
                             Label("Retry Start with Face ID", systemImage: "faceid")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(NestraTheme.amber)
+                        .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
                         .disabled(isBusy)
 
                         if let fedRun = coordinator.federatedRun(nodeId: node.nodeId, runKey: rk) {
@@ -656,8 +645,7 @@ struct ChatAndPlanView: View {
                                 Label("Open Run", systemImage: "arrow.up.right.square")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .tint(NestraTheme.teal)
+                            .buttonStyle(NestraSecondaryButtonStyle())
                         }
 
                     case .started(let rk, _):
@@ -668,8 +656,7 @@ struct ChatAndPlanView: View {
                                 Label("Open Run (\(fedRun.run.runId))", systemImage: "arrow.up.right.square")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(NestraTheme.teal)
+                            .buttonStyle(NestraPrimaryButtonStyle())
                         }
 
                     case .approvedUnlinked:
@@ -679,7 +666,7 @@ struct ChatAndPlanView: View {
                             Label("Refresh Host State", systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(NestraSecondaryButtonStyle())
                     }
                 }
             }
@@ -688,7 +675,7 @@ struct ChatAndPlanView: View {
                 Section {
                     Text(statusBanner)
                         .font(.footnote)
-                        .foregroundStyle(NestraTheme.slate)
+                        .foregroundStyle(NestraTheme.ink)
                 }
             }
         }
@@ -722,7 +709,8 @@ struct ChatAndPlanView: View {
     private func phaseBadgeStatus(_ phase: DraftLifecyclePhase) -> String {
         switch phase {
         case .draft: return "DRAFT"
-        case .approvedReady, .approvedUnlinked: return "APPROVED_READY"
+        case .approvedReady: return "APPROVED_READY"
+        case .approvedUnlinked: return "APPROVED_UNLINKED"
         case .started(_, let st): return st
         }
     }
@@ -898,10 +886,10 @@ struct NodesSettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(node.displayName)
-                                    .font(.headline)
+                                    .font(NestraTheme.Typography.heading)
                                 Spacer()
                                 Circle()
-                                    .fill(st?.online == true ? NestraTheme.teal : NestraTheme.amber)
+                                    .fill(st?.online == true ? NestraTheme.cyan : NestraTheme.amber)
                                     .frame(width: 10, height: 10)
                             }
                             Text(node.origin)
@@ -909,7 +897,7 @@ struct NodesSettingsView: View {
                                 .foregroundStyle(NestraTheme.muted)
                             Text("Scopes: \(node.scopes.joined(separator: ", "))")
                                 .font(.caption)
-                                .foregroundStyle(NestraTheme.teal)
+                                .foregroundStyle(NestraTheme.cyan)
                             if let ver = st?.version {
                                 Text("Version: \(ver)")
                                     .font(.caption2)
@@ -927,7 +915,7 @@ struct NodesSettingsView: View {
                         onPairTap()
                     } label: {
                         Label("Pair Another Node", systemImage: "plus.circle.fill")
-                            .foregroundStyle(NestraTheme.teal)
+                            .foregroundStyle(NestraTheme.cyan)
                     }
                 }
 

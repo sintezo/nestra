@@ -16,6 +16,7 @@
 		AA0000010000000000000008 /* IdeaHiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000007 /* IdeaHiveView.swift */; };
 		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
+		AA0000010000000000000009 /* render_app_icon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +32,7 @@
 		BB0000010000000000000012 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
 		BB0000010000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000010000000000000020 /* NestraMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NestraMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000010000000000000014 /* render_app_icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = render_app_icon.swift; path = scripts/render_app_icon.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,6 +71,7 @@
 			children = (
 				BB0000010000000000000001 /* NestraMobileApp.swift */,
 				BB0000010000000000000002 /* Theme.swift */,
+				BB0000010000000000000014 /* render_app_icon.swift */,
 				BB0000010000000000000003 /* LocalNotificationBridge.swift */,
 				BB0000010000000000000004 /* PairingViews.swift */,
 				BB0000010000000000000005 /* ProjectDetailView.swift */,
@@ -175,6 +178,7 @@
 			files = (
 				AA0000010000000000000001 /* NestraMobileApp.swift in Sources */,
 				AA0000010000000000000002 /* Theme.swift in Sources */,
+				AA0000010000000000000009 /* render_app_icon.swift in Sources */,
 				AA0000010000000000000003 /* LocalNotificationBridge.swift in Sources */,
 				AA0000010000000000000004 /* PairingViews.swift in Sources */,
 				AA0000010000000000000005 /* ProjectDetailView.swift in Sources */,

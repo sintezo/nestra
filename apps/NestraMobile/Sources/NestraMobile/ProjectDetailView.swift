@@ -55,7 +55,6 @@ struct ProjectDetailView: View {
         let st = detail?.status ?? item.run.status
         let done = detail?.milestonesDone ?? item.run.milestonesDone
         let total = detail?.milestonesTotal ?? item.run.milestonesTotal
-        let progress = total > 0 ? Double(done) / Double(total) : 0
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -67,18 +66,17 @@ struct ProjectDetailView: View {
             }
             Text(detail?.goal ?? item.run.goal)
                 .font(.body)
-                .foregroundStyle(NestraTheme.slate)
-            ProgressView(value: progress)
-                .tint(NestraTheme.teal)
+                .foregroundStyle(NestraTheme.ink)
+            MilestoneProgressBar(completed: done, total: total)
             HStack {
                 Text("\(done) of \(total) steps complete")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(NestraTheme.muted)
                 Spacer()
                 if sseConnected {
-                    Label("Live SSE", systemImage: "dot.radiowaves.left.and.right")
+                    Label("Live", systemImage: "dot.radiowaves.left.and.right")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(NestraTheme.teal)
+                        .foregroundStyle(NestraTheme.cyan)
                 }
             }
             if let reason = detail?.reason, !reason.isEmpty {
@@ -87,8 +85,7 @@ struct ProjectDetailView: View {
                     .foregroundStyle(NestraTheme.amber)
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private func morningDigestCard(_ digest: MorningDigest) -> some View {
@@ -96,7 +93,7 @@ struct ProjectDetailView: View {
             HStack {
                 Label("Morning Digest", systemImage: "sun.horizon.fill")
                     .font(.headline)
-                    .foregroundStyle(NestraTheme.slate)
+                    .foregroundStyle(NestraTheme.ink)
                 Spacer()
                 if let st = digest.status {
                     StatusPill(status: st)
@@ -109,7 +106,7 @@ struct ProjectDetailView: View {
                         .foregroundStyle(NestraTheme.muted)
                     Text(next)
                         .font(.subheadline)
-                        .foregroundStyle(NestraTheme.slate)
+                        .foregroundStyle(NestraTheme.ink)
                 }
             }
             if !digest.blockers.isEmpty {
@@ -123,7 +120,7 @@ struct ProjectDetailView: View {
                                 .foregroundStyle(NestraTheme.amber)
                             Text(digest.milestone.map { "\($0) — \(blocker)" } ?? blocker)
                                 .font(.caption)
-                                .foregroundStyle(NestraTheme.slate)
+                                .foregroundStyle(NestraTheme.ink)
                         }
                     }
                 }
@@ -140,8 +137,7 @@ struct ProjectDetailView: View {
                 }
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private var controlsCard: some View {
@@ -157,8 +153,7 @@ struct ProjectDetailView: View {
                         Label("Stop", systemImage: "stop.fill")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.crimson)
+                    .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.rose))
                     .disabled(!canDecide || isMutating)
                 } else {
                     Button {
@@ -167,8 +162,7 @@ struct ProjectDetailView: View {
                         Label((detail?.sessionsUsed ?? 0) > 0 ? "Resume" : "Start", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
+                    .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(!canDecide || isMutating || (detail?.status == "COMPLETED"))
                 }
             }
@@ -180,18 +174,17 @@ struct ProjectDetailView: View {
             if let actionError {
                 Text(actionError)
                     .font(.footnote)
-                    .foregroundStyle(NestraTheme.crimson)
+                    .foregroundStyle(NestraTheme.rose)
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private var livingEyesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Living Eyes")
                 .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
+                .foregroundStyle(NestraTheme.ink)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(livingEyesImages, id: \.name) { entry in
@@ -214,36 +207,34 @@ struct ProjectDetailView: View {
                 }
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private var milestonesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Steps")
                 .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
+                .foregroundStyle(NestraTheme.ink)
             ForEach(detail?.milestones ?? []) { ms in
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: ms.status == "DONE" ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(ms.status == "DONE" ? NestraTheme.teal : NestraTheme.muted)
+                        .foregroundStyle(ms.status == "DONE" ? NestraTheme.emerald : NestraTheme.muted)
                         .padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(ms.id) · \(ms.title)")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(NestraTheme.slate)
+                            .foregroundStyle(NestraTheme.ink)
                         if !ms.lastError.isEmpty && ms.status != "DONE" {
                             Text(ms.lastError)
                                 .font(.caption)
-                                .foregroundStyle(NestraTheme.crimson)
+                                .foregroundStyle(NestraTheme.rose)
                                 .lineLimit(3)
                         }
                     }
                 }
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private func changesCard(_ ch: RunChanges) -> some View {
@@ -251,11 +242,11 @@ struct ProjectDetailView: View {
             HStack {
                 Text("What Changed")
                     .font(.headline)
-                    .foregroundStyle(NestraTheme.slate)
+                    .foregroundStyle(NestraTheme.ink)
                 Spacer()
                 Text("+\(ch.totalInsertions) / -\(ch.totalDeletions)")
                     .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(NestraTheme.teal)
+                    .foregroundStyle(NestraTheme.cyan)
             }
             ForEach(ch.files.prefix(12)) { f in
                 HStack {
@@ -280,7 +271,7 @@ struct ProjectDetailView: View {
                     }
                     .padding(10)
                 }
-                .background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 10))
             }
             if ch.diffTruncated {
                 Text("Diff preview truncated for mobile transfer.")
@@ -288,43 +279,41 @@ struct ProjectDetailView: View {
                     .foregroundStyle(NestraTheme.amber)
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private var liveStreamCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent Timeline")
                 .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
+                .foregroundStyle(NestraTheme.ink)
             ForEach(Array((detail?.journal.suffix(12) ?? []).reversed())) { entry in
                 HStack(alignment: .top, spacing: 8) {
                     Text(entry.event ?? "EVENT")
                         .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(NestraTheme.teal)
+                        .foregroundStyle(NestraTheme.cyan)
                         .frame(width: 95, alignment: .leading)
                     Text(entry.note ?? "")
                         .font(.caption)
-                        .foregroundStyle(NestraTheme.slate)
+                        .foregroundStyle(NestraTheme.ink)
                         .lineLimit(2)
                 }
             }
             if !sseEvents.isEmpty {
                 Divider()
-                Text("Live SSE stream (\(sseEvents.count) event(s))")
+                Text("Live updates · \(sseEvents.count)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(NestraTheme.muted)
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard()
     }
 
     private func diffLineColor(_ line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return NestraTheme.teal }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return NestraTheme.crimson }
+        if line.hasPrefix("+") && !line.hasPrefix("+++") { return NestraTheme.emerald }
+        if line.hasPrefix("-") && !line.hasPrefix("---") { return NestraTheme.rose }
         if line.hasPrefix("@@") { return NestraTheme.amber }
-        return NestraTheme.slate
+        return NestraTheme.ink
     }
 
     private func loadAll() async {

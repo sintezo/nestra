@@ -53,7 +53,7 @@ struct IdeaHiveView: View {
                     Section {
                         Text(statusMessage)
                             .font(.footnote)
-                            .foregroundStyle(NestraTheme.slate)
+                            .foregroundStyle(NestraTheme.ink)
                     }
                 }
             }
@@ -67,7 +67,7 @@ struct IdeaHiveView: View {
                         Label("Add Idea", systemImage: "plus.circle.fill")
                     }
                     .disabled(selectedNode == nil || activeProjectId == nil)
-                    .tint(NestraTheme.teal)
+                    .tint(NestraTheme.cyan)
                 }
             }
             .refreshable {
@@ -181,7 +181,7 @@ struct IdeaHiveView: View {
                             }
                         }
                         .disabled(!node.hasScope("decide"))
-                        .tint(NestraTheme.teal)
+                        .tint(NestraTheme.cyan)
                     }
                 }
             }
@@ -199,7 +199,7 @@ struct IdeaHiveView: View {
 
             Toggle("Include stale agent notes (>30d)", isOn: $includeStale)
                 .font(.caption)
-                .tint(NestraTheme.teal)
+                .tint(NestraTheme.cyan)
 
             if !selectedIdeaIds.isEmpty {
                 HStack {
@@ -218,8 +218,7 @@ struct IdeaHiveView: View {
                         Label("Explore Together", systemImage: "sparkles")
                             .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
+                    .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(isExploring || selectedIdeaIds.count > 5)
                 }
             }
@@ -256,7 +255,7 @@ struct IdeaHiveView: View {
                     }
                 } label: {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(isSelected ? NestraTheme.teal : NestraTheme.muted)
+                        .foregroundStyle(isSelected ? NestraTheme.cyan : NestraTheme.muted)
                         .font(.title3)
                 }
                 .buttonStyle(.plain)
@@ -270,7 +269,7 @@ struct IdeaHiveView: View {
                         if idea.occurrences > 1 {
                             Text("×\(idea.occurrences)")
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(NestraTheme.teal)
+                                .foregroundStyle(NestraTheme.cyan)
                         }
                         if let ver = idea.candidateVersion, !ver.isEmpty {
                             Text(ver)
@@ -285,7 +284,7 @@ struct IdeaHiveView: View {
 
                     Text(idea.text)
                         .font(.subheadline)
-                        .foregroundStyle(NestraTheme.slate)
+                        .foregroundStyle(NestraTheme.ink)
 
                     if !idea.why.isEmpty {
                         Text(idea.why)
@@ -302,7 +301,7 @@ struct IdeaHiveView: View {
                     if !idea.linkedDraftIds.isEmpty {
                         Text("Linked drafts: \(idea.linkedDraftIds.joined(separator: ", "))")
                             .font(.caption2.monospaced())
-                            .foregroundStyle(NestraTheme.teal)
+                            .foregroundStyle(NestraTheme.cyan)
                     }
                 }
             }
@@ -313,7 +312,7 @@ struct IdeaHiveView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .tint(NestraTheme.teal)
+                .tint(NestraTheme.cyan)
                 .disabled(isExploring)
 
                 Button("Candidate") {
@@ -366,7 +365,7 @@ struct IdeaHiveView: View {
                     Section {
                         Text(captureError)
                             .font(.footnote)
-                            .foregroundStyle(NestraTheme.crimson)
+                            .foregroundStyle(NestraTheme.rose)
                     }
                 }
                 Section {
@@ -407,12 +406,11 @@ struct IdeaHiveView: View {
                         ForEach(ideas) { item in
                             Text("• \(item.text)")
                                 .font(.footnote)
-                                .foregroundStyle(NestraTheme.slate)
+                                .foregroundStyle(NestraTheme.ink)
                         }
                     }
-                    .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .nestraCard()
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Read-Only Analysis")
@@ -420,11 +418,10 @@ struct IdeaHiveView: View {
                             .foregroundStyle(NestraTheme.muted)
                         Text(exchange.reply)
                             .font(.subheadline)
-                            .foregroundStyle(NestraTheme.slate)
+                            .foregroundStyle(NestraTheme.ink)
                     }
-                    .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .nestraCard()
 
                     Button {
                         activeExploreResult = nil
@@ -433,8 +430,7 @@ struct IdeaHiveView: View {
                         Label("Turn into Editable Vision → Plan", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
+                    .buttonStyle(NestraPrimaryButtonStyle())
                 }
                 .padding()
             }
@@ -455,7 +451,7 @@ struct IdeaHiveView: View {
                 Section("Soft Candidate Label (Not a Task)") {
                     Text(idea.text)
                         .font(.subheadline)
-                        .foregroundStyle(NestraTheme.slate)
+                        .foregroundStyle(NestraTheme.ink)
                     TextField("Target version (optional, e.g. v0.12)", text: $candidateVersion)
                         .textInputAutocapitalization(.never)
                     TextField("Rationale (optional)", text: $candidateNote)
