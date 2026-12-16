@@ -1,0 +1,222 @@
+import NestraCore
+import SwiftUI
+
+extension DraftLifecyclePhase {
+    var badgeStatus: String {
+        switch self {
+        case .draft: "DRAFT"
+        case .approvedReady: "APPROVED_READY"
+        case .approvedUnlinked: "APPROVED_UNLINKED"
+        case .started(_, let status): status
+        }
+    }
+}
+
+struct PlanPreview: View {
+    let coordinator: NestraCoordinator
+    let draft: PlanDraft
+    @State private var runName = ""
+    @State private var message: String?
+    @State private var busy = false
+    @State private var openedRun: FederatedRunItem?
+
+    // Keep the reviewed snapshot available through transient failures listing plans.
+    private var current: PlanDraft {
+        coordinator.drafts(for: draft.nodeId, projectId: draft.projectId)
+            .first { $0.id == draft.id && $0.planSha256 == draft.planSha256 } ?? draft
+    }
+
+    var body: some View {
+        let phase = coordinator.lifecyclePhase(for: current)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let node = coordinator.nodes.first(where: { $0.id == draft.nodeId }) {
+                    HStack {
+                        StatusPill(status: phase.badgeStatus)
+                        Spacer()
+                        Text(node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
+                    }
+                    if let project = coordinator.projectsByNode[node.id]?.first(where: { $0.id == draft.projectId }) {
+                        Label(project.name, systemImage: "folder").font(.subheadline).foregroundStyle(NestraTheme.cyan)
+                    }
+                    Text(draft.goal).font(NestraTheme.Typography.title)
+                    if draft.plannerStatus == "model_unavailable" {
+                        Label("The planner was unavailable. Check this fallback plan carefully before approving.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(NestraTheme.amber)
+                    }
+                    MissionHeading(title: "Milestone Preview", count: draft.milestones.count)
+                    ForEach(Array(draft.milestones.enumerated()), id: \.element.id) { index, milestone in
+                        milestoneCard(milestone, index: index)
+                    }
+                    review
+                    if let message {
+                        Text(message).font(.subheadline).foregroundStyle(NestraTheme.amber)
+                    }
+                    if busy { ProgressView().frame(maxWidth: .infinity) }
+                    actions(node, phase: phase).disabled(busy)
+                } else {
+                    ContentUnavailableView("Mac no longer paired", systemImage: "desktopcomputer")
+                }
+            }
+            .padding()
+        }
+        .background(NestraTheme.canvas.ignoresSafeArea())
+        .navigationTitle("Plan Review")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $openedRun) { item in
+            ProjectDetailView(coordinator: coordinator, item: item)
+        }
+        .refreshable { await coordinator.refreshAndNotify() }
+    }
+
+    private func milestoneCard(_ milestone: MilestoneView, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(String(format: "%02d", index + 1))
+                    .monospacedDigit()
+                    .foregroundStyle(NestraTheme.cyan)
+                Text(milestone.title).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.headline)
+            if !milestone.risk.isEmpty {
+                Label(milestone.risk.joined(separator: " · "), systemImage: "flag.fill")
+                    .font(.footnote).foregroundStyle(NestraTheme.amber)
+            }
+            DisclosureGroup("Task details") {
+                Text(milestone.task)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(NestraTheme.muted)
+                    .padding(.top, 8)
+            }
+            .font(.subheadline)
+        }
+        .nestraCard()
+    }
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Access & limits").font(.headline)
+            if let paths = draft.permissions?.allowedScope, !paths.isEmpty {
+                LabeledContent("May edit", value: paths.joined(separator: ", "))
+            }
+            if !draft.secrets.isEmpty {
+                LabeledContent("Requested secrets", value: draft.secrets.joined(separator: ", "))
+            }
+            if let limits = draft.limits {
+                if let wall = limits.wallS, wall.isFinite, wall >= 0, wall < 1e10 {
+                    LabeledContent("Time budget", value: Duration.seconds(wall).formatted(
+                        .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)
+                    ))
+                }
+                if let sessions = limits.sessions { LabeledContent("Sessions", value: String(sessions)) }
+                if let retries = limits.retries { LabeledContent("Retries", value: String(retries)) }
+            }
+            if !draft.criteria.isEmpty {
+                Divider()
+                Text("Acceptance checks").font(.headline)
+                ForEach(draft.criteria) { criterion in
+                    Label(criterion.text, systemImage: "checkmark.circle")
+                    if criterion.behavioral == true {
+                        Text("Must fail before the change and pass afterward.")
+                            .font(.caption).foregroundStyle(NestraTheme.cyan)
+                    }
+                    if let check = criterion.check, !check.isEmpty {
+                        Text(check.joined(separator: " "))
+                            .font(NestraTheme.Typography.code)
+                            .foregroundStyle(NestraTheme.muted)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        .font(.subheadline)
+        .nestraCard()
+    }
+
+    @ViewBuilder private func actions(_ node: PairedNodeConfig, phase: DraftLifecyclePhase) -> some View {
+        let online = coordinator.nodeStatuses[node.id]?.online == true
+        let allowed = node.hasScope("decide")
+        if !online || !allowed {
+            Text(online ? "Approval access is required on this Mac." : "Reconnect to your Mac to make changes.")
+                .font(.footnote).foregroundStyle(NestraTheme.amber)
+        }
+        switch phase {
+        case .draft:
+            DisclosureGroup("Custom mission name") {
+                TextField("Automatic", text: $runName)
+                    .padding(.top, 10)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            .nestraCard()
+            Button { Task { await approve(node) } } label: {
+                Label("Approve & Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraPrimaryButtonStyle())
+            .disabled(!online || !allowed)
+        case .approvedReady:
+            Button { Task { await retry(node) } } label: {
+                Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
+            .disabled(!online || !allowed)
+        case .approvedUnlinked:
+            Text("Approved. Refresh to find the mission on your Mac.").font(.footnote)
+            Button { Task { await coordinator.refreshNode(node) } } label: {
+                Label("Refresh Mac", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraSecondaryButtonStyle())
+        case .started:
+            EmptyView()
+        }
+        if let key = phase.runKey, let item = coordinator.federatedRun(nodeId: node.id, runKey: key) {
+            Button { openedRun = item } label: {
+                Label("Open Run", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraSecondaryButtonStyle())
+        }
+    }
+
+    private func approve(_ node: PairedNodeConfig) async {
+        let plan = current
+        guard !busy, case .draft = coordinator.lifecyclePhase(for: plan) else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            let customName = runName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let suggested = plan.suggestedRunId ?? "mobile-\(Int(Date().timeIntervalSince1970))"
+            let outcome = try await coordinator.approveAndStartDraft(
+                node: node, draft: plan, runId: customName.isEmpty ? suggested : customName,
+                startImmediately: true
+            )
+            if outcome.started {
+                showStartedRun(node, key: outcome.approval.runKey)
+            } else {
+                NestraHaptics.warning()
+                message = "Plan approved. Your Mac hasn’t confirmed the start yet."
+            }
+        } catch { message = mobileMessage(error) }
+    }
+
+    private func retry(_ node: PairedNodeConfig) async {
+        let plan = current
+        guard !busy, case .approvedReady(let key) = coordinator.lifecyclePhase(for: plan) else { return }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            _ = try await coordinator.retryStartApprovedDraft(node: node, draft: plan)
+            showStartedRun(node, key: key)
+        } catch {
+            NestraHaptics.warning()
+            message = mobileMessage(error)
+        }
+    }
+
+    private func showStartedRun(_ node: PairedNodeConfig, key: String) {
+        NestraHaptics.success()
+        message = "Mission started."
+        openedRun = coordinator.federatedRun(nodeId: node.id, runKey: key)
+    }
+}

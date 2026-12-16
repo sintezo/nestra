@@ -8,29 +8,45 @@
 
 /* Begin PBXBuildFile section */
 		AA0000010000000000000001 /* NestraMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* NestraMobileApp.swift */; };
+		AA000001000000000000001B /* DemoPreviewState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000001000000000000001B /* DemoPreviewState.swift */; };
 		AA0000010000000000000002 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000002 /* Theme.swift */; };
 		AA0000010000000000000003 /* LocalNotificationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000003 /* LocalNotificationBridge.swift */; };
 		AA0000010000000000000004 /* PairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000004 /* PairingViews.swift */; };
 		AA0000010000000000000005 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000005 /* ProjectDetailView.swift */; };
 		AA0000010000000000000006 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000006 /* RootTabView.swift */; };
+		AA000001000000000000001A /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000001000000000000001A /* ProjectsView.swift */; };
+		AA0000010000000000000019 /* PlanPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000019 /* PlanPreview.swift */; };
+		AA0000010000000000000018 /* CreateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000018 /* CreateView.swift */; };
+		AA0000010000000000000017 /* HostsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000017 /* HostsView.swift */; };
+		AA0000010000000000000016 /* DecisionDeck.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000016 /* DecisionDeck.swift */; };
+		AA0000010000000000000015 /* CommandView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000015 /* CommandView.swift */; };
 		AA0000010000000000000008 /* IdeaHiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000007 /* IdeaHiveView.swift */; };
 		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
+		AA0000010000000000000009 /* render_app_icon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* NestraMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestraMobileApp.swift; sourceTree = "<group>"; };
+		BB000001000000000000001B /* DemoPreviewState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoPreviewState.swift; sourceTree = "<group>"; };
 		BB0000010000000000000002 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		BB0000010000000000000003 /* LocalNotificationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNotificationBridge.swift; sourceTree = "<group>"; };
 		BB0000010000000000000004 /* PairingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingViews.swift; sourceTree = "<group>"; };
 		BB0000010000000000000005 /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 		BB0000010000000000000006 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
+		BB000001000000000000001A /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
+		BB0000010000000000000019 /* PlanPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanPreview.swift; sourceTree = "<group>"; };
+		BB0000010000000000000018 /* CreateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateView.swift; sourceTree = "<group>"; };
+		BB0000010000000000000017 /* HostsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsView.swift; sourceTree = "<group>"; };
+		BB0000010000000000000016 /* DecisionDeck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionDeck.swift; sourceTree = "<group>"; };
+		BB0000010000000000000015 /* CommandView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandView.swift; sourceTree = "<group>"; };
 		BB0000010000000000000007 /* IdeaHiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdeaHiveView.swift; sourceTree = "<group>"; };
 		BB0000010000000000000010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000010000000000000011 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		BB0000010000000000000012 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
 		BB0000010000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000010000000000000020 /* NestraMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NestraMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000010000000000000014 /* render_app_icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = render_app_icon.swift; path = scripts/render_app_icon.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -68,11 +84,19 @@
 			isa = PBXGroup;
 			children = (
 				BB0000010000000000000001 /* NestraMobileApp.swift */,
+				BB000001000000000000001B /* DemoPreviewState.swift */,
 				BB0000010000000000000002 /* Theme.swift */,
+				BB0000010000000000000014 /* render_app_icon.swift */,
 				BB0000010000000000000003 /* LocalNotificationBridge.swift */,
 				BB0000010000000000000004 /* PairingViews.swift */,
 				BB0000010000000000000005 /* ProjectDetailView.swift */,
 				BB0000010000000000000006 /* RootTabView.swift */,
+				BB000001000000000000001A /* ProjectsView.swift */,
+				BB0000010000000000000019 /* PlanPreview.swift */,
+				BB0000010000000000000018 /* CreateView.swift */,
+				BB0000010000000000000017 /* HostsView.swift */,
+				BB0000010000000000000016 /* DecisionDeck.swift */,
+				BB0000010000000000000015 /* CommandView.swift */,
 				BB0000010000000000000007 /* IdeaHiveView.swift */,
 			);
 			path = NestraMobile;
@@ -174,11 +198,19 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000010000000000000001 /* NestraMobileApp.swift in Sources */,
+				AA000001000000000000001B /* DemoPreviewState.swift in Sources */,
 				AA0000010000000000000002 /* Theme.swift in Sources */,
+				AA0000010000000000000009 /* render_app_icon.swift in Sources */,
 				AA0000010000000000000003 /* LocalNotificationBridge.swift in Sources */,
 				AA0000010000000000000004 /* PairingViews.swift in Sources */,
 				AA0000010000000000000005 /* ProjectDetailView.swift in Sources */,
 				AA0000010000000000000006 /* RootTabView.swift in Sources */,
+				AA000001000000000000001A /* ProjectsView.swift in Sources */,
+				AA0000010000000000000019 /* PlanPreview.swift in Sources */,
+				AA0000010000000000000018 /* CreateView.swift in Sources */,
+				AA0000010000000000000017 /* HostsView.swift in Sources */,
+				AA0000010000000000000016 /* DecisionDeck.swift in Sources */,
+				AA0000010000000000000015 /* CommandView.swift in Sources */,
 				AA0000010000000000000008 /* IdeaHiveView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

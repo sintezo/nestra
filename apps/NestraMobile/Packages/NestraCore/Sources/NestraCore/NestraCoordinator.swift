@@ -89,6 +89,8 @@ public final class NestraCoordinator {
     public private(set) var nodeStatuses: [String: NodeRuntimeStatus] = [:]
     public private(set) var runs: [FederatedRunItem] = []
     public private(set) var inboxItems: [FederatedInboxItem] = []
+    /// An answer can leave the inbox before the Mac confirms which answer was saved.
+    public var pendingDecisionCount: Int { submittedDecisions.count }
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
@@ -151,7 +153,42 @@ public final class NestraCoordinator {
         }
     }
 
+    #if targetEnvironment(simulator)
+    private struct PreviewStore: PairedNodeMetadataStore {
+        let nodes: [PairedNodeConfig]
+        func loadNodes() -> [PairedNodeConfig] { nodes }
+        func saveNodes(_ nodes: [PairedNodeConfig]) {}
+    }
+
+    /// Build a separate, read-only snapshot. Never seed an existing coordinator.
+    public static func simulatorPreview(
+        node: PairedNodeConfig?, runs: [RunSummary], inbox: [InboxItem],
+        projects: [RegisteredProject], ideas: [ProjectIdea]
+    ) -> NestraCoordinator {
+        let preview = NestraCoordinator(
+            tokenStore: InMemoryTokenStore(),
+            metadataStore: PreviewStore(nodes: node.map { [$0] } ?? []),
+            biometricGate: MockBiometricGate(shouldApprove: false),
+            cache: OfflineSummaryCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
+        )
+        guard let node else { return preview }
+        preview.nodeStatuses[node.id] = NodeRuntimeStatus(node: node, online: true)
+        preview.runsByNode[node.id] = runs
+        preview.inboxByNode[node.id] = inbox
+        preview.projectsByNode[node.id] = projects
+        for project in projects {
+            let key = preview.ideaProjectKey(nodeId: node.id, projectId: project.id)
+            preview.ideasByProject[key] = ideas.filter { $0.projectUid == project.projectUid }
+        }
+        preview.rebuildFederatedLists()
+        return preview
+    }
+    #endif
+
     public func client(for node: PairedNodeConfig) throws -> NestraAPIClient {
+        #if targetEnvironment(simulator)
+        guard !(metadataStore is PreviewStore) else { throw NestraError.forbidden("Read-only preview") }
+        #endif
         if let existing = clients[node.nodeId], existing.approvedOrigin == node.origin {
             return existing
         }
@@ -167,6 +204,9 @@ public final class NestraCoordinator {
 
     /// Complete pairing ONLY after explicit user confirmation of `payload`.
     public func confirmAndCompletePairing(payload: PairingPayload, deviceLabel: String) async throws -> PairedNodeConfig {
+        #if targetEnvironment(simulator)
+        guard !(metadataStore is PreviewStore) else { throw NestraError.forbidden("Read-only preview") }
+        #endif
         let paired = try await NestraAPIClient.completePairing(
             payload: payload,
             deviceLabel: deviceLabel,
@@ -308,6 +348,9 @@ public final class NestraCoordinator {
     /// Parallel federated refresh across all paired nodes; publishes each host incrementally so slow/offline hosts NEVER block healthy hosts.
     @discardableResult
     public func refreshAll() async -> [ZeroContentNotificationPayload] {
+        #if targetEnvironment(simulator)
+        guard !(metadataStore is PreviewStore) else { return [] }
+        #endif
         guard !nodes.isEmpty else {
             runsByNode.removeAll()
             inboxByNode.removeAll()
@@ -579,7 +622,7 @@ public final class NestraCoordinator {
         answer: String,
         resume: Bool = true
     ) async throws -> DecisionAnswerResponse {
-        try await biometricGate.authorize(reason: "Authorize Nestra decision for \(item.item.runId)")
+        try await biometricGate.authorize(reason: "Confirm your answer on \(item.node.displayName)")
         let api = try client(for: item.node)
         let idemKey = UUID().uuidString.lowercased()
         let res = try await api.submitDecisionAnswer(
@@ -633,7 +676,7 @@ public final class NestraCoordinator {
         guard draft.nodeId == node.nodeId else {
             throw NestraError.httpError(409, "draft_node_mismatch")
         }
-        try await biometricGate.authorize(reason: "Approve immutable Nestra plan \(draft.draftId)")
+        try await biometricGate.authorize(reason: "Approve this plan on \(node.displayName)")
         let api = try client(for: node)
         let approval = try await api.approveDraft(draft, runId: runId)
         // Immediately record approval in authoritative local ledger & draft cache BEFORE start/refresh,
@@ -715,7 +758,7 @@ public final class NestraCoordinator {
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         try assertReadyForRetryStart(preAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
 
-        try await biometricGate.authorize(reason: "Start approved Nestra run \(preAuthDetail.runId)")
+        try await biometricGate.authorize(reason: "Start the approved mission on \(node.displayName)")
 
         // Revalidate BOTH fresh run summary AND live detail AFTER biometric authorization to close mid-prompt transitions.
         await refreshNode(node)

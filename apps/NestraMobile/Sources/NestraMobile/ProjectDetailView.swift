@@ -2,418 +2,657 @@ import NestraCore
 import SwiftUI
 
 struct ProjectDetailView: View {
+    private enum Studio: String, CaseIterable {
+        case live = "Live", diff = "Diff", eyes = "Eyes", digest = "Digest"
+    }
+
+    @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
-
+    @State private var studio: Studio = .live
     @State private var detail: RunDetail?
-    @State private var changes: RunChanges?
-    @State private var livingEyesImages: [(name: String, image: UIImage)] = []
-    @State private var zoomedImage: UIImage?
-    @State private var sseEvents: [SSEEvent] = []
-    @State private var lastCursor: String?
-    @State private var sseConnected = false
+    @State private var consulting = false
+    @State private var expanded = false
+    @ScaledMetric(relativeTo: .title2) private var headingLimit: CGFloat = 125
+    @State private var connected = false
+    @State private var loadError: String?
     @State private var actionError: String?
     @State private var isMutating = false
+    @State private var refreshID = UUID()
+    @State private var requestID = UUID()
+
+    private var online: Bool { coordinator.nodeStatuses[item.node.id]?.online == true }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                headerCard
-                if let digest = detail?.validMorningDigest {
-                    morningDigestCard(digest)
+            VStack(alignment: .leading, spacing: 20) {
+                hero
+                Picker("Mission studio", selection: $studio) {
+                    ForEach(Studio.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                controlsCard
-                if !livingEyesImages.isEmpty {
-                    livingEyesCard
+                .pickerStyle(.segmented)
+                if let loadError {
+                    Label(loadError, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(NestraTheme.amber).font(.footnote)
                 }
-                milestonesCard
-                if let changes, changes.available {
-                    changesCard(changes)
+                if let detail {
+                    panel(detail)
+                } else if loadError == nil {
+                    ProgressView().frame(maxWidth: .infinity)
                 }
-                liveStreamCard
             }
-            .padding()
+            .padding(.horizontal, 18)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
         }
         .background(NestraTheme.canvas.ignoresSafeArea())
-        .navigationTitle(item.run.runId)
+        .foregroundStyle(NestraTheme.ink)
+        .navigationTitle("Mission")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await loadAll()
-            await listenSSE()
+        .task(id: item.id) {
+            await reload()
+            if preview == nil { await listenSSE() }
         }
         .refreshable {
-            await loadAll()
+            await reload()
+            refreshID = UUID()
         }
-        .sheet(isPresented: Binding(get: { zoomedImage != nil }, set: { if !$0 { zoomedImage = nil } })) {
-            if let zoomedImage {
-                ZoomableImageSheet(image: zoomedImage)
+        .sheet(isPresented: $consulting) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    ConsultThread(coordinator: coordinator, item: item)
+                }
+                .background(NestraTheme.canvas)
+                .navigationTitle("Consult")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { consulting = false } }
             }
         }
     }
 
-    private var headerCard: some View {
-        let st = detail?.status ?? item.run.status
-        let done = detail?.milestonesDone ?? item.run.milestonesDone
-        let total = detail?.milestonesTotal ?? item.run.milestonesTotal
-        let progress = total > 0 ? Double(done) / Double(total) : 0
-
-        return VStack(alignment: .leading, spacing: 10) {
+    private var hero: some View {
+        let run = item.run
+        let status = detail?.status ?? run.status
+        let goal = detail?.goal ?? item.missionTitle
+        let done = detail?.milestonesDone ?? run.milestonesDone
+        let total = detail?.milestonesTotal ?? run.milestonesTotal
+        let running = detail?.isRunning ?? run.isRunning
+        let resume = (detail?.sessionsUsed ?? 0) > 0
+        let canControl = running || resume || detail?.isExplicitlyReadyForInitialStart == true
+        return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                StatusPill(status: st)
+                StatusPill(status: status)
                 Spacer()
                 Label(item.node.displayName, systemImage: "desktopcomputer")
-                    .font(.caption)
-                    .foregroundStyle(NestraTheme.muted)
+                    .font(NestraTheme.Typography.label).lineLimit(1).foregroundStyle(NestraTheme.muted)
             }
-            Text(detail?.goal ?? item.run.goal)
-                .font(.body)
-                .foregroundStyle(NestraTheme.slate)
-            ProgressView(value: progress)
-                .tint(NestraTheme.teal)
-            HStack {
-                Text("\(done) of \(total) steps complete")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(NestraTheme.muted)
-                Spacer()
-                if sseConnected {
-                    Label("Live SSE", systemImage: "dot.radiowaves.left.and.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(NestraTheme.teal)
+            let heading = Text(goal.isEmpty ? item.missionTitle : goal)
+                .font(NestraTheme.Typography.title)
+                .tracking(-0.4)
+            if expanded {
+                heading.fixedSize(horizontal: false, vertical: true)
+                Button("Show less") { expanded = false }.font(.subheadline.bold()).foregroundStyle(NestraTheme.cyan)
+            } else {
+                ViewThatFits(in: .vertical) {
+                    heading.fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading) {
+                        heading.lineLimit(3)
+                        Button("Full goal") { expanded = true }.font(.subheadline.bold()).foregroundStyle(NestraTheme.cyan)
+                    }
                 }
+                .frame(maxHeight: headingLimit, alignment: .topLeading)
+            }
+            if let steps = detail?.milestones, !steps.isEmpty {
+                MilestoneRail(steps: steps, done: done)
+            } else {
+                MilestoneProgressBar(completed: done, total: total)
             }
             if let reason = detail?.reason, !reason.isEmpty {
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(NestraTheme.amber)
+                Text(missionNote(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-        }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func morningDigestCard(_ digest: MorningDigest) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Morning Digest", systemImage: "sun.horizon.fill")
-                    .font(.headline)
-                    .foregroundStyle(NestraTheme.slate)
-                Spacer()
-                if let st = digest.status {
-                    StatusPill(status: st)
+            HStack(spacing: 10) {
+                Button { consulting = true } label: {
+                    Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
+                        .frame(maxWidth: .infinity)
                 }
-            }
-            if let next = digest.nextDecision, !next.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Next Decision")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(NestraTheme.muted)
-                    Text(next)
-                        .font(.subheadline)
-                        .foregroundStyle(NestraTheme.slate)
-                }
-            }
-            if !digest.blockers.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Blockers")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(NestraTheme.amber)
-                    ForEach(Array(digest.blockers.prefix(4).enumerated()), id: \.offset) { _, blocker in
-                        HStack(alignment: .top, spacing: 6) {
-                            Text("•")
-                                .foregroundStyle(NestraTheme.amber)
-                            Text(digest.milestone.map { "\($0) — \(blocker)" } ?? blocker)
-                                .font(.caption)
-                                .foregroundStyle(NestraTheme.slate)
-                        }
-                    }
-                }
-            }
-            if digest.observationsCaptured > 0 {
-                Divider()
-                HStack(spacing: 6) {
-                    Image(systemName: "lightbulb")
-                        .font(.caption)
-                        .foregroundStyle(NestraTheme.muted)
-                    Text("Idea Hive: \(digest.observationsCaptured) observation\(digest.observationsCaptured == 1 ? "" : "s") captured during this run")
-                        .font(.caption)
-                        .foregroundStyle(NestraTheme.muted)
-                }
-            }
-        }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var controlsCard: some View {
-        let isRunning = detail?.isRunning ?? item.run.isRunning
-        let canDecide = item.node.hasScope("decide")
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                if isRunning {
+                .buttonStyle(NestraPrimaryButtonStyle())
+                .disabled(!item.node.hasScope("chat"))
+                if status != "COMPLETED" && item.node.hasScope("decide") {
                     Button {
-                        Task { await runAction("stop") }
+                        Task { await runAction(running ? "stop" : resume ? "resume" : "start") }
                     } label: {
-                        Label("Stop", systemImage: "stop.fill")
+                        Label(running ? "Stop" : resume ? "Resume" : "Start",
+                              systemImage: running ? "stop.fill" : "play.fill")
+                            .foregroundStyle(running ? NestraTheme.rose : NestraTheme.ink)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.crimson)
-                    .disabled(!canDecide || isMutating)
-                } else {
-                    Button {
-                        Task { await runAction((detail?.sessionsUsed ?? 0) > 0 ? "resume" : "start") }
-                    } label: {
-                        Label((detail?.sessionsUsed ?? 0) > 0 ? "Resume" : "Start", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(NestraTheme.teal)
-                    .disabled(!canDecide || isMutating || (detail?.status == "COMPLETED"))
+                    .buttonStyle(NestraSecondaryButtonStyle())
+                    .disabled(!online || isMutating || detail == nil || loadError != nil || !canControl)
                 }
             }
-            if !canDecide {
-                Text("This device does not have the `decide` scope on \(item.node.displayName).")
-                    .font(.caption)
-                    .foregroundStyle(NestraTheme.muted)
+            if !online {
+                Text("Offline · Reconnect to your Mac to make changes.")
+                    .font(.footnote).foregroundStyle(NestraTheme.amber)
+            } else if !item.node.hasScope("decide") {
+                Text("This device needs approval access to control the mission.")
+                    .font(.footnote).foregroundStyle(NestraTheme.muted)
             }
-            if let actionError {
-                Text(actionError)
-                    .font(.footnote)
-                    .foregroundStyle(NestraTheme.crimson)
-            }
+            if let actionError { Text(actionError).font(.footnote).foregroundStyle(NestraTheme.rose) }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .nestraCard(padding: 18, radius: 24)
     }
 
-    private var livingEyesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Living Eyes")
-                .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(livingEyesImages, id: \.name) { entry in
-                        Button {
-                            zoomedImage = entry.image
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Image(uiImage: entry.image)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 220, height: 140)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(entry.name)
-                                    .font(.caption2)
-                                    .foregroundStyle(NestraTheme.muted)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var milestonesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Steps")
-                .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
-            ForEach(detail?.milestones ?? []) { ms in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: ms.status == "DONE" ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(ms.status == "DONE" ? NestraTheme.teal : NestraTheme.muted)
-                        .padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(ms.id) · \(ms.title)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(NestraTheme.slate)
-                        if !ms.lastError.isEmpty && ms.status != "DONE" {
-                            Text(ms.lastError)
-                                .font(.caption)
-                                .foregroundStyle(NestraTheme.crimson)
-                                .lineLimit(3)
-                        }
-                    }
-                }
-            }
-        }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func changesCard(_ ch: RunChanges) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    @ViewBuilder private func panel(_ detail: RunDetail) -> some View {
+        switch studio {
+        case .live:
             HStack {
-                Text("What Changed")
-                    .font(.headline)
-                    .foregroundStyle(NestraTheme.slate)
+                Text("Activity").font(NestraTheme.Typography.title)
                 Spacer()
-                Text("+\(ch.totalInsertions) / -\(ch.totalDeletions)")
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(NestraTheme.teal)
-            }
-            ForEach(ch.files.prefix(12)) { f in
-                HStack {
-                    Text(f.path)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                    Spacer()
-                    Text("+\(f.insertions) -\(f.deletions)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(NestraTheme.muted)
+                if online && connected {
+                    LivePulseDot(color: NestraTheme.emerald)
+                    Text("Live").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.emerald)
                 }
             }
-            if !ch.diffPreview.isEmpty {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(ch.diffPreview.split(separator: "\n", omittingEmptySubsequences: false).prefix(120).enumerated()), id: \.offset) { _, line in
-                            let s = String(line)
-                            Text(s)
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(diffLineColor(s))
-                        }
+            if detail.journal.isEmpty {
+                Text("Updates will appear when work begins.").foregroundStyle(NestraTheme.muted)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(Array(detail.journal.reversed())) { entry in
+                        ActivityRow(entry: entry)
                     }
-                    .padding(10)
                 }
-                .background(Color.black.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                .nestraCard()
             }
-            if ch.diffTruncated {
-                Text("Diff preview truncated for mobile transfer.")
-                    .font(.caption2)
-                    .foregroundStyle(NestraTheme.amber)
+        case .diff:
+            MissionDiff(coordinator: coordinator, item: item, lastEvent: detail.journal.last, refreshID: refreshID)
+        case .eyes:
+            Text("Living Eyes").font(NestraTheme.Typography.title)
+            if detail.evidence.images.isEmpty {
+                ContentUnavailableView("No captures yet", systemImage: "photo.on.rectangle",
+                                       description: Text("Screenshots will appear here after visual checks."))
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), spacing: 12)], spacing: 16) {
+                    ForEach(detail.evidence.images, id: \.self) { name in
+                        EvidenceTile(coordinator: coordinator, item: item, name: name)
+                    }
+                }
+                .id(refreshID)
+            }
+        case .digest:
+            if let digest = detail.validMorningDigest, online, loadError == nil {
+                MorningReport(digest: digest)
+            } else {
+                ContentUnavailableView("Morning Digest", systemImage: "sun.horizon",
+                    description: Text(online ? "A fresh summary appears when the mission pauses or finishes."
+                                           : "Reconnect to check for a fresh summary."))
             }
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var liveStreamCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Recent Timeline")
-                .font(.headline)
-                .foregroundStyle(NestraTheme.slate)
-            ForEach(Array((detail?.journal.suffix(12) ?? []).reversed())) { entry in
-                HStack(alignment: .top, spacing: 8) {
-                    Text(entry.event ?? "EVENT")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(NestraTheme.teal)
-                        .frame(width: 95, alignment: .leading)
-                    Text(entry.note ?? "")
-                        .font(.caption)
-                        .foregroundStyle(NestraTheme.slate)
-                        .lineLimit(2)
-                }
-            }
-            if !sseEvents.isEmpty {
-                Divider()
-                Text("Live SSE stream (\(sseEvents.count) event(s))")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(NestraTheme.muted)
-            }
+    private func reload() async {
+        if let preview {
+            detail = preview.details[item.run.runKey]
+            connected = item.run.isRunning
+            return
         }
-        .padding()
-        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func diffLineColor(_ line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return NestraTheme.teal }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return NestraTheme.crimson }
-        if line.hasPrefix("@@") { return NestraTheme.amber }
-        return NestraTheme.slate
-    }
-
-    private func loadAll() async {
+        let request = UUID()
+        requestID = request
         do {
             let api = try coordinator.client(for: item.node)
-            async let dTask = api.fetchRunDetail(runKey: item.run.runKey)
-            async let cTask = api.fetchRunChanges(runKey: item.run.runKey)
-            let (d, c) = try await (dTask, cTask)
-            detail = d
-            changes = c
-
-            var loaded: [(String, UIImage)] = []
-            for imgName in d.evidence.images.prefix(4) {
-                if let png = try? await api.fetchEvidencePNG(runKey: item.run.runKey, filename: imgName),
-                   let uiImg = UIImage(data: png) {
-                    loaded.append((imgName, uiImg))
-                }
+            let value = try await api.fetchRunDetail(runKey: item.run.runKey)
+            guard !Task.isCancelled, requestID == request else { return }
+            guard value.runKey == item.run.runKey, value.runId == item.run.runId else {
+                detail = nil
+                loadError = "This mission changed. Open it again from Projects."
+                return
             }
-            livingEyesImages = loaded
+            detail = value
+            loadError = nil
         } catch {
-            actionError = error.localizedDescription
+            if !Task.isCancelled, requestID == request { loadError = mobileMessage(error) }
         }
     }
 
     private func listenSSE() async {
         guard let api = try? coordinator.client(for: item.node) else { return }
+        var cursor: String?
+        defer { connected = false }
         while !Task.isCancelled {
             do {
-                sseConnected = true
-                for try await ev in api.streamEvents(runKey: item.run.runKey, lastEventId: lastCursor) {
-                    if let eid = ev.id { lastCursor = eid }
-                    sseEvents.append(ev)
-                    if sseEvents.count > 50 { sseEvents.removeFirst() }
-                    if ev.shouldTriggerDetailRefresh {
-                        await loadAll()
-                    }
+                for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
+                    guard !Task.isCancelled else { return }
+                    connected = true
+                    if let id = event.id { cursor = id }
+                    if event.shouldTriggerDetailRefresh { await reload() }
                 }
-            } catch let err as NestraError {
-                sseConnected = false
-                if case .unauthorized = err {
-                    actionError = err.localizedDescription
-                    return
-                }
-            } catch {
-                sseConnected = false
-            }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            } catch NestraError.unauthorized {
+                loadError = "Pair this device with your Mac again."
+                return
+            } catch { /* Reconnect below using the last acknowledged event. */ }
+            connected = false
+            try? await Task.sleep(for: .seconds(2))
         }
     }
 
     private func runAction(_ action: String) async {
+        guard !isMutating else { return }
         isMutating = true
         actionError = nil
         defer { isMutating = false }
         do {
             _ = try await coordinator.triggerRunAction(node: item.node, runKey: item.run.runKey, action: action)
-            await loadAll()
-        } catch {
-            actionError = error.localizedDescription
+            await reload()
+        } catch { actionError = mobileMessage(error) }
+    }
+}
+
+private struct MilestoneRail: View {
+    let steps: [MilestoneView]
+    let done: Int
+    @State private var inspected: String?
+
+    private var current: MilestoneView? {
+        steps.first { $0.status == "IN_PROGRESS" || $0.status == "RUNNING" }
+            ?? steps.first { $0.status != "DONE" } ?? steps.last
+    }
+
+    var body: some View {
+        let selected = steps.first { $0.id == inspected } ?? current
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(steps) { step in
+                            let done = step.status == "DONE"
+                            let focused = selected?.id == step.id
+                            let tint = done ? NestraTheme.emerald : step.id == current?.id ? NestraTheme.cyan : NestraTheme.muted
+                            Button { inspected = step.id } label: {
+                                HStack(spacing: 0) {
+                                    Rectangle().fill(step.id == steps.first?.id ? .clear : NestraTheme.hairline)
+                                        .frame(height: 2)
+                                    HStack(spacing: 3) {
+                                        if done { Image(systemName: "checkmark").imageScale(.small) }
+                                        Text(step.id).lineLimit(1).minimumScaleFactor(0.75)
+                                    }
+                                    .font(NestraTheme.Typography.label)
+                                    .foregroundStyle(tint)
+                                    .padding(.horizontal, 9).padding(.vertical, 7)
+                                    .background(tint.opacity(focused ? 0.18 : 0.08), in: Capsule())
+                                    .overlay { Capsule().stroke(focused ? tint : .clear, lineWidth: 1.5) }
+                                    .layoutPriority(1)
+                                    Rectangle().fill(step.id == steps.last?.id ? .clear : NestraTheme.hairline)
+                                        .frame(height: 2)
+                                }
+                                .containerRelativeFrame(.horizontal, count: min(steps.count, 5), spacing: 0)
+                                .frame(minWidth: 58, minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(step.id), \(step.title)")
+                            .accessibilityValue(done ? "Complete" : step.id == current?.id ? "Current" : "Upcoming")
+                            .accessibilityAddTraits(focused ? .isSelected : [])
+                            .id(step.id)
+                        }
+                    }
+                }
+                .onChange(of: current?.id, initial: true) { _, id in
+                    inspected = nil
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
+            }
+            if let selected {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: selected.status == "DONE" ? "checkmark.circle.fill" : "scope")
+                        .foregroundStyle(selected.status == "DONE" ? NestraTheme.emerald : NestraTheme.cyan)
+                    Text(selected.title).font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                    Text("\(done)/\(steps.count)").font(NestraTheme.Typography.label)
+                        .foregroundStyle(NestraTheme.muted).accessibilityLabel("\(done) milestones complete")
+                }
+                if selected.status != "DONE", !selected.lastError.isEmpty {
+                    Text(missionNote(selected.lastError)).font(.footnote).foregroundStyle(NestraTheme.rose)
+                }
+            }
         }
     }
 }
 
-private struct ZoomableImageSheet: View {
+private struct ActivityRow: View {
+    let entry: JournalEntryView
+
+    // The journal provides event types, not agent identities.
+    private var role: (name: String, icon: String, tint: Color) {
+        switch entry.event {
+        case "CHALLENGE_PASS", "CHALLENGE_FAIL": ("Reviewer", "eye", NestraTheme.amber)
+        case "VERIFY_PASS", "VERIFY_FAIL", "FINAL_VERIFY_PASS", "LIVING_EYES_PASS":
+            ("Checks", "checkmark.seal", NestraTheme.emerald)
+        case "ANSWER", "QUESTION_ANSWERED", "DECISION_COMMITTED": ("Owner", "person.fill", NestraTheme.amber)
+        case "START", "DONE", "WORKER_QUOTA", "QUESTION_OPENED": ("Agent", "sparkles", NestraTheme.cyan)
+        default: ("Nestra", "circle.hexagongrid", NestraTheme.muted)
+        }
+    }
+
+    private var title: String {
+        switch entry.event {
+        case "START": "Work started"
+        case "DONE": "Milestone complete"
+        case "VERIFY_PASS": "Checks passed"
+        case "VERIFY_FAIL": "Checks need attention"
+        case "FINAL_VERIFY_PASS": "Final checks passed"
+        case "CHALLENGE_PASS": "Review approved"
+        case "CHALLENGE_FAIL": "Changes requested"
+        case "LIVING_EYES_PASS": "Visual checks passed"
+        case "QUESTION_OPENED": "Your input is needed"
+        case "WORKER_QUOTA": "Waiting for capacity"
+        default: (entry.event ?? "Update").replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label(role.name, systemImage: role.icon)
+                    .foregroundStyle(role.tint)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(role.tint.opacity(0.10), in: Capsule())
+                if let milestone = entry.milestone { Text(milestone) }
+                Spacer()
+                if let ts = entry.ts,
+                   let date = (try? Date(ts, strategy: .iso8601)) ??
+                    (try? Date(ts, strategy: .iso8601.time(includingFractionalSeconds: true))) {
+                    Text(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated,
+                                        time: .shortened)).monospacedDigit()
+                }
+            }
+            .font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
+            Text(title).font(.headline)
+            if let note = entry.note, !note.isEmpty, note != title {
+                Text(missionNote(note)).font(.subheadline).foregroundStyle(NestraTheme.muted)
+            }
+        }
+    }
+}
+
+private struct MorningReport: View {
+    let digest: MorningDigest
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Morning Digest", systemImage: "sun.horizon.fill")
+                .font(NestraTheme.Typography.title).foregroundStyle(NestraTheme.amber)
+            HStack {
+                if let status = digest.status { StatusPill(status: status) }
+                if let step = digest.milestone { Text(step).font(NestraTheme.Typography.label) }
+            }
+            if let next = digest.nextDecision {
+                Text("Next decision").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.cyan)
+                Text(missionNote(next)).font(.headline)
+            }
+            if !digest.blockers.isEmpty {
+                Divider()
+                ForEach(Array(digest.blockers.enumerated()), id: \.offset) { _, blocker in
+                    Label(missionNote(blocker), systemImage: "exclamationmark.circle")
+                        .font(.subheadline).foregroundStyle(NestraTheme.amber)
+                }
+            }
+            Divider()
+            Label("Observations saved to Idea Hive · \(digest.observationsCaptured)", systemImage: "lightbulb")
+                .font(.footnote).foregroundStyle(NestraTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nestraCard()
+    }
+}
+
+private struct MissionDiff: View {
+    @Environment(\.demoPreview) private var preview
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let lastEvent: JournalEntryView?
+    let refreshID: UUID
+    @State private var changes: RunChanges?
+    @State private var file: String?
+    @State private var errorText: String?
+
+    private struct Revision: Equatable {
+        let event: JournalEntryView?
+        let refresh: UUID
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let errorText {
+                Text(errorText).font(.footnote).foregroundStyle(NestraTheme.rose)
+            } else if let changes {
+                if changes.available && (!changes.files.isEmpty || !changes.diffPreview.isEmpty) {
+                    let stat = changes.files.first { $0.path == file }
+                    HStack {
+                        Text("Changes").font(NestraTheme.Typography.title)
+                        Spacer()
+                        Text("+\(stat?.insertions ?? changes.totalInsertions)").foregroundStyle(NestraTheme.emerald)
+                        Text("−\(stat?.deletions ?? changes.totalDeletions)").foregroundStyle(NestraTheme.rose)
+                    }
+                    .font(NestraTheme.Typography.code.bold())
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            chip("All files", path: nil)
+                            ForEach(changes.files) { stat in
+                                chip(stat.path, path: stat.path)
+                            }
+                        }
+                    }
+                    let patch = patchPreview(changes)
+                    if !patch.isEmpty {
+                        ScrollView(.horizontal) {
+                            Text(tinted(patch))
+                                .font(.system(.caption, design: .monospaced))
+                                .lineSpacing(5)
+                                .fixedSize(horizontal: true, vertical: true)
+                                .textSelection(.enabled)
+                                .padding(14)
+                        }
+                        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    } else {
+                        Text("No preview for this file.").foregroundStyle(NestraTheme.muted)
+                    }
+                    if changes.diffTruncated {
+                        Label("Partial preview · Open on your Mac to see all changes.", systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(NestraTheme.amber)
+                    }
+                } else {
+                    ContentUnavailableView(changes.available ? "No changes yet" : "Changes unavailable",
+                                           systemImage: "plus.forwardslash.minus")
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .task(id: Revision(event: lastEvent, refresh: refreshID)) {
+            if let preview {
+                changes = preview.changes[item.run.runKey]
+                return
+            }
+            do {
+                let api = try coordinator.client(for: item.node)
+                let updated = try await api.fetchRunChanges(runKey: item.run.runKey)
+                guard !Task.isCancelled else { return }
+                if !updated.files.contains(where: { $0.path == file }) { file = nil }
+                changes = updated
+                errorText = nil
+            } catch {
+                if !Task.isCancelled { errorText = mobileMessage(error) }
+            }
+        }
+    }
+
+    private func chip(_ title: String, path: String?) -> some View {
+        Button { file = path } label: {
+            Text(title).font(NestraTheme.Typography.label)
+                .foregroundStyle(file == path ? NestraTheme.onAction : NestraTheme.muted)
+                .padding(.horizontal, 13).padding(.vertical, 9)
+                .background(file == path ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Capsule())
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(file == path ? .isSelected : [])
+    }
+
+    private func patchPreview(_ changes: RunChanges) -> String {
+        guard let file, let index = changes.files.firstIndex(where: { $0.path == file }) else {
+            return changes.diffPreview
+        }
+        // Both numstat and patch use the same pinned revision, file order and
+        // --no-renames. Match boundaries, including quoted paths and deletions.
+        let lines = changes.diffPreview.components(separatedBy: "\n")
+        let starts = lines.indices.filter { lines[$0].hasPrefix("diff --git ") }
+        guard starts.indices.contains(index) else { return changes.files.count == 1 ? changes.diffPreview : "" }
+        let end = index + 1 < starts.count ? starts[index + 1] : lines.count
+        return lines[starts[index]..<end].joined(separator: "\n")
+    }
+
+    private func tinted(_ patch: String) -> AttributedString {
+        var result = AttributedString()
+        var inHunk = false
+        for line in patch.components(separatedBy: "\n") {
+            if line.hasPrefix("diff --git ") { inHunk = false }
+            if line.hasPrefix("@@") { inHunk = true }
+            var part = AttributedString(line + "\n")
+            if line.hasPrefix("@@") {
+                part.foregroundColor = NestraTheme.cyan
+            } else if line.hasPrefix("+") && (inHunk || !line.hasPrefix("+++")) {
+                part.foregroundColor = NestraTheme.emerald
+            } else if line.hasPrefix("-") && (inHunk || !line.hasPrefix("---")) {
+                part.foregroundColor = NestraTheme.rose
+            } else {
+                part.foregroundColor = inHunk ? NestraTheme.ink : NestraTheme.muted
+            }
+            result.append(part)
+        }
+        return result
+    }
+}
+
+private struct EvidenceTile: View {
+    @Environment(\.demoPreview) private var preview
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let name: String
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(NestraTheme.secondarySurface)
+                    .aspectRatio(0.85, contentMode: .fit)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFit()
+                        } else if failed {
+                            Label("Unavailable", systemImage: "photo").font(.caption)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                HStack {
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .font(NestraTheme.Typography.label)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(image == nil)
+        .task(id: name) {
+            guard image == nil else { return }
+            if let preview {
+                image = preview.image
+                return
+            }
+            do {
+                let api = try coordinator.client(for: item.node)
+                let data = try await api.fetchEvidencePNG(runKey: item.run.runKey, filename: name)
+                guard !Task.isCancelled else { return }
+                image = UIImage(data: data)
+                failed = image == nil
+            } catch { failed = !Task.isCancelled }
+        }
+        .fullScreenCover(isPresented: $presented) {
+            if let image { EvidenceLightbox(image: image, name: name) }
+        }
+    }
+}
+
+private struct EvidenceLightbox: View {
     @Environment(\.dismiss) private var dismiss
     let image: UIImage
-    @State private var scale: CGFloat = 1.0
+    let name: String
+    @State private var scale: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @GestureState private var drag: CGSize = .zero
+
+    private func bounded(_ amount: CGFloat) -> CGFloat { min(max(amount, 1), 8) }
+
+    private func clamped(_ translation: CGSize, in size: CGSize, zoom: CGFloat) -> CGSize {
+        let fit = min(size.width / image.size.width, size.height / image.size.height)
+        let x = max(0, (image.size.width * fit * zoom - size.width) / 2)
+        let y = max(0, (image.size.height * fit * zoom - size.height) / 2)
+        return CGSize(width: min(x, max(-x, translation.width)), height: min(y, max(-y, translation.height)))
+    }
 
     var body: some View {
         NavigationStack {
-            GeometryReader { _ in
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .scaleEffect(scale)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { value in scale = max(1.0, min(value, 5.0)) }
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            GeometryReader { proxy in
+                let zoom = bounded(scale * pinch)
+                let position = CGSize(width: offset.width + drag.width, height: offset.height + drag.height)
+                Image(uiImage: image)
+                    .resizable().scaledToFit()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .scaleEffect(zoom)
+                    .offset(clamped(position, in: proxy.size, zoom: zoom))
+                    .contentShape(Rectangle())
+                    .gesture(MagnifyGesture()
+                        .updating($pinch) { value, state, _ in state = value.magnification }
+                        .onEnded { value in
+                            scale = bounded(scale * value.magnification)
+                            offset = clamped(offset, in: proxy.size, zoom: scale)
+                        })
+                    .simultaneousGesture(DragGesture()
+                        .updating($drag) { value, state, _ in state = value.translation }
+                        .onEnded { value in
+                            let end = CGSize(width: offset.width + value.translation.width,
+                                             height: offset.height + value.translation.height)
+                            offset = clamped(end, in: proxy.size, zoom: scale)
+                        })
+                    .onTapGesture(count: 2) {
+                        scale = scale > 1 ? 1 : 2.5
+                        offset = .zero
+                    }
+                    .accessibilityLabel(name)
+                    .accessibilityAdjustableAction { direction in
+                        scale = bounded(scale + (direction == .increment ? 1 : -1))
+                        offset = .zero
+                    }
             }
+            .clipped()
             .background(Color.black.ignoresSafeArea())
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("\(Int(scale * 100))%") { scale = 1; offset = .zero }
+                        .accessibilityLabel("Reset zoom")
                 }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .preferredColorScheme(.dark)
     }
 }

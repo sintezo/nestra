@@ -1,79 +1,236 @@
 import SwiftUI
-#if canImport(UIKit)
 import UIKit
-#endif
 
 enum NestraTheme {
-    static let canvas = Color(red: 0.980, green: 0.969, blue: 0.949)
-    static let surface = Color.white
-    static let teal = Color(red: 0.059, green: 0.463, blue: 0.431)
-    static let tealSoft = Color(red: 0.059, green: 0.463, blue: 0.431).opacity(0.12)
-    static let amber = Color(red: 0.706, green: 0.325, blue: 0.035)
-    static let amberSoft = Color(red: 0.957, green: 0.620, blue: 0.043).opacity(0.16)
-    static let crimson = Color(red: 0.725, green: 0.110, blue: 0.110)
-    static let crimsonSoft = Color(red: 0.863, green: 0.149, blue: 0.149).opacity(0.12)
-    static let slate = Color(red: 0.145, green: 0.165, blue: 0.180)
-    static let muted = Color(red: 0.420, green: 0.447, blue: 0.478)
+    private static func adaptive(dark: Int, light: Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            UIColor(cgColor: NestraNexus.rgb(traits.userInterfaceStyle == .dark ? dark : light))
+        })
+    }
+
+    static let canvas = adaptive(dark: 0x090B10, light: 0xF6F7F9)
+    static let surface = adaptive(dark: 0x121620, light: 0xFFFFFF)
+    static let secondarySurface = adaptive(dark: 0x181E2B, light: 0xEAEFF5)
+    static let hairline = adaptive(dark: 0x384051, light: 0xCFD6E0)
+    static let ink = adaptive(dark: 0xF5F8FF, light: 0x151C29)
+    static let muted = adaptive(dark: 0xABB6CA, light: 0x515E73)
+
+    // Signal inks also have to read as small text on tinted backgrounds.
+    static let cyan = adaptive(dark: 0x54E4FF, light: 0x006176)
+    static let amber = adaptive(dark: 0xFFCA65, light: 0x894600)
+    static let emerald = adaptive(dark: 0x5DE5B1, light: 0x006448)
+    static let rose = adaptive(dark: 0xFF8997, light: 0xB01D42)
+    static let actionFill = adaptive(dark: 0x54E4FF, light: 0x00A2C0)
+    static let onAction = Color(uiColor: UIColor(cgColor: NestraNexus.rgb(0x06121B)))
+    static let onSignal = adaptive(dark: 0x06121B, light: 0xFFFFFF)
+
+    enum Typography {
+        static let display = Font.system(.largeTitle, design: .rounded, weight: .bold)
+        static let title = Font.system(.title2, design: .default, weight: .bold)
+        static let heading = Font.headline
+        static let body = Font.body
+        static let action = Font.system(.headline, design: .rounded, weight: .semibold)
+        static let label = Font.system(.caption, design: .rounded, weight: .semibold)
+        static let code = Font.system(.footnote, design: .monospaced)
+    }
+}
+
+struct NestraBrandMark: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Canvas { canvas, size in
+            // Leave room for the halo around the two outer nodes.
+            let scale = min(size.width, size.height) / 912
+            canvas.withCGContext { context in
+                context.translateBy(x: size.width / 2, y: size.height / 2)
+                context.scaleBy(x: scale, y: scale)
+                NestraNexus.draw(in: context, light: scheme == .light)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityLabel("Nestra")
+    }
+}
+
+struct NestraCard: ViewModifier {
+    @Environment(\.pixelLength) private var pixel
+    var padding: CGFloat = 16
+    var radius: CGFloat = 20
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .padding(padding)
+            .background(NestraTheme.surface, in: shape)
+            .overlay { shape.strokeBorder(NestraTheme.hairline, lineWidth: pixel) }
+    }
+}
+
+extension View {
+    func nestraCard(padding: CGFloat = 16, radius: CGFloat = 20) -> some View {
+        modifier(NestraCard(padding: padding, radius: radius))
+    }
+}
+
+struct NestraPrimaryButtonStyle: ButtonStyle {
+    var tint: Color?
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(NestraButtonSurface(
+            fill: tint ?? NestraTheme.actionFill,
+            ink: tint == nil ? NestraTheme.onAction : NestraTheme.onSignal,
+            pressed: configuration.isPressed
+        ))
+    }
+}
+
+struct NestraSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(NestraButtonSurface(fill: nil, ink: NestraTheme.ink, pressed: configuration.isPressed))
+    }
+}
+
+private struct NestraButtonSurface: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pixelLength) private var pixel
+    let fill: Color?
+    let ink: Color
+    let pressed: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        content
+            .font(NestraTheme.Typography.action)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(enabled ? ink : NestraTheme.muted)
+            .tint(enabled ? ink : NestraTheme.muted)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minWidth: 44, minHeight: 48)
+            .background(enabled ? (fill ?? NestraTheme.secondarySurface) : NestraTheme.secondarySurface, in: shape)
+            .overlay {
+                if fill == nil || !enabled { shape.strokeBorder(NestraTheme.hairline, lineWidth: pixel) }
+            }
+            .contentShape(shape)
+            .opacity(enabled && pressed ? 0.78 : 1)
+            .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: pressed)
+    }
+}
+
+struct LivePulseDot: View {
+    @Environment(\.demoPreview) private var preview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    var color: Color = NestraTheme.cyan
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .background {
+                if preview == nil && !reduceMotion && phase == .active {
+                    Circle().fill(color)
+                        .phaseAnimator([false, true]) { halo, expanded in
+                            halo.scaleEffect(expanded ? 2 : 1).opacity(expanded ? 0 : 0.36)
+                        } animation: { _ in .easeInOut(duration: 1.2) }
+                }
+            }
+            .frame(width: 12, height: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+struct MilestoneProgressBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let completed: Int
+    let total: Int
+    var tint: Color = NestraTheme.actionFill
+
+    var body: some View {
+        let count = max(0, total)
+        let done = min(count, max(0, completed))
+        let fraction = count == 0 ? 0 : CGFloat(done) / CGFloat(count)
+        let color = fraction == 1 ? NestraTheme.emerald : tint
+        GeometryReader { proxy in
+            // Keep individual steps distinct only while they fit comfortably.
+            if count > 0 && CGFloat(count) * 12 <= proxy.size.width {
+                HStack(spacing: 4) {
+                    ForEach(0..<count, id: \.self) { step in
+                        Capsule().fill(step < done ? color : NestraTheme.hairline)
+                    }
+                }
+            } else {
+                Capsule().fill(NestraTheme.hairline)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(color).frame(width: proxy.size.width * fraction)
+                    }
+            }
+        }
+        .frame(height: 6)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: fraction)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Milestones")
+        .accessibilityValue(count == 0 ? "No milestones yet" : "\(done) of \(count) complete")
+    }
 }
 
 struct StatusPill: View {
     let status: String
 
-    private var labelAndColors: (String, Color, Color) {
-        switch status {
-        case "WAITING_FOR_OWNER":
-            return ("Needs decision", NestraTheme.amber, NestraTheme.amberSoft)
-        case "RUNNING":
-            return ("Running", NestraTheme.teal, NestraTheme.tealSoft)
-        case "COMPLETED":
-            return ("Completed", NestraTheme.teal, NestraTheme.tealSoft)
-        case "BLOCKED", "STALLED":
-            return (status.capitalized, NestraTheme.crimson, NestraTheme.crimsonSoft)
-        case "QUEUED":
-            return ("Queued (202)", NestraTheme.amber, NestraTheme.amberSoft)
-        case "COMMITTED":
-            return ("Committed", NestraTheme.teal, NestraTheme.tealSoft)
-        case "SUPERSEDED":
-            return ("Superseded", NestraTheme.amber, NestraTheme.amberSoft)
-        case "DRAFT":
-            return ("Draft", NestraTheme.muted, Color.gray.opacity(0.14))
-        case "APPROVED_READY":
-            return ("Approved · Ready", NestraTheme.amber, NestraTheme.amberSoft)
-        case "STARTED":
-            return ("Started", NestraTheme.teal, NestraTheme.tealSoft)
-        case "CAPTURED":
-            return ("Captured", NestraTheme.muted, Color.gray.opacity(0.14))
-        case "CANDIDATE":
-            return ("Candidate", NestraTheme.amber, NestraTheme.amberSoft)
-        case "ARCHIVED":
-            return ("Archived", NestraTheme.muted, Color.gray.opacity(0.10))
-        default:
-            return (status.replacingOccurrences(of: "_", with: " ").capitalized, NestraTheme.muted, Color.gray.opacity(0.14))
+    // Only known display strings leave this boundary. A new host state can
+    // contain an internal identifier and must never be treated as success.
+    private var presentation: (title: String, color: Color, symbol: String?) {
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "WAITING_FOR_OWNER": ("Needs You", NestraTheme.amber, "hand.raised.fill")
+        case "RUNNING", "STARTED": ("Running", NestraTheme.cyan, nil)
+        case "COMPLETED", "DONE", "VERIFIED": ("Verified", NestraTheme.emerald, "checkmark.seal.fill")
+        case "QUEUED", "SENDING": ("Sending…", NestraTheme.cyan, "paperplane.fill")
+        case "COMMITTED", "CAPTURED", "SAVED": ("Saved", NestraTheme.emerald, "checkmark")
+        case "SUPERSEDED": ("Replaced", NestraTheme.amber, "arrow.triangle.2.circlepath")
+        case "READY", "APPROVED_READY": ("Ready to launch", NestraTheme.cyan, "play.fill")
+        case "APPROVED_UNLINKED": ("Approved", NestraTheme.emerald, "checkmark")
+        case "IN_PROGRESS", "INTERRUPTED", "PAUSED": ("Paused", NestraTheme.amber, "pause.fill")
+        case "BUDGET_EXHAUSTED": ("Limit reached", NestraTheme.rose, "hourglass")
+        case "BLOCKED", "STALLED": ("Blocked", NestraTheme.rose, "exclamationmark.circle.fill")
+        case "ERROR", "FAILED", "CORRUPT": ("Needs attention", NestraTheme.rose, "exclamationmark.triangle.fill")
+        case "PENDING": ("Up next", NestraTheme.muted, "clock")
+        case "DRAFT": ("Draft", NestraTheme.muted, "pencil")
+        case "CANDIDATE": ("Candidate", NestraTheme.amber, "star.fill")
+        case "ARCHIVED": ("Archived", NestraTheme.muted, "archivebox.fill")
+        default: ("Status unavailable", NestraTheme.muted, "questionmark.circle")
         }
     }
 
     var body: some View {
-        let (text, fg, bg) = labelAndColors
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(bg, in: Capsule())
+        let state = presentation
+        HStack(spacing: 6) {
+            if let symbol = state.symbol {
+                Image(systemName: symbol).imageScale(.small).accessibilityHidden(true)
+            } else {
+                LivePulseDot(color: state.color)
+            }
+            Text(state.title)
+        }
+        .font(NestraTheme.Typography.label)
+        .foregroundStyle(state.color)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(state.color.opacity(0.10), in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 }
 
 @MainActor
 enum NestraHaptics {
     static func success() {
-        #if canImport(UIKit)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        #endif
     }
 
     static func warning() {
-        #if canImport(UIKit)
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        #endif
     }
 }
