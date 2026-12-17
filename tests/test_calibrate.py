@@ -121,5 +121,172 @@ class TestCalibrate(unittest.TestCase):
             self.assertEqual(data["overall"]["unverified_changes"], 1)
 
 
+class TestProfileCalibration(unittest.TestCase):
+    def run_cli(self, rows, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "log.jsonl"
+            log.write_bytes(b"\n".join(
+                row if isinstance(row, bytes) else json.dumps(row).encode() for row in rows
+            ))
+            return subprocess.run(
+                [sys.executable, str(CALIBRATE), "--log-file", str(log), *args],
+                capture_output=True, text=True, check=True,
+            ).stdout
+
+    def summary(self, rows, *args):
+        return json.loads(self.run_cli(rows, "--json", *args))
+
+    def hybrid(self):
+        return {
+            "profiles": ["engineering", "product"],
+            "mode": "challenge", "lead": "Astra", "domain": "Code",
+            "routing_source": "auto+diff_escalation",
+            "outcome_type": "verified_fix", "extra_minutes": 12,
+            "profile_results": {
+                "engineering": {"status": "PASS", "outcome_type": "verified_fix", "extra_minutes": 3},
+                "product": {"status": "UNVERIFIED", "outcome_type": "unverified_change", "extra_minutes": 9},
+            },
+        }
+
+    def test_legacy_rows_preserve_global_and_unclassified_stats(self):
+        data = self.summary([
+            {"mode": "SOLO", "changed_outcome": True, "verified_by_test": True},
+            {"mode": "SOLO", "partner_changed_outcome": True, "change_verified_by_test": True},
+            {"mode": "SOLO", "introduced_regression": True},
+            {"mode": "SOLO", "outcome_type": "unverified_change"},
+            {"mode": "SOLO", "shadow_audit": True, "outcome_type": "verified_fix"},
+        ])
+        self.assertTrue({
+            "total_runs", "regular_runs", "shadow_audit_runs", "malformed_lines", "overall",
+            "shadow_audit", "by_mode", "by_domain", "by_lead", "hints", "by_profile",
+            "by_profile_mode", "by_routing_source", "shadow_by_profile",
+        }.issubset(data))
+        legacy = data["by_profile"]["unclassified"]
+        self.assertEqual(legacy["runs"], 4)
+        self.assertEqual(legacy["verified_fixes"], 2)
+        self.assertEqual(legacy["verified_fix_rate_pct"], 50.0)
+        self.assertEqual(legacy["verified_ci95_pct"], [15.0, 85.0])
+        self.assertEqual(legacy["regressions"], 1)
+        self.assertEqual(legacy["unverified_changes"], 1)
+        self.assertEqual(sum(legacy["status_counts"].values()), 0)
+        self.assertEqual(data["by_profile_mode"]["unclassified:SOLO"], legacy)
+        self.assertEqual(data["by_routing_source"]["legacy"], data["overall"])
+        self.assertEqual(data["shadow_by_profile"]["unclassified"]["missed_defects"], 1)
+
+    def test_hybrid_single_global_count_and_isolated_gates(self):
+        data = self.summary([self.hybrid()])
+        self.assertEqual(data["total_runs"], 1)
+        self.assertEqual(data["regular_runs"], 1)
+        self.assertEqual(data["overall"]["runs"], 1)
+        self.assertEqual(data["overall"]["median_extra_minutes"], 12)
+        self.assertEqual(data["by_routing_source"]["auto+diff_escalation"], data["overall"])
+        eng = data["by_profile"]["engineering"]
+        product = data["by_profile"]["product"]
+        self.assertEqual(eng["verified_fixes"], 1)
+        self.assertEqual(eng["unverified_changes"], 0)
+        self.assertEqual(eng["median_extra_minutes"], 3)
+        self.assertEqual(eng["status_counts"]["PASS"], 1)
+        self.assertEqual(product["verified_fixes"], 0)
+        self.assertEqual(product["unverified_changes"], 1)
+        self.assertEqual(product["median_extra_minutes"], 9)
+        self.assertEqual(product["unverified_gate_count"], 1)
+        self.assertEqual(data["by_profile_mode"], {"engineering:CHALLENGE": eng, "product:CHALLENGE": product})
+
+    def test_string_status_and_absent_hybrid_gate_do_not_inherit_run_fix(self):
+        row = self.hybrid()
+        row["profile_results"] = {"engineering": "PASS"}
+        data = self.summary([row])
+        for stats in data["by_profile"].values():
+            self.assertEqual(stats["verified_fixes"], 0)
+            self.assertIsNone(stats["median_extra_minutes"])
+        self.assertEqual(data["by_profile"]["product"]["not_run_gate_count"], 1)
+
+    def test_gate_only_outcomes_and_single_profile_fallback(self):
+        row = self.hybrid()
+        del row["outcome_type"]
+        row["profile_results"]["product"]["outcome_type"] = "regression"
+        data = self.summary([row, {
+            "profiles": ["product"], "profile_results": {"product": "PASS"},
+            "outcome_type": "verified_fix", "extra_minutes": 1, "routing_source": "explicit",
+        }])
+        self.assertEqual(data["overall"]["regressions"], 1)
+        self.assertEqual(data["overall"]["verified_fixes"], 1)
+        self.assertEqual(data["by_profile"]["product"]["median_extra_minutes"], 5)
+        self.assertEqual(data["by_routing_source"]["explicit"]["verified_fix_rate_pct"], 100.0)
+
+    def test_gate_statuses_are_independent_of_change_outcomes(self):
+        data = self.summary([
+            {"profiles": ["product"], "mode": "SOLO", "profile_results": {"product": status}}
+            for status in ("NOT_RUN", "UNVERIFIED", "UNVERIFIED", "PASS", "FIX_REQUIRED")
+        ])
+        stats = data["by_profile_mode"]["product:SOLO"]
+        self.assertEqual(stats["status_counts"], {"PASS": 1, "FIX_REQUIRED": 1, "UNVERIFIED": 2, "NOT_RUN": 1})
+        self.assertEqual(stats["changed_total"], 0)
+        self.assertEqual(stats["unverified_gate_count"], 2)
+        self.assertEqual(stats["not_run_gate_count"], 1)
+        self.assertTrue(any("product" in h and "UNVERIFIED" in h for h in data["hints"]))
+
+    def test_shadow_rates_are_not_pooled_or_confused_with_fixes(self):
+        rows = [
+            {"profiles": [name], "mode": "SOLO", "shadow_audit": True, "profile_results": {name: status}}
+            for name, status in (("engineering", "PASS"), ("product", "FIX_REQUIRED"))
+        ] * 10
+        data = self.summary(rows)
+        self.assertEqual(data["regular_runs"], 0)
+        self.assertEqual(data["by_profile"], {})
+        self.assertEqual(data["by_routing_source"], {})
+        self.assertEqual(data["shadow_audit"]["missed_defect_rate_pct"], 50.0)
+        eng, product = (data["shadow_by_profile"][p] for p in ("engineering", "product"))
+        self.assertEqual(eng["missed_defect_rate_pct"], 0.0)
+        self.assertEqual(product["missed_defect_rate_pct"], 100.0)
+        self.assertEqual(product["missed_defect_ci95_pct"], [72.2, 100.0])
+        self.assertEqual(product["verified_fixes"], 0)
+        alerts = [h for h in data["hints"] if "false-negative alert" in h]
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("product", alerts[0])
+
+    def test_shadow_detection_flags_and_hybrid_isolation(self):
+        row = self.hybrid()
+        row.update(shadow_audit=True, missed_defect=True)
+        row["profile_results"]["product"]["missed_defect"] = True
+        data = self.summary([row, {
+            "shadow_audit": True, "profiles": ["product"], "missed_defect": True,
+            "profile_results": {"product": "PASS"},
+        }])
+        self.assertEqual(data["shadow_audit_runs"], 2)
+        self.assertEqual(data["shadow_audit"]["missed_defects"], 2)
+        self.assertEqual(data["shadow_by_profile"]["product"]["missed_defects"], 2)
+        self.assertEqual(data["shadow_by_profile"]["engineering"]["missed_defects"], 0)
+        self.assertEqual(data["shadow_by_profile"]["engineering"]["verified_fixes"], 1)
+
+    def test_filter_projects_all_breakdowns_and_shadow_rows(self):
+        rows = [self.hybrid(), {"mode": "BLIND"}, {"profiles": ["engineering"]},
+                dict(self.hybrid(), shadow_audit=True, profile_results={"engineering": "FIX_REQUIRED", "product": "PASS"})]
+        data = self.summary(rows, "--profile", "product")
+        self.assertEqual(data["total_runs"], 2)
+        self.assertEqual(data["regular_runs"], 1)
+        self.assertEqual(data["overall"]["verified_fixes"], 0)
+        self.assertEqual(data["overall"]["median_extra_minutes"], 9)
+        self.assertEqual(data["shadow_audit"]["missed_defects"], 0)
+        for key in ("by_profile", "shadow_by_profile"):
+            self.assertEqual(list(data[key]), ["product"])
+        for key in ("by_mode", "by_domain", "by_lead", "by_routing_source"):
+            self.assertEqual(list(data[key].values()), [data["overall"]])
+        report = self.run_cli(rows, "--profile", "engineering")
+        for heading in ("By Profile:", "By Profile × Mode:", "Shadow Audits by Profile:", "By Routing Source:"):
+            self.assertIn(heading, report)
+        self.assertIn("engineering:CHALLENGE", report)
+        self.assertNotIn("product", report)
+
+    def test_malformed_lines_do_not_hide_later_rows(self):
+        data = self.summary([b"", b"{", b"42", b"[]", b"\xff", {"profiles": None},
+                             {"profiles": ["product", "product"], "profile_results": []},
+                             self.hybrid()])
+        self.assertEqual(data["malformed_lines"], 4)
+        self.assertEqual(data["total_runs"], 3)
+        self.assertEqual(data["by_profile"]["product"]["runs"], 2)
+        self.assertEqual(data["by_profile"]["engineering"]["verified_fixes"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

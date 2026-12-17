@@ -395,6 +395,22 @@ Track cumulative Elo and win-rates with `python3 benchmarks/leaderboard.py` — 
 
 ---
 
+## v0.17 — Orthogonal Quality Profiles (`engineering` + `product`)
+
+`v0.17.0` separates **how models collaborate** (`mode`: `SOLO`, `CHALLENGE`, `NEGOTIATE`, `BLIND`, `SPLIT`) from **how quality is proven** (`profiles[]`: `engineering`, `product`) via [`skill/scripts/nestra_profiles.py`](skill/scripts/nestra_profiles.py):
+
+- **Composable per-milestone profiles:** `["engineering"]`, `["product"]` (covering both GUI journeys and non-GUI user workflows), or hybrid `["engineering", "product"]`.
+- **Project-agnostic one-way diff escalation:** actual post-execution diffs can **add** required profiles across execute, recovery, and reconcile, never silently drop them.
+- **Fail-closed honest statuses:** `PASS`, `FIX_REQUIRED`, `UNVERIFIED` (missing/stale evidence), and `NOT_RUN` (halted by an earlier gate). Hybrid milestones pass only when **every** required profile passes, and `journal.jsonl` + Morning Digest report per-profile outcomes.
+- **Per-profile calibration & 3-family evaluation harness:**
+
+```bash
+python3 ~/.codex/skills/nestra/scripts/calibrate.py --profile product --json
+python3 benchmarks/profile_eval.py --json
+```
+
+---
+
 ## Honest Calibration Log & SOLO Shadow Audits
 
 Append 1 anonymous JSON line per dual-model run — **and on ~10% of `SOLO` tasks as a shadow `CHALLENGE` audit** (`shadow_audit: true`) — to `~/.nestra/log.jsonl`:
@@ -446,6 +462,7 @@ nestra/
 │   ├── SKILL.md                  # Full Nestra protocol skill (CHALLENGE, NEGOTIATE, BLIND, SPLIT, Intent Fidelity, Working Delivery)
 │   └── scripts/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
+│       ├── nestra_profiles.py    # v0.17.0 orthogonal Quality Profiles (engineering + product), one-way diff escalation & verdicts
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks

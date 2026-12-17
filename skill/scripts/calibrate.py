@@ -15,6 +15,8 @@ from typing import Any
 DEFAULT_LOG_PATH = Path.home() / ".nestra" / "log.jsonl"
 MIN_MODE_SAMPLES = 15
 MIN_SHADOW_SAMPLES = 10
+PROFILES = ("engineering", "product")
+GATE_STATUSES = ("PASS", "FIX_REQUIRED", "UNVERIFIED", "NOT_RUN")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -32,6 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="as_json",
         help="Print summary as JSON instead of human-readable text.",
     )
+    parser.add_argument("--profile", choices=PROFILES, help="Report only this profile, including its part of hybrid runs.")
     return parser.parse_args(argv)
 
 
@@ -80,13 +83,13 @@ def load_entries(path: Path) -> tuple[list[dict[str, Any]], int]:
     malformed = 0
     if not path.is_file():
         return entries, malformed
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for raw_line in path.read_bytes().splitlines():
         line = raw_line.strip()
         if not line:
             continue
         try:
-            parsed = json.loads(line)
-        except json.JSONDecodeError:
+            parsed = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
             malformed += 1
             continue
         if isinstance(parsed, dict):
@@ -94,6 +97,13 @@ def load_entries(path: Path) -> tuple[list[dict[str, Any]], int]:
         else:
             malformed += 1
     return entries, malformed
+
+
+def finite_number(value: Any) -> bool:
+    try:
+        return isinstance(value, (int, float)) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -110,12 +120,12 @@ def summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
     tests = sum(
         int(r["new_tests_or_rules"])
         for r in rows
-        if isinstance(r.get("new_tests_or_rules"), (int, float))
+        if finite_number(r.get("new_tests_or_rules"))
     )
     minutes = [
         float(r["extra_minutes"])
         for r in rows
-        if isinstance(r.get("extra_minutes"), (int, float))
+        if finite_number(r.get("extra_minutes"))
     ]
     v_low, v_high = wilson_ci_pct(verified, total)
     c_low, c_high = wilson_ci_pct(changed_total, total)
@@ -135,23 +145,116 @@ def summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def build_summary(entries: list[dict[str, Any]], malformed: int) -> dict[str, Any]:
-    by_mode: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_domain: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_lead: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    shadow_rows: list[dict[str, Any]] = []
-    regular_rows: list[dict[str, Any]] = []
+def profile_rows(row: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Project one run onto its gates. Never apportion hybrid totals to individual profiles."""
+    names = row.get("profiles")
+    selected = [p for p in PROFILES if isinstance(names, list) and p in names]
+    if not selected:
+        return {"unclassified": row}
+
+    results = row.get("profile_results")
+    projections = {}
+    for name in selected:
+        result = results.get(name) if isinstance(results, dict) else None
+        # A single-profile run can also log outcome, cost and shadow detection at run level.
+        gate = row.copy() if len(selected) == 1 else {"profiles": [name]}
+        if isinstance(result, dict):
+            gate.update(result)
+            if len(selected) == 1 and row.get("missed_defect") is True:
+                gate["missed_defect"] = True
+        elif isinstance(result, str):
+            gate["status"] = result
+        if gate.get("status") not in GATE_STATUSES:
+            gate["status"] = "NOT_RUN"
+        projections[name] = gate
+    return projections
+
+
+def missed_defect(row: dict[str, Any]) -> bool:
+    if row.get("missed_defect") is True or row.get("status") == "FIX_REQUIRED":
+        return True
+    # Historical logs had no detection signal separate from the verified fix.
+    return "missed_defect" not in row and "profiles" not in row and classify_outcome(row) == "verified_fix"
+
+
+def run_result(row: dict[str, Any], gates: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Prefer the logged global outcome. For gate-only logs, use the most adverse change."""
+    if "unclassified" in gates:
+        return row
+    run = row.copy()
+    if not any(k in row for k in ("outcome_type", "changed_outcome", "partner_changed_outcome", "introduced_regression")):
+        outcomes = {classify_outcome(gate) for gate in gates.values()}
+        for outcome in ("regression", "unverified_change", "verified_fix"):
+            if outcome in outcomes:
+                run["outcome_type"] = outcome
+                break
+    if row.get("shadow_audit") is True:
+        run["missed_defect"] = missed_defect(row) or any(missed_defect(gate) for gate in gates.values())
+    return run
+
+
+def summarize_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = {status: 0 for status in GATE_STATUSES}
+    for row in rows:
+        status = row.get("status")
+        if status in GATE_STATUSES:
+            counts[status] += 1
+    return {
+        **summarize_group(rows),
+        "status_counts": counts,
+        "unverified_gate_count": counts["UNVERIFIED"],
+        "not_run_gate_count": counts["NOT_RUN"],
+    }
+
+
+def summarize_shadow(rows: list[dict[str, Any]], *, per_profile: bool = False) -> dict[str, Any]:
+    missed = sum(missed_defect(row) for row in rows)
+    return {
+        **(summarize_profile(rows) if per_profile else summarize_group(rows)),
+        "missed_defects": missed,
+        "missed_defect_rate_pct": round(100 * missed / len(rows), 1) if rows else 0.0,
+        "missed_defect_ci95_pct": list(wilson_ci_pct(missed, len(rows))),
+    }
+
+
+def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | None = None) -> dict[str, Any]:
+    by_mode = defaultdict(list)
+    by_domain = defaultdict(list)
+    by_lead = defaultdict(list)
+    by_profile = defaultdict(list)
+    by_profile_mode = defaultdict(list)
+    by_source = defaultdict(list)
+    shadow_by_profile = defaultdict(list)
+    shadow_rows = []
+    regular_rows = []
 
     for row in entries:
-        if row.get("shadow_audit") is True:
-            shadow_rows.append(row)
+        gates = profile_rows(row)
+        if profile is not None:
+            if profile not in gates:
+                continue
+            gates = {profile: gates[profile]}
+            run = gates[profile]
         else:
-            regular_rows.append(row)
-            by_mode[str(row.get("mode", "UNKNOWN")).upper()].append(row)
-            by_domain[str(row.get("domain", "other")).lower()].append(row)
-            by_lead[str(row.get("lead", "unknown")).lower()].append(row)
+            run = run_result(row, gates)
+        if row.get("shadow_audit") is True:
+            shadow_rows.append(run)
+            for name, gate in gates.items():
+                shadow_by_profile[name].append(gate)
+            continue
 
-    shadow_stats = summarize_group(shadow_rows)
+        mode = str(row.get("mode", "UNKNOWN")).upper()
+        regular_rows.append(run)
+        by_mode[mode].append(run)
+        by_domain[str(row.get("domain", "other")).lower()].append(run)
+        by_lead[str(row.get("lead", "unknown")).lower()].append(run)
+        by_source[str(row.get("routing_source", "legacy"))].append(run)
+        for name, gate in gates.items():
+            by_profile[name].append(gate)
+            by_profile_mode[f"{name}:{mode}"].append(gate)
+
+    profile_stats = {k: summarize_profile(v) for k, v in sorted(by_profile.items())}
+    shadow_stats = {k: summarize_shadow(v, per_profile=True) for k, v in sorted(shadow_by_profile.items())}
     hints: list[str] = []
 
     if len(regular_rows) < MIN_MODE_SAMPLES:
@@ -177,32 +280,44 @@ def build_summary(entries: list[dict[str, Any]], malformed: int) -> dict[str, An
                     f"{mode}: strong verified-fix rate ({stats['verified_fix_rate_pct']}%, 95% CI {v_low}-{v_high}% over {stats['runs']} runs) — high ROI; consider triggering earlier on similar domains."
                 )
 
-    if len(shadow_rows) == 0:
+    for name, stats in profile_stats.items():
+        for status, action in (("UNVERIFIED", "collect missing evidence"), ("NOT_RUN", "check gate scheduling")):
+            count = stats["status_counts"][status]
+            if count and count / stats["runs"] >= 0.2:
+                hints.append(f"{name}: {count}/{stats['runs']} gates {status} — {action} before accepting runs.")
+
+    if not shadow_rows:
         hints.append(
             "No SOLO shadow audits logged yet (`shadow_audit: true`). Run a random ~10% shadow CHALLENGE on SOLO tasks to measure router false-negative rate."
         )
-    elif len(shadow_rows) < MIN_SHADOW_SAMPLES:
-        hints.append(
-            f"SOLO shadow audits: {len(shadow_rows)}/{MIN_SHADOW_SAMPLES} collected so far; continue sampling ~10% of SOLO tasks."
-        )
-    else:
-        s_low, s_high = shadow_stats["verified_ci95_pct"]
-        if s_low > 15.0:
+    for name, stats in shadow_stats.items():
+        s_low, s_high = stats["missed_defect_ci95_pct"]
+        if stats["runs"] < MIN_SHADOW_SAMPLES:
             hints.append(
-                f"Router false-negative alert: SOLO shadow audits caught verified defects in {shadow_stats['verified_fix_rate_pct']}% (95% CI {s_low}-{s_high}%) of SOLO runs — tighten SOLO routing criteria."
+                f"{name}: SOLO shadow audits: {stats['runs']}/{MIN_SHADOW_SAMPLES} collected so far "
+                f"({stats['missed_defect_rate_pct']}% missed defects) — continue sampling ~10% of SOLO tasks."
+            )
+        elif s_low > 15.0:
+            hints.append(
+                f"{name}: Router false-negative alert: SOLO shadow audits caught missed defects in "
+                f"{stats['missed_defect_rate_pct']}% (95% CI {s_low}-{s_high}%) of sampled runs — tighten SOLO routing criteria."
             )
         elif s_high < 10.0:
             hints.append(
-                f"Router looks well-calibrated on SOLO: shadow audit missed-defect rate is {shadow_stats['verified_fix_rate_pct']}% (95% CI {s_low}-{s_high}%)."
+                f"{name}: Router looks well-calibrated on SOLO: shadow audit missed-defect rate is {stats['missed_defect_rate_pct']}% (95% CI {s_low}-{s_high}%)."
             )
 
     return {
-        "total_runs": len(entries),
+        "total_runs": len(regular_rows) + len(shadow_rows),
         "regular_runs": len(regular_rows),
         "shadow_audit_runs": len(shadow_rows),
         "malformed_lines": malformed,
         "overall": summarize_group(regular_rows),
-        "shadow_audit": shadow_stats,
+        "shadow_audit": summarize_shadow(shadow_rows),
+        "by_profile": profile_stats,
+        "by_profile_mode": {k: summarize_profile(v) for k, v in sorted(by_profile_mode.items())},
+        "by_routing_source": {k: summarize_group(v) for k, v in sorted(by_source.items())},
+        "shadow_by_profile": shadow_stats,
         "by_mode": {k: summarize_group(v) for k, v in sorted(by_mode.items())},
         "by_domain": {k: summarize_group(v) for k, v in sorted(by_domain.items())},
         "by_lead": {k: summarize_group(v) for k, v in sorted(by_lead.items())},
@@ -232,15 +347,39 @@ def format_report(summary: dict[str, Any], log_path: Path) -> str:
 
     sh = summary["shadow_audit"]
     if sh["runs"] > 0:
-        sl, sh_hi = sh["verified_ci95_pct"]
+        sl, sh_hi = sh["missed_defect_ci95_pct"]
         lines.append(
-            f"SOLO Shadow Audits: {sh['runs']} | Missed verified defects (router FN): "
-            f"{sh['verified_fixes']}/{sh['runs']} ({sh['verified_fix_rate_pct']}%, 95% CI {sl}-{sh_hi}%)"
+            f"SOLO Shadow Audits: {sh['runs']} | Missed defects (router FN): "
+            f"{sh['missed_defects']}/{sh['runs']} ({sh['missed_defect_rate_pct']}%, 95% CI {sl}-{sh_hi}%) "
+            f"| Verified fixes: {sh['verified_fixes']}"
         )
     if summary["malformed_lines"]:
         lines.append(f"Skipped malformed lines: {summary['malformed_lines']}")
 
-    for title, key in (("By Mode", "by_mode"), ("By Domain", "by_domain"), ("By Lead", "by_lead")):
+    for title, key in (("By Profile", "by_profile"), ("By Profile × Mode", "by_profile_mode")):
+        if not summary[key]:
+            continue
+        lines.extend(["", f"{title}:", f"  {'Profile':<24} Runs  Fix rate   PASS  FIX_REQUIRED  UNVERIFIED  NOT_RUN   Median"])
+        for name, stats in summary[key].items():
+            counts = stats["status_counts"]
+            med = stats["median_extra_minutes"]
+            lines.append(
+                f"  {name:<24} {stats['runs']:>4}  {stats['verified_fix_rate_pct']:>7.1f}% "
+                f"{counts['PASS']:>6} {counts['FIX_REQUIRED']:>13} {counts['UNVERIFIED']:>11} "
+                f"{counts['NOT_RUN']:>8}   {str(med) + 'm' if med is not None else 'n/a':>6}"
+            )
+
+    if summary["shadow_by_profile"]:
+        lines.extend(["", "Shadow Audits by Profile:", "  Profile          Runs  Missed   Miss rate       95% CI     Verified fixes"])
+        for name, stats in summary["shadow_by_profile"].items():
+            lo, hi = stats["missed_defect_ci95_pct"]
+            lines.append(
+                f"  {name:<16} {stats['runs']:>4}  {stats['missed_defects']:>6} "
+                f"{stats['missed_defect_rate_pct']:>10.1f}%   {lo:>5.1f}-{hi:>5.1f}%  {stats['verified_fixes']:>15}"
+            )
+
+    for title, key in (("By Routing Source", "by_routing_source"), ("By Mode", "by_mode"),
+                       ("By Domain", "by_domain"), ("By Lead", "by_lead")):
         if not summary[key]:
             continue
         lines.append("")
@@ -267,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     path = Path(args.log_file).expanduser()
     entries, malformed = load_entries(path)
-    summary = build_summary(entries, malformed)
+    summary = build_summary(entries, malformed, args.profile)
     if args.as_json:
         print(json.dumps(summary, indent=2))
     else:
