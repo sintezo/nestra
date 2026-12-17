@@ -1401,6 +1401,7 @@ extension NestraLiveTests {
             "detail_override": None,
             "detail_seq": [],
             "detail_delay_on_call": 0,
+            "detail_gate_on_call": 0,
             "detail_calls": 0,
             "start_response": None,
             "runs_calls": 0,
@@ -1409,6 +1410,8 @@ extension NestraLiveTests {
             "node_id": "node-primary",
         }
         lock = threading.Lock()
+        detail_entered = threading.Event()
+        detail_release = threading.Event()
 
         def base_draft(did="d-1", pid="proj-a", nid="node-primary", approved=False, rk=None):
             return {
@@ -1456,6 +1459,11 @@ extension NestraLiveTests {
                     with lock:
                         for k, v in body.items():
                             state[k] = v
+                        if body.get("reset_detail_gate"):
+                            detail_entered.clear()
+                            detail_release.clear()
+                        if body.get("release_detail_gate"):
+                            detail_release.set()
                     return self._send(200, {"ok": True, "start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
                 if self.path.endswith("/approve"):
                     with lock:
@@ -1471,6 +1479,9 @@ extension NestraLiveTests {
                 return self._send(404, {"error": "not_found"})
 
             def do_GET(self):
+                if self.path == "/__wait_detail_gate":
+                    ok = detail_entered.wait(timeout=5.0)
+                    return self._send(200, {"entered": ok})
                 if self.path == "/__stats":
                     with lock:
                         return self._send(200, {"start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
@@ -1514,13 +1525,17 @@ extension NestraLiveTests {
                         state["detail_calls"] += 1
                         dc = state["detail_calls"]
                         delay_on = state["detail_delay_on_call"]
+                        gate_on = state["detail_gate_on_call"]
                         if state["detail_seq"]:
                             d = state["detail_seq"].pop(0)
                         elif state["detail_override"] is not None:
                             d = state["detail_override"]
                         else:
                             d = base_detail()
-                    if delay_on and dc == delay_on:
+                    if gate_on and dc == gate_on:
+                        detail_entered.set()
+                        detail_release.wait(timeout=5.0)
+                    elif delay_on and dc == delay_on:
                         time.sleep(0.28)
                     return self._send(200, d)
                 return self._send(404, {"error": "not_found"})
@@ -1690,12 +1705,16 @@ extension NestraLiveTests {
             #expect(msg == "run_not_ready_for_retry_start")
         }
 
-        // 2e-4) Concurrent refresh publishes RUNNING while post-auth detail (delayed READY) is suspended -> MUST block POST!
-        try await postControl(["mode": "normal", "detail_override": baseDetailDict, "detail_seq": [], "detail_calls": 0, "detail_delay_on_call": 2])
+        // 2e-4) Concurrent refresh publishes RUNNING while post-auth detail (gated READY) is suspended -> MUST block POST!
+        try await postControl([
+            "mode": "normal", "detail_override": baseDetailDict, "detail_seq": [],
+            "detail_calls": 0, "detail_delay_on_call": 0, "detail_gate_on_call": 2, "reset_detail_gate": true
+        ])
         let concurrentRefreshTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            _ = try? await URLSession.shared.data(from: URL(string: "\(origin)/__wait_detail_gate")!)
             try? await postControl(["mode": "summary_running"])
             _ = await coord.refreshNode(node)
+            try? await postControl(["release_detail_gate": true])
         }
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
@@ -1704,7 +1723,7 @@ extension NestraLiveTests {
             #expect(msg == "run_not_ready_for_retry_start")
         }
         await concurrentRefreshTask.value
-        try await postControl(["mode": "normal", "detail_delay_on_call": 0])
+        try await postControl(["mode": "normal", "detail_gate_on_call": 0, "detail_delay_on_call": 0])
 
         // Confirm ZERO additional /actions/start POSTs across all eight rejected attempts!
         let postsAfterRejects = try await fetchStartPosts()

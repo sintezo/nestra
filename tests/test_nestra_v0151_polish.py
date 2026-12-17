@@ -199,3 +199,30 @@ class ArchiveTests(PairedServer):
         result = subprocess.run([sys.executable, ui.__file__, "archive", "--state-dir", str(alias)], capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.marker.exists())
+
+
+class MobileBackgroundRefreshIsolationTests(unittest.TestCase):
+    def test_bgtask_registration_isolated_from_main_actor_app_struct(self):
+        app_swift = (
+            Path(__file__).resolve().parents[1]
+            / "apps"
+            / "NestraMobile"
+            / "Sources"
+            / "NestraMobile"
+            / "NestraMobileApp.swift"
+        )
+        src = app_swift.read_text(encoding="utf-8")
+        self.assertIn("private enum BackgroundRefreshManager", src)
+        self.assertIn("BGTaskScheduler.shared.register(", src)
+        app_section = src.split("struct NestraMobileApp: App", 1)[1]
+        self.assertNotIn(
+            "BGTaskScheduler.shared.register(",
+            app_section,
+            "BGTaskScheduler.shared.register must not be called inside @MainActor NestraMobileApp (Swift 6 background queue crash)",
+        )
+        self.assertNotIn(
+            "expirationHandler =",
+            app_section,
+            "BGAppRefreshTask.expirationHandler must not be created inside @MainActor NestraMobileApp",
+        )
+        self.assertIn("OneShotBGTaskCompletion", src)
