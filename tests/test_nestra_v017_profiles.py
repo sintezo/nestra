@@ -69,6 +69,8 @@ class ProfileResolverTests(unittest.TestCase):
             "android/app/src/main/res/values/themes.xml",
             "res/values/strings.xml",
             "app/src/MainActivity.java",
+            "app/src/main/java/com/example/QRActivity.java",
+            "app/src/main/java/com/example/PDFView.kt",
             "android/ui/LoginScreen.kt",
         ):
             with self.subTest(ui_path=ui_path):

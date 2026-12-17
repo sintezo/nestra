@@ -36,7 +36,7 @@ _ANDROID_RES_UI_RE = re.compile(
     r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.(kt|java)$)"
 )
 _ANDROID_CLASS_UI_RE = re.compile(
-    r"(^|/|[^A-Za-z]|[a-z])(Activity|Fragment|Screen|View|Dialog|Sheet)\.(kt|java)$"
+    r"(Activity|Fragment|Screen|View|Dialog|Sheet)\.(kt|java)$"
 )
 _GUI_DIR_RE = re.compile(
     r"(?i)(^|/)(ui|views?|screens?|pages?|components?|routes?|templates?|frontend|mobile|ios|android|web|app/sources)/"
