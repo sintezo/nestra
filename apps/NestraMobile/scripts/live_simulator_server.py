@@ -20,7 +20,7 @@ OWNER_SCOPES = ["read", "code_read", "chat", "decide"]
 
 def journey_reply(prompt: str) -> str:
     # Return only an outline. The real thread endpoint validates and fills in
-    # nestra_chat's multi-line behavioral checks before persisting the draft.
+    # the approved behavioral unittest profile before persisting the draft.
     if prompt.startswith("You are Nestra Architect"):
         return json.dumps({
             "goal": "Record the first bloom of each spring flower",
@@ -29,12 +29,17 @@ def journey_reply(prompt: str) -> str:
                             "risk": ["logic"]}],
         })
     current = prompt.rpartition("CURRENT USER: ")[-1]
-    if "Prepare a plan for spring blooms" in current:
-        return "Review the bloom date field and its checks below. Nothing runs until you approve."
     if "ATTACHED CONTEXT CHIP:" in prompt and "READ-ONLY REPO INSPECTION" in prompt:
         # Keep the actual host activity visible long enough to inspect during the journey.
         time.sleep(3)
-        return "Keep the earliest bloom date for each flower. Try logging a tulip twice to check that the first date stays put."
+        return json.dumps({
+            "reply": "Keep the earliest bloom date for each flower. Shall I prepare a plan?",
+            "pending_action": {"kind": "draft_plan", "summary": "Track first blooms"},
+            "suggested_actions": [
+                {"kind": "draft_plan", "label": "Prepare plan"},
+                {"kind": "negotiate_and_plan", "label": "Negotiate (Neon × Astra)"},
+            ],
+        })
     if "first bloom date" in current:
         return "Add a **first bloom** field to each flower. Keep the earliest date when a new bloom is logged."
     return "Start with **tulips and daffodils**. Record when each flower blooms."
@@ -220,7 +225,9 @@ def check_journey_turns(root: Path) -> None:
             sys.exit("Expected two complete chat exchanges.")
         if (messages[0]["content"] != "Explore this idea."
                 or not messages[0].get("context", {}).get("idea_ids")
-                or messages[2]["content"] != "Prepare a plan for spring blooms"):
+                or [a["kind"] for a in messages[1].get("suggested_actions", [])] != ["draft_plan", "negotiate_and_plan"]
+                or messages[2]["content"] != "Prepare plan"
+                or store.get_turn(thread_id, messages[2]["turn_id"]).get("routed_action") != "draft_plan"):
             sys.exit("Expected clean message content and a separate idea attachment.")
         for message in messages[::2]:
             turn_id = message["turn_id"]
@@ -228,8 +235,9 @@ def check_journey_turns(root: Path) -> None:
             if (not turn["code_read_enabled"] or turn["status"] != "completed"
                     or f"{path}/{turn_id}/stream" not in streams):
                 sys.exit("Expected a completed, streamed turn with code inspection enabled.")
-        if not messages[-1].get("plan_card") or messages[-1]["plan_card"]["approved"]:
-            sys.exit("Expected an unapproved inline plan card.")
+        card = messages[-1].get("plan_card") or {}
+        if card.get("execution_gate") != "ready" or card.get("approved") is not False:
+            sys.exit("Expected an unapproved inline plan card with an approved verification profile.")
     if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
         sys.exit("Review-only journeys must never take an approval action.")
     print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")
