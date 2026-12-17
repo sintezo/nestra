@@ -288,6 +288,7 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
         )
         self.assertEqual(view["milestones"][0]["check"], ["bash", "-c", "echo custom"])
         self.assertEqual(view["execution_gate"], "manual_review_required")
+        self.assertIn("M1: bash", view["execution_gate_reason"])
 
     def test_p1_cancel_during_plan_drafting_is_irreversible_and_creates_no_draft(self) -> None:
         with tempfile.TemporaryDirectory() as td:

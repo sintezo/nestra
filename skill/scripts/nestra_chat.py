@@ -1808,6 +1808,7 @@ class ChatAndDraftStore:
 
     @staticmethod
     def public_draft_view(draft: dict[str, Any], *, include_paths: bool = False) -> dict[str, Any]:
+        gate = evaluate_plan_execution_gate(draft["plan"])
         view = {
             "draft_id": draft["draft_id"],
             "version": draft.get("version", 1),
@@ -1836,7 +1837,8 @@ class ChatAndDraftStore:
             "created_at": draft.get("created_at"),
             "approved": bool(draft.get("approved")),
             "approved_run_key": draft.get("approved_run_key"),
-            **evaluate_plan_execution_gate(draft["plan"]),
+            "execution_gate": gate["execution_gate"],
+            "execution_gate_reason": gate["reason"],
         }
         if include_paths:
             view["repo_path"] = draft.get("repo_path")
