@@ -1352,6 +1352,8 @@ public func humanizeRunReason(_ reason: String) -> String {
     let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
     let key = note.lowercased().replacingOccurrences(of: "_", with: " ")
     switch key {
+    case let s where s.hasPrefix("approved plan ") && s.contains(" on branch "):
+        return "Your Mac saved the approved plan."
     case let s where s.hasPrefix("waiting for owner decision"):
         return "Waiting for your answer."
     case let s where s.hasPrefix("answer the open question in the decision inbox"):

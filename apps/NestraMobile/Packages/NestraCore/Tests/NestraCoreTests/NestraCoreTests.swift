@@ -35,6 +35,11 @@ final class NestraCoreTests: XCTestCase {
             .deletingLastPathComponent() // repo root
     }
 
+    func testApprovalActivityHidesPlanHashAndBranch() {
+        XCTAssertEqual(humanizeRunReason("Approved plan 012345abcdef on branch nestra/autopilot-spring"),
+                       "Your Mac saved the approved plan.")
+    }
+
     func testRunNoticesDistinguishCheckTimeoutFromMissionLimit() {
         let limit = humanizeRunReason("wall_s exhausted during base RED check")
         XCTAssertTrue(limit.contains("time limit"))

@@ -7,6 +7,7 @@ struct RootTabView: View {
     let coordinator: NestraCoordinator
     @Binding var pendingDeepLinkPayload: PairingPayload?
     private let preview: DemoPreviewState?
+    private let initialMission: FederatedRunItem?
     @State private var selectedTab: Destination
     private struct PlanRequest: Identifiable {
         let id = UUID()
@@ -31,7 +32,23 @@ struct RootTabView: View {
         default: .command
         }
         _selectedTab = State(initialValue: tab)
+        initialMission = preview?.screen == .detail ? coordinator.runs.first { $0.run.isRunning } : nil
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    init(coordinator: NestraCoordinator, qaScreen: LiveQA.Screen) {
+        self.coordinator = coordinator
+        _pendingDeepLinkPayload = .constant(nil)
+        preview = nil
+        let tab: Destination = switch qaScreen {
+        case .command: .command
+        case .chat: .chat
+        case .detail: .projects
+        }
+        _selectedTab = State(initialValue: tab)
+        initialMission = qaScreen == .detail ? coordinator.runs.first : nil
+    }
+    #endif
 
     var body: some View {
         Group {
@@ -54,7 +71,7 @@ struct RootTabView: View {
                         .tag(Destination.chat)
 
                     ProjectsView(coordinator: coordinator, onPlan: createPlan,
-                                 initialMission: preview?.screen == .detail ? coordinator.runs.first { $0.run.isRunning } : nil)
+                                 initialMission: initialMission)
                         .tabItem { Label("Projects", systemImage: "square.stack.3d.up") }
                         .tag(Destination.projects)
 

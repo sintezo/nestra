@@ -187,7 +187,11 @@ struct MissionLink: View {
                 MissionHeader(item: item, online: online)
                 MilestoneProgressBar(completed: run.milestonesDone, total: run.milestonesTotal)
                 HStack {
-                    Text("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                    if run.milestonesTotal == 1 {
+                        Text("\(run.milestonesDone) of 1 milestone")
+                    } else {
+                        Text("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                    }
                     Spacer()
                     if let seconds = run.wallUsedS, seconds.isFinite, seconds >= 0, seconds < 1e10 {
                         Label(Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds],
