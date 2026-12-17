@@ -1076,6 +1076,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
     public let createdAt: String?
     public let approved: Bool
     public let approvedRunKey: String?
+    public let reviewedOnMac: Bool
     public let executionGate: String?
     public let executionGateReason: String?
 
@@ -1090,6 +1091,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         case plannerStatus = "planner_status"
         case createdAt = "created_at"
         case approvedRunKey = "approved_run_key"
+        case reviewedOnMac = "reviewed_on_mac"
         case executionGate = "execution_gate"
         case executionGateReason = "execution_gate_reason"
     }
@@ -1114,6 +1116,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         approved = try c.decode(Bool.self, forKey: .approved)
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+        reviewedOnMac = try c.decodeIfPresent(Bool.self, forKey: .reviewedOnMac) ?? false
         executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
         executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
         if approved && (approvedRunKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1140,6 +1143,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         createdAt: String?,
         approved: Bool,
         approvedRunKey: String?,
+        reviewedOnMac: Bool = false,
         executionGate: String? = nil,
         executionGateReason: String? = nil
     ) {
@@ -1161,6 +1165,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.approved = approved
         self.approvedRunKey = approvedRunKey
+        self.reviewedOnMac = reviewedOnMac
         self.executionGate = executionGate
         self.executionGateReason = executionGateReason
     }
@@ -1185,6 +1190,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
             createdAt: createdAt,
             approved: true,
             approvedRunKey: runKey,
+            reviewedOnMac: reviewedOnMac,
             executionGate: executionGate,
             executionGateReason: executionGateReason
         )

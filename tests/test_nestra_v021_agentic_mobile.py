@@ -482,13 +482,16 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 self.assertEqual(st_start_403, 403, b_start_403)
                 self.assertEqual(b_start_403["error"], "manual_review_required_on_mac")
 
-                # 4) Loopback Mac owner CAN approve custom-check draft cleanly
+                # 4) Loopback Mac owner CAN approve custom-check draft cleanly (and sets reviewed_on_mac=True!)
                 st_mac, mac_res = _http_json(
                     origin, "POST", f"/api/v1/drafts/{draft_view['draft_id']}/approve",
                     payload=binding,
                     extra_headers={"X-Nestra-CSRF": srv.csrf_token},
                 )
                 self.assertEqual(st_mac, 201, mac_res)
+                draft_after_mac = _http_json(origin, "GET", f"/api/v1/drafts/{draft_view['draft_id']}", token=tok_mob)[1]
+                self.assertTrue(draft_after_mac["approved"])
+                self.assertTrue(draft_after_mac["reviewed_on_mac"])
 
                 # 5) Explicit draft.failed event when planner fails (NEVER silently swallowed!)
                 plan_mode["kind"] = "unavailable"
@@ -504,6 +507,276 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_challenge_round1_all_p1_p2_p3_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+            # P2 #9: Polish UTF-8 filename in git (core.quotePath=false)
+            (repo / "żółw.py").write_text("def krok():\n    return 'ok'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "żółw.py"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "Add utf8 file"],
+                cwd=repo,
+                check=True,
+            )
+            insp = nat.GitReadOnlyInspector(repo, ns.RedactionGuard())
+            self.assertIn("żółw.py", insp.list_files()["files"])
+            utf_read = insp.read_lines(path="żółw.py", start_line=1, end_line=10)
+            self.assertTrue(utf_read["ok"], utf_read)
+            self.assertIn("def krok()", utf_read["content"])
+
+            # P3 #11: Out-of-bounds read_lines fails cleanly and adds no bogus verified_span
+            spans_before = len(insp.verified_spans)
+            oob = insp.read_lines(path="README.md", start_line=80, end_line=120)
+            self.assertFalse(oob["ok"])
+            self.assertEqual(oob["error"], "line_range_out_of_bounds")
+            self.assertEqual(len(insp.verified_spans), spans_before)
+
+            # P2 #3: Negation & question guards
+            self.assertEqual(nat.classify_owner_confirmation("OK, ale nie rób jeszcze planu", has_pending=True), "decline")
+            self.assertEqual(nat.classify_owner_confirmation("Jak działa Neon × Astra?", has_pending=True), "none")
+            self.assertEqual(nat.classify_owner_confirmation("Tak", has_pending=True), "confirm")
+
+            # P3 #10: Sticky English thread stays English on "Tak"
+            self.assertEqual(nc._detect_thread_language("Tak", "en"), "en")
+            self.assertEqual(nc._detect_thread_language("Tak", "pl"), "pl")
+
+            # P1 #1 + P2 #6 + P3 #10: Complete canonical plan in R2 (>6000 chars), strict R2 budget, English Goal label
+            big_milestones = [
+                {
+                    "id": f"M{i}",
+                    "title": f"Milestone {i} — " + ("detail " * 25),
+                    "task": f"Implement step {i} thoroughly " + ("spec " * 40),
+                    "covers": [f"C{i}"],
+                    "risk": [],
+                }
+                for i in range(1, 13)
+            ]
+            big_criteria = [
+                {
+                    "id": f"C{i}",
+                    "text": f"Criterion {i} passes cleanly",
+                    "check": ["python3", "-m", "unittest", "discover", "-v", "-s", "tests", "-p", f"test_m{i}_*.py"],
+                    "behavioral": True,
+                }
+                for i in range(1, 13)
+            ]
+            big_plan = nr.normalize_and_validate_plan({
+                "schema_version": "0.6",
+                "goal": "Large 12-milestone plan",
+                "criteria": big_criteria,
+                "milestones": big_milestones,
+                "limits": {"wall_s": 3600, "sessions": 12, "retries": 2, "session_s": 900},
+                "permissions": {"allowed_scope": ["worktree"]},
+            })
+            big_sha = nr._canonical_hash(big_plan)
+            self.assertGreater(len(json.dumps(big_plan)), 6000)
+
+            seen_r2_prompts: list[str] = []
+
+            def big_partner(partner: str, stage: str, prompt: str) -> tuple[str, str]:
+                if stage == "negotiate_r2":
+                    seen_r2_prompts.append(prompt)
+                    return json.dumps({"verdict": "APPROVE", "plan_sha256": big_sha, "summary": "ok"}), "llm"
+                return "proposal", "llm"
+
+            res_big = nat.run_mobile_negotiate(
+                topic="Big plan",
+                conversation_json="[]",
+                repo_evidence="",
+                invoke_partner=big_partner,
+                build_canonical_plan=lambda _: ({"plan": big_plan, "plan_sha256": big_sha}, "llm"),
+                budget_s=10.0,
+                polish=False,
+            )
+            self.assertEqual(res_big["consensus"], "approved")
+            self.assertIn("- **Goal:**", res_big["summary"])
+            self.assertNotIn("- **Cel:**", res_big["summary"])
+            self.assertEqual(len(seen_r2_prompts), 2)
+            for p in seen_r2_prompts:
+                self.assertIn("M12", p, "R2 must receive the COMPLETE canonical plan including final milestone M12!")
+
+            # P2 #6: Budget exceeded DURING R2 must reject approval
+            def slow_r2_partner(partner: str, stage: str, prompt: str) -> tuple[str, str]:
+                if stage == "negotiate_r2":
+                    time.sleep(0.15)
+                    return json.dumps({"verdict": "APPROVE", "plan_sha256": big_sha, "summary": "too late"}), "llm"
+                return "proposal", "llm"
+
+            res_budget = nat.run_mobile_negotiate(
+                topic="Slow R2",
+                conversation_json="[]",
+                repo_evidence="",
+                invoke_partner=slow_r2_partner,
+                build_canonical_plan=lambda _: ({"plan": big_plan, "plan_sha256": big_sha}, "llm"),
+                budget_s=0.05,
+                polish=False,
+            )
+            self.assertEqual(res_budget["consensus"], "veto")
+            self.assertIn("budget_exhausted", res_budget["vetoes"])
+            self.assertIsNone(res_budget["draft"])
+
+            # P1 #2 + P2 #4 + P2 #5: Single-use suggestion, 48h expiry, NEGOTIATE canonical_plan_failed -> draft.failed,
+            # and long 3x3860-char thread + R1 fitting inside max_vision!
+            auth_dir = tmp / "auth"
+            runs_root = tmp / "runs"
+            plan_counter = {"n": 0, "fail_plan": False}
+
+            def edge_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    plan_counter["n"] += 1
+                    if plan_counter["fail_plan"]:
+                        return "NOT VALID JSON"
+                    return json.dumps({
+                        "goal": "Bounded plan",
+                        "criteria": [{"id": "C1", "text": "Passes", "check": ["python3", "-m", "unittest"], "behavioral": True}],
+                        "milestones": [{"id": "M1", "title": "Step", "task": "Do it", "covers": ["C1"], "risk": []}],
+                    })
+                if mode.startswith("negotiate_r0:"):
+                    return "R0 " + ("x" * 1800)
+                if mode.startswith("negotiate_r1:"):
+                    return "R1 " + ("y" * 1800)
+                if mode.startswith("negotiate_r2:"):
+                    import re
+                    m = re.search(r"plan_sha256=([a-f0-9]{64})", prompt)
+                    sha = m.group(1) if m else ""
+                    return json.dumps({"verdict": "APPROVE", "plan_sha256": sha, "summary": "ok"})
+                return json.dumps({
+                    "reply": "Mogę przygotować plan.",
+                    "pending_action": {"kind": "draft_plan", "summary": "Przygotuj plan"},
+                    "suggested_actions": [{"kind": "draft_plan", "label": "Przygotuj plan"}],
+                })
+
+            srv, _ = ui.start_ui_server(runs_root=runs_root, auth_dir=auth_dir, host="127.0.0.1", port=0)
+            srv.chat_store.llm_adapter = nc.HostLLMAdapter(runner=edge_llm)
+            srv.project_registry.register(project_id="nestra", repo_path=repo, label="Nestra")
+            ch = srv.device_store.create_pairing_challenge(scopes=["read", "chat", "code_read", "decide"], label="iPhone")
+            _, pr = srv.device_store.redeem_pairing_challenge(code=ch["code"], device_label="iPhone")
+            tok = pr["token"]
+            origin = f"http://127.0.0.1:{srv.server_port}"
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.04}, daemon=True)
+            t.start()
+            try:
+                tid = _http_json(origin, "POST", "/api/v1/chat/threads", token=tok, payload={"project_id": "nestra"})[1]["thread"]["thread_id"]
+                t0 = _http_json(origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok, payload={"message": "Sprawdź repo", "client_turn_id": "s0"})[1]["turn"]["turn_id"]
+                _wait_turn(origin, tok, tid, t0)
+                msgs = _http_json(origin, "GET", f"/api/v1/chat/threads/{tid}/messages", token=tok)[1]["messages"]
+                sa_id = msgs[-1]["suggested_actions"][0]["id"]
+
+                # First tap -> 202 and creates 1 draft
+                st_a1, r_a1 = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                    payload={"message": "Przygotuj plan", "intent": "draft_plan", "action_id": sa_id, "client_turn_id": "tap-1"},
+                )
+                self.assertEqual(st_a1, 202, r_a1)
+                _wait_turn(origin, tok, tid, r_a1["turn"]["turn_id"])
+                self.assertEqual(plan_counter["n"], 1)
+
+                # Second tap with SAME action_id and NEW client_turn_id -> 409 action_already_consumed, still 1 draft!
+                st_a2, r_a2 = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                    payload={"message": "Przygotuj plan", "intent": "draft_plan", "action_id": sa_id, "client_turn_id": "tap-2"},
+                )
+                self.assertEqual(st_a2, 409, r_a2)
+                self.assertEqual(r_a2["error"], "action_already_consumed")
+                self.assertEqual(plan_counter["n"], 1)
+
+                # Expired (>48h) suggestion MUST also be rejected with 409!
+                t_exp = _http_json(origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok, payload={"message": "Nowy pomysł", "client_turn_id": "exp-0"})[1]["turn"]["turn_id"]
+                _wait_turn(origin, tok, tid, t_exp)
+                th_file = srv.chat_store._thread_file(tid)
+                th_data = json.loads(th_file.read_text(encoding="utf-8"))
+                old_ts = "2020-01-01T00:00:00Z"
+                th_data["messages"][-1]["created_at"] = old_ts
+                th_data["pending_action"]["expires_at"] = old_ts
+                old_sa_id = th_data["messages"][-1]["suggested_actions"][0]["id"]
+                th_file.write_text(json.dumps(th_data), encoding="utf-8")
+                st_exp, r_exp = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                    payload={"message": "Przygotuj plan", "intent": "draft_plan", "action_id": old_sa_id, "client_turn_id": "exp-1"},
+                )
+                self.assertEqual(st_exp, 409, r_exp)
+
+                # P2 #4: NEGOTIATE canonical plan failure MUST emit draft.failed!
+                plan_counter["fail_plan"] = True
+                t_nf = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                    payload={"message": "$nestra rozkmiń", "client_turn_id": "neg-fail-1"},
+                )[1]["turn"]["turn_id"]
+                done_nf = _wait_turn(origin, tok, tid, t_nf)
+                self.assertTrue(any(e.get("event") == "draft.failed" for e in done_nf["events"]), done_nf["events"])
+                self.assertIsNotNone(done_nf["turn"].get("draft_failed"))
+
+                # P2 #5: Long 3x3860-char thread + R1 MUST still fit max_vision and invoke planner!
+                plan_counter["fail_plan"] = False
+                tid_long = _http_json(origin, "POST", "/api/v1/chat/threads", token=tok, payload={"project_id": "nestra"})[1]["thread"]["thread_id"]
+                th_long_file = srv.chat_store._thread_file(tid_long)
+                th_long = json.loads(th_long_file.read_text(encoding="utf-8"))
+                for idx in range(3):
+                    th_long["messages"].append({"message_id": f"msg_{idx}", "role": "user", "content": f"REQ_{idx}_" + ("a" * 3800), "created_at": "2026-12-17T00:00:00Z"})
+                th_long_file.write_text(json.dumps(th_long), encoding="utf-8")
+                before_plans = plan_counter["n"]
+                t_long = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid_long}/turns", token=tok,
+                    payload={"message": "$nestra rozkmiń długi wątek", "client_turn_id": "neg-long-1"},
+                )[1]["turn"]["turn_id"]
+                done_long = _wait_turn(origin, tok, tid_long, t_long)
+                self.assertEqual(done_long["turn"]["negotiate_summary"]["consensus"], "approved", done_long["turn"])
+                self.assertEqual(plan_counter["n"], before_plans + 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # P2 #7: Cross-instance cancel_turn kills active subprocess promptly!
+            pid_file = tmp / "child.pid"
+            sleep_script = tmp / "slow_llm.py"
+            sleep_script.write_text(
+                f"import os, pathlib, sys, time\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                f"time.sleep(30)\n"
+                f"print('late')\n",
+                encoding="utf-8",
+            )
+            auth_x = tmp / "auth_x"
+            argv_env = json.dumps([sys.executable, str(sleep_script)])
+            old_env = os.environ.get("NESTRA_CHAT_LLM_ARGV")
+            old_dis = os.environ.get("NESTRA_CHAT_LLM_DISABLED")
+            os.environ["NESTRA_CHAT_LLM_ARGV"] = argv_env
+            os.environ.pop("NESTRA_CHAT_LLM_DISABLED", None)
+            try:
+                store_a = nc.ChatAndDraftStore(auth_x, llm_adapter=nc.HostLLMAdapter(timeout_s=30.0))
+                store_b = nc.ChatAndDraftStore(auth_x, llm_adapter=nc.HostLLMAdapter(timeout_s=30.0))
+                tid_x = store_a.create_thread()["thread_id"]
+                sub_x = store_a.submit_turn(tid_x, "Start slow subprocess")
+                turn_x = sub_x["turn"]["turn_id"]
+                for _ in range(80):
+                    if pid_file.is_file():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(pid_file.is_file(), "Slow child subprocess never started")
+                child_pid = int(pid_file.read_text().strip())
+                # Cancel from Store B (separate instance sharing disk state!)
+                cancelled = store_b.cancel_turn(tid_x, turn_x)
+                self.assertEqual(cancelled["status"], "cancelled")
+                # Child process MUST die promptly (well before 30s sleep)!
+                dead = False
+                for _ in range(40):
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        dead = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(dead, f"Child subprocess {child_pid} survived cross-instance cancel_turn!")
+            finally:
+                if old_env is None:
+                    os.environ.pop("NESTRA_CHAT_LLM_ARGV", None)
+                else:
+                    os.environ["NESTRA_CHAT_LLM_ARGV"] = old_env
+                if old_dis is not None:
+                    os.environ["NESTRA_CHAT_LLM_DISABLED"] = old_dis
 
 
 if __name__ == "__main__":

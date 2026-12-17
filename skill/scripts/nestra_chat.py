@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -90,6 +91,10 @@ class ModelUnavailable(RuntimeError):
 
 class TurnConflictError(RuntimeError):
     """Another durable turn is already active on this thread."""
+
+
+class ActionConsumedError(RuntimeError):
+    """A suggested or pending action was already consumed or expired."""
 
 
 def _trim_cleanly(text: str, limit: int) -> str:
@@ -196,7 +201,21 @@ def _is_english_text(text: str) -> bool:
 
 
 def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
-    """Resolve thread-sticky language ('pl' or 'en') so short confirmations like 'Tak' never flip mid-thread."""
+    """Resolve thread-sticky language ('pl' or 'en') so short confirmations never flip an established thread."""
+    has_diacritics = any(ch in (text or "") for ch in "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
+    low = f" {(text or '').lower()} "
+    pl_markers = (
+        " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
+        " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
+        " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
+        " prosze ", " wersj", " popraw ", " dodaj ",
+    )
+    pl_hits = sum(1 for m in pl_markers if m in low)
+    if prior_lang == "en":
+        # Stay sticky in English on bare short confirmations (e.g. "Tak", "OK"); switch only on clear Polish sentences.
+        if has_diacritics or pl_hits >= 2:
+            return "pl"
+        return "en"
     if _is_polish_text(text):
         return "pl"
     if _is_english_text(text):
@@ -204,6 +223,17 @@ def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
     if prior_lang in ("pl", "en"):
         return prior_lang
     return "en"
+
+
+def _plural_milestones(count: int, *, polish: bool) -> str:
+    if polish:
+        if count == 1:
+            return "1 kamień milowy"
+        mod100 = count % 100
+        if 2 <= (count % 10) <= 4 and not (12 <= mod100 <= 14):
+            return f"{count} kamienie milowe"
+        return f"{count} kamieni milowych"
+    return "1 milestone" if count == 1 else f"{count} milestones"
 
 
 def _infer_plain_reply_offer(reply: str, *, polish: bool) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
@@ -352,17 +382,19 @@ def _conversation(
     guard: ns.RedactionGuard,
     *,
     preserve_all_owner_reqs: bool = False,
+    max_chars: int = _HISTORY_CHARS,
 ) -> str:
     """Prefer recent complete turns; compact older assistant walls before dropping any user turn."""
     if not messages:
         return "[]"
+    budget_chars = max(512, int(max_chars))
     all_turns = _pair_chronological_turns(messages)
     if preserve_all_owner_reqs:
         # Preserve EVERY owner requirement in chronological order; compact assistant replies first.
         owner_turns = [t for t in all_turns if any(str(m.get("role") or "") == "user" for m in t)]
         if not owner_turns:
             owner_turns = all_turns[-_HISTORY_TURNS:]
-        # Keep full owner messages un-trimmed whenever they fit; only trim if even assistant-free exceeds _HISTORY_CHARS.
+        # Keep full owner messages un-trimmed whenever they fit; only trim if even assistant-free exceeds budget_chars.
         for user_cap, asst_cap in (
             (None, 360), (None, 180), (None, 0),
             (1400, 0), (900, 0), (600, 0), (360, 0), (200, 0), (96, 0),
@@ -384,14 +416,14 @@ def _conversation(
                 if pair:
                     built.append(pair)
             encoded = _quoted_json(built)
-            if len(encoded) <= _HISTORY_CHARS:
+            if len(encoded) <= budget_chars:
                 return encoded
         # Extreme fallback: evenly allocate remaining budget across all owner messages.
         user_texts = [_message_user_text(m, guard) for m in messages if str(m.get("role") or "") == "user"]
-        per = max(24, (_HISTORY_CHARS - 256) // max(1, len(user_texts) * 2))
+        per = max(24, (budget_chars - 256) // max(1, len(user_texts) * 2))
         built = [[{"role": "user", "content": _trim_cleanly(t, per)}] for t in user_texts]
         encoded = _quoted_json(built)
-        while len(encoded) > _HISTORY_CHARS and len(built) > 1:
+        while len(encoded) > budget_chars and len(built) > 1:
             built.pop(len(built) // 2)
             encoded = _quoted_json(built)
         return encoded
@@ -444,7 +476,7 @@ def _bounded_repo_summary(repo_path: Path | None, redactor: ns.RedactionGuard) -
     if repo_path is None or not repo_path.is_dir():
         return "(no repository context)"
     proc = subprocess.run(
-        ["git", "--no-optional-locks", "ls-files"],
+        ["git", "-c", "core.quotePath=false", "--no-optional-locks", "ls-files"],
         cwd=str(repo_path),
         capture_output=True,
         text=True,
@@ -594,21 +626,62 @@ class HostLLMAdapter:
                     )
                     if proc_holder is not None:
                         proc_holder.append(proc)
-                    try:
-                        stdout_text, _ = proc.communicate(input=prompt, timeout=self.timeout_s)
-                    except subprocess.TimeoutExpired:
+
+                    def _kill_proc_tree() -> None:
                         try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
                         except OSError:
-                            proc.kill()
-                        proc.communicate()
-                        return None, "model_unavailable"
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                        try:
+                            proc.wait(timeout=0.3)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                            except OSError:
+                                try:
+                                    proc.kill()
+                                except OSError:
+                                    pass
+                        try:
+                            proc.communicate(timeout=1.0)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+
+                    deadline = time.monotonic() + self.timeout_s
+                    first_slice = True
+                    stdout_text = ""
+                    cancelled_mid = False
+                    timed_out = False
+                    try:
+                        while True:
+                            if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
+                                cancelled_mid = True
+                                _kill_proc_tree()
+                                break
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                timed_out = True
+                                _kill_proc_tree()
+                                break
+                            step_to = min(remaining, 0.15) if (cancel_event is not None or cancel_check is not None) else remaining
+                            try:
+                                if first_slice:
+                                    first_slice = False
+                                    stdout_text, _ = proc.communicate(input=prompt, timeout=step_to)
+                                else:
+                                    stdout_text, _ = proc.communicate(timeout=step_to)
+                                break
+                            except subprocess.TimeoutExpired:
+                                continue
                     finally:
                         if proc_holder is not None and proc in proc_holder:
                             proc_holder.remove(proc)
-                    if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
+                    if cancelled_mid or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
                         return None, "cancelled"
-                    if proc.returncode != 0:
+                    if timed_out or proc.returncode != 0:
                         return None, "model_unavailable"
                     out = (stdout_text or "").strip()
             if wrapper:
@@ -1537,34 +1610,61 @@ class ChatAndDraftStore:
                 pending_active = self._is_pending_action_active(pending)
                 norm_intent = (intent or "").strip().lower()
 
+                def _consume_last_asst_actions(msg_obj: dict[str, Any] | None) -> None:
+                    if isinstance(msg_obj, dict):
+                        for item in msg_obj.get("suggested_actions") or []:
+                            if isinstance(item, dict) and not item.get("consumed_at"):
+                                item["consumed_at"] = now
+
+                last_asst = next((m for m in reversed(prior_messages) if m.get("role") == "assistant"), None)
+
                 if clean_action_id:
+                    matched_kind: str | None = None
                     if pending_active and pending.get("action_id") == clean_action_id:
-                        routed_action = str(pending["kind"])
-                        routed_from_pending = True
-                        pending["consumed_at"] = now
-                    else:
-                        # Check suggested_actions on the latest assistant message (atomic match).
-                        last_asst = next((m for m in reversed(prior_messages) if m.get("role") == "assistant"), None)
-                        matched_sa = None
-                        if isinstance(last_asst, dict):
+                        matched_kind = str(pending["kind"])
+                    elif isinstance(last_asst, dict):
+                        # Verify suggested_action exists, is unconsumed, AND falls within 24h TTL (and pending is not expired/consumed!).
+                        msg_fresh = False
+                        created_raw = last_asst.get("created_at")
+                        if isinstance(created_raw, str) and created_raw:
+                            try:
+                                msg_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                                msg_fresh = (datetime.now(timezone.utc) - msg_dt) <= timedelta(hours=24)
+                            except ValueError:
+                                msg_fresh = False
+                        pending_for_msg_dead = (
+                            isinstance(pending, dict)
+                            and pending.get("source_message_id") == last_asst.get("message_id")
+                            and not pending_active
+                        )
+                        if msg_fresh and not pending_for_msg_dead:
                             for sa in last_asst.get("suggested_actions") or []:
-                                if isinstance(sa, dict) and sa.get("id") == clean_action_id:
-                                    matched_sa = sa
+                                if (
+                                    isinstance(sa, dict)
+                                    and sa.get("id") == clean_action_id
+                                    and not sa.get("consumed_at")
+                                    and sa.get("kind") in ("draft_plan", "negotiate_and_plan")
+                                ):
+                                    matched_kind = str(sa["kind"])
                                     break
-                        if matched_sa and matched_sa.get("kind") in ("draft_plan", "negotiate_and_plan"):
-                            routed_action = str(matched_sa["kind"])
-                            routed_from_pending = True
-                            if pending_active:
-                                pending["consumed_at"] = now
+                    if matched_kind is None:
+                        raise ActionConsumedError("action_already_consumed_or_expired")
+                    routed_action = matched_kind
+                    routed_from_pending = True
+                    _consume_last_asst_actions(last_asst)
+                    if isinstance(pending, dict) and not pending.get("consumed_at"):
+                        pending["consumed_at"] = now
                 if routed_action is None:
                     if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
                         routed_action = "negotiate_and_plan"
                         routed_from_pending = True
+                        _consume_last_asst_actions(last_asst)
                         if pending_active:
                             pending["consumed_at"] = now
                     elif norm_intent in ("draft_plan", "plan", "revise_plan"):
                         routed_action = "draft_plan"
                         routed_from_pending = True
+                        _consume_last_asst_actions(last_asst)
                         if pending_active:
                             pending["consumed_at"] = now
                     else:
@@ -1572,14 +1672,17 @@ class ChatAndDraftStore:
                         if cls == "negotiate":
                             routed_action = "negotiate_and_plan"
                             routed_from_pending = True
+                            _consume_last_asst_actions(last_asst)
                             if pending_active:
                                 pending["consumed_at"] = now
                         elif cls == "confirm" and pending_active:
                             routed_action = str(pending["kind"])
                             routed_from_pending = True
+                            _consume_last_asst_actions(last_asst)
                             pending["consumed_at"] = now
                         elif cls == "decline" and pending_active:
                             thread["pending_action"] = None
+                            _consume_last_asst_actions(last_asst)
 
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -1604,7 +1707,8 @@ class ChatAndDraftStore:
                 )
                 na._atomic_write_json_0600(self._thread_file(thread_id), thread)
                 history_snapshot = _conversation(prior_messages, guard)
-                full_plan_conversation = _conversation(thread["messages"], guard, preserve_all_owner_reqs=True)
+                thread_msgs_snapshot = list(thread["messages"])
+                full_plan_conversation = _conversation(thread_msgs_snapshot, guard, preserve_all_owner_reqs=True)
                 thread_summary = self._thread_summary(thread)
 
                 tdir = self._turn_dir(thread_id, turn_id)
@@ -1709,11 +1813,20 @@ class ChatAndDraftStore:
 
                     def _build_canon(synth_vision: str) -> tuple[dict[str, Any] | None, str]:
                         try:
+                            # Keep combined synthesis + conversation strictly within build_plan_from_vision's max_vision!
+                            synth_part = _trim_cleanly(synth_vision, 2400)
+                            conv_budget = max(2000, _HISTORY_CHARS - len(synth_part) - 64)
+                            bounded_conv = _conversation(
+                                thread_msgs_snapshot,
+                                guard,
+                                preserve_all_owner_reqs=True,
+                                max_chars=conv_budget,
+                            )
                             d = self.create_plan_draft(
                                 node_id=node_id,
                                 repo_path=repo_path,
                                 project_id=eff_pid,
-                                vision=f"{synth_vision}\nCONVERSATION:\n{full_plan_conversation}",
+                                vision=f"{synth_part}\nCONVERSATION:\n{bounded_conv}",
                                 author=guard.scrub_text(author),
                                 redactor=guard,
                                 require_llm=True,
@@ -1769,9 +1882,15 @@ class ChatAndDraftStore:
                             "kind": "draft_plan",
                             "summary": "Przygotuj plan (SOLO)" if use_pl else "Prepare plan (SOLO)",
                         }
-                        if consensus == "unavailable":
+                        vetoes_list = list(neg_res.get("vetoes") or [])
+                        if consensus == "unavailable" or "canonical_plan_failed" in vetoes_list or "budget_exhausted" in vetoes_list:
+                            err_code = (
+                                "canonical_plan_failed"
+                                if "canonical_plan_failed" in vetoes_list
+                                else ("budget_exhausted" if "budget_exhausted" in vetoes_list else "partners_unavailable")
+                            )
                             draft_failed_info = {
-                                "error": "partners_unavailable",
+                                "error": err_code,
                                 "message": clean_reply,
                             }
                             self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
@@ -1823,12 +1942,12 @@ class ChatAndDraftStore:
                     staged_draft, draft_failed_info = _run_direct_draft_plan()
                     if staged_draft is not None:
                         gate = evaluate_plan_execution_gate(staged_draft["plan"])
-                        ms_count = len(staged_draft["plan"]["milestones"])
+                        ms_label = _plural_milestones(len(staged_draft["plan"]["milestones"]), polish=use_pl)
                         clean_reply = (
-                            f"Gotowy plan do zatwierdzenia ({ms_count} kamieni milowych): **{staged_draft['plan']['goal']}**.\n"
+                            f"Gotowy plan do zatwierdzenia ({ms_label}): **{staged_draft['plan']['goal']}**.\n"
                             f"{'Otwórz kartę poniżej, aby sprawdzić kryteria i uruchomić przez Face ID.' if gate['execution_gate'] == 'ready' else 'Plan zawiera niestandardowe sprawdzenia — wymaga przeglądu na Macu przed uruchomieniem.'}"
                             if use_pl
-                            else f"Plan ready for review ({ms_count} milestones): **{staged_draft['plan']['goal']}**.\n"
+                            else f"Plan ready for review ({ms_label}): **{staged_draft['plan']['goal']}**.\n"
                             f"{'Open the card below to review criteria and launch with Face ID.' if gate['execution_gate'] == 'ready' else 'Custom checks require Mac review before mobile launch.'}"
                         )
                     else:
@@ -2495,6 +2614,7 @@ class ChatAndDraftStore:
             "created_at": draft.get("created_at"),
             "approved": bool(draft.get("approved")),
             "approved_run_key": draft.get("approved_run_key"),
+            "reviewed_on_mac": bool(draft.get("reviewed_on_mac")),
             "execution_gate": gate["execution_gate"],
             "execution_gate_reason": gate["reason"],
         }
@@ -2523,6 +2643,7 @@ class ChatAndDraftStore:
         *,
         run_id: str,
         approve_fn: Any,
+        reviewed_on_mac: bool = False,
     ) -> dict[str, Any]:
         """Serialize the complete draft verification + approval transaction under lock.
 
@@ -2551,6 +2672,8 @@ class ChatAndDraftStore:
             raw["approved"] = True
             raw["approved_run_key"] = res.get("run_key")
             raw["approved_at"] = na.utc_now()
+            if reviewed_on_mac:
+                raw["reviewed_on_mac"] = True
             raw.pop("approving_run_id", None)
             na._atomic_write_json_0600(path, raw)
             return res

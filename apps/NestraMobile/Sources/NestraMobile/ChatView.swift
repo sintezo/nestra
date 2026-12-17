@@ -492,13 +492,25 @@ struct ChatView: View {
         }
     }
 
+    private static let allowedSuggestionLabels: Set<String> = [
+        "Przygotuj plan",
+        "Prepare plan",
+        "Przygotuj plan (SOLO)",
+        "Prepare plan (SOLO)",
+        "Spróbuj ponownie przygotować plan",
+        "Retry drafting plan",
+        "Rozkmiń z Nestrą (Neon × Astra)",
+        "Negotiate (Neon × Astra)",
+    ]
+
     @ViewBuilder private func suggestions(_ actions: [SuggestedAction]) -> some View {
         let polish = chat.thread?.language == "pl"
         ForEach(actions) { action in
             if action.kind == "draft_plan" || action.kind == "negotiate_and_plan" {
                 let dual = action.kind == "negotiate_and_plan"
-                let title = dual ? (polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)")
+                let defaultTitle = dual ? (polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)")
                     : (polish ? "Przygotuj plan" : "Prepare plan")
+                let title = Self.allowedSuggestionLabels.contains(action.label) ? action.label : defaultTitle
                 Button {
                     editing = false
                     chat.send(action: action)
@@ -576,14 +588,15 @@ struct ChatView: View {
                     .font(.footnote.bold()).foregroundStyle(NestraTheme.amber)
             }
             if let draft, case .approvedReady(let key) = phase, key == run.runKey {
-                if draft.executionGate == "manual_review_required" {
+                let retryBlocked = draft.executionGate == "manual_review_required" && !draft.reviewedOnMac
+                if retryBlocked {
                     MessageFailureBanner(message: "Review and approve custom verification checks on your Mac first.")
                 }
                 Button { retryStart(draft, item: item) } label: {
                     Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-                .disabled(!online || !item.node.hasScope("decide") || draft.executionGate == "manual_review_required")
+                .disabled(!online || !item.node.hasScope("decide") || retryBlocked)
             }
             NavigationLink(value: item) {
                 Label("Open Mission", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
@@ -593,7 +606,8 @@ struct ChatView: View {
 
     private func retryStart(_ draft: PlanDraft, item: FederatedRunItem) {
         let session = chat
-        guard !session.busy, session.canChat, draft.executionGate != "manual_review_required",
+        let retryBlocked = draft.executionGate == "manual_review_required" && !draft.reviewedOnMac
+        guard !session.busy, session.canChat, !retryBlocked,
               case .approvedReady(let key) = coordinator.lifecyclePhase(for: draft), key == item.run.runKey,
               draft.nodeId == item.node.id else { return }
         session.loading = true

@@ -24,6 +24,10 @@ struct PlanPreview: View {
         current.executionGate == "manual_review_required"
     }
 
+    private var retryBlockedByManualReview: Bool {
+        needsManualCheckReview && !current.reviewedOnMac
+    }
+
     // Keep the reviewed snapshot available through transient failures listing plans.
     private var current: PlanDraft {
         coordinator.drafts(for: draft.nodeId, projectId: draft.projectId)
@@ -216,7 +220,7 @@ struct PlanPreview: View {
                 Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-            .disabled(!online || !allowed || needsManualCheckReview)
+            .disabled(!online || !allowed || retryBlockedByManualReview)
         case .approvedUnlinked:
             Text("Approved. Refresh to find the mission on your Mac.").font(.footnote)
             Button { Task { await coordinator.refreshNode(node) } } label: {
@@ -258,7 +262,7 @@ struct PlanPreview: View {
 
     private func retry(_ node: PairedNodeConfig) async {
         let plan = current
-        guard !busy, !needsManualCheckReview, case .approvedReady(let key) = coordinator.lifecyclePhase(for: plan) else { return }
+        guard !busy, !retryBlockedByManualReview, case .approvedReady(let key) = coordinator.lifecyclePhase(for: plan) else { return }
         busy = true
         message = nil
         defer { busy = false }

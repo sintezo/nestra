@@ -54,8 +54,13 @@ _NEGATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _NEGOTIATE_INTENT_RE = re.compile(
-    r"(niech\s+nestra\s+to\s+rozkmin\w*|rozkmin\w*\s+(?:z\s+)?nestr\w*|niech\s+agenci\s+to\s+rozkmin\w*|"
-    r"neon\s*(?:i|x|×|\+)\s*astra|run\s+negotiate|start\s+negotiate|\$nestra\b)",
+    r"(niech\s+nestra\s+to\s+rozkmin\w*|rozkmin\w*\s+(?:to\s+)?(?:z\s+)?nestr\w*|niech\s+agenci\s+to\s+rozkmin\w*|"
+    r"(?:uruchom|odpal|zrób|zrob|run|start)\s+negotiate|\$nestra\b)",
+    re.IGNORECASE,
+)
+_NEGATION_CLAUSE_RE = re.compile(
+    r"\b(ale\s+nie|nie\s+r[oó]b|nie\s+tw[oó]rz|nie\s+przygot\w*|jeszcze\s+nie|nie\s+teraz|"
+    r"poczekaj|wstrzymaj|don'?t|do\s+not|not\s+yet|wait\b|hold\s+off)\b",
     re.IGNORECASE,
 )
 
@@ -334,7 +339,7 @@ class GitReadOnlyInspector:
 
         # Index regular tracked blobs ONCE at the pinned commit (excluding symlinks 120000 and submodules 160000).
         ls_proc = subprocess.run(
-            ["git", "--no-optional-locks", "ls-tree", "-r", "--full-tree", self.commit],
+            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "ls-tree", "-r", "--full-tree", self.commit],
             cwd=str(self.root), capture_output=True, text=True, timeout=4, check=False,
         )
         allowed: list[str] = []
@@ -389,7 +394,7 @@ class GitReadOnlyInspector:
             return {"ok": False, "op": "search", "error": "invalid_query"}
         cap = max(1, min(int(limit or 15), 25))
         norm_pref = (path_prefix or "").replace("\\", "/").lstrip("/")
-        cmd = ["git", "--no-optional-locks", "grep", "-n", "-I", "-F", "-m", "5", "-e", q, self.commit]
+        cmd = ["git", "-c", "core.quotePath=false", "--no-optional-locks", "grep", "-n", "-I", "-F", "-m", "5", "-e", q, self.commit]
         if norm_pref and not norm_pref.startswith("-") and ".." not in norm_pref.split("/"):
             cmd.extend(["--", norm_pref])
         proc = subprocess.run(cmd, cwd=str(self.root), capture_output=True, text=True, timeout=4, check=False)
@@ -431,7 +436,7 @@ class GitReadOnlyInspector:
         s_line = max(1, int(start_line or 1))
         e_line = max(s_line, min(int(end_line or (s_line + 79)), s_line + MAX_READ_LINES - 1))
         proc = subprocess.run(
-            ["git", "--no-optional-locks", "show", f"{self.commit}:{rel}"],
+            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "show", f"{self.commit}:{rel}"],
             cwd=str(self.root), capture_output=True, timeout=4, check=False,
         )
         if proc.returncode != 0:
@@ -440,8 +445,15 @@ class GitReadOnlyInspector:
         if len(raw_bytes) > 512_000 or b"\x00" in raw_bytes[:4096]:
             return {"ok": False, "op": "read_lines", "error": "binary_or_oversized_file"}
         all_lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        if not all_lines or s_line > len(all_lines):
+            return {
+                "ok": False,
+                "op": "read_lines",
+                "error": "line_range_out_of_bounds",
+                "total_lines": len(all_lines),
+            }
         chunk = all_lines[s_line - 1 : e_line]
-        actual_end = s_line + len(chunk) - 1 if chunk else s_line
+        actual_end = s_line + len(chunk) - 1
         numbered = "\n".join(f"{s_line + idx}: {self.guard.scrub_text(ln)}" for idx, ln in enumerate(chunk))
         scrubbed_rel = self.guard.scrub_text(rel)
         self.verified_spans.append({"file": scrubbed_rel, "start_line": s_line, "end_line": actual_end})
@@ -512,8 +524,11 @@ def classify_owner_confirmation(message: str, *, has_pending: bool) -> str:
     text = (message or "").strip()
     if not text:
         return "none"
+    if _NEGATION_CLAUSE_RE.search(text):
+        return "decline" if has_pending else "none"
     if _NEGOTIATE_INTENT_RE.search(text):
-        return "negotiate"
+        if "?" not in text or "$nestra" in text.lower():
+            return "negotiate"
     if not has_pending:
         return "none"
     if _NEGATIVE_RE.match(text):
@@ -770,12 +785,13 @@ def run_mobile_negotiate(
         }
 
     plan_sha = str(draft["plan_sha256"])
-    plan_json = json.dumps(draft["plan"], ensure_ascii=False)[:4500]
+    # Never truncate the canonical plan for R2 sign-off: both partners MUST review every milestone & criterion!
+    plan_json = json.dumps(draft["plan"], ensure_ascii=False)
     _emit("NEGOTIATE R2: niezależne głosowanie Neon × Astra nad hashem planu…", "NEGOTIATE R2: independent Neon × Astra sign-off on plan hash…")
 
     def _vote_prompt(partner: str) -> str:
         return (
-            f"You are {partner} in Nestra NEGOTIATE Round 2 Final Sign-Off. Review this canonical plan bound to "
+            f"You are {partner} in Nestra NEGOTIATE Round 2 Final Sign-Off. Review this COMPLETE canonical plan bound to "
             f"plan_sha256={plan_sha}. Output JSON ONLY: "
             '{"verdict": "APPROVE" | "VETO", "plan_sha256": "<exact_hash>", "summary": "<1-2 concise lines>", "veto_reason": "<if VETO else empty>"}.\n'
             f"CANONICAL PLAN:\n{plan_json}\n"
@@ -789,6 +805,16 @@ def run_mobile_negotiate(
 
     if _stopped():
         raise InterruptedError("cancelled")
+    if (time.monotonic() - t0) > budget_s:
+        return {
+            "consensus": "veto",
+            "summary": "Przekroczono budżet czasu NEGOTIATE podczas głosowania R2." if polish else "NEGOTIATE time budget exhausted during Round 2 vote.",
+            "neon_verdict": "timeout",
+            "astra_verdict": "timeout",
+            "vetoes": ["budget_exhausted"],
+            "draft": None,
+            "calls_used": calls_used,
+        }
 
     def _parse_vote(raw: str | None, st: str) -> tuple[str, str, str]:
         if st != "llm" or not raw:
@@ -815,7 +841,7 @@ def run_mobile_negotiate(
     if n_verdict == "APPROVE" and a_verdict == "APPROVE":
         summary_lines = [
             f"**Konsensus Neon × Astra (`APPROVE`)** — `{plan_sha[:12]}`" if polish else f"**Neon × Astra Consensus (`APPROVE`)** — `{plan_sha[:12]}`",
-            f"- **Cel:** {draft['plan']['goal']}",
+            f"- **{'Cel' if polish else 'Goal'}:** {draft['plan']['goal']}",
         ]
         if n_summ:
             summary_lines.append(f"- **Neon:** {n_summ[:220]}")

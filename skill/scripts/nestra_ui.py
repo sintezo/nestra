@@ -4878,6 +4878,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(201, store.public_draft_view(draft, include_paths=principal.is_loopback_owner), ctx=ctx)
         except PermissionError:
             self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+        except nc.ActionConsumedError as exc:
+            self._send_json(409, {"error": "action_already_consumed", "detail": str(exc)}, ctx=ctx)
         except nc.TurnConflictError as exc:
             self._send_json(409, {"error": "active_turn_in_progress", "detail": str(exc)}, ctx=ctx)
         except nc.ModelUnavailable:
@@ -5325,7 +5327,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
                 try:
                     res = self.server.chat_store.approve_draft_atomically(
-                        parts[3], run_id=run_id, approve_fn=_do_approve
+                        parts[3], run_id=run_id, approve_fn=_do_approve, reviewed_on_mac=is_loopback,
                     )
                 except PermissionError as exc:
                     msg = str(exc)
