@@ -20,6 +20,10 @@ struct PlanPreview: View {
     @State private var busy = false
     @State private var openedRun: FederatedRunItem?
 
+    private var needsManualCheckReview: Bool {
+        current.executionGate == "manual_review_required"
+    }
+
     // Keep the reviewed snapshot available through transient failures listing plans.
     private var current: PlanDraft {
         coordinator.drafts(for: draft.nodeId, projectId: draft.projectId)
@@ -93,6 +97,16 @@ struct PlanPreview: View {
                     .padding(.top, 8)
             }
             .font(.subheadline)
+            if let check = milestone.check, !check.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Milestone check").font(.caption.weight(.medium)).foregroundStyle(NestraTheme.amber)
+                    Text(check.joined(separator: " "))
+                        .font(NestraTheme.Typography.code)
+                        .foregroundStyle(NestraTheme.muted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
         .nestraCard()
     }
@@ -100,6 +114,21 @@ struct PlanPreview: View {
     private var review: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Access & limits").font(.headline)
+            if needsManualCheckReview {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Manual Review Required", systemImage: "exclamationmark.shield.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(NestraTheme.amber)
+                    if let reason = current.executionGateReason, !reason.isEmpty {
+                        Text(reason)
+                            .font(.footnote)
+                            .foregroundStyle(NestraTheme.ink)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NestraTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            }
             if let paths = draft.permissions?.allowedScope, !paths.isEmpty {
                 LabeledContent("May edit", value: paths.joined(separator: ", "))
             }
@@ -125,16 +154,29 @@ struct PlanPreview: View {
                             .font(.caption).foregroundStyle(NestraTheme.cyan)
                     }
                     if let check = criterion.check, !check.isEmpty {
-                        DisclosureGroup("Verification command") {
-                            Text(check.joined(separator: " "))
-                                .font(NestraTheme.Typography.code)
-                                .foregroundStyle(NestraTheme.muted)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 6)
+                        if needsManualCheckReview {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Verification command").font(.caption.weight(.medium)).foregroundStyle(NestraTheme.amber)
+                                Text(check.joined(separator: " "))
+                                    .font(NestraTheme.Typography.code)
+                                    .foregroundStyle(NestraTheme.ink)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(8)
+                                    .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        } else {
+                            DisclosureGroup("Verification command") {
+                                Text(check.joined(separator: " "))
+                                    .font(NestraTheme.Typography.code)
+                                    .foregroundStyle(NestraTheme.muted)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, 6)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NestraTheme.muted)
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(NestraTheme.muted)
                     }
                 }
             }

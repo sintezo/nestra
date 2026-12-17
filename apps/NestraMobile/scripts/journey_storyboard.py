@@ -20,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--git-sha", default="unknown", help="Git commit SHA being evaluated.")
     parser.add_argument("--device", default="iPhone Simulator", help="Simulator device label.")
     parser.add_argument("--os-version", default="iOS", help="Simulator OS version.")
-    parser.add_argument("--scopes", default="read,chat,decide", help="Comma-separated scopes used during capture.")
+    parser.add_argument("--scopes", default="read,code_read,chat,decide", help="Comma-separated scopes used during capture.")
     parser.add_argument("--helper-bin", default="", help="Optional precompiled journey_storyboard binary path.")
     args = parser.parse_args(argv)
 

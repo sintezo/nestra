@@ -155,6 +155,10 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(parsed.code, "PAIR-123456")
         XCTAssertEqual(parsed.scopes, ["decide", "read"])
 
+        let inspection = uri.replacingOccurrences(of: "scopes=read", with: "scopes=read%2Ccode_read")
+        XCTAssertEqual(try PairingURIParser.parse(inspection).scopes, ["code_read", "decide", "read"])
+        XCTAssertThrowsError(try PairingURIParser.parse(inspection.replacingOccurrences(of: "code_read", with: "code_write")))
+
         // Expired code must fail closed
         let past = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
         let expiredURI = "nestra://pair?v=1&origin=https%3A%2F%2Fmini.tailnet.ts.net&node=node-abc123&code=PAIR-123456&scopes=read&exp=\(past)"
@@ -2296,5 +2300,85 @@ extension NestraCoreTests {
             ]
         )
         XCTAssertFalse(agreeingSeam.hasDualOptions)
+    }
+
+    func testDurableTurnAndPlanCardDecoding() throws {
+        let decoder = JSONDecoder()
+        let json = """
+        {
+          "node_id": "node-1",
+          "turn": {
+            "turn_id": "turn_0123456789abcdef",
+            "thread_id": "thread_0123456789abcdef",
+            "client_turn_id": "ct-1",
+            "status": "running",
+            "user_message_id": "msg_1",
+            "code_read_enabled": true,
+            "created_at": "2026-12-17T14:00:00Z",
+            "updated_at": "2026-12-17T14:00:00Z"
+          },
+          "user_message": {
+            "message_id": "msg_1",
+            "role": "user",
+            "content": "Sprawdź Explore",
+            "created_at": "2026-12-17T14:00:00Z",
+            "context": {"run_id": "r1", "title": "Explore bug", "idea_ids": ["idea_1"]}
+          },
+          "reused": false
+        }
+        """
+        let submit = try decoder.decode(TurnSubmitResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(submit.turn.turnId, "turn_0123456789abcdef")
+        XCTAssertTrue(submit.turn.codeReadEnabled)
+        XCTAssertFalse(submit.turn.isTerminal)
+        XCTAssertEqual(submit.userMessage?.context?.title, "Explore bug")
+        XCTAssertEqual(submit.userMessage?.context?.ideaIds, ["idea_1"])
+
+        let evJSON = """
+        {
+          "seq": 5,
+          "event": "completed",
+          "plan_card": {
+            "draft_id": "draft_0123456789abcdef",
+            "project_id": "demo",
+            "goal": "Fix Explore",
+            "milestone_count": 3,
+            "plan_sha256": "\(String(repeating: "a", count: 64))",
+            "execution_gate": "ready",
+            "execution_gate_reason": "Approved verification profile",
+            "approved": false
+          }
+        }
+        """
+        let ev = try decoder.decode(TurnEvent.self, from: Data(evJSON.utf8))
+        XCTAssertEqual(ev.seq, 5)
+        XCTAssertEqual(ev.planCard?.milestoneCount, 3)
+        XCTAssertEqual(ev.planCard?.executionGate, "ready")
+
+        let draftJSON = """
+        {
+          "draft_id": "draft_0123456789abcdef",
+          "version": 1,
+          "immutable": true,
+          "node_id": "node-1",
+          "project_id": "demo",
+          "base_commit": "\(String(repeating: "b", count: 40))",
+          "plan_sha256": "\(String(repeating: "c", count: 64))",
+          "planner_status": "llm",
+          "goal": "Manual check review",
+          "milestones": [{"id": "M1", "title": "Step", "task": "Run", "covers": ["C1"], "risk": [], "check": ["bash", "-c", "echo hi"]}],
+          "criteria": [{"id": "C1", "text": "Passes", "check": ["python3", "-m", "unittest"], "behavioral": true}],
+          "secrets": [],
+          "approved": false,
+          "execution_gate": "manual_review_required",
+          "execution_gate_reason": "Custom verification checks require review before auto-run (M1: bash)."
+        }
+        """
+        let draft = try decoder.decode(PlanDraft.self, from: Data(draftJSON.utf8))
+        XCTAssertEqual(draft.executionGate, "manual_review_required")
+        XCTAssertEqual(draft.milestones.first?.check, ["bash", "-c", "echo hi"])
+        let approvedDraft = draft.markingApproved(runKey: "run-1")
+        XCTAssertEqual(approvedDraft.executionGate, "manual_review_required")
+        XCTAssertEqual(approvedDraft.executionGateReason, draft.executionGateReason)
     }
 }

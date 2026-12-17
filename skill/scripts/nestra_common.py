@@ -623,6 +623,11 @@ CHALLENGE_LENSES: dict[str, str] = {
         "Separate measurements, observations, and hypotheses; cite exact capture refs and counterevidence; "
         "explicitly list strengths[] to preserve and the single biggest structural glass ceiling that local patches cannot fix."
     ),
+    "mobile-chat": (
+        "PROFILE [MOBILE-CHAT]: Reply concisely in the owner's language (3-8 short lines by default; "
+        "expand only when asked). Cite concrete file:line evidence when code excerpts are supplied. "
+        "Never use multi-section audit boilerplate or truncate mid-sentence."
+    ),
 }
 
 SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp")
@@ -730,6 +735,11 @@ def build_preamble(
         else ""
     )
     extras = "".join(f"{line}\n" for line in (lens_line, axis_line, negotiate_line) if line)
+    style_line = (
+        ""
+        if lens == "mobile-chat"
+        else "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
+    )
     return (
         f"[NESTRA — DELEGATED PARTNER RUN (CHILD)]\n"
         f"You are acting as the delegated partner ({partner_label}) invoked by {caller_label}.\n"
@@ -737,7 +747,7 @@ def build_preamble(
         "do NOT delegate back to the lead model, and do NOT spawn partner runs.\n"
         f"Mode: {nestra_mode}\n"
         f"{extras}"
-        "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
+        f"{style_line}"
         "---\n"
     )
 

@@ -2,18 +2,12 @@ import NestraCore
 import SwiftUI
 
 struct RootTabView: View {
-    private struct SteerRequest: Identifiable {
-        let id = UUID()
-        let mission: FederatedRunItem?
-        let segment: SteerSegment
-    }
-
     let coordinator: NestraCoordinator
     @Binding var pendingDeepLinkPayload: PairingPayload?
     private let preview: DemoPreviewState?
-    @State private var steer: SteerRequest?
+    @State private var path = NavigationPath()
     @State private var projects = false
-    @State private var decisions: [FederatedInboxItem] = []
+    private var openFixtureThread = false
     private struct PlanRequest: Identifiable {
         let id = UUID()
         let handoff: IdeaVisionHandoff?
@@ -21,8 +15,6 @@ struct RootTabView: View {
     @EnvironmentObject private var appDelegate: NestraAppDelegate
     @State private var planRequest: PlanRequest?
     @State private var nestedPlan: PlanRequest?
-    @State private var mission: FederatedRunItem?
-    @State private var commandID = UUID()
     @State private var pairing: PairingEntry?
     @Environment(\.scenePhase) private var phase
 
@@ -32,13 +24,13 @@ struct RootTabView: View {
         _pendingDeepLinkPayload = pendingDeepLinkPayload
         self.preview = preview
         _projects = State(initialValue: preview?.screen == .projects)
-        if preview?.screen == .chat || preview?.screen == .ideas {
-            _steer = State(initialValue: SteerRequest(mission: coordinator.runs.first { $0.run.isRunning },
-                                                       segment: preview?.screen == .ideas ? .ideas : .chat))
+        var initial = NavigationPath()
+        if preview?.screen == .work { initial.append(Workspace.work) }
+        if preview?.screen == .ideas { initial.append(Workspace.ideas()) }
+        if preview?.screen == .detail, let item = coordinator.runs.first(where: { $0.run.isRunning }) {
+            initial.append(item)
         }
-        if preview?.screen == .detail {
-            _mission = State(initialValue: coordinator.runs.first { $0.run.isRunning })
-        }
+        _path = State(initialValue: initial)
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -46,10 +38,12 @@ struct RootTabView: View {
         self.coordinator = coordinator
         _pendingDeepLinkPayload = .constant(nil)
         preview = nil
-        if qaScreen == .chat {
-            _steer = State(initialValue: SteerRequest(mission: coordinator.runs.first, segment: .chat))
+        openFixtureThread = qaScreen == .chat
+        if qaScreen == .detail, let mission = coordinator.runs.first {
+            var initial = NavigationPath()
+            initial.append(mission)
+            _path = State(initialValue: initial)
         }
-        if qaScreen == .detail { _mission = State(initialValue: coordinator.runs.first) }
     }
     #endif
 
@@ -58,50 +52,36 @@ struct RootTabView: View {
             if coordinator.nodes.isEmpty {
                 OnboardingHero { if preview == nil { pairing = $0 } }
                     .onAppear {
-                        steer = nil
-                        mission = nil
+                        path = NavigationPath()
                         projects = false
-                        decisions = []
                         planRequest = nil
                         nestedPlan = nil
                     }
-            } else {
-                NavigationStack(path: $decisions) {
-                    CommandView(coordinator: coordinator, onCreate: { planRequest = PlanRequest(handoff: $0) },
-                                onMission: { mission = $0 },
-                                onSteer: { steer = SteerRequest(mission: $0, segment: .chat) })
+            } else if let node = coordinator.nodes.first {
+                NavigationStack(path: $path) {
+                    ChatView(coordinator: coordinator, node: node, path: $path,
+                             openFixtureThread: openFixtureThread) { planRequest = PlanRequest(handoff: $0) }
                         .navigationDestination(for: FederatedInboxItem.self) { item in
                             SeamResolveView(coordinator: coordinator, item: item)
                         }
-                }
-                .id(commandID)
-                .sheet(item: $steer) { request in
-                    ChatView(coordinator: coordinator, pinnedMission: request.mission,
-                             initialSegment: request.segment, onPlan: createNestedPlan)
-                        .sheet(item: $nestedPlan, content: plan)
+                        .navigationDestination(for: FederatedRunItem.self) { item in
+                            ProjectDetailView(coordinator: coordinator, item: item)
+                        }
+                        .navigationDestination(for: PlanDraft.self) { draft in
+                            PlanPreview(coordinator: coordinator, draft: draft)
+                        }
                 }
                 .sheet(isPresented: $projects) {
                     ProjectsView(coordinator: coordinator, onPlan: createNestedPlan)
                         .sheet(item: $nestedPlan, content: plan)
                 }
                 .sheet(item: $planRequest, content: plan)
-                .sheet(item: $mission) { item in
-                    NavigationStack {
-                        ProjectDetailView(coordinator: coordinator, item: item)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) { Button("Done") { mission = nil } }
-                            }
-                    }
-                }
                 .task(id: preview == nil ? appDelegate.route : nil) {
                     guard preview == nil, let route = appDelegate.route else { return }
-                    steer = nil
                     projects = false
                     planRequest = nil
                     nestedPlan = nil
-                    decisions = []
-                    commandID = route.id
-                    mission = nil
+                    path = NavigationPath()
                     guard let node = coordinator.nodes.first(where: { $0.id == route.nodeID }),
                           let runID = route.runID else {
                         appDelegate.route = nil
@@ -114,10 +94,10 @@ struct RootTabView: View {
                     guard matches.count == 1, let match = matches.first else { return }
                     if route.event == "WAITING_FOR_OWNER" {
                         if let question = coordinator.inboxItems.first(where: { $0.matches(match) }) {
-                            decisions = [question]
+                            path.append(question)
                         }
                     } else {
-                        mission = match
+                        path.append(match)
                     }
                 }
                 .task(id: phase == .background) {

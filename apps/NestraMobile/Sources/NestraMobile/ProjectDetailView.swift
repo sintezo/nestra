@@ -282,7 +282,7 @@ struct ProjectDetailView: View {
             guard !Task.isCancelled, requestID == request else { return }
             guard value.runKey == item.run.runKey, value.runId == item.run.runId else {
                 detail = nil
-                loadError = "This mission changed. Open it again from Projects."
+                loadError = "This mission changed. Open it again from Work."
                 return
             }
             detail = value
@@ -564,7 +564,7 @@ private struct MorningReport: View {
                 }
             }
             Divider()
-            Label("Observations saved to Idea Hive · \(digest.observationsCaptured)", systemImage: "lightbulb")
+            Label("Saved Ideas · Observations · \(digest.observationsCaptured)", systemImage: "lightbulb")
                 .font(.footnote).foregroundStyle(NestraTheme.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

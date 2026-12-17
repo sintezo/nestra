@@ -234,6 +234,123 @@ public final class NestraAPIClient: Sendable {
         return draft
     }
 
+    /// Submit a durable host-side agent turn (`202 Accepted`) with idempotent `clientTurnId`.
+    public func submitTurn(
+        threadId: String,
+        message: String,
+        clientTurnId: String,
+        context: TurnContext? = nil,
+        intent: String? = nil,
+        projectId: String? = nil
+    ) async throws -> TurnSubmitResponse {
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns"
+        var payload: [String: Any] = ["message": message, "client_turn_id": clientTurnId]
+        if let intent, !intent.isEmpty { payload["intent"] = intent }
+        if let projectId, !projectId.isEmpty { payload["project_id"] = projectId }
+        if let context {
+            var ctxObj: [String: Any] = [:]
+            if let rk = context.runKey { ctxObj["run_key"] = rk }
+            if let rid = context.runId { ctxObj["run_id"] = rid }
+            if let title = context.title { ctxObj["title"] = title }
+            if let ids = context.ideaIds, !ids.isEmpty { ctxObj["idea_ids"] = ids }
+            if !ctxObj.isEmpty { payload["context"] = ctxObj }
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(method: "POST", path: path, body: body, expectedStatuses: [202], timeoutSeconds: 20)
+        let res = try decode(TurnSubmitResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
+    }
+
+    public func fetchTurn(threadId: String, turnId: String) async throws -> TurnStatusResponse {
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns/\(try encodePathSegment(turnId))"
+        let data = try await sendJSON(method: "GET", path: path)
+        let res = try decode(TurnStatusResponse.self, from: data)
+        try assertNodeMatches(res.nodeId)
+        return res
+    }
+
+    public func cancelTurn(threadId: String, turnId: String) async throws -> DurableTurn {
+        struct Response: Decodable { let node_id: String; let turn: DurableTurn }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns/\(try encodePathSegment(turnId))/cancel"
+        let body = try JSONSerialization.data(withJSONObject: [String: Any]())
+        let data = try await sendJSON(method: "POST", path: path, body: body, timeoutSeconds: 15)
+        let res = try decode(Response.self, from: data)
+        try assertNodeMatches(res.node_id)
+        return res.turn
+    }
+
+    public func streamTurnEvents(
+        threadId: String,
+        turnId: String,
+        afterSeq: Int = 0
+    ) -> AsyncThrowingStream<TurnEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let tSeg = try encodePathSegment(threadId)
+                    let uSeg = try encodePathSegment(turnId)
+                    let path = "/api/v1/chat/threads/\(tSeg)/turns/\(uSeg)/stream?after_seq=\(max(0, afterSeq))"
+                    var req = try makeAuthenticatedRequest(method: "GET", path: path, accept: "text/event-stream")
+                    req.timeoutInterval = 300
+                    if afterSeq > 0 {
+                        req.setValue(String(afterSeq), forHTTPHeaderField: "Last-Event-ID")
+                    }
+                    let (bytes, rawResponse) = try await llmSession.bytes(for: req)
+                    guard let http = rawResponse as? HTTPURLResponse else {
+                        throw NestraError.networkFailure("Non-HTTP SSE response")
+                    }
+                    if let blocked = llmRedirectDelegate.consumeBlockedDestination() {
+                        throw NestraError.redirectBlocked(blocked)
+                    }
+                    guard http.statusCode == 200 else {
+                        throw NestraError.httpError(http.statusCode, "Turn stream rejected")
+                    }
+                    var dataLines: [String] = []
+                    var lineBytes: [UInt8] = []
+                    // Read raw bytes because Foundation's `bytes.lines` drops empty SSE delimiter lines.
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            if lineBytes.last == 0x0D { lineBytes.removeLast() }
+                            let line = String(decoding: lineBytes, as: UTF8.self)
+                            lineBytes.removeAll(keepingCapacity: true)
+                            if line.isEmpty {
+                                if !dataLines.isEmpty {
+                                    let raw = dataLines.joined(separator: "\n")
+                                    dataLines.removeAll(keepingCapacity: true)
+                                    if let jsonData = raw.data(using: .utf8),
+                                       let ev = try? decoder.decode(TurnEvent.self, from: jsonData) {
+                                        continuation.yield(ev)
+                                        if ev.event == "completed" || ev.event == "failed" || ev.event == "cancelled" {
+                                            break
+                                        }
+                                    }
+                                }
+                                continue
+                            }
+                            if line.hasPrefix(":") { continue }
+                            if line.hasPrefix("data:") {
+                                let val = line.dropFirst(5)
+                                dataLines.append(val.hasPrefix(" ") ? String(val.dropFirst()) : String(val))
+                            }
+                        } else {
+                            lineBytes.append(byte)
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch let urlErr as URLError where urlErr.code == .cancelled {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     @discardableResult
     public func registerPushToken(_ deviceToken: String, environment: String) async throws -> PushStatus {
         let body = try JSONSerialization.data(withJSONObject: ["device_token": deviceToken, "environment": environment])
@@ -714,27 +831,47 @@ public final class NestraAPIClient: Sendable {
         session: URLSession,
         delegate: StrictRedirectDelegate
     ) async throws -> (Data, HTTPURLResponse) {
-        let data: Data
-        let rawResponse: URLResponse
-        do {
-            (data, rawResponse) = try await session.data(for: request)
-        } catch {
+        let isIdempotentGet = (request.httpMethod ?? "GET").uppercased() == "GET"
+        var attempt = 0
+        while true {
+            attempt += 1
+            let data: Data
+            let rawResponse: URLResponse
+            do {
+                (data, rawResponse) = try await session.data(for: request)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlErr as URLError {
+                if let blocked = delegate.consumeBlockedDestination() {
+                    throw NestraError.redirectBlocked(blocked)
+                }
+                if urlErr.code == .cancelled {
+                    throw CancellationError()
+                }
+                // Silently retry once on stale keep-alive drops over Cloudflare Tunnel for idempotent GETs.
+                if isIdempotentGet && attempt == 1 && (urlErr.code == .networkConnectionLost || urlErr.code == .cannotConnectToHost) {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
+                if urlErr.code == .timedOut { throw NestraError.requestTimedOut }
+                throw NestraError.networkFailure(urlErr.localizedDescription)
+            } catch {
+                if let blocked = delegate.consumeBlockedDestination() {
+                    throw NestraError.redirectBlocked(blocked)
+                }
+                throw NestraError.networkFailure(error.localizedDescription)
+            }
             if let blocked = delegate.consumeBlockedDestination() {
                 throw NestraError.redirectBlocked(blocked)
             }
-            if (error as? URLError)?.code == .timedOut { throw NestraError.requestTimedOut }
-            throw NestraError.networkFailure(error.localizedDescription)
+            guard let http = rawResponse as? HTTPURLResponse else {
+                throw NestraError.networkFailure("Non-HTTP response")
+            }
+            if (300...399).contains(http.statusCode), let loc = http.value(forHTTPHeaderField: "Location") {
+                throw NestraError.redirectBlocked(loc)
+            }
+            return (data, http)
         }
-        if let blocked = delegate.consumeBlockedDestination() {
-            throw NestraError.redirectBlocked(blocked)
-        }
-        guard let http = rawResponse as? HTTPURLResponse else {
-            throw NestraError.networkFailure("Non-HTTP response")
-        }
-        if (300...399).contains(http.statusCode), let loc = http.value(forHTTPHeaderField: "Location") {
-            throw NestraError.redirectBlocked(loc)
-        }
-        return (data, http)
     }
 
     private static func mapHTTPError(status: Int, data: Data) -> NestraError {

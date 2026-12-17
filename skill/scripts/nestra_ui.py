@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -4626,12 +4626,81 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 payload["interventions"] = store.list_entries(limit, project_id, query.get("category", [None])[0])
         self._send_json(200, payload, ctx=ctx)
 
+    def _stream_turn_sse(self, ctx: ng.GatewayContext, thread_id: str, turn_id: str, *, allow_code_read: bool = False) -> None:
+        store = self.server.chat_store
+        # Verify turn exists and caller has required scope before sending 200 SSE headers.
+        initial = store.get_turn(thread_id, turn_id)
+        if initial.get("code_read_enabled") and not allow_code_read:
+            self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        raw_last = self.headers.get("Last-Event-ID") or (query.get("after_seq", ["0"])[0])
+        try:
+            cursor = max(0, int(str(raw_last).strip() or "0"))
+        except ValueError:
+            cursor = 0
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        last_write = time.monotonic()
+        deadline = time.monotonic() + 300.0
+        terminal_events = {"completed", "failed", "cancelled"}
+
+        def _emit_events(batch: list[dict[str, Any]]) -> bool:
+            nonlocal cursor, last_write
+            for ev in batch:
+                seq = int(ev.get("seq") or 0)
+                ev_name = str(ev.get("event") or "message")
+                data_json = (
+                    json.dumps(ev, ensure_ascii=False)
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
+                )
+                frame = f"id: {seq}\nevent: {ev_name}\ndata: {data_json}\n\n"
+                self.wfile.write(frame.encode("utf-8"))
+                self.wfile.flush()
+                cursor = max(cursor, seq)
+                last_write = time.monotonic()
+                if ev_name in terminal_events:
+                    return True
+            return False
+
+        try:
+            while time.monotonic() < deadline:
+                if _emit_events(store.read_turn_events(thread_id, turn_id, after_seq=cursor)):
+                    return
+                cur = store.get_turn(thread_id, turn_id)
+                if cur.get("status") in terminal_events:
+                    # Terminal event is always appended before turn.json transitions; flush any remaining events.
+                    _emit_events(store.read_turn_events(thread_id, turn_id, after_seq=cursor))
+                    return
+                if time.monotonic() - last_write >= 15.0:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_write = time.monotonic()
+                time.sleep(0.15)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
         mutate = self.command == "POST"
         ctx = self._authorize_private(path)
         if ctx is None:
             return
         principal = ctx.principal
+        allow_code_read = bool(
+            principal and (
+                principal.is_loopback_owner
+                or "code_read" in principal.scopes
+                or "admin" in principal.scopes
+            )
+        )
         store = self.server.chat_store
         node_id = self.server.node_id
         if not mutate:
@@ -4640,6 +4709,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             elif len(tail) == 2 and tail[1] == "messages":
                 messages = store.get_thread_messages(tail[0])
                 self._send_json(200, {"node_id": node_id, "thread_id": tail[0], "messages": messages}, ctx=ctx)
+            elif len(tail) == 3 and tail[1] == "turns":
+                turn = store.get_turn(tail[0], tail[2])
+                if turn.get("code_read_enabled") and not allow_code_read:
+                    self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+                    return
+                events = store.read_turn_events(tail[0], tail[2])
+                self._send_json(200, {"node_id": node_id, "turn": turn, "events": events}, ctx=ctx)
+            elif len(tail) == 4 and tail[1] == "turns" and tail[3] == "stream":
+                self._stream_turn_sse(ctx, tail[0], tail[2], allow_code_read=allow_code_read)
             else:
                 self._send_json(404, {"error": "not_found"}, ctx=ctx)
             return
@@ -4656,11 +4734,39 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             )
             self._send_json(201, {"node_id": node_id, "thread": thread}, ctx=ctx)
             return
-        if len(tail) != 2 or tail[1] not in ("messages", "plan"):
+        if len(tail) == 4 and tail[1] == "turns" and tail[3] == "cancel":
+            existing = store.get_turn(tail[0], tail[2])
+            if existing.get("code_read_enabled") and not allow_code_read:
+                self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+                return
+            turn = store.cancel_turn(tail[0], tail[2])
+            self._send_json(200, {"node_id": node_id, "turn": turn}, ctx=ctx)
+            return
+        if len(tail) != 2 or tail[1] not in ("messages", "plan", "turns"):
             self._send_json(404, {"error": "not_found"}, ctx=ctx)
             return
         thread_id, action = tail
         try:
+            if action == "turns":
+                thread = store.get_thread(thread_id)
+                project = self._thread_project(body.get("project_id"), thread)
+                repo_path = Path(project["repo_path"]) if (project and project.get("repo_path")) else None
+                result = store.submit_turn(
+                    thread_id,
+                    body.get("message"),
+                    client_turn_id=body.get("client_turn_id"),
+                    context=body.get("context"),
+                    intent=body.get("intent"),
+                    project_id=project["project_id"] if project else None,
+                    project_uid=project["project_uid"] if project else None,
+                    node_id=node_id,
+                    repo_path=repo_path,
+                    allow_code_read=allow_code_read,
+                    snapshot=lambda th: _chat_snapshot(self.server, self._thread_project(body.get("project_id"), th)),
+                    author=principal.label if principal else "owner",
+                )
+                self._send_json(202, {"node_id": node_id, **result}, ctx=ctx)
+                return
             if action == "messages":
                 result = store.send_thread_message(
                     thread_id, body.get("message"),
@@ -4677,6 +4783,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 node_id=node_id, repo_path=Path(project["repo_path"]), author=principal.label,
             )
             self._send_json(201, store.public_draft_view(draft, include_paths=principal.is_loopback_owner), ctx=ctx)
+        except PermissionError:
+            self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+        except nc.TurnConflictError as exc:
+            self._send_json(409, {"error": "active_turn_in_progress", "detail": str(exc)}, ctx=ctx)
         except nc.ModelUnavailable:
             self._send_json(503, {"error": "model_unavailable", "thread_id": thread_id}, ctx=ctx)
 

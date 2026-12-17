@@ -180,6 +180,8 @@ for style in "${app_list[@]}"; do
         }
 done
 
+python3 "$helper" journey-check "$work"
+
 # Assemble chronological Storyboards + advisory manifest.json
 python3 "$sb_py" \
     --raw-dir "$work/raw" \
@@ -187,7 +189,7 @@ python3 "$sb_py" \
     --git-sha "$git_sha" \
     --device "$device_name" \
     --os-version "$os_name" \
-    --scopes "read,chat,decide" \
+    --scopes "read,code_read,chat,decide" \
     --helper-bin "$sb_bin"
 
 echo "Whole-journey UX captures ready in $out"

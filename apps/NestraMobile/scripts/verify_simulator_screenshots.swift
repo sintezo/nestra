@@ -22,10 +22,10 @@ let screens = live ? [
     ("02_command_dark", "Resolve decision"),
     ("03_command_light", "Resolve decision"),
     ("04_projects_dark", "Field Notes"),
-    ("05_ideas_dark", "Idea Hive"),
+    ("05_ideas_dark", "Saved Ideas"),
     ("06_detail_dark", "Activity"),
-    ("08_chat_dark", "Draft Plan"),
-    ("09_chat_light", "Draft Plan")
+    ("08_chat_dark", "Review & Launch"),
+    ("09_chat_light", "Review & Launch")
 ]
 
 guard !screens.isEmpty else { fail("Unknown live screen") }
@@ -68,8 +68,8 @@ for (screen, landmark) in screens {
         guard text.contains("Garden Mac"), !text.contains("**") else {
             fail("Missing QA host or unrendered Markdown on \(screen)")
         }
-        if screen == "live_01_command" && (!text.contains("Open mission") || !text.contains("Details")) {
-            fail("Missing Today mission action or collapsed details")
+        if screen == "live_01_command" && (!text.contains("Ready") || !text.contains("Work")) {
+            fail("Missing ready delivery or Work action")
         }
         if screen == "live_03_detail" && (!text.contains("saved the approved plan") || text.contains("Live")) {
             fail("Expected the approved plan without a Live badge")

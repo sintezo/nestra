@@ -168,7 +168,7 @@ struct CreateView: View {
         return VStack(alignment: .leading, spacing: 14) {
             Text("What should we build?").font(NestraTheme.Typography.title)
             if !ideaIDs.isEmpty {
-                Label("From Idea Hive · \(ideaIDs.count) selected", systemImage: "lightbulb")
+                Label("From Saved Ideas · \(ideaIDs.count) selected", systemImage: "lightbulb")
                     .font(.footnote).foregroundStyle(NestraTheme.cyan)
             }
             TextField("Describe the result you want…", text: $vision, axis: .vertical)
@@ -368,7 +368,7 @@ struct ConsultThread: View {
         guard message.modelStatus == "model_unavailable" else { return message.reply }
         // Only translate generated status lines, never the owner's question or code.
         return message.reply.components(separatedBy: "\n").map { line in
-            if line == "Open the Decision Inbox to answer." { return "Open Today to answer." }
+            if line == "Open the Decision Inbox to answer." { return "Open Nestra to answer." }
             for prefix in ["Last update: ", "Next step: "] where line.hasPrefix(prefix) {
                 return prefix + humanizeRunReason(String(line.dropFirst(prefix.count)))
             }

@@ -13,13 +13,8 @@ struct ClusterButton: View {
             HStack(spacing: 7) {
                 Circle().fill(connected ? NestraTheme.emerald : NestraTheme.amber).frame(width: 8, height: 8)
                 Text("Macs").font(.subheadline.weight(.semibold))
-                Text("\(online)/\(coordinator.nodes.count)").monospacedDigit().foregroundStyle(NestraTheme.muted)
             }
-            .font(NestraTheme.Typography.label)
             .foregroundStyle(NestraTheme.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(.thinMaterial, in: Capsule())
         }
         .accessibilityLabel("Mac hosts, \(online) of \(coordinator.nodes.count) online")
         .sheet(isPresented: $presented) {
@@ -157,6 +152,7 @@ func pairingAccess(_ permissions: [String]) -> String {
     permissions.map {
         switch $0 {
         case "read": "View projects"
+        case "code_read": "Inspect project code (read-only)"
         case "chat": "Consult and plan"
         case "decide": "Approve decisions"
         case "admin": "Manage Mac access"
@@ -172,8 +168,10 @@ extension NestraCoordinator {
     }
 }
 
-func mobileMessage(_ error: Error) -> String {
-    switch error as? NestraError {
+func mobileMessage(_ error: Error) -> String? {
+    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return nil }
+    if (error as? URLError)?.code == .timedOut { return NestraError.requestTimedOut.localizedDescription }
+    return switch error as? NestraError {
     case .biometricsUnavailable: "Enable Face ID or Touch ID on this device to continue."
     case .biometricsFailed: "Verification didn’t finish. Try again when ready."
     case .unauthorized, .missingToken: "Pair this device with your Mac again."
@@ -185,6 +183,7 @@ func mobileMessage(_ error: Error) -> String {
     case .networkFailure: "Couldn’t reach your Mac. Check the connection and refresh."
     case .requestTimedOut, .httpError(408, _), .httpError(504, _): NestraError.requestTimedOut.localizedDescription
     case .httpError(503, "model_unavailable"): "The model on your Mac didn’t respond. Check that it’s available and try again."
+    case .httpError(409, "active_turn_in_progress"): "This thread already has a reply in progress. Pull down to reconnect."
     case .httpError(409, "run_is_running"): "This mission is running. Stop it before archiving."
     case .httpError(409, "runner_pid_unknown"): "This mission is running in a terminal. Stop it on your Mac."
     case .httpError(409, "already_running"): "This mission is already running. Refresh to see its progress."

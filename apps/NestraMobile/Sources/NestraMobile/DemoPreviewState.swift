@@ -9,7 +9,7 @@ extension EnvironmentValues {
 /// normal views and the same wire decoders as a paired Mac.
 @MainActor
 final class DemoPreviewState {
-    enum Screen: String { case onboarding, command, chat, projects, ideas, detail }
+    enum Screen: String { case onboarding, command, work, chat, projects, ideas, detail }
 
     let screen: Screen
     let appearance: ColorScheme
@@ -40,7 +40,7 @@ final class DemoPreviewState {
 
         let node = PairedNodeConfig(nodeId: "studio", origin: "https://studio.invalid",
                                     displayName: "Mac mini", deviceId: "preview",
-                                    scopes: ["read", "chat", "decide"])
+                                    scopes: ["read", "code_read", "chat", "decide"])
         do {
             let decoder = JSONDecoder()
             chatThread = try decoder.decode(ChatThread.self, from: Data(Self.thread.utf8))
@@ -88,7 +88,7 @@ final class DemoPreviewState {
     {
       "thread_id":"trail","project_id":"summit","project_uid":"summit","title":"Offline trail maps",
       "created_at":"09:38","updated_at":"09:41","message_count":4,
-      "last_message_preview":"Keep the last complete map.","linked_draft_ids":[]
+      "last_message_preview":"Keep the last complete map.","linked_draft_ids":["trail-plan"]
     }
     """
 
@@ -97,9 +97,12 @@ final class DemoPreviewState {
       {"message_id":"1","role":"user","created_at":"09:38","content":"Can hikers use North Ridge without a signal?"},
       {"message_id":"2","role":"assistant","created_at":"09:39","model_status":"llm",
        "content":"Yes. **All 48 tiles** are saved. The route stayed visible in airplane mode."},
-      {"message_id":"3","role":"user","created_at":"09:40","content":"What if a new download stops halfway?"},
+      {"message_id":"3","role":"user","created_at":"09:40","content":"Plan for interrupted downloads.",
+       "context":{"title":"Offline trail maps","idea_ids":["ridge"]}},
       {"message_id":"4","role":"assistant","created_at":"09:41","model_status":"llm",
-       "content":"Keep the last complete map. Resume missing tiles when the signal returns, then switch maps once all 48 are verified."}
+       "content":"Keep the last complete map. Resume missing tiles when the signal returns.",
+       "plan_card":{"draft_id":"trail-plan","project_id":"summit","goal":"Resume interrupted trail downloads",
+                    "milestone_count":3,"plan_sha256":"demo","execution_gate":"ready"}}
     ]
     """
 

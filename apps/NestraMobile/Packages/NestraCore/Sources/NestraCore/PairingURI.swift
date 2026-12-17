@@ -62,7 +62,7 @@ public enum OriginGuard {
 }
 
 public enum PairingURIParser {
-    private static let validScopes: Set<String> = ["read", "chat", "decide", "admin"]
+    private static let validScopes: Set<String> = ["read", "code_read", "chat", "decide", "admin"]
 
     public static func parse(_ raw: String, allowHTTPLoopback: Bool = true) throws -> PairingPayload {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
