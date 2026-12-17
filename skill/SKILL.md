@@ -26,6 +26,10 @@ Both CLI bridges enforce this mechanically in code via `NESTRA_DEPTH` / `NESTRA_
 
 ## 1. Router (Decision Order)
 
+Nestra separates **two orthogonal axes** (`v0.17.0`):
+- **Collaboration Mode (`mode`)** — *how models collaborate*: `SOLO`, `CHALLENGE`, `NEGOTIATE`, `BLIND`, `SPLIT`.
+- **Quality Profiles (`profiles[]`)** — *how quality is proven*: composable set of **`engineering`** (correctness, contracts, data, security, concurrency, performance) and **`product`** (user outcome, end-to-end flow — including non-GUI workflows — UX/theme continuity, clear decisions, error recovery). Hybrid work activates both (`["engineering", "product"]`). Post-execution diffs can **only add** required profiles (one-way escalation via `skill/scripts/nestra_profiles.py`); each required profile reports `PASS`, `FIX_REQUIRED`, `UNVERIFIED` (missing proof), or `NOT_RUN` (halted by an earlier gate). Pure backend keeps 0% visual overhead, and hybrid changes cannot pass until EVERY required profile passes.
+
 Score every non-trivial top-level task across 4 axes: **openness**, **stakes**, **verifiability**, and **decomposability**.
 
 ```text

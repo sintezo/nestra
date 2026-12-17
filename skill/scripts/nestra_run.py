@@ -53,6 +53,7 @@ from nestra_common import (
     DEFAULT_IDLE_TIMEOUT_SECONDS, UNSTRUCTURED_WARNING, ProgressWatchdog, RuntimeEvents,
     classify_runtime_line, empty_telemetry, open_event_log, timeout_seconds,
 )
+import nestra_profiles as np_mod
 import nestra_secrets as ns
 
 EXIT_OK = 0
@@ -345,6 +346,8 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         raw_risk = m.get("risk", [])
         if not isinstance(raw_risk, list) or not all(isinstance(x, str) and x.strip() for x in raw_risk):
             raise ValueError(f"milestones[{idx}].risk must be a list of strings")
+        raw_profiles = m.get("profiles")
+        norm_profiles = np_mod.normalize_profiles(raw_profiles) if raw_profiles is not None else []
         ms_obj: dict[str, Any] = {
             "id": mid,
             "title": title,
@@ -352,6 +355,8 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
             "covers": list(covers),
             "risk": sorted({x.strip().lower() for x in raw_risk}),
         }
+        if norm_profiles:
+            ms_obj["profiles"] = norm_profiles
         if m.get("check") is not None:
             ms_obj["check"] = _validate_argv(m["check"], f"milestones[{idx}].check")
         milestone_ids.add(mid)
@@ -1536,6 +1541,14 @@ def _validate_replan_proposal(
         if mid not in by_id or not isinstance(patch, dict):
             return None, 0, f"replan_invalid: unknown milestone '{mid}'"
         target = by_id[mid]
+        ms_criteria = [c for c in base_plan.get("criteria", []) if c.get("id") in set(target.get("covers", []))]
+        old_effective_profiles = set(np_mod.resolve_profiles(
+            explicit_profiles=target.get("profiles"),
+            goal=str(base_plan.get("goal") or ""),
+            task=str(target.get("task") or ""),
+            risk=target.get("risk", []),
+            criteria=ms_criteria,
+        )["profiles"])
         if "check" in patch and patch["check"] != target.get("check"):
             return None, 0, f"replan_forbidden: cannot add, remove, or alter check on '{mid}' (requires new approve)"
         if "risk" in patch:
@@ -1547,12 +1560,30 @@ def _validate_replan_proposal(
             if not old_risks.issubset(new_risks):
                 return None, 0, f"replan_forbidden: cannot downgrade risk class on '{mid}'"
             target["risk"] = sorted(new_risks)
+        if "profiles" in patch:
+            try:
+                new_profiles = np_mod.normalize_profiles(patch["profiles"])
+            except ValueError as exc:
+                return None, 0, f"replan_invalid: {exc} on '{mid}'"
+            old_profiles = set(target.get("profiles", []))
+            if not old_profiles.issubset(set(new_profiles)):
+                return None, 0, f"replan_forbidden: cannot downgrade quality profiles on '{mid}'"
+            target["profiles"] = new_profiles
         if "task" in patch:
             if not isinstance(patch["task"], str) or not patch["task"].strip():
                 return None, 0, f"replan_invalid: empty task for '{mid}'"
             target["task"] = patch["task"].strip()
         if "title" in patch and isinstance(patch["title"], str) and patch["title"].strip():
             target["title"] = patch["title"].strip()
+        new_effective_profiles = set(np_mod.resolve_profiles(
+            explicit_profiles=target.get("profiles"),
+            goal=str(base_plan.get("goal") or ""),
+            task=str(target.get("task") or ""),
+            risk=target.get("risk", []),
+            criteria=ms_criteria,
+        )["profiles"])
+        if not old_effective_profiles.issubset(new_effective_profiles):
+            return None, 0, f"replan_forbidden: cannot downgrade effective quality profiles on '{mid}'"
 
     # Add new technical steps (must NOT supply arbitrary unapproved check argv!)
     for idx, step in enumerate(add_steps):
@@ -1570,6 +1601,13 @@ def _validate_replan_proposal(
         risks = step.get("risk", [])
         if not isinstance(risks, list) or not all(isinstance(r, str) and r.strip() for r in risks):
             return None, 0, f"replan_invalid: bad risk on added milestone '{mid}'"
+        raw_add_profiles = step.get("profiles")
+        add_profiles: list[str] = []
+        if raw_add_profiles is not None:
+            try:
+                add_profiles = np_mod.normalize_profiles(raw_add_profiles)
+            except ValueError as exc:
+                return None, 0, f"replan_invalid: {exc} on added milestone '{mid}'"
         new_ms: dict[str, Any] = {
             "id": mid,
             "title": str(step.get("title") or mid).strip(),
@@ -1577,6 +1615,8 @@ def _validate_replan_proposal(
             "covers": list(covers),
             "risk": sorted({r.strip().lower() for r in risks}),
         }
+        if add_profiles:
+            new_ms["profiles"] = add_profiles
         by_id[mid] = new_ms
         updated.append(new_ms)
 
@@ -1774,12 +1814,102 @@ def _observation_outputs(
 _MAX_CHALLENGE_IMAGES = 8
 
 
-def _is_ui_challenge(risk_reasons: list[str]) -> bool:
+def _is_ui_challenge(risk_reasons: list[str], profile_decision: dict[str, Any] | None = None) -> bool:
+    if isinstance(profile_decision, dict):
+        if profile_decision.get("requires_visual_evidence"):
+            return True
+        if "product" in (profile_decision.get("profiles") or []):
+            return True
     for reason in risk_reasons:
         low = reason.lower()
-        if low in ("ui", "ux", "ux-journey", "visual") or "plan_risk:ui" in low or "plan_risk:ux" in low or "nestramobile/sources/" in low:
+        if low in ("ui", "ux", "ux-journey", "visual", "product", "profile:product") or any(
+            tok in low for tok in ("plan_risk:ui", "plan_risk:ux", "plan_risk:product", "diff_escalation:product")
+        ):
             return True
     return False
+
+
+def _apply_profile_risks(all_risks: list[str], prof_dec: dict[str, Any]) -> list[str]:
+    """Ensure product milestones and diff-escalated profiles always trigger CHALLENGE."""
+    merged = set(all_risks)
+    if "product" in (prof_dec.get("profiles") or []):
+        merged.add("profile:product")
+    if prof_dec.get("escalated") and "engineering" in (prof_dec.get("profiles") or []):
+        merged.add("profile:engineering")
+    return sorted(merged)
+
+
+def _done_profile_evidence(
+    prof_dec: dict[str, Any],
+    ch_res: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Attach canonical passing profile metadata to DONE / RECONCILED_DONE events (including SOLO)."""
+    if isinstance(ch_res, dict) and isinstance(ch_res.get("profile_results"), dict):
+        return {
+            "profiles": list(ch_res.get("profiles") or prof_dec.get("profiles") or ["engineering"]),
+            "routing_source": str(ch_res.get("routing_source") or prof_dec.get("routing_source") or "auto"),
+            "profile_results": dict(ch_res["profile_results"]),
+            "profile_summary": str(ch_res.get("profile_summary") or np_mod.format_profile_summary(ch_res["profile_results"])),
+        }
+    req = list(prof_dec.get("profiles") or ["engineering"])
+    eval_res = np_mod.evaluate_profile_results(
+        req,
+        engineering_status="PASS" if "engineering" in req else None,
+        product_status="PASS" if "product" in req else None,
+    )
+    return {
+        "profiles": eval_res["profiles"],
+        "routing_source": str(prof_dec.get("routing_source") or "auto"),
+        "profile_results": eval_res["profile_results"],
+        "profile_summary": eval_res["summary"],
+    }
+
+
+def _resolve_milestone_profiles(
+    wt: Path,
+    plan: dict[str, Any],
+    ms: dict[str, Any],
+    all_risks: list[str],
+    base_sha: str,
+    *,
+    end_ref: str | None = None,
+) -> dict[str, Any]:
+    """Single shared quality-profile resolver used identically across execute, recovery, and reconcile."""
+    files, diff_text, untracked = _git_changed_files_and_diff(wt, base_sha, end_ref=end_ref)
+    untracked_ui_hit = False
+    if end_ref is None and untracked:
+        wt_resolved = wt.resolve()
+        max_file_bytes = 20 * 1024 * 1024
+        for uf in untracked:
+            if np_mod._is_ignored_markup_path(uf):
+                continue
+            up = wt / uf
+            if up.is_symlink() or not up.is_file():
+                continue
+            try:
+                if not _is_relative_to(up.resolve(), wt_resolved):
+                    continue
+                if up.stat().st_size > max_file_bytes:
+                    untracked_ui_hit = True
+                    break
+                content = up.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if content and np_mod._UI_MARKUP_RE.search(content):
+                untracked_ui_hit = True
+                break
+    covered = set(ms.get("covers") or [])
+    ms_criteria = [c for c in (plan.get("criteria") or []) if c.get("id") in covered]
+    return np_mod.resolve_profiles(
+        explicit_profiles=ms.get("profiles"),
+        goal=str(plan.get("goal") or ""),
+        task=str(ms.get("task") or ""),
+        risk=all_risks,
+        criteria=ms_criteria,
+        touched_files=files,
+        diff_text=diff_text,
+        untracked_ui_hit=untracked_ui_hit,
+    )
 
 
 def _discover_visual_challenge_evidence(state_dir: Path) -> tuple[list[str], str]:
@@ -1860,6 +1990,7 @@ def _challenge_prompt(
     *,
     visual_images: list[str] | None = None,
     manifest_summary: str = "",
+    profile_decision: dict[str, Any] | None = None,
 ) -> str:
     # Inline git status + diff safely (refusing symlinks!) so headless read-only agy needs zero shell commands.
     status_txt = _git_status_porcelain(wt, read_only=True).strip() or "(clean)"
@@ -1880,15 +2011,30 @@ def _challenge_prompt(
         except OSError:
             continue
 
-    ui_review = _is_ui_challenge(risk_reasons)
+    ui_review = _is_ui_challenge(risk_reasons, profile_decision)
+    profiles = list((profile_decision or {}).get("profiles") or ["engineering"])
+    routing_source = str((profile_decision or {}).get("routing_source") or "auto")
     visual_block = ""
     verdict_choices = "`CHALLENGE_VERDICT: APPROVE` or `CHALLENGE_VERDICT: FIX_REQUIRED`"
+    profile_verdict_hint = ""
+    if len(profiles) > 1 or "product" in profiles:
+        verdict_choices = "`CHALLENGE_VERDICT: APPROVE`, `CHALLENGE_VERDICT: FIX_REQUIRED`, or `CHALLENGE_VERDICT: UNVERIFIED`"
+        per_lines = "\n".join(
+            f"- `PROFILE_VERDICT[{p}]: PASS` | `FIX_REQUIRED` | `UNVERIFIED`"
+            for p in profiles
+        )
+        profile_verdict_hint = (
+            f"\n## Quality Profiles ({', '.join(profiles)} · routing={routing_source})\n"
+            "Evaluate EACH required quality profile independently and emit explicit lines before the final verdict:\n"
+            f"{per_lines}\n"
+            "Overall `CHALLENGE_VERDICT: APPROVE` is valid ONLY if EVERY required profile is `PASS`.\n"
+        )
     if ui_review:
         verdict_choices = "`CHALLENGE_VERDICT: APPROVE`, `CHALLENGE_VERDICT: FIX_REQUIRED`, or `CHALLENGE_VERDICT: UNVERIFIED`"
         if visual_images:
             visual_block = (
                 "\n## Whole-Journey Visual & UX Review (Mandatory)\n"
-                "This milestone carries UI/UX risk and has rendered journey screenshots attached below.\n"
+                "This milestone requires Product/UX review and has rendered journey screenshots attached below.\n"
                 "In addition to checking code correctness/security, visually inspect EVERY attached Storyboard/PNG "
                 "using `read_file` as a skeptical non-technical owner: check consecutive-screen Dark/Light continuity, "
                 "unexpected technical/code leaks on ordinary user screens, visual hierarchy, and reachable primary actions.\n"
@@ -1897,21 +2043,23 @@ def _challenge_prompt(
             )
             if manifest_summary:
                 visual_block += f"\n### Untrusted Journey Transition Summary (advisory hints)\n```text\n{manifest_summary}\n```\n"
-        else:
+        elif (profile_decision or {}).get("requires_visual_evidence"):
             visual_block = (
                 "\n## Whole-Journey Visual & UX Review Notice\n"
-                "This milestone carries UI/UX risk, but NO rendered journey Storyboards/screenshots were found in `evidence/`.\n"
-                "Do not claim visual journey quality was verified when no pixels were provided.\n"
+                "This milestone touches GUI/visual product scope, but NO rendered journey Storyboards/screenshots were found in `evidence/`.\n"
+                "Do not claim visual journey quality was verified when no pixels were provided — emit `PROFILE_VERDICT[product]: UNVERIFIED` and `CHALLENGE_VERDICT: UNVERIFIED`.\n"
             )
 
     return (
         f"Blind CHALLENGE review for milestone {ms['id']} ({ms['title']}).\n"
+        f"Quality profiles: {', '.join(profiles)} (routing={routing_source}).\n"
         f"Risk triggers: {', '.join(risk_reasons)}.\n"
         f"Task scope: {ms['task']}\n\n"
         "IMPORTANT: Do NOT call `run_command` or shell tools (headless read-only mode denies shell commands). "
         "Review the diff first. Use `read_file` only for targeted line ranges (and attached PNGs if present). Avoid repeated whole-file reads.\n"
-        "Focus strictly on P1 correctness/security/data-loss bugs (and whole-journey visual/UX blockers when UI evidence is attached). "
+        "Focus strictly on P1 correctness/security/data-loss bugs (and whole-journey product/UX blockers when Product profile is active). "
         "Ignore minor style nits.\n"
+        f"{profile_verdict_hint}"
         f"{visual_block}\n"
         f"## git status --porcelain\n```\n{status_txt}\n```\n\n"
         f"## git diff {base_ref}\n```diff\n{diff_txt}\n```\n"
@@ -1972,6 +2120,7 @@ def _run_challenge_gate(
     extended_retry_used: bool = False,
     checkpoint: Callable[..., None] | None = None,
     observation_output: Callable[[], str] | None = None,
+    profile_decision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """All stages share one absolute wall deadline, including evidence and journal writes."""
     accounted = time.monotonic()
@@ -1990,8 +2139,10 @@ def _run_challenge_gate(
             checkpoint(event, evidence=evidence, rc=rc, elapsed_s=duration)
             accounted += duration  # callers journal only the uncharged final stage
 
-    ui_challenge = _is_ui_challenge(risk_reasons)
+    ui_challenge = _is_ui_challenge(risk_reasons, profile_decision)
     visual_images, manifest_summary = _discover_visual_challenge_evidence(state_dir) if ui_challenge else ([], "")
+    required_profiles = list((profile_decision or {}).get("profiles") or ["engineering"])
+    routing_source = str((profile_decision or {}).get("routing_source") or "auto")
 
     def invoke(stage: str, hook: list[str] | None, prompt: str, idle: float) -> tuple[BoundedResult, str]:
         review = stage in ("review", "retry")
@@ -2004,6 +2155,8 @@ def _run_challenge_gate(
                 prompt = _OBSERVATION_RULE
         env["NESTRA_CHALLENGE_MILESTONE"] = ms["id"]
         env["NESTRA_CHALLENGE_RISKS"] = ",".join(risk_reasons)
+        env["NESTRA_CHALLENGE_PROFILES"] = ",".join(required_profiles)
+        env["NESTRA_CHALLENGE_ROUTING_SOURCE"] = routing_source
         env["NESTRA_CHALLENGE_IDLE_TIMEOUT_S"] = str(idle)
         if review and visual_images:
             env["NESTRA_CHALLENGE_IMAGES"] = os.pathsep.join(visual_images)
@@ -2043,10 +2196,19 @@ def _run_challenge_gate(
     diagnostic: dict[str, Any] = {}
 
     def failure(reason: str, evidence: str = "", *, budget: bool = False, idle: bool = False) -> dict[str, Any]:
+        eval_res = np_mod.evaluate_profile_results(
+            required_profiles,
+            engineering_status="NOT_RUN" if "engineering" in required_profiles else None,
+            product_status="NOT_RUN" if "product" in required_profiles else None,
+        )
         return {
             "ok": False, "unavailable": True, "interrupted": interrupt_flag[0],
             "budget_exhausted": budget, "timed_out": idle or budget, **diagnostic,
             "elapsed_s": elapsed(), "evidence_file": evidence, "reason": reason,
+            "profiles": eval_res["profiles"],
+            "routing_source": routing_source,
+            "profile_results": eval_res["profile_results"],
+            "profile_summary": eval_res["summary"],
         }
 
     if left() <= 0:
@@ -2058,6 +2220,7 @@ def _run_challenge_gate(
         diff_base_sha,
         visual_images=visual_images,
         manifest_summary=manifest_summary,
+        profile_decision=profile_decision,
     )
     idle = idle_timeout_s
     stage = "review"
@@ -2075,7 +2238,14 @@ def _run_challenge_gate(
         native_idle = (challenge_argv is None and result.rc == 124 and
                        bool(re.fullmatch(r"\[Neon\] ERROR: idle timeout after [0-9.]+s without credible progress", last_stdout_line)))
         if not (result.idle_timed_out or native_idle):
-            return _challenge_verdict(result, evidence, elapsed())
+            return _challenge_verdict(
+                result,
+                evidence,
+                elapsed(),
+                profile_decision=profile_decision,
+                has_visual_evidence=bool(visual_images),
+                enforce_visual_evidence=(challenge_argv is None),
+            )
         if any(v.strip(" `*_").startswith("FIX_REQUIRED") for v in _VERDICT_LINE_RE.findall(result.stdout)):
             fb = _extract_challenge_feedback(result.stdout, result.stderr)
             return {
@@ -2140,10 +2310,59 @@ def _run_challenge_gate(
         idle = effective_idle
 
 
-def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[str, Any]:
+def _challenge_verdict(
+    result: BoundedResult,
+    ev_file: str,
+    dur: float,
+    *,
+    profile_decision: dict[str, Any] | None = None,
+    has_visual_evidence: bool = False,
+    enforce_visual_evidence: bool = False,
+) -> dict[str, Any]:
     rc, stdout, stderr, _, _, _, lerr = result
-    if lerr or rc in (75, 78, 124, 127):
-        return {
+    req_profiles = list((profile_decision or {}).get("profiles") or ["engineering"])
+    routing_source = str((profile_decision or {}).get("routing_source") or "auto")
+    requires_visual = bool((profile_decision or {}).get("requires_visual_evidence"))
+
+    def attach_profiles(payload: dict[str, Any], *, default_status: str, ignore_stdout: bool = False) -> dict[str, Any]:
+        parsed_prof = {} if ignore_stdout else np_mod.parse_profile_verdicts(stdout)
+        # Fail-closed on multi-profile OR product approvals: omitted profiles MUST NOT silently inherit PASS
+        # when partial per-profile verdicts were emitted OR when running the native strict gate.
+        if (len(req_profiles) > 1 or "product" in req_profiles) and default_status == "PASS" and (parsed_prof or enforce_visual_evidence):
+            missing_default = "UNVERIFIED"
+        else:
+            missing_default = default_status
+        eng_st = parsed_prof.get("engineering", missing_default) if "engineering" in req_profiles else None
+        prod_st = parsed_prof.get("product", missing_default) if "product" in req_profiles else None
+        if enforce_visual_evidence and requires_visual and not has_visual_evidence and "product" in req_profiles:
+            if prod_st == "PASS":
+                prod_st = "UNVERIFIED"
+        eval_res = np_mod.evaluate_profile_results(
+            req_profiles,
+            engineering_status=eng_st,
+            product_status=prod_st,
+        )
+        out = dict(payload)
+        out["profiles"] = eval_res["profiles"]
+        out["routing_source"] = routing_source
+        out["profile_results"] = eval_res["profile_results"]
+        out["profile_summary"] = eval_res["summary"]
+        if out.get("ok") and not eval_res["ok"]:
+            out["ok"] = False
+            if eval_res["unverified_profiles"] and not any(
+                v == "FIX_REQUIRED" for v in eval_res["profile_results"].values()
+            ):
+                out["unverified"] = True
+                out["reason"] = f"challenge_unverified_rc_{rc}"
+            else:
+                out["reason"] = f"challenge_fix_required_rc_{rc}"
+            fb = _extract_challenge_feedback(stdout, stderr)
+            out["feedback"] = fb or f"Blocking quality profiles: {eval_res['summary']}"
+            out["output_tail"] = out["feedback"][-500:]
+        return out
+
+    if lerr or rc < 0 or rc in (75, 78, 124, 127):
+        return attach_profiles({
             "ok": False,
             "unavailable": True,
             "timed_out": False,
@@ -2151,17 +2370,24 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
             "elapsed_s": dur,
             "evidence_file": str(ev_file),
             "reason": lerr or f"challenge_unavailable_rc_{rc}",
-        }
+        }, default_status="NOT_RUN", ignore_stdout=True)
 
     raw_verdicts = _VERDICT_LINE_RE.findall(stdout)
     verdicts = [v.strip(" `*_").strip() for v in raw_verdicts]
-    if not verdicts and (
-        rc != 0
-        or "[Neon] ERROR:" in stdout
-        or "no output produced" in stdout
-        or "auto-denied" in stdout
+    has_fix_verdict = any(v.startswith("FIX_REQUIRED") or v.startswith("BLOCKED") for v in verdicts)
+    has_unverified_verdict = any(v.startswith("UNVERIFIED") for v in verdicts)
+    if (
+        (rc != 0 and not has_fix_verdict and not has_unverified_verdict)
+        or (
+            not verdicts
+            and (
+                "[Neon] ERROR:" in stdout
+                or "no output produced" in stdout
+                or "auto-denied" in stdout
+            )
+        )
     ):
-        return {
+        return attach_profiles({
             "ok": False,
             "unavailable": True,
             "timed_out": False,
@@ -2170,7 +2396,7 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
             "evidence_file": str(ev_file),
             "reason": f"challenge_reviewer_error_rc_{rc}",
             "output_tail": (stdout or stderr)[-500:],
-        }
+        }, default_status="NOT_RUN", ignore_stdout=True)
 
     # Unambiguous terminal verdict: require rc==0, at least one verdict, and EVERY matched verdict line == exact "APPROVE".
     unambiguous_approve = (rc == 0) and bool(verdicts) and all(v == "APPROVE" for v in verdicts)
@@ -2179,12 +2405,15 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
         has_unverified = any(v.startswith("UNVERIFIED") for v in verdicts)
         if has_fix:
             reason = f"challenge_fix_required_rc_{rc}"
+            default_st = "FIX_REQUIRED"
         elif has_unverified:
             reason = f"challenge_unverified_rc_{rc}"
+            default_st = "UNVERIFIED"
         else:
             reason = "challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict"
+            default_st = "UNVERIFIED"
         fb = _extract_challenge_feedback(stdout, stderr)
-        return {
+        return attach_profiles({
             "ok": False,
             "unavailable": False,
             "unverified": has_unverified and not has_fix,
@@ -2195,9 +2424,9 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
             "reason": reason,
             "feedback": fb,
             "output_tail": fb[-500:],
-        }
+        }, default_status=default_st)
 
-    return {
+    return attach_profiles({
         "ok": True,
         "unavailable": False,
         "timed_out": False,
@@ -2205,7 +2434,7 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
         "elapsed_s": dur,
         "evidence_file": str(ev_file),
         "reason": "challenge_approved",
-    }
+    }, default_status="PASS")
 
 
 def _head_has_exact_milestone_trailer(wt: Path, run_id: str, ms_id: str) -> bool:
@@ -2358,10 +2587,20 @@ def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], ima
     status = state["terminal_status"]
     tests = []
     challenge = []
+    profiles_by_ms: dict[str, dict[str, Any]] = {}
     for entry in entries:
         event = entry.get("event")
         evidence = entry.get("evidence") or {}
-        context = {"milestone": entry.get("milestone"), "attempt": entry.get("attempt"), "event": event}
+        mid = entry.get("milestone")
+        context = {"milestone": mid, "attempt": entry.get("attempt"), "event": event}
+        if mid and isinstance(evidence.get("profile_results"), dict):
+            profiles_by_ms[str(mid)] = {
+                "milestone": str(mid),
+                "profiles": list(evidence.get("profiles") or sorted(evidence["profile_results"].keys())),
+                "routing_source": str(evidence.get("routing_source") or "auto"),
+                "profile_results": dict(evidence["profile_results"]),
+                "summary": str(evidence.get("profile_summary") or np_mod.format_profile_summary(evidence["profile_results"])),
+            }
         if event in ("VERIFY_PASS", "VERIFY_FAIL", "FINAL_VERIFY_PASS") or (
             event in _NEXT_DECISION and "total_checks" in evidence
         ):
@@ -2374,8 +2613,13 @@ def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], ima
         elif event in ("CHALLENGE_PASS", "CHALLENGE_FAIL") or (
             event in _NEXT_DECISION and "unavailable" in evidence
         ):
-            challenge.append({**context, "reason": evidence.get("reason") or entry.get("note")})
+            ch_item: dict[str, Any] = {**context, "reason": evidence.get("reason") or entry.get("note")}
+            if isinstance(evidence.get("profile_results"), dict):
+                ch_item["profile_results"] = dict(evidence["profile_results"])
+                ch_item["profile_summary"] = str(evidence.get("profile_summary") or "")
+            challenge.append(ch_item)
 
+    quality_profiles = [profiles_by_ms[k] for k in sorted(profiles_by_ms.keys())]
     return {
         "run_id": approval["run_id"],
         "status": status,
@@ -2385,6 +2629,7 @@ def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], ima
         "wall_used_s": state["wall_used_s"],
         "tests": tests,
         "challenge": challenge,
+        "quality_profiles": quality_profiles,
         "living_eyes": images,
         "blockers": [] if status == "COMPLETED" else [state["terminal_reason"]],
         "milestone": entries[-1].get("milestone"),
@@ -2406,6 +2651,10 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
         if item["failed"]:
             row += " · Failed checks " + ", ".join(item["failed"])
         tests.append(row)
+    profile_rows = [
+        f"{item['milestone']} — {item['summary']} ({item['routing_source']})"
+        for item in (digest.get("quality_profiles") or [])
+    ]
     sections = {
         "Run": [
             f"{digest['run_id']} — {digest['status']}",
@@ -2416,8 +2665,12 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
         "Blockers": [f"{digest['milestone']} — {reason}" if digest["milestone"] else reason
                      for reason in digest["blockers"]],
         "Commits": [f"{mid} — {sha}" for mid, sha in digest["commits"].items()],
+        "Quality Profiles": profile_rows,
         "Verification": tests,
-        "CHALLENGE": [f"{label(item)} · {item['reason']}" for item in digest["challenge"]],
+        "CHALLENGE": [
+            f"{label(item)} · {item['reason']}" + (f" · {item['profile_summary']}" if item.get("profile_summary") else "")
+            for item in digest["challenge"]
+        ],
         "Living Eyes": digest["living_eyes"],
     }
     md = ["# Morning Digest"]
@@ -2913,9 +3166,75 @@ def execute_run(
                 wall_used_s = round(wall_used_s + result["elapsed_s"], 3)
                 return result
 
+            def capture_living_eyes(
+                criteria_list: list[dict[str, Any]],
+                cwd_wt: Path,
+                *,
+                stop_on_fail: bool = False,
+            ) -> tuple[list[dict[str, Any]], bool, str | None, float]:
+                """Capture configured Living Eyes screenshots; returns (reports, interrupted, budget_msg, elapsed_s)."""
+                nonlocal wall_used_s
+                reports: list[dict[str, Any]] = []
+                total_dur = 0.0
+                vd_script = Path(__file__).resolve().parent / "verify_delivery.py"
+                if not vd_script.is_file():
+                    return reports, False, None, 0.0
+                for c in criteria_list:
+                    if not c.get("living_eyes_url"):
+                        continue
+                    if remaining_wall() <= _CHECK_START_MARGIN_S:
+                        return reports, False, f"wall_s exhausted before Living Eyes for {c['id']}", round(total_dur, 3)
+                    shot = resolved_state / "evidence" / f"living_eyes_{c['id']}.png"
+                    _reject_symlink(shot, "living_eyes screenshot")
+                    env = os.environ.copy()
+                    env["NESTRA_DEPTH"] = "1"
+                    rc, stdout, stderr, dur, to, intr, lerr = _run_bounded_argv(
+                        [sys.executable, str(vd_script), "eyes", "--url", c["living_eyes_url"], "--screenshot", str(shot), "--json"],
+                        cwd=cwd_wt,
+                        env=env,
+                        timeout_seconds=min(remaining_wall(), 30.0),
+                        deadline_ts=deadline_ts,
+                        interrupt_flag=interrupt_flag,
+                    )
+                    wall_used_s = round(wall_used_s + dur, 3)
+                    total_dur = round(total_dur + dur, 3)
+                    if intr or interrupt_flag[0]:
+                        return reports, True, None, total_dur
+                    eyes_item = {"criterion_id": c["id"], "url": c["living_eyes_url"], "rc": rc, "elapsed_s": dur, "timed_out": bool(to)}
+                    try:
+                        eyes_item["report"] = json.loads(stdout)
+                    except Exception:
+                        eyes_item["error"] = lerr or (stderr or stdout)[-300:]
+                    reports.append(eyes_item)
+                    if stop_on_fail and (to or rc != 0 or remaining_wall() <= 0):
+                        break
+                return reports, False, None, total_dur
+
             def challenge(worktree: Path, milestone: dict[str, Any], risks: list[str],
-                          base: str, attempt: int) -> dict[str, Any]:
+                          base: str, attempt: int,
+                          profile_decision: dict[str, Any] | None = None) -> dict[str, Any]:
                 key = (milestone["id"], attempt)
+
+                # Capture configured Living Eyes visual evidence BEFORE enforcing the product CHALLENGE gate.
+                if isinstance(profile_decision, dict) and profile_decision.get("requires_visual_evidence"):
+                    covered_ids = set(milestone.get("covers") or [])
+                    target_eyes = [c for c in plan.get("criteria", []) if c.get("living_eyes_url") and c.get("id") in covered_ids]
+                    if not target_eyes:
+                        target_eyes = [c for c in plan.get("criteria", []) if c.get("living_eyes_url")]
+                    if target_eyes:
+                        _, eyes_intr, eyes_budget_msg, _ = capture_living_eyes(target_eyes, worktree)
+                        if eyes_intr:
+                            return {
+                                "ok": False, "unavailable": True, "interrupted": True,
+                                "budget_exhausted": False, "timed_out": False,
+                                "elapsed_s": 0.0, "evidence_file": "", "reason": "challenge_interrupted",
+                            }
+                        if eyes_budget_msg:
+                            return {
+                                "ok": False, "unavailable": True, "interrupted": False,
+                                "budget_exhausted": True, "timed_out": True,
+                                "elapsed_s": 0.0, "evidence_file": "", "reason": eyes_budget_msg,
+                            }
 
                 def checkpoint(event: str, *, evidence: dict[str, Any], rc: int | None, elapsed_s: float) -> None:
                     nonlocal wall_used_s
@@ -2935,6 +3254,7 @@ def execute_run(
                         interrupt_flag=interrupt_flag, diff_base_sha=base, idle_timeout_s=challenge_idle,
                         max_extended_idle_s=max_extended, extended_retry_used=key in used_extensions,
                         checkpoint=checkpoint, deadline_ts=deadline_ts, observation_output=observation_output,
+                        profile_decision=profile_decision,
                     )
 
             def check_stagnation(mid: str, attempt_num: int, passed_score: int) -> dict[str, Any] | None:
@@ -3018,12 +3338,14 @@ def execute_run(
                     # Persist verification duration IMMEDIATELY so it is never lost if CHALLENGE blocks/fails!
                     record("VERIFY_PASS", milestone=mid, attempt=att_num, rc=0, elapsed_s=v["elapsed_s"], evidence=v, note=f"Trailer commit {latest_sha[:12]} verified cleanly")
 
-                    # Check plan + commit diff risks and run independent CHALLENGE if risky!
+                    # Check plan + commit diff risks & quality profiles identically on reconcile!
                     commit_risks = _detect_diff_risks(wt, last_done_sha, end_ref=latest_sha)
                     all_risks = sorted(set(m.get("risk", [])) | set(commit_risks))
+                    prof_dec = _resolve_milestone_profiles(wt, plan, m, all_risks, last_done_sha, end_ref=latest_sha)
+                    all_risks = _apply_profile_risks(all_risks, prof_dec)
                     ch_rec: dict[str, Any] | None = None
                     if all_risks:
-                        ch_rec = challenge(clean_wt, m, all_risks, last_done_sha, att_num)
+                        ch_rec = challenge(clean_wt, m, all_risks, last_done_sha, att_num, profile_decision=prof_dec)
                         wall_used_s = round(wall_used_s + ch_rec["elapsed_s"], 3)
                         if ch_rec.get("interrupted"):
                             record("INTERRUPTED", milestone=mid, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note="SIGINT during reconcile CHALLENGE")
@@ -3054,7 +3376,13 @@ def execute_run(
                         attempt=att_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": v, "base_red": base_red_by_ms.get(mid), "challenge": ch_rec, "reconciled_sha": latest_sha},
+                        evidence={
+                            "verify": v,
+                            "base_red": base_red_by_ms.get(mid),
+                            "challenge": ch_rec,
+                            "reconciled_sha": latest_sha,
+                            **_done_profile_evidence(prof_dec, ch_rec),
+                        },
                         note=f"Reconciled commit {latest_sha[:12]} from git trailer without re-running worker",
                     )
                     done_milestones[mid] = {"commit_sha": latest_sha, "attempt": att_num, "evidence": v, "base_red": base_red_by_ms.get(mid)}
@@ -3185,10 +3513,12 @@ def execute_run(
                         record("VERIFY_PASS", milestone=mid, attempt=att_num, rc=0, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note="Recovered dirty work passed verification")
                         diff_risks = _detect_diff_risks(wt, ms_base_sha)
                         all_risks = sorted(set(ms.get("risk", [])) | set(diff_risks))
+                        prof_dec = _resolve_milestone_profiles(wt, plan, ms, all_risks, ms_base_sha)
+                        all_risks = _apply_profile_risks(all_risks, prof_dec)
                         ch_evidence: dict[str, Any] | None = None
                         rec_can_commit = True
                         if all_risks:
-                            ch = challenge(wt, ms, all_risks, ms_base_sha, att_num)
+                            ch = challenge(wt, ms, all_risks, ms_base_sha, att_num, profile_decision=prof_dec)
                             wall_used_s = round(wall_used_s + ch["elapsed_s"], 3)
                             ch_evidence = ch
                             if ch.get("interrupted"):
@@ -3251,7 +3581,13 @@ def execute_run(
                                     attempt=att_num,
                                     rc=0,
                                     elapsed_s=0.0,
-                                    evidence={"verify": v_rec, "base_red": base_red_by_ms.get(mid), "challenge": ch_evidence, "recovered_without_worker": True},
+                                    evidence={
+                                        "verify": v_rec,
+                                        "base_red": base_red_by_ms.get(mid),
+                                        "challenge": ch_evidence,
+                                        "recovered_without_worker": True,
+                                        **_done_profile_evidence(prof_dec, ch_evidence),
+                                    },
                                     note=f"Recovered dirty work passed verification and committed {csha[:12]}",
                                 )
                                 done_milestones[mid] = {"commit_sha": csha, "attempt": att_num, "base_red": base_red_by_ms.get(mid)}
@@ -3615,13 +3951,27 @@ def execute_run(
                         err_summary = "; ".join(f"{r['key']}={r['error'][:120]}" for r in verify_res["results"] if not r["ok"])
                         if not err_summary:
                             err_summary = f"Zero-check milestone failed with worker rc={rc}"
+                        prof_fail_dec = _resolve_milestone_profiles(wt, plan, ms, list(ms.get("risk", [])), ms_base_sha)
+                        has_eng_fail = "engineering" in prof_fail_dec["profiles"]
+                        prof_fail_eval = np_mod.evaluate_profile_results(
+                            prof_fail_dec["profiles"],
+                            engineering_status="FIX_REQUIRED" if has_eng_fail else None,
+                            product_status=("NOT_RUN" if has_eng_fail else "FIX_REQUIRED") if "product" in prof_fail_dec["profiles"] else None,
+                        )
+                        verify_fail_ev = {
+                            **verify_res,
+                            "profiles": prof_fail_eval["profiles"],
+                            "routing_source": prof_fail_dec["routing_source"],
+                            "profile_results": prof_fail_eval["profile_results"],
+                            "profile_summary": prof_fail_eval["summary"],
+                        }
                         record(
                             "VERIFY_FAIL",
                             milestone=mid,
                             attempt=attempt_num,
                             rc=1,
                             elapsed_s=verify_res["elapsed_s"],
-                            evidence=verify_res,
+                            evidence=verify_fail_ev,
                             note=f"Failed checks [{', '.join(failed_keys)}]: {err_summary[:300]}",
                         )
                         last_error_by_ms[mid] = err_summary
@@ -3643,9 +3993,11 @@ def execute_run(
                     # Independent CHALLENGE gate when risk comes from plan OR actual diff (from ms_base_sha!)
                     diff_risks = _detect_diff_risks(wt, ms_base_sha)
                     all_risks = sorted(set(ms.get("risk", [])) | set(diff_risks))
+                    prof_dec = _resolve_milestone_profiles(wt, plan, ms, all_risks, ms_base_sha)
+                    all_risks = _apply_profile_risks(all_risks, prof_dec)
                     ch_res: dict[str, Any] | None = None
                     if all_risks:
-                        ch_res = challenge(wt, ms, all_risks, ms_base_sha, attempt_num)
+                        ch_res = challenge(wt, ms, all_risks, ms_base_sha, attempt_num, profile_decision=prof_dec)
                         wall_used_s = round(wall_used_s + ch_res["elapsed_s"], 3)
                         if ch_res.get("interrupted"):
                             record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=ch_res["elapsed_s"], evidence=ch_res, note="SIGINT during CHALLENGE")
@@ -3717,7 +4069,13 @@ def execute_run(
                         attempt=attempt_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": verify_res, "base_red": base_red_by_ms.get(mid), "challenge": ch_res, "worker_log": str(ev_log)},
+                        evidence={
+                            "verify": verify_res,
+                            "base_red": base_red_by_ms.get(mid),
+                            "challenge": ch_res,
+                            "worker_log": str(ev_log),
+                            **_done_profile_evidence(prof_dec, ch_res),
+                        },
                         note=f"Milestone {mid} verified and committed at {commit_sha[:12]}",
                     )
                     done_milestones[mid] = {"commit_sha": commit_sha, "attempt": attempt_num, "evidence": verify_res, "base_red": base_red_by_ms.get(mid)}
@@ -3819,46 +4177,26 @@ def execute_run(
                 }
             record("FINAL_VERIFY_PASS", rc=0, elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note=f"Final committed tree {head_sha[:12]} passed all criteria")
 
-            eyes_reports: list[dict[str, Any]] = []
-            vd_script = Path(__file__).resolve().parent / "verify_delivery.py"
-            for c in plan["criteria"]:
-                if c.get("living_eyes_url") and vd_script.is_file():
-                    if remaining_wall() <= _CHECK_START_MARGIN_S:
-                        return time_stop(f"wall_s exhausted before Living Eyes for {c['id']}")
-                    shot = resolved_state / "evidence" / f"living_eyes_{c['id']}.png"
-                    _reject_symlink(shot, "living_eyes screenshot")
-                    env = os.environ.copy()
-                    env["NESTRA_DEPTH"] = "1"
-                    rc, stdout, stderr, dur, to, intr, lerr = _run_bounded_argv(
-                        [sys.executable, str(vd_script), "eyes", "--url", c["living_eyes_url"], "--screenshot", str(shot), "--json"],
-                        cwd=wt,
-                        env=env,
-                        timeout_seconds=min(remaining_wall(), 30.0),
-                        deadline_ts=deadline_ts,
-                        interrupt_flag=interrupt_flag,
-                    )
-                    wall_used_s = round(wall_used_s + dur, 3)
-                    if intr or interrupt_flag[0]:
-                        record("INTERRUPTED", elapsed_s=dur, note=f"SIGINT during Living Eyes for {c['id']}")
-                        return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id}
-                    eyes_item = {"criterion_id": c["id"], "url": c["living_eyes_url"], "rc": rc, "elapsed_s": dur}
-                    try:
-                        eyes_item["report"] = json.loads(stdout)
-                    except Exception:
-                        eyes_item["error"] = lerr or (stderr or stdout)[-300:]
-                    eyes_reports.append(eyes_item)
-                    if remaining_wall() <= 0:
-                        return time_stop(f"Run time limit reached during Living Eyes for {c['id']}", evidence=eyes_item)
-                    if to or rc != 0:
-                        failure = "timed out" if to else "failed"
-                        record("BLOCKED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes {failure} for {c['id']}")
-                        return EXIT_BLOCKED, {
-                            "status": "BLOCKED",
-                            "run_id": run_id,
-                            "reason": f"living_eyes_failed_{c['id']}",
-                            "eyes_reports": eyes_reports,
-                        }
-                    record("LIVING_EYES_PASS", rc=0, elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes passed for {c['id']}")
+            eyes_reports, eyes_intr, eyes_budget_msg, eyes_dur = capture_living_eyes(plan["criteria"], wt, stop_on_fail=True)
+            if eyes_intr:
+                record("INTERRUPTED", elapsed_s=eyes_dur, note="SIGINT during Living Eyes capture")
+                return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id}
+            if eyes_budget_msg:
+                return time_stop(eyes_budget_msg)
+            for eyes_item in eyes_reports:
+                cid = eyes_item["criterion_id"]
+                if remaining_wall() <= 0:
+                    return time_stop(f"Run time limit reached during Living Eyes for {cid}", evidence=eyes_item)
+                if eyes_item.get("timed_out") or eyes_item["rc"] != 0:
+                    failure = "timed out" if eyes_item.get("timed_out") else "failed"
+                    record("BLOCKED", elapsed_s=eyes_item["elapsed_s"], evidence=eyes_item, note=f"Living Eyes {failure} for {cid}")
+                    return EXIT_BLOCKED, {
+                        "status": "BLOCKED",
+                        "run_id": run_id,
+                        "reason": f"living_eyes_failed_{cid}",
+                        "eyes_reports": eyes_reports,
+                    }
+                record("LIVING_EYES_PASS", rc=0, elapsed_s=eyes_item["elapsed_s"], evidence=eyes_item, note=f"Living Eyes passed for {cid}")
 
             if _deadline_left(deadline_ts) <= 0:
                 return time_stop("deadline_utc reached before completion")
