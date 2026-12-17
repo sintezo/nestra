@@ -48,6 +48,8 @@ class TestNegotiationRecovery(unittest.TestCase):
         self.limits[mode] = limit
         if mode == self.failing_mode and self.counts[mode] <= self.fail_count:
             raise TimeoutError("PRIVATE_DIAGNOSTIC")
+        if mode == "chat":
+            return json.dumps({"reply": "Current conversation"})
         if mode == "plan":
             return json.dumps({
                 "goal": "Check the selected journey",
@@ -71,6 +73,20 @@ class TestNegotiationRecovery(unittest.TestCase):
         resume, solo = msg["suggested_actions"]
         self.assertEqual([resume["kind"], solo["kind"]], ["resume_negotiate", "draft_plan"])
         return dict(message=resume["label"], intent=resume["kind"], action_id=resume["id"], client_turn_id="resume-1")
+
+    def test_short_questions_follow_current_topic_but_explicit_status_remains_local(self):
+        self.post()
+        self.assertIn("Astra · R1", self.post("Dlaczego?")["content"])
+        self.assertEqual(self.counts["chat"], 0)
+        self.post("How does the project picker work?")
+        for question in ("Why?", "Dlaczego?", "Czemu?", "What happened?", "Co się stało?"):
+            with self.subTest(question=question):
+                reply = self.post(question)
+                self.assertEqual(reply["content"], "Current conversation")
+                self.assertNotIn("suggested_actions", reply)
+        before = self.counts.copy()
+        self.assertIn("Astra · R1", self.post("Czemu Astra unavailable?")["content"])
+        self.assertEqual(self.counts, before)
 
     def test_mobile_timeout_question_restart_resume(self):
         interrupted = self.post()

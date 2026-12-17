@@ -2575,6 +2575,8 @@ extension NestraCoreTests {
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path.endswith("/actions/start"):
                     return self.reply(403, error="manual_review_required_on_mac", reason="Custom check")
+                if body.get("action_id") == "act_consumed":
+                    return self.reply(409, error="action_already_consumed", detail="action_already_consumed_or_expired")
                 if self.path != "/api/v1/chat/threads/t/turns" or body not in (
                     {
                         "message":"Prepare plan", "client_turn_id":"client", "action_id":"act_1",
@@ -2774,6 +2776,20 @@ extension NestraCoreTests {
         let approvedDraft = draft.markingApproved(runKey: "run-1")
         XCTAssertEqual(approvedDraft.executionGate, "manual_review_required")
         XCTAssertEqual(approvedDraft.executionGateReason, draft.executionGateReason)
+    }
+
+    @MainActor
+    func testConsumedActionUsesHostErrorCodeAndOffersRefresh() async throws {
+        try await withStudioHost { coordinator, node in
+            do {
+                _ = try await coordinator.submitTurn(on: node, threadId: "t", message: "Resume negotiation",
+                    clientTurnId: "stale", intent: "resume_negotiate", projectId: "maps", actionId: "act_consumed")
+                XCTFail("Expected a consumed action conflict")
+            } catch let error as NestraError {
+                XCTAssertEqual(error, .actionUnavailable)
+                XCTAssertEqual(error.localizedDescription, "This action is no longer available. Refresh to see the latest state.")
+            }
+        }
     }
 
     @MainActor

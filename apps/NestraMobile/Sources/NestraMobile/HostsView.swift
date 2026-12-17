@@ -198,7 +198,7 @@ func mobileMessage(_ error: Error) -> String? {
     case .biometricsFailed: "Verification didn’t finish. Try again when ready."
     case .unauthorized, .missingToken: "Pair this device with your Mac again."
     case .permissionsChanged: "Your Mac updated this device’s permissions."
-    case .manualReviewRequired: error.localizedDescription
+    case .manualReviewRequired, .actionUnavailable: error.localizedDescription
     case .forbidden: "Your Mac hasn’t granted this device permission for that action."
     case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
     case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."
@@ -208,7 +208,6 @@ func mobileMessage(_ error: Error) -> String? {
     case .requestTimedOut, .httpError(408, _), .httpError(504, _): NestraError.requestTimedOut.localizedDescription
     case .httpError(503, "model_unavailable"): "The model on your Mac didn’t respond. Check that it’s available and try again."
     case .httpError(409, "active_turn_in_progress"): "This thread already has a reply in progress. Pull down to reconnect."
-    case .httpError(409, "action_already_consumed_or_expired"): "This action is no longer available. Refresh to see the latest state."
     case .httpError(409, "run_is_running"): "This mission is running. Stop it before archiving."
     case .httpError(409, "runner_pid_unknown"): "This mission is running in a terminal. Stop it on your Mac."
     case .httpError(409, "already_running"): "This mission is already running. Refresh to see its progress."

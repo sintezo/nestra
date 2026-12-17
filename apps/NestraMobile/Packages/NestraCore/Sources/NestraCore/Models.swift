@@ -19,6 +19,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case forbidden(String)
     case manualReviewRequired(String)
     case permissionsChanged
+    case actionUnavailable
     case httpError(Int, String)
     case redirectBlocked(String)
     case nodeMismatch(expected: String, actual: String)
@@ -37,6 +38,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .missingToken(let node): return "No Keychain credential found for node \(node)."
         case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
         case .permissionsChanged: return "Your Mac updated this device’s permissions."
+        case .actionUnavailable: return "This action is no longer available. Refresh to see the latest state."
         case .forbidden(let msg): return "Permission denied: \(msg)"
         case .manualReviewRequired(let reason):
             let notice = "Review and approve custom verification checks on your Mac first."

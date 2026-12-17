@@ -203,11 +203,12 @@ def _is_english_text(text: str) -> bool:
     )
 
 
-def _asks_for_negotiation_status(message: str) -> bool:
+def _asks_for_negotiation_status(message: str, *, immediate_followup: bool) -> bool:
     text = message.lower().strip(" ?!.")
-    return bool(re.fullmatch(r"(?:co się stało|co sie stalo|what happened|dlaczego|czemu|why)", text)
-                or (re.search(r"\b(?:czemu|dlaczego|powód|przyczyn\w*|status|why|reason|what happened|co się stało)\b", text)
-                    and re.search(r"\b(?:astr\w*|neon\w*|negocjac\w*|negotiat\w*|unavailable|timeout|r[012]|partner\w*)\b", text)))
+    if text in {"co się stało", "co sie stalo", "what happened", "dlaczego", "czemu", "why"}:
+        return immediate_followup
+    return bool(re.search(r"\b(?:czemu|dlaczego|powód|przyczyn\w*|status|why|reason|what happened|co się stało)\b", text)
+                and re.search(r"\b(?:astr\w*|neon\w*|negocjac\w*|negotiat\w*|unavailable|timeout|r[012]|partner\w*)\b", text))
 
 
 def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
@@ -1744,7 +1745,9 @@ class ChatAndDraftStore:
                     if re.fullmatch(r"(?:wzn[oó]w negocjacje|resume negotiation)[.!]?", content, re.I):
                         routed_action = "resume_negotiate"
                         _consume_last_asst_actions(last_asst)
-                    elif previous_neg and _asks_for_negotiation_status(content):
+                    elif previous_neg and _asks_for_negotiation_status(
+                        content, immediate_followup=prior_messages[-1] is previous_neg
+                    ):
                         routed_action = "negotiation_status"
                 if routed_action is None:
                     if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
