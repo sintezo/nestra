@@ -97,7 +97,8 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("work", "Work", "Open Work", "Find saved ideas and runs", showing: ideas)
         ideas.tap()
         ready(app.buttons["Mine"]).tap()
-        let explore = app.buttons["Explore"]
+        let explore = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND value == %@", "Explore", "Track the first bloom date.")).firstMatch
         try capture("ideas", "Saved Ideas", "Open Saved Ideas", "Offer Explore on a project idea", showing: explore)
         explore.tap()
         let chip = button(containing: "Remove attachment, Track the first bloom date.")

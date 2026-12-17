@@ -415,6 +415,7 @@ struct IdeaHiveView: View {
                     Label(attaching ? "Attach" : "Explore", systemImage: attaching ? "paperclip" : "sparkles").frame(minHeight: 44)
                 }
                 .disabled(!canConsult)
+                .accessibilityValue(idea.text)
                 Spacer(minLength: 0)
                 Button { handoffToVision(ideas: [idea]) } label: {
                     Label("Vision → Plan", systemImage: "wand.and.stars").frame(minHeight: 44)
