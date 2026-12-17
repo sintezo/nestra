@@ -28,16 +28,27 @@ _TEST_FILE_RE = re.compile(
     r"(?i)(^|/)(tests?|__tests__|specs?|uitests?|fixtures?|mocks?)/|"
     r"(^|/)test_[^/]+\.[^/]+$|(_test|\.test|\.spec|tests?)\.[^/]+$"
 )
-_GUI_PATH_RE = re.compile(
-    r"(?i)(\.(swift|tsx|jsx|vue|svelte|html|css|scss|less|storyboard|xib|qml|dart|kt|xml)$|"
-    r"(^|/)(ui|views?|screens?|pages?|components?|routes?|templates?|frontend|mobile|ios|android|web|app/sources)/)"
+_GUI_EXT_RE = re.compile(
+    r"(?i)\.(swift|tsx|jsx|vue|svelte|html|css|scss|less|storyboard|xib|qml|dart)$"
+)
+_ANDROID_UI_RE = re.compile(
+    r"(?i)((^|/)res/(layout|navigation|menu|drawable)[^/]*/[^/]+\.xml$|"
+    r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.kt$|"
+    r"(activity|fragment|screen|view|dialog|sheet)\.kt$)"
+)
+_GUI_DIR_RE = re.compile(
+    r"(?i)(^|/)(ui|views?|screens?|pages?|components?|routes?|templates?|frontend|mobile|ios|android|web|app/sources)/"
+)
+_BACKEND_ONLY_EXT_RE = re.compile(
+    r"(?i)\.(py|go|rs|java|c|cc|cpp|h|hpp|sql|sh|bash|zsh|rb|php|toml|yaml|yml|json|proto|graphql)$"
 )
 _NON_GUI_SWIFT_RE = re.compile(
     r"(?i)(^|/)(packages/|core/|networking/|models?/|storage/|client/|auth/|crypto/|api/)[^/]*\.swift$"
 )
 _DOC_COPY_EXT_RE = re.compile(r"(?i)\.(md|markdown|txt|rst|adoc)$")
 _ENGINEERING_PATH_RE = re.compile(
-    r"(?i)(\.(py|go|rs|java|c|cc|cpp|h|hpp|sql|sh|bash|zsh|toml|yaml|yml|json|proto|graphql)$|"
+    r"(?i)(\.(py|go|rs|java|kt|kts|gradle|c|cc|cpp|h|hpp|sql|sh|bash|zsh|toml|yaml|yml|json|proto|graphql)$|"
+    r"(^|/)pom\.xml$|"
     r"(^|/)(api|auth|backend|server|core|db|migrations?|scripts?|cli|security|crypto|workers?|infra|packages)/)"
 )
 
@@ -85,10 +96,17 @@ def _classify_path(path: str) -> tuple[bool, bool, bool]:
         return True, False, False
     if _DOC_COPY_EXT_RE.search(norm):
         return False, False, False
-    is_eng = bool(_ENGINEERING_PATH_RE.search(norm))
-    is_gui = bool(_GUI_PATH_RE.search(norm)) and not bool(_NON_GUI_SWIFT_RE.search(norm))
+    low = norm.lower()
+    is_android_ui = bool(_ANDROID_UI_RE.search(norm))
+    is_backend_ext = bool(_BACKEND_ONLY_EXT_RE.search(norm))
+    is_gui = (
+        bool(_GUI_EXT_RE.search(norm))
+        or is_android_ui
+        or (bool(_GUI_DIR_RE.search(norm)) and not is_backend_ext and not low.endswith((".xml", ".kt", ".kts")))
+    )
+    is_eng = bool(_ENGINEERING_PATH_RE.search(norm)) and not is_android_ui
     # Core Swift/TS modules under Packages/Core are engineering unless inside Views/Screens/UI.
-    if norm.lower().endswith(".swift") and _NON_GUI_SWIFT_RE.search(norm):
+    if low.endswith(".swift") and _NON_GUI_SWIFT_RE.search(norm):
         is_eng = True
         is_gui = False
     is_prod = is_gui

@@ -177,6 +177,20 @@ def missed_defect(row: dict[str, Any]) -> bool:
     return "missed_defect" not in row and "profiles" not in row and classify_outcome(row) == "verified_fix"
 
 
+def _shadow_evaluated(row: dict[str, Any]) -> bool:
+    """Return True iff a shadow audit actually produced an evaluated verdict (not NOT_RUN / UNVERIFIED)."""
+    if missed_defect(row):
+        return True
+    status = row.get("status")
+    if status in ("NOT_RUN", "UNVERIFIED"):
+        return False
+    if status in ("PASS", "FIX_REQUIRED"):
+        return True
+    if row.get("_shadow_unevaluated") is True:
+        return False
+    return True
+
+
 def run_result(row: dict[str, Any], gates: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Prefer the logged global outcome. For gate-only logs, use the most adverse change."""
     if "unclassified" in gates:
@@ -190,6 +204,8 @@ def run_result(row: dict[str, Any], gates: dict[str, dict[str, Any]]) -> dict[st
                 break
     if row.get("shadow_audit") is True:
         run["missed_defect"] = missed_defect(row) or any(missed_defect(gate) for gate in gates.values())
+        if not run["missed_defect"] and gates and all(gate.get("status") in ("NOT_RUN", "UNVERIFIED") for gate in gates.values()):
+            run["_shadow_unevaluated"] = True
     return run
 
 
@@ -208,12 +224,15 @@ def summarize_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def summarize_shadow(rows: list[dict[str, Any]], *, per_profile: bool = False) -> dict[str, Any]:
-    missed = sum(missed_defect(row) for row in rows)
+    evaluated = [row for row in rows if _shadow_evaluated(row)]
+    missed = sum(missed_defect(row) for row in evaluated)
+    denom = len(evaluated)
     return {
         **(summarize_profile(rows) if per_profile else summarize_group(rows)),
+        "evaluated_runs": denom,
         "missed_defects": missed,
-        "missed_defect_rate_pct": round(100 * missed / len(rows), 1) if rows else 0.0,
-        "missed_defect_ci95_pct": list(wilson_ci_pct(missed, len(rows))),
+        "missed_defect_rate_pct": round(100 * missed / denom, 1) if denom else 0.0,
+        "missed_defect_ci95_pct": list(wilson_ci_pct(missed, denom)),
     }
 
 
@@ -292,9 +311,15 @@ def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | 
         )
     for name, stats in shadow_stats.items():
         s_low, s_high = stats["missed_defect_ci95_pct"]
-        if stats["runs"] < MIN_SHADOW_SAMPLES:
+        evaluated_n = stats["evaluated_runs"]
+        unevaluated_n = stats["runs"] - evaluated_n
+        if unevaluated_n and (unevaluated_n / stats["runs"]) >= 0.2:
             hints.append(
-                f"{name}: SOLO shadow audits: {stats['runs']}/{MIN_SHADOW_SAMPLES} collected so far "
+                f"{name}: {unevaluated_n}/{stats['runs']} SOLO shadow audits were NOT_RUN/UNVERIFIED — fix shadow execution before trusting calibration."
+            )
+        if evaluated_n < MIN_SHADOW_SAMPLES:
+            hints.append(
+                f"{name}: SOLO shadow audits: {evaluated_n}/{MIN_SHADOW_SAMPLES} evaluated so far "
                 f"({stats['missed_defect_rate_pct']}% missed defects) — continue sampling ~10% of SOLO tasks."
             )
         elif s_low > 15.0:

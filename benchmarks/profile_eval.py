@@ -21,6 +21,7 @@ CALIBRATE = SCRIPT_DIR / "calibrate.py"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import nestra_profiles as np_mod
+import nestra_run as nr
 
 
 def record_login(counter, stale_read):
@@ -193,6 +194,22 @@ def routing_contract_check():
         engineering_status="PASS",
         product_status="UNVERIFIED",
     )
+    runner_partial = nr._challenge_verdict(
+        nr.BoundedResult(0, "PROFILE_VERDICT[engineering]: PASS\nCHALLENGE_VERDICT: APPROVE\n", "", 0.5, False, False, None),
+        "/tmp/ev.txt",
+        0.5,
+        profile_decision=hybrid,
+        has_visual_evidence=True,
+        enforce_visual_evidence=True,
+    )
+    runner_killed = nr._challenge_verdict(
+        nr.BoundedResult(-9, "PROFILE_VERDICT[engineering]: PASS\nPROFILE_VERDICT[product]: PASS\nCHALLENGE_VERDICT: APPROVE\n", "", 0.5, False, False, None),
+        "/tmp/ev.txt",
+        0.5,
+        profile_decision=hybrid,
+        has_visual_evidence=True,
+        enforce_visual_evidence=True,
+    )
     checks = {
         "engineering_route": eng["profiles"] == ["engineering"] and not eng["requires_visual_evidence"],
         "product_gui_route": prod_gui["profiles"] == ["product"] and prod_gui["requires_visual_evidence"],
@@ -205,6 +222,15 @@ def routing_contract_check():
         "hybrid_fail_closed": (
             not eval_blocked["ok"]
             and eval_blocked["profile_results"] == {"engineering": "PASS", "product": "UNVERIFIED"}
+        ),
+        "runner_partial_verdict_blocked": (
+            not runner_partial["ok"]
+            and runner_partial["profile_results"] == {"engineering": "PASS", "product": "UNVERIFIED"}
+        ),
+        "runner_signal_kill_not_run": (
+            not runner_killed["ok"]
+            and runner_killed["unavailable"]
+            and runner_killed["profile_results"] == {"engineering": "NOT_RUN", "product": "NOT_RUN"}
         ),
     }
     return {"ok": all(checks.values()), "checks": checks}

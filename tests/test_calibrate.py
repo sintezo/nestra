@@ -259,6 +259,21 @@ class TestProfileCalibration(unittest.TestCase):
         self.assertEqual(data["shadow_by_profile"]["engineering"]["missed_defects"], 0)
         self.assertEqual(data["shadow_by_profile"]["engineering"]["verified_fixes"], 1)
 
+    def test_not_run_shadow_audits_do_not_produce_well_calibrated_hint(self):
+        rows = [
+            {"mode": "SOLO", "shadow_audit": True, "profiles": ["engineering"], "profile_results": {"engineering": "NOT_RUN"}}
+            for _ in range(100)
+        ]
+        data = self.summary(rows)
+        eng_sh = data["shadow_by_profile"]["engineering"]
+        self.assertEqual(eng_sh["runs"], 100)
+        self.assertEqual(eng_sh["evaluated_runs"], 0)
+        self.assertEqual(eng_sh["not_run_gate_count"], 100)
+        self.assertEqual(eng_sh["missed_defect_ci95_pct"], [0.0, 0.0])
+        joined_hints = "\n".join(data["hints"])
+        self.assertNotIn("well-calibrated", joined_hints)
+        self.assertIn("NOT_RUN/UNVERIFIED", joined_hints)
+
     def test_filter_projects_all_breakdowns_and_shadow_rows(self):
         rows = [self.hybrid(), {"mode": "BLIND"}, {"profiles": ["engineering"]},
                 dict(self.hybrid(), shadow_audit=True, profile_results={"engineering": "FIX_REQUIRED", "product": "PASS"})]

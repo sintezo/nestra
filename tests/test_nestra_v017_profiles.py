@@ -46,6 +46,27 @@ class ProfileResolverTests(unittest.TestCase):
         self.assertFalse(res["escalated"])
         self.assertFalse(res["requires_visual_evidence"])
 
+    def test_backend_xml_routes_and_kotlin_do_not_false_escalate_product(self) -> None:
+        for path in ("backend/pom.xml", "backend/routes/health.py", "backend/src/Parser.kt"):
+            with self.subTest(path=path):
+                res = np_mod.resolve_profiles(
+                    goal="Harden backend health endpoint and parser",
+                    touched_files=[path],
+                )
+                self.assertEqual(res["profiles"], ["engineering"])
+                self.assertFalse(res["escalated"])
+                self.assertFalse(res["requires_visual_evidence"])
+        # Real Android layout XML & Compose Screen Kotlin MUST still trigger product + visual evidence.
+        for ui_path in ("android/app/src/main/res/layout/activity_main.xml", "android/ui/LoginScreen.kt"):
+            with self.subTest(ui_path=ui_path):
+                res = np_mod.resolve_profiles(
+                    explicit_profiles=["engineering"],
+                    goal="Add login endpoint",
+                    touched_files=[ui_path],
+                )
+                self.assertEqual(res["profiles"], ["engineering", "product"])
+                self.assertTrue(res["requires_visual_evidence"])
+
     def test_generic_goal_with_ordinary_test_diff_does_not_force_escalation(self) -> None:
         res = np_mod.resolve_profiles(
             goal="Implement widget calculation cleanly.",
@@ -166,6 +187,50 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
         self.assertIsNone(updated)
         self.assertIn("replan_forbidden", err or "")
 
+        # Auto-detected product/hybrid milestone (no explicit profiles!) must ALSO forbid downgrade to engineering-only!
+        auto_ms = [{
+            "id": "M1",
+            "title": "CLI onboarding",
+            "task": "Improve CLI onboarding copy and error recovery",
+            "covers": ["C1"],
+            "risk": [],
+        }]
+        auto_plan = dict(plan_snap, milestones=auto_ms)
+        auto_approval = dict(approval, plan_snapshot=auto_plan)
+        updated_auto, _, err_auto = nr._validate_replan_proposal(
+            proposal={"adjust_milestones": {"M1": {"profiles": ["engineering"]}}},
+            approval=auto_approval,
+            current_milestones=auto_ms,
+            done_ids=set(),
+            replan_added_so_far=0,
+        )
+        self.assertIsNone(updated_auto)
+        self.assertIn("replan_forbidden", err_auto or "")
+
+    def test_untracked_ui_markup_file_escalates_identically_before_and_after_git_add(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="nestra-v017-untracked-") as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+            base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            (repo / "render.js").write_text("export function f() { return '<button>Go</button>'; }\n", encoding="utf-8")
+            plan = {"goal": "Add helper module", "criteria": []}
+            ms = {"id": "M1", "title": "M1", "task": "Add render helper", "covers": [], "risk": []}
+
+            before_add = nr._resolve_milestone_profiles(repo, plan, ms, [], base_sha)
+            self.assertIn("product", before_add["profiles"])
+            self.assertTrue(before_add["requires_visual_evidence"])
+
+            subprocess.run(["git", "add", "render.js"], cwd=repo, check=True)
+            after_add = nr._resolve_milestone_profiles(repo, plan, ms, [], base_sha)
+            self.assertEqual(before_add["profiles"], after_add["profiles"])
+            self.assertTrue(after_add["requires_visual_evidence"])
+
     def test_unavailable_reviewer_ignores_partial_stdout_and_marks_not_run(self) -> None:
         prof_dec = {
             "profiles": ["engineering", "product"],
@@ -179,6 +244,21 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
         self.assertFalse(v["ok"])
         self.assertTrue(v["unavailable"])
         self.assertEqual(v["profile_results"], {"engineering": "NOT_RUN", "product": "NOT_RUN"})
+
+        # Signal kill (rc=-9) AFTER printing PASS verdicts MUST still mark unavailable=True & NOT_RUN!
+        killed = nr.BoundedResult(
+            -9,
+            "PROFILE_VERDICT[engineering]: PASS\nPROFILE_VERDICT[product]: PASS\nCHALLENGE_VERDICT: APPROVE\n",
+            "killed",
+            0.5,
+            False,
+            False,
+            None,
+        )
+        vk = nr._challenge_verdict(killed, "/tmp/ev.txt", 0.5, profile_decision=prof_dec, has_visual_evidence=True, enforce_visual_evidence=True)
+        self.assertFalse(vk["ok"])
+        self.assertTrue(vk["unavailable"])
+        self.assertEqual(vk["profile_results"], {"engineering": "NOT_RUN", "product": "NOT_RUN"})
 
     def test_apply_profile_risks_triggers_challenge_for_explicit_product_without_risks(self) -> None:
         prof_dec = np_mod.resolve_profiles(
@@ -196,8 +276,16 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
             "escalated": True,
             "requires_visual_evidence": True,
         }
-        # Reviewer approves overall text but misses visual captures on native path -> product forced UNVERIFIED!
-        res_missing_pixels = nr.BoundedResult(0, "Code looks solid.\nCHALLENGE_VERDICT: APPROVE\n", "", 1.0, False, False, None)
+        # Reviewer approves both profiles in text but misses visual captures on native path -> product forced UNVERIFIED!
+        res_missing_pixels = nr.BoundedResult(
+            0,
+            "Code looks solid.\nPROFILE_VERDICT[engineering]: PASS\nPROFILE_VERDICT[product]: PASS\nCHALLENGE_VERDICT: APPROVE\n",
+            "",
+            1.0,
+            False,
+            False,
+            None,
+        )
         verdict = nr._challenge_verdict(
             res_missing_pixels,
             "/tmp/ev.txt",
@@ -210,6 +298,28 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
         self.assertTrue(verdict["unverified"])
         self.assertEqual(verdict["profile_results"], {"engineering": "PASS", "product": "UNVERIFIED"})
         self.assertEqual(verdict["profile_summary"], "Engineering: PASS · Product: UNVERIFIED")
+
+        # Partial profile verdicts (engineering PASS + global APPROVE, omitting product) MUST fail closed as product=UNVERIFIED!
+        res_omitted_prod = nr.BoundedResult(
+            0,
+            "PROFILE_VERDICT[engineering]: PASS\nCHALLENGE_VERDICT: APPROVE\n",
+            "",
+            1.0,
+            False,
+            False,
+            None,
+        )
+        v_omitted = nr._challenge_verdict(
+            res_omitted_prod,
+            "/tmp/ev.txt",
+            1.0,
+            profile_decision=prof_dec,
+            has_visual_evidence=True,
+            enforce_visual_evidence=False,
+        )
+        self.assertFalse(v_omitted["ok"])
+        self.assertTrue(v_omitted["unverified"])
+        self.assertEqual(v_omitted["profile_results"], {"engineering": "PASS", "product": "UNVERIFIED"})
 
         # Reviewer explicitly passes engineering and flags product P1 -> blocked!
         res_split = nr.BoundedResult(
@@ -258,6 +368,18 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
         self.assertIn("## Quality Profiles", md)
         self.assertIn("Engineering: PASS · Product: FIX_REQUIRED", md)
         self.assertIn("Quality Profiles", html_doc)
+
+        # SOLO retry recovery: attempt 1 VERIFY_FAIL (FIX_REQUIRED) -> attempt 2 DONE (_done_profile_evidence) overwrites Digest to PASS!
+        solo_prof = {"profiles": ["engineering"], "routing_source": "auto", "escalated": False, "requires_visual_evidence": False}
+        solo_entries = [
+            {"seq": 1, "event": "APPROVED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+            {"seq": 2, "event": "VERIFY_FAIL", "milestone": "M1", "attempt": 1, "elapsed_s": 0.5, "evidence": {"profiles": ["engineering"], "routing_source": "auto", "profile_results": {"engineering": "FIX_REQUIRED"}, "profile_summary": "Engineering: FIX_REQUIRED"}},
+            {"seq": 3, "event": "DONE", "milestone": "M1", "attempt": 2, "elapsed_s": 0.0, "evidence": {"verify": {"ok": True}, **nr._done_profile_evidence(solo_prof, None)}},
+            {"seq": 4, "event": "COMPLETED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+        ]
+        solo_digest = nr._morning_digest(approval, solo_entries, [])
+        self.assertEqual(solo_digest["status"], "COMPLETED")
+        self.assertEqual(solo_digest["quality_profiles"][0]["profile_results"], {"engineering": "PASS"})
 
     def test_installer_copies_nestra_profiles(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nestra-v017-inst-") as tmp:

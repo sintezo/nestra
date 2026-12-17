@@ -1541,6 +1541,14 @@ def _validate_replan_proposal(
         if mid not in by_id or not isinstance(patch, dict):
             return None, 0, f"replan_invalid: unknown milestone '{mid}'"
         target = by_id[mid]
+        ms_criteria = [c for c in base_plan.get("criteria", []) if c.get("id") in set(target.get("covers", []))]
+        old_effective_profiles = set(np_mod.resolve_profiles(
+            explicit_profiles=target.get("profiles"),
+            goal=str(base_plan.get("goal") or ""),
+            task=str(target.get("task") or ""),
+            risk=target.get("risk", []),
+            criteria=ms_criteria,
+        )["profiles"])
         if "check" in patch and patch["check"] != target.get("check"):
             return None, 0, f"replan_forbidden: cannot add, remove, or alter check on '{mid}' (requires new approve)"
         if "risk" in patch:
@@ -1567,6 +1575,15 @@ def _validate_replan_proposal(
             target["task"] = patch["task"].strip()
         if "title" in patch and isinstance(patch["title"], str) and patch["title"].strip():
             target["title"] = patch["title"].strip()
+        new_effective_profiles = set(np_mod.resolve_profiles(
+            explicit_profiles=target.get("profiles"),
+            goal=str(base_plan.get("goal") or ""),
+            task=str(target.get("task") or ""),
+            risk=target.get("risk", []),
+            criteria=ms_criteria,
+        )["profiles"])
+        if not old_effective_profiles.issubset(new_effective_profiles):
+            return None, 0, f"replan_forbidden: cannot downgrade effective quality profiles on '{mid}'"
 
     # Add new technical steps (must NOT supply arbitrary unapproved check argv!)
     for idx, step in enumerate(add_steps):
@@ -1822,6 +1839,32 @@ def _apply_profile_risks(all_risks: list[str], prof_dec: dict[str, Any]) -> list
     return sorted(merged)
 
 
+def _done_profile_evidence(
+    prof_dec: dict[str, Any],
+    ch_res: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Attach canonical passing profile metadata to DONE / RECONCILED_DONE events (including SOLO)."""
+    if isinstance(ch_res, dict) and isinstance(ch_res.get("profile_results"), dict):
+        return {
+            "profiles": list(ch_res.get("profiles") or prof_dec.get("profiles") or ["engineering"]),
+            "routing_source": str(ch_res.get("routing_source") or prof_dec.get("routing_source") or "auto"),
+            "profile_results": dict(ch_res["profile_results"]),
+            "profile_summary": str(ch_res.get("profile_summary") or np_mod.format_profile_summary(ch_res["profile_results"])),
+        }
+    req = list(prof_dec.get("profiles") or ["engineering"])
+    eval_res = np_mod.evaluate_profile_results(
+        req,
+        engineering_status="PASS" if "engineering" in req else None,
+        product_status="PASS" if "product" in req else None,
+    )
+    return {
+        "profiles": eval_res["profiles"],
+        "routing_source": str(prof_dec.get("routing_source") or "auto"),
+        "profile_results": eval_res["profile_results"],
+        "profile_summary": eval_res["summary"],
+    }
+
+
 def _resolve_milestone_profiles(
     wt: Path,
     plan: dict[str, Any],
@@ -1832,7 +1875,26 @@ def _resolve_milestone_profiles(
     end_ref: str | None = None,
 ) -> dict[str, Any]:
     """Single shared quality-profile resolver used identically across execute, recovery, and reconcile."""
-    files, diff_text, _ = _git_changed_files_and_diff(wt, base_sha, end_ref=end_ref)
+    files, diff_text, untracked = _git_changed_files_and_diff(wt, base_sha, end_ref=end_ref)
+    if end_ref is None and untracked:
+        wt_resolved = wt.resolve()
+        extra_chunks: list[str] = []
+        for uf in untracked[:32]:
+            up = wt / uf
+            if up.is_symlink() or not up.is_file():
+                continue
+            try:
+                if not _is_relative_to(up.resolve(), wt_resolved):
+                    continue
+                if up.stat().st_size > 262144:
+                    continue
+                content = up.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if content:
+                extra_chunks.append("\n".join(f"+{ln}" for ln in content.splitlines()))
+        if extra_chunks:
+            diff_text = f"{diff_text}\n" + "\n".join(extra_chunks) if diff_text else "\n".join(extra_chunks)
     covered = set(ms.get("covers") or [])
     ms_criteria = [c for c in (plan.get("criteria") or []) if c.get("id") in covered]
     return np_mod.resolve_profiles(
@@ -2260,8 +2322,14 @@ def _challenge_verdict(
 
     def attach_profiles(payload: dict[str, Any], *, default_status: str, ignore_stdout: bool = False) -> dict[str, Any]:
         parsed_prof = {} if ignore_stdout else np_mod.parse_profile_verdicts(stdout)
-        eng_st = parsed_prof.get("engineering", default_status) if "engineering" in req_profiles else None
-        prod_st = parsed_prof.get("product", default_status) if "product" in req_profiles else None
+        # Fail-closed on multi-profile approvals: omitted profiles MUST NOT silently inherit PASS
+        # when partial per-profile verdicts were emitted OR when running the native strict gate.
+        if len(req_profiles) > 1 and default_status == "PASS" and (parsed_prof or enforce_visual_evidence):
+            missing_default = "UNVERIFIED"
+        else:
+            missing_default = default_status
+        eng_st = parsed_prof.get("engineering", missing_default) if "engineering" in req_profiles else None
+        prod_st = parsed_prof.get("product", missing_default) if "product" in req_profiles else None
         if enforce_visual_evidence and requires_visual and not has_visual_evidence and "product" in req_profiles:
             if prod_st == "PASS":
                 prod_st = "UNVERIFIED"
@@ -2289,7 +2357,7 @@ def _challenge_verdict(
             out["output_tail"] = out["feedback"][-500:]
         return out
 
-    if lerr or rc in (75, 78, 124, 127):
+    if lerr or rc < 0 or rc in (75, 78, 124, 127):
         return attach_profiles({
             "ok": False,
             "unavailable": True,
@@ -2302,11 +2370,18 @@ def _challenge_verdict(
 
     raw_verdicts = _VERDICT_LINE_RE.findall(stdout)
     verdicts = [v.strip(" `*_").strip() for v in raw_verdicts]
-    if not verdicts and (
-        rc != 0
-        or "[Neon] ERROR:" in stdout
-        or "no output produced" in stdout
-        or "auto-denied" in stdout
+    has_fix_verdict = any(v.startswith("FIX_REQUIRED") or v.startswith("BLOCKED") for v in verdicts)
+    has_unverified_verdict = any(v.startswith("UNVERIFIED") for v in verdicts)
+    if (
+        (rc != 0 and not has_fix_verdict and not has_unverified_verdict)
+        or (
+            not verdicts
+            and (
+                "[Neon] ERROR:" in stdout
+                or "no output produced" in stdout
+                or "auto-denied" in stdout
+            )
+        )
     ):
         return attach_profiles({
             "ok": False,
@@ -3232,7 +3307,13 @@ def execute_run(
                         attempt=att_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": v, "base_red": base_red_by_ms.get(mid), "challenge": ch_rec, "reconciled_sha": latest_sha},
+                        evidence={
+                            "verify": v,
+                            "base_red": base_red_by_ms.get(mid),
+                            "challenge": ch_rec,
+                            "reconciled_sha": latest_sha,
+                            **_done_profile_evidence(prof_dec, ch_rec),
+                        },
                         note=f"Reconciled commit {latest_sha[:12]} from git trailer without re-running worker",
                     )
                     done_milestones[mid] = {"commit_sha": latest_sha, "attempt": att_num, "evidence": v, "base_red": base_red_by_ms.get(mid)}
@@ -3431,7 +3512,13 @@ def execute_run(
                                     attempt=att_num,
                                     rc=0,
                                     elapsed_s=0.0,
-                                    evidence={"verify": v_rec, "base_red": base_red_by_ms.get(mid), "challenge": ch_evidence, "recovered_without_worker": True},
+                                    evidence={
+                                        "verify": v_rec,
+                                        "base_red": base_red_by_ms.get(mid),
+                                        "challenge": ch_evidence,
+                                        "recovered_without_worker": True,
+                                        **_done_profile_evidence(prof_dec, ch_evidence),
+                                    },
                                     note=f"Recovered dirty work passed verification and committed {csha[:12]}",
                                 )
                                 done_milestones[mid] = {"commit_sha": csha, "attempt": att_num, "base_red": base_red_by_ms.get(mid)}
@@ -3913,7 +4000,13 @@ def execute_run(
                         attempt=attempt_num,
                         rc=0,
                         elapsed_s=0.0,
-                        evidence={"verify": verify_res, "base_red": base_red_by_ms.get(mid), "challenge": ch_res, "worker_log": str(ev_log)},
+                        evidence={
+                            "verify": verify_res,
+                            "base_red": base_red_by_ms.get(mid),
+                            "challenge": ch_res,
+                            "worker_log": str(ev_log),
+                            **_done_profile_evidence(prof_dec, ch_res),
+                        },
                         note=f"Milestone {mid} verified and committed at {commit_sha[:12]}",
                     )
                     done_milestones[mid] = {"commit_sha": commit_sha, "attempt": attempt_num, "evidence": verify_res, "base_red": base_red_by_ms.get(mid)}
