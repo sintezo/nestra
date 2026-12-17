@@ -82,6 +82,38 @@ class ProfileResolverTests(unittest.TestCase):
                 self.assertEqual(res["profiles"], ["engineering", "product"])
                 self.assertTrue(res["requires_visual_evidence"])
 
+    def test_test_and_doc_diffs_with_html_fixtures_do_not_escalate_product(self) -> None:
+        parser_test_diff = (
+            "diff --git a/tests/test_parser.py b/tests/test_parser.py\n"
+            "--- a/tests/test_parser.py\n"
+            "+++ b/tests/test_parser.py\n"
+            "@@ -1 +1,2 @@\n"
+            "+assert parse('<button>Go</button>') == 'Go'\n"
+        )
+        res = np_mod.resolve_profiles(
+            goal="Fix HTML token parser edge case",
+            touched_files=["tests/test_parser.py"],
+            diff_text=parser_test_diff,
+        )
+        self.assertEqual(res["profiles"], ["engineering"])
+        self.assertFalse(res["escalated"])
+        self.assertFalse(res["requires_visual_evidence"])
+
+        doc_diff = (
+            "diff --git a/docs/usage.md b/docs/usage.md\n"
+            "--- a/docs/usage.md\n"
+            "+++ b/docs/usage.md\n"
+            "@@ -1 +1,2 @@\n"
+            "+Example: `<button aria-label='Save'>Save</button>`\n"
+        )
+        res_doc = np_mod.resolve_profiles(
+            goal="Document parser CLI flags",
+            touched_files=["docs/usage.md"],
+            diff_text=doc_diff,
+        )
+        self.assertEqual(res_doc["profiles"], ["engineering"])
+        self.assertFalse(res_doc["requires_visual_evidence"])
+
     def test_generic_goal_with_ordinary_test_diff_does_not_force_escalation(self) -> None:
         res = np_mod.resolve_profiles(
             goal="Implement widget calculation cleanly.",
@@ -232,6 +264,16 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
             subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
             base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            # Untracked test/doc files with HTML fixtures MUST NOT escalate product!
+            (repo / "tests").mkdir(exist_ok=True)
+            (repo / "tests" / "test_parser.py").write_text("assert parse('<button>Go</button>') == 'Go'\n", encoding="utf-8")
+            (repo / "notes.md").write_text("Example: `<button>Save</button>`\n", encoding="utf-8")
+            plan = {"goal": "Add helper module", "criteria": []}
+            ms = {"id": "M1", "title": "M1", "task": "Add parser test", "covers": [], "risk": []}
+            res_ignored = nr._resolve_milestone_profiles(repo, plan, ms, [], base_sha)
+            self.assertEqual(res_ignored["profiles"], ["engineering"])
+            self.assertFalse(res_ignored["requires_visual_evidence"])
 
             # Also test as 33rd untracked file (>32) and >262144 bytes!
             for idx in range(35):
@@ -425,6 +467,88 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
             installer = Path(__file__).resolve().parents[1] / "install.sh"
             subprocess.run(["bash", str(installer), "--target", "codex"], env=env, check=True, capture_output=True)
             self.assertTrue((Path(tmp) / ".codex" / "skills" / "nestra" / "scripts" / "nestra_profiles.py").is_file())
+
+    def test_living_eyes_captured_before_product_challenge_attaches_images(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="nestra-v017-eyes-") as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            runs_root = root / "runs"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+            plan_path = root / "plan.json"
+            plan = {
+                "schema_version": "0.6",
+                "goal": "Build login screen UI",
+                "criteria": [{
+                    "id": "C1",
+                    "text": "UI screen exists",
+                    "check": [sys.executable, "-c", "import pathlib, sys; sys.exit(0 if pathlib.Path('web/Login.tsx').is_file() else 1)"],
+                    "living_eyes_url": "http://127.0.0.1:4173/login",
+                }],
+                "milestones": [{
+                    "id": "M1",
+                    "title": "Login screen",
+                    "task": "Create web/Login.tsx",
+                    "covers": ["C1"],
+                    "risk": ["ui"],
+                    "profiles": ["product"],
+                }],
+                "limits": {"wall_s": 120, "sessions": 2, "retries": 1, "session_s": 60},
+                "permissions": {"allowed_scope": ["worktree"], "allow_production_actions": False},
+            }
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+            import nestra_ui as ui
+            app = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_path), run_id="eyes-pre-ch")
+
+            worker = root / "worker.py"
+            worker.write_text(
+                "from pathlib import Path\n"
+                "Path('web').mkdir(exist_ok=True)\n"
+                "Path('web/Login.tsx').write_text('export function Login(){ return <button>Sign in</button>; }\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            seen_images_file = root / "seen_images.txt"
+            challenger = root / "challenger.py"
+            challenger.write_text(
+                f"import os, pathlib\n"
+                f"pathlib.Path({str(seen_images_file)!r}).write_text(os.environ.get('NESTRA_CHALLENGE_IMAGES', ''), encoding='utf-8')\n"
+                f"print('PROFILE_VERDICT[product]: PASS\\nCHALLENGE_VERDICT: APPROVE')\n",
+                encoding="utf-8",
+            )
+
+            real_run_bounded = nr._run_bounded_argv
+            eyes_calls: list[str] = []
+
+            def fake_run_bounded(argv, **kwargs):
+                if len(argv) >= 3 and str(argv[1]).endswith("verify_delivery.py") and argv[2] == "eyes":
+                    shot_idx = argv.index("--screenshot") + 1
+                    shot_path = Path(argv[shot_idx])
+                    shot_path.parent.mkdir(parents=True, exist_ok=True)
+                    # Minimal PNG header bytes so _discover_visual_challenge_evidence picks it up as a regular .png
+                    shot_path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+                    eyes_calls.append(str(shot_path))
+                    return nr.BoundedResult(0, json.dumps({"ok": True}), "", 0.01, False, False, None)
+                return real_run_bounded(argv, **kwargs)
+
+            with mock.patch.object(nr, "_run_bounded_argv", side_effect=fake_run_bounded):
+                rc, out = nr.execute_run(
+                    state_dir=Path(app["state_dir"]),
+                    is_resume=False,
+                    worker_argv=[sys.executable, str(worker)],
+                    challenge_argv=[sys.executable, str(challenger)],
+                )
+            self.assertEqual(rc, nr.EXIT_OK, out)
+            self.assertGreaterEqual(len(eyes_calls), 1)
+            self.assertIn("living_eyes_C1.png", seen_images_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

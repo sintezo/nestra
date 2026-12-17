@@ -1881,6 +1881,8 @@ def _resolve_milestone_profiles(
         wt_resolved = wt.resolve()
         max_file_bytes = 20 * 1024 * 1024
         for uf in untracked:
+            if np_mod._is_ignored_markup_path(uf):
+                continue
             up = wt / uf
             if up.is_symlink() or not up.is_file():
                 continue
@@ -3164,10 +3166,75 @@ def execute_run(
                 wall_used_s = round(wall_used_s + result["elapsed_s"], 3)
                 return result
 
+            def capture_living_eyes(
+                criteria_list: list[dict[str, Any]],
+                cwd_wt: Path,
+                *,
+                stop_on_fail: bool = False,
+            ) -> tuple[list[dict[str, Any]], bool, str | None, float]:
+                """Capture configured Living Eyes screenshots; returns (reports, interrupted, budget_msg, elapsed_s)."""
+                nonlocal wall_used_s
+                reports: list[dict[str, Any]] = []
+                total_dur = 0.0
+                vd_script = Path(__file__).resolve().parent / "verify_delivery.py"
+                if not vd_script.is_file():
+                    return reports, False, None, 0.0
+                for c in criteria_list:
+                    if not c.get("living_eyes_url"):
+                        continue
+                    if remaining_wall() <= _CHECK_START_MARGIN_S:
+                        return reports, False, f"wall_s exhausted before Living Eyes for {c['id']}", round(total_dur, 3)
+                    shot = resolved_state / "evidence" / f"living_eyes_{c['id']}.png"
+                    _reject_symlink(shot, "living_eyes screenshot")
+                    env = os.environ.copy()
+                    env["NESTRA_DEPTH"] = "1"
+                    rc, stdout, stderr, dur, to, intr, lerr = _run_bounded_argv(
+                        [sys.executable, str(vd_script), "eyes", "--url", c["living_eyes_url"], "--screenshot", str(shot), "--json"],
+                        cwd=cwd_wt,
+                        env=env,
+                        timeout_seconds=min(remaining_wall(), 30.0),
+                        deadline_ts=deadline_ts,
+                        interrupt_flag=interrupt_flag,
+                    )
+                    wall_used_s = round(wall_used_s + dur, 3)
+                    total_dur = round(total_dur + dur, 3)
+                    if intr or interrupt_flag[0]:
+                        return reports, True, None, total_dur
+                    eyes_item = {"criterion_id": c["id"], "url": c["living_eyes_url"], "rc": rc, "elapsed_s": dur, "timed_out": bool(to)}
+                    try:
+                        eyes_item["report"] = json.loads(stdout)
+                    except Exception:
+                        eyes_item["error"] = lerr or (stderr or stdout)[-300:]
+                    reports.append(eyes_item)
+                    if stop_on_fail and (to or rc != 0 or remaining_wall() <= 0):
+                        break
+                return reports, False, None, total_dur
+
             def challenge(worktree: Path, milestone: dict[str, Any], risks: list[str],
                           base: str, attempt: int,
                           profile_decision: dict[str, Any] | None = None) -> dict[str, Any]:
                 key = (milestone["id"], attempt)
+
+                # Capture configured Living Eyes visual evidence BEFORE enforcing the product CHALLENGE gate.
+                if isinstance(profile_decision, dict) and profile_decision.get("requires_visual_evidence"):
+                    covered_ids = set(milestone.get("covers") or [])
+                    target_eyes = [c for c in plan.get("criteria", []) if c.get("living_eyes_url") and c.get("id") in covered_ids]
+                    if not target_eyes:
+                        target_eyes = [c for c in plan.get("criteria", []) if c.get("living_eyes_url")]
+                    if target_eyes:
+                        _, eyes_intr, eyes_budget_msg, _ = capture_living_eyes(target_eyes, worktree)
+                        if eyes_intr:
+                            return {
+                                "ok": False, "unavailable": True, "interrupted": True,
+                                "budget_exhausted": False, "timed_out": False,
+                                "elapsed_s": 0.0, "evidence_file": "", "reason": "challenge_interrupted",
+                            }
+                        if eyes_budget_msg:
+                            return {
+                                "ok": False, "unavailable": True, "interrupted": False,
+                                "budget_exhausted": True, "timed_out": True,
+                                "elapsed_s": 0.0, "evidence_file": "", "reason": eyes_budget_msg,
+                            }
 
                 def checkpoint(event: str, *, evidence: dict[str, Any], rc: int | None, elapsed_s: float) -> None:
                     nonlocal wall_used_s
@@ -4110,46 +4177,26 @@ def execute_run(
                 }
             record("FINAL_VERIFY_PASS", rc=0, elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note=f"Final committed tree {head_sha[:12]} passed all criteria")
 
-            eyes_reports: list[dict[str, Any]] = []
-            vd_script = Path(__file__).resolve().parent / "verify_delivery.py"
-            for c in plan["criteria"]:
-                if c.get("living_eyes_url") and vd_script.is_file():
-                    if remaining_wall() <= _CHECK_START_MARGIN_S:
-                        return time_stop(f"wall_s exhausted before Living Eyes for {c['id']}")
-                    shot = resolved_state / "evidence" / f"living_eyes_{c['id']}.png"
-                    _reject_symlink(shot, "living_eyes screenshot")
-                    env = os.environ.copy()
-                    env["NESTRA_DEPTH"] = "1"
-                    rc, stdout, stderr, dur, to, intr, lerr = _run_bounded_argv(
-                        [sys.executable, str(vd_script), "eyes", "--url", c["living_eyes_url"], "--screenshot", str(shot), "--json"],
-                        cwd=wt,
-                        env=env,
-                        timeout_seconds=min(remaining_wall(), 30.0),
-                        deadline_ts=deadline_ts,
-                        interrupt_flag=interrupt_flag,
-                    )
-                    wall_used_s = round(wall_used_s + dur, 3)
-                    if intr or interrupt_flag[0]:
-                        record("INTERRUPTED", elapsed_s=dur, note=f"SIGINT during Living Eyes for {c['id']}")
-                        return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id}
-                    eyes_item = {"criterion_id": c["id"], "url": c["living_eyes_url"], "rc": rc, "elapsed_s": dur}
-                    try:
-                        eyes_item["report"] = json.loads(stdout)
-                    except Exception:
-                        eyes_item["error"] = lerr or (stderr or stdout)[-300:]
-                    eyes_reports.append(eyes_item)
-                    if remaining_wall() <= 0:
-                        return time_stop(f"Run time limit reached during Living Eyes for {c['id']}", evidence=eyes_item)
-                    if to or rc != 0:
-                        failure = "timed out" if to else "failed"
-                        record("BLOCKED", elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes {failure} for {c['id']}")
-                        return EXIT_BLOCKED, {
-                            "status": "BLOCKED",
-                            "run_id": run_id,
-                            "reason": f"living_eyes_failed_{c['id']}",
-                            "eyes_reports": eyes_reports,
-                        }
-                    record("LIVING_EYES_PASS", rc=0, elapsed_s=dur, evidence=eyes_item, note=f"Living Eyes passed for {c['id']}")
+            eyes_reports, eyes_intr, eyes_budget_msg, eyes_dur = capture_living_eyes(plan["criteria"], wt, stop_on_fail=True)
+            if eyes_intr:
+                record("INTERRUPTED", elapsed_s=eyes_dur, note="SIGINT during Living Eyes capture")
+                return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id}
+            if eyes_budget_msg:
+                return time_stop(eyes_budget_msg)
+            for eyes_item in eyes_reports:
+                cid = eyes_item["criterion_id"]
+                if remaining_wall() <= 0:
+                    return time_stop(f"Run time limit reached during Living Eyes for {cid}", evidence=eyes_item)
+                if eyes_item.get("timed_out") or eyes_item["rc"] != 0:
+                    failure = "timed out" if eyes_item.get("timed_out") else "failed"
+                    record("BLOCKED", elapsed_s=eyes_item["elapsed_s"], evidence=eyes_item, note=f"Living Eyes {failure} for {cid}")
+                    return EXIT_BLOCKED, {
+                        "status": "BLOCKED",
+                        "run_id": run_id,
+                        "reason": f"living_eyes_failed_{cid}",
+                        "eyes_reports": eyes_reports,
+                    }
+                record("LIVING_EYES_PASS", rc=0, elapsed_s=eyes_item["elapsed_s"], evidence=eyes_item, note=f"Living Eyes passed for {cid}")
 
             if _deadline_left(deadline_ts) <= 0:
                 return time_stop("deadline_utc reached before completion")

@@ -373,9 +373,12 @@ def format_report(summary: dict[str, Any], log_path: Path) -> str:
     sh = summary["shadow_audit"]
     if sh["runs"] > 0:
         sl, sh_hi = sh["missed_defect_ci95_pct"]
+        eval_n = sh["evaluated_runs"]
+        uneval_n = sh["runs"] - eval_n
+        uneval_suffix = f" ({uneval_n} unevaluated)" if uneval_n else ""
         lines.append(
-            f"SOLO Shadow Audits: {sh['runs']} | Missed defects (router FN): "
-            f"{sh['missed_defects']}/{sh['runs']} ({sh['missed_defect_rate_pct']}%, 95% CI {sl}-{sh_hi}%) "
+            f"SOLO Shadow Audits: {sh['runs']}{uneval_suffix} | Missed defects (router FN): "
+            f"{sh['missed_defects']}/{eval_n} ({sh['missed_defect_rate_pct']}%, 95% CI {sl}-{sh_hi}%) "
             f"| Verified fixes: {sh['verified_fixes']}"
         )
     if summary["malformed_lines"]:
@@ -395,11 +398,11 @@ def format_report(summary: dict[str, Any], log_path: Path) -> str:
             )
 
     if summary["shadow_by_profile"]:
-        lines.extend(["", "Shadow Audits by Profile:", "  Profile          Runs  Missed   Miss rate       95% CI     Verified fixes"])
+        lines.extend(["", "Shadow Audits by Profile:", "  Profile          Runs  Eval  Missed   Miss rate       95% CI     Verified fixes"])
         for name, stats in summary["shadow_by_profile"].items():
             lo, hi = stats["missed_defect_ci95_pct"]
             lines.append(
-                f"  {name:<16} {stats['runs']:>4}  {stats['missed_defects']:>6} "
+                f"  {name:<16} {stats['runs']:>4}  {stats['evaluated_runs']:>4}  {stats['missed_defects']:>6} "
                 f"{stats['missed_defect_rate_pct']:>10.1f}%   {lo:>5.1f}-{hi:>5.1f}%  {stats['verified_fixes']:>15}"
             )
 

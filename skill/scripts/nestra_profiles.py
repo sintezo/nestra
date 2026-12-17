@@ -123,6 +123,36 @@ _DIFF_UI_MARKUP_RE = re.compile(
 )
 
 
+_DIFF_HEADER_RE = re.compile(r"(?m)^diff --git a/(.+?) b/(.+?)$")
+
+
+def _is_ignored_markup_path(path: str) -> bool:
+    norm = path.replace("\\", "/").strip()
+    if not norm:
+        return False
+    return bool(_TEST_FILE_RE.search(norm) or _DOC_COPY_EXT_RE.search(norm))
+
+
+def _diff_has_source_ui_markup(diff_text: str, touched_files: list[str]) -> bool:
+    """Detect added UI markup ONLY inside non-test, non-documentation source diffs."""
+    if not diff_text:
+        return False
+    headers = list(_DIFF_HEADER_RE.finditer(diff_text))
+    if headers:
+        for i, match in enumerate(headers):
+            path = match.group(2).strip().strip('"')
+            if _is_ignored_markup_path(path):
+                continue
+            start = match.end()
+            end = headers[i + 1].start() if i + 1 < len(headers) else len(diff_text)
+            if _DIFF_UI_MARKUP_RE.search(diff_text[start:end]):
+                return True
+        return False
+    if touched_files and all(_is_ignored_markup_path(f) for f in touched_files):
+        return False
+    return bool(_DIFF_UI_MARKUP_RE.search(diff_text))
+
+
 def resolve_profiles(
     *,
     explicit_profiles: Any = None,
@@ -199,7 +229,7 @@ def resolve_profiles(
     if gui_hits and "product" not in base_profiles:
         escalated_profiles.add("product")
         reasons.append(f"diff_escalation:product({gui_hits[0]})")
-    if not gui_hits and (untracked_ui_hit or (diff_text and _DIFF_UI_MARKUP_RE.search(diff_text))):
+    if not gui_hits and (untracked_ui_hit or _diff_has_source_ui_markup(diff_text, files)):
         requires_visual = True
         if "product" not in base_profiles and "product" not in escalated_profiles:
             escalated_profiles.add("product")

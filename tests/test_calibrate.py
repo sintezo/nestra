@@ -274,6 +274,21 @@ class TestProfileCalibration(unittest.TestCase):
         self.assertNotIn("well-calibrated", joined_hints)
         self.assertIn("NOT_RUN/UNVERIFIED", joined_hints)
 
+        # Mixed 1 FIX_REQUIRED + 1 NOT_RUN: text report MUST show 1/1 (100.0%) and (1 unevaluated), never 1/2 (100.0%)!
+        mixed = [
+            {"mode": "SOLO", "shadow_audit": True, "profiles": ["engineering"], "profile_results": {"engineering": "FIX_REQUIRED"}},
+            {"mode": "SOLO", "shadow_audit": True, "profiles": ["engineering"], "profile_results": {"engineering": "NOT_RUN"}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "log.jsonl"
+            log.write_text("\n".join(json.dumps(r) for r in mixed) + "\n", encoding="utf-8")
+            txt = subprocess.run(
+                [sys.executable, str(CALIBRATE), "--log-file", str(log)],
+                capture_output=True, text=True, check=True,
+            ).stdout
+        self.assertIn("SOLO Shadow Audits: 2 (1 unevaluated) | Missed defects (router FN): 1/1 (100.0%", txt)
+        self.assertNotIn("1/2 (100.0%", txt)
+
     def test_filter_projects_all_breakdowns_and_shadow_rows(self):
         rows = [self.hybrid(), {"mode": "BLIND"}, {"profiles": ["engineering"]},
                 dict(self.hybrid(), shadow_audit=True, profile_results={"engineering": "FIX_REQUIRED", "product": "PASS"})]
