@@ -699,11 +699,51 @@ public struct InterventionPatternSummary: Codable, Sendable, Equatable {
     }
 
     public let nodeId: String
+    public struct Incident: Codable, Sendable, Identifiable, Equatable {
+        public let id: String
+        public let ts: String
+        public let updatedAt: String?
+        public let status: String?
+        public let taskSummary: String?
+        public let whatUserDid: String
+        public let whyNeeded: String
+        public let runId: String?
+        public let milestone: String?
+        public let session: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ts, status, milestone, session
+            case id = "intervention_id", updatedAt = "updated_at", runId = "run_id"
+            case whatUserDid = "what_user_did", whyNeeded = "why_needed", taskSummary = "task_summary"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.requiredText(.id)
+            ts = try c.requiredText(.ts)
+            updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+            status = try c.decodeIfPresent(String.self, forKey: .status)
+            taskSummary = try c.decodeIfPresent(String.self, forKey: .taskSummary)
+            whatUserDid = try c.requiredText(.whatUserDid)
+            whyNeeded = try c.requiredText(.whyNeeded)
+            runId = try c.decodeIfPresent(String.self, forKey: .runId)
+            milestone = try c.decodeIfPresent(String.self, forKey: .milestone)
+            if let number = try? c.decode(Int.self, forKey: .session) {
+                session = String(number)
+            } else {
+                session = try c.decodeIfPresent(String.self, forKey: .session)
+            }
+        }
+    }
+
+    public let projectUid: String?
+    public let recent: [Incident]?
     public let delegatableFriction: [Pattern]
     public let ownerDecisions: [Pattern]
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
+        case recent, projectUid = "project_uid"
         case delegatableFriction = "delegatable_friction"
         case ownerDecisions = "owner_decisions"
     }

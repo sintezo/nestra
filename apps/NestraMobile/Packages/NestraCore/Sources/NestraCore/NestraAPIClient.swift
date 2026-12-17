@@ -153,7 +153,30 @@ public final class NestraAPIClient: Sendable {
         let data = try await sendJSON(method: "GET", path: path)
         let summary = try decode(InterventionPatternSummary.self, from: data)
         try assertNodeMatches(summary.nodeId)
+        if let uid = summary.projectUid, let projectUid, uid != projectUid {
+            throw NestraError.decodingFailed("Project registration changed.")
+        }
         return summary
+    }
+
+    /// The separate path prevents older hosts from interpreting a single save as a bulk proposal.
+    public func proposeInterventionIdea(projectId: String, projectUid: String, fingerprint: String) async throws -> Bool {
+        struct Result: Decodable {
+            let node_id: String
+            let project_id: String
+            let project_uid: String
+            let created: Int
+        }
+        let body = try JSONSerialization.data(withJSONObject: [
+            "project_id": projectId, "project_uid": projectUid, "fingerprint": fingerprint
+        ])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/interventions/propose-one", body: body)
+        let result = try decode(Result.self, from: data)
+        try assertNodeMatches(result.node_id)
+        guard result.project_id == projectId, result.project_uid == projectUid, (0...1).contains(result.created) else {
+            throw NestraError.decodingFailed("Unexpected intervention result.")
+        }
+        return result.created == 1
     }
 
     public func fetchRunChanges(runKey: String) async throws -> RunChanges {

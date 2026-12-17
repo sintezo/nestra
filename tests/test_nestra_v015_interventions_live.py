@@ -146,6 +146,64 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
             self.assertEqual(code, nr.EXIT_BLOCKED)
             hook.assert_called_once()
 
+    def test_inbox_completion_folds_one_private_incident_per_stop(self):
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        project = ng.ProjectRegistry(self.auth).register(project_id="demo", repo_path=repo)
+        plan = _base_plan(retries=5)
+        plan["criteria"].pop()
+        plan["milestones"].pop()
+        state = self.root / "state"
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan), run_id="spring", state_dir=state)
+        for i, (request, answer, expected) in enumerate((
+            ({"manual_step": "auth_login", "token": "private-login"}, "Completed", "confirmed"),
+            ({"manual_step": "env_setup"}, "Unable to complete", "declined"),
+            ({"manual_step": "manual_click", "prompt": "private-decision"}, "private-answer", "answered"),
+        )):
+            worker = _make_worker(self.root, "import os, pathlib\n"
+                                  f"pathlib.Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text({json.dumps(request)!r})")
+            code, result = nr.execute_run(state_dir=state, is_resume=bool(i), worker_argv=worker)
+            self.assertEqual(code, nr.EXIT_WAITING, result)
+            q = result["open_question"]
+            row = self.store.list_entries()[0]
+            self.assertEqual((row["status"], row["run_id"], row["session"], row["milestone"]),
+                             ("waiting", "spring", i + 1, "M1"))
+            self.assertEqual(row["category"], request["manual_step"] if i < 2 else "owner_decision")
+            if i < 2:
+                self.assertEqual(q["options"], ["Completed", "Unable to complete"])
+            nr.enqueue_owner_decision(state, question_id=q["question_id"], answer=answer,
+                                      expected_state_seq=q["seq"], idempotency_key=f"test-{i}")
+            self.assertEqual(self.store.list_entries()[0]["status"], "waiting")
+        worker = _make_worker(self.root, "open('m1.txt','w').write('OK1')")
+        code, result = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
+        self.assertEqual(code, nr.EXIT_OK, result)
+        rows = self.store.list_entries(project_id="demo", project_uid=project["project_uid"])
+        self.assertEqual([r["status"] for r in rows], ["answered", "declined", "confirmed"])
+        self.assertTrue(all(r["updated_at"] >= r["ts"] for r in rows))
+        self.assertNotIn("private-", self.store.path.read_text())
+        self.assertNotIn(str(repo), self.store.path.read_text())
+        report = self.store.analyze_patterns("demo", project_uid=project["project_uid"], recent=2)
+        self.assertEqual(report["recent"], rows[:2])
+        self.assertEqual([p["count"] for p in report["owner_decisions"]], [1])
+        self.assertEqual([p["count"] for p in report["delegatable_friction"]], [1, 1])
+
+    def test_select_one_candidate_and_ignore_unbound_history(self):
+        uid = "proj_0123456789ab"
+        ideas = ni.IdeaStore(self.auth)
+        project = dict(project_id="demo", project_uid=uid)
+        for _ in range(2):
+            self.store.record("env_setup", "setup", "old registration", project_id="demo")
+            self.store.record("manual_click", "click", "foreign", project_id="demo", project_uid="proj_000000000000")
+            self.store.record("env_setup", "setup", "SDK", **project)
+            selected = self.store.record("manual_click", "clicked", "Calendar", **project)
+            veto = self.store.record("owner_decision", "decided", "Review", **project)
+        self.assertEqual(len(self.store.list_entries(**project)), 6)
+        self.assertEqual(self.store.propose_automation_ideas(ideas, **project, fingerprint=veto["fingerprint"]), [])
+        saved, = self.store.propose_automation_ideas(ideas, **project, fingerprint=selected["fingerprint"])
+        self.assertIn("Calendar", saved["text"])
+        self.assertEqual(ideas.list_ideas(project_uid=uid), [saved])
+        self.assertEqual(self.store.propose_automation_ideas(ideas, **project, fingerprint=selected["fingerprint"]), [])
+
     def test_gateway_credentials_origin_scopes_and_proposals(self):
         cors = "https://other.example.test"
         server, url = ui.start_ui_server(runs_root=self.root / "runs", auth_dir=self.auth, cors_origins=[cors])
@@ -161,8 +219,10 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
             pair = server.device_store.create_pairing_challenge(scopes=[scope], label=scope)
             return server.device_store.redeem_pairing_challenge(code=pair["code"])[1]["token"]
 
-        def request(path, bearer=None, origin=None):
+        def request(path, bearer=None, origin=None, body=None):
             data = b'{"project_id":"demo"}' if path == "/propose-ideas" else None
+            if body is not None:
+                data = json.dumps(body).encode()
             req = urllib.request.Request(url.rstrip("/") + "/api/v1/interventions" + path, data=data)
             if bearer:
                 req.add_header("Authorization", "Bearer " + bearer)
@@ -184,6 +244,14 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
         self.assertEqual(request("/propose-ideas", reader, origin)[0], 403)
         for bad in (None, cors):
             self.assertEqual(request("/propose-ideas", chat, bad)[0], 403)
+        report = request("/patterns?project_id=demo", reader)[1]
+        self.assertEqual(len(report["recent"]), 2)
+        selection = dict(project_id="demo", project_uid=report["project_uid"],
+                         fingerprint=report["delegatable_friction"][0]["fingerprint"])
+        self.assertEqual(request("/propose-one", reader, origin, selection)[0], 403)
+        self.assertEqual(request("/propose-one", chat, cors, selection)[0], 403)
+        for key in ("fingerprint", "project_uid"):
+            self.assertEqual(request("/propose-one", chat, origin, {**selection, key: "invalid"})[0], 400)
         for count in (1, 0):
             code, result = request("/propose-ideas", chat, origin)
             self.assertEqual((code, result.get("created")), (200, count), result)

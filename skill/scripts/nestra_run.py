@@ -55,6 +55,7 @@ from nestra_common import (
 )
 import nestra_agent_tools as nat
 import nestra_profiles as np_mod
+from nestra_interventions import MANUAL_STEPS
 import nestra_secrets as ns
 
 EXIT_OK = 0
@@ -2561,6 +2562,9 @@ def _build_worker_prompt(
     q_rule = (
         f"4. If blocked on an owner product/scope decision, write a JSON object `{{\"prompt\": \"...\", \"options\": [...]}}` "
         f"to `{question_out_path}` and exit 0 without modifying out-of-scope files; Autopilot will pause in `WAITING_FOR_OWNER`.\n"
+        'For a necessary manual step instead, write {"manual_step":"auth_login"} (also env_setup or manual_click). '
+        'Never request passwords, codes or other secrets. Use the normal question for product or scope choices. '
+        'After confirmation verify the prerequisite independently. If declined, do not repeat or bypass it.\n'
         if question_out_path is not None
         else ""
     )
@@ -2955,6 +2959,11 @@ def execute_run(
             seq = st["next_seq"]
             redactor = None
 
+            def intervention_key(event_seq: int) -> str:
+                # Bind to this approval and journal position. No paths or answers in the registry.
+                return _canonical_hash([str(resolved_state), approval["plan_sha256"],
+                                        approval.get("approved_at"), run_id, event_seq])[:16]
+
             def record(
                 event: str,
                 *,
@@ -2991,7 +3000,23 @@ def execute_run(
                         "WAITING_FOR_OWNER" if event == "QUESTION_OPENED" else "BLOCKED",
                         run_id=run_id, milestone=milestone, session=sessions_used,
                         repo_root=approval.get("repo_root"), reason=note, redactor=redactor,
+                        event_key=intervention_key(seq), manual_step=(evidence or {}).get("manual_step"),
                     )
+                elif event == "QUESTION_ANSWERED" and evidence:
+                    opening = evidence["expected_state_seq"]
+                    question = next((e for e in reversed(entries)
+                                     if e.get("event") == "QUESTION_OPENED" and e.get("seq") == opening), None)
+                    outcome = "answered"
+                    if question and (question.get("evidence") or {}).get("manual_step"):
+                        outcome = {"Completed": "confirmed", "Unable to complete": "declined"}.get(
+                            evidence["answer"], "answered")
+                    _record_intervention(outcome, run_id=run_id, event_key=intervention_key(opening))
+                elif event in ("START", "COMPLETED"):
+                    previous = next((e for e in reversed(entries)
+                                     if e.get("event") in ("BLOCKED", "START", "QUESTION_OPENED")), None)
+                    if previous and previous["event"] == "BLOCKED":
+                        _record_intervention("retried" if event == "START" else "completed",
+                                             run_id=run_id, event_key=intervention_key(previous["seq"]))
                 if event in ("COMPLETED", "BLOCKED", "STALLED", "BUDGET_EXHAUSTED"):
                     _notify_run_event(event, run_id, seq)
                 entries.append(entry)
@@ -3896,6 +3921,13 @@ def execute_run(
                             q_obj = json.loads(question_out.read_text(encoding="utf-8"))
                         except Exception:
                             q_obj = None
+                        manual = q_obj.get("manual_step") if isinstance(q_obj, dict) else None
+                        if isinstance(manual, str) and manual in MANUAL_STEPS and not q_obj.get("prompt"):
+                            action, why = MANUAL_STEPS[manual]
+                            q_obj = {"prompt": f"{action}. {why} Do not send passwords or codes.",
+                                     "options": ["Completed", "Unable to complete"]}
+                        else:
+                            manual = None
                         if isinstance(q_obj, dict) and isinstance(q_obj.get("prompt"), str) and q_obj["prompt"].strip():
                             raw_qid = str(q_obj.get("question_id") or "").strip()
                             qid = raw_qid if _QUESTION_ID_RE.fullmatch(raw_qid) else f"q_{secrets.token_hex(6)}"
@@ -3904,6 +3936,8 @@ def execute_run(
                             q_opts = [redactor.scrub_text(str(o).strip()[:160]) for o in raw_opts[:6] if str(o).strip()]
                             q_seq = seq
                             q_ev = {"question_id": qid, "prompt": q_prompt, "options": q_opts}
+                            if manual:
+                                q_ev["manual_step"] = manual
                             record("QUESTION_OPENED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, evidence=q_ev, note=q_prompt[:200])
                             _write_morning_digest(resolved_state, approval, entries)
                             # Charge enqueue time and any synchronous test notifier to the wall budget.

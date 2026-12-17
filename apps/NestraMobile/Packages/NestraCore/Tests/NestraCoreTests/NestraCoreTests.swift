@@ -731,6 +731,16 @@ struct NestraLiveTests {
         #expect(filtered.delegatableFriction.first?.suggestedAutomation != nil)
         let other = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: "different")
         #expect(other.delegatableFriction.isEmpty)
+        #expect(other.recent?.isEmpty == true)
+        #expect(filtered.projectUid == projectUID)
+        #expect(filtered.recent?.first?.status == "waiting")
+        #expect(filtered.recent?.last?.session == "1")
+        let pattern = try #require(filtered.delegatableFriction.first)
+        for expected in [true, false] {
+            let saved = try await api.proposeInterventionIdea(
+                projectId: project.id, projectUid: projectUID, fingerprint: pattern.fingerprint)
+            #expect(saved == expected)
+        }
         let inbox = try await api.fetchInbox()
         #expect(inbox.map(\.runKey) == [key])
         let question = try #require(inbox.first?.openQuestion)

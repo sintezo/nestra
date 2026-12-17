@@ -128,7 +128,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
     env = config["NestraMobileUITests"]["EnvironmentVariables"]
     env["NESTRA_JOURNEY_ORIGIN"] = origin
     env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
-    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery"):
+    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery", "intervention_history"):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
             env["NESTRA_JOURNEY_URI"] = nestra_qr.build_pairing_uri(
@@ -175,6 +175,17 @@ def seed(root: Path, journey: bool = False) -> None:
                              snapshot={"project": project["label"]})
 
     if journey:
+        import nestra_interventions
+        store = nestra_interventions.InterventionStore(auth)
+        for i in (1, 2):
+            key = f"{i:016x}"
+            store.record("env_setup", "Finish local setup", "The garden import needs a local calendar.",
+                         run_id="spring", milestone="M1", session=i, project_id="garden", project_uid=uid,
+                         task_summary="Connect the planting calendar", event_key=key, status="waiting")
+            if i == 1:
+                store.outcome(key, "confirmed")
+        store.record("owner_decision", "Choose planting dates", "The planting dates need your judgment.",
+                     project_id="garden", project_uid=uid, status="waiting", event_key="f" * 16)
         chat.send_thread_message(thread["thread_id"], "Can we save the first bloom date for each flower?",
                                  snapshot={"project": project["label"]})
         run, = nestra_ui.discover_runs(root / "runs")
@@ -295,6 +306,20 @@ def check_journey_turns(root: Path) -> None:
 
     chat_count = len(list((root / "raw").glob("*/chat_plan_review/steps.jsonl")))
     neg_count = len(list((root / "raw").glob("*/negotiate_recovery/steps.jsonl")))
+    history_count = len(list((root / "raw").glob("*/intervention_history/steps.jsonl")))
+    if history_count:
+        import nestra_gateway
+        import nestra_ideas
+        auth = root / "auth"
+        project = nestra_gateway.ProjectRegistry(auth).get("garden")
+        candidates = nestra_ideas.IdeaStore(auth).list_ideas(project_uid=project["project_uid"], state="candidate")
+        if len(candidates) != 1 or "local calendar" not in candidates[0]["text"] or candidates[0]["linked_draft_ids"]:
+            sys.exit("Expected one deduplicated calendar candidate with no draft.")
+        calls = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
+        if calls.count([200, "/api/v1/interventions/propose-one"]) != history_count:
+            sys.exit("Expected one successful candidate save per journey.")
+        if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in calls):
+            sys.exit("Saving an idea must not execute a run or answer an owner question.")
     expected_threads = chat_count + neg_count
     if not expected_threads:
         return

@@ -4666,20 +4666,39 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             project = self._thread_project(body.get("project_id"))
             if not project:
                 raise ValueError("project_id is required")
+            fingerprint = None
+            if path.endswith("/propose-one"):
+                fingerprint = body.get("fingerprint")
+                if not isinstance(fingerprint, str) or not re.fullmatch(r"[a-f0-9]{24}", fingerprint):
+                    raise ValueError("invalid intervention fingerprint")
+                if body.get("project_uid") != project["project_uid"]:
+                    raise ValueError("project registration changed")
             ideas = store.propose_automation_ideas(
                 self.server.idea_store, project_id=project["project_id"], project_uid=project["project_uid"],
-                min_occurrences=body.get("min_occurrences", 2),
+                min_occurrences=body.get("min_occurrences", 2), fingerprint=fingerprint,
             )
-            payload.update(project_id=project["project_id"], ideas=ideas, created=len(ideas))
+            payload.update(project_id=project["project_id"], project_uid=project["project_uid"], created=len(ideas))
+            if fingerprint is None:
+                payload["ideas"] = ideas
         else:
             project_id = query.get("project_id", [None])[0]
+            uid = query.get("project_uid", [None])[0]
+            if project_id:
+                project = self._thread_project(project_id)
+                if uid is not None and uid != project["project_uid"]:
+                    empty = ({"delegatable_friction": [], "owner_decisions": [], "recent": []}
+                             if path.endswith("/patterns") else {"interventions": []})
+                    self._send_json(200, {**payload, **empty}, ctx=ctx)
+                    return
+                uid = project["project_uid"]
+                payload.update(project_id=project_id, project_uid=uid)
             if path.endswith("/patterns"):
-                payload.update(store.analyze_patterns(project_id, project_uid=query.get("project_uid", [None])[0]))
+                payload.update(store.analyze_patterns(project_id, project_uid=uid, recent=20 if project_id else 0))
             else:
                 limit = int(query.get("limit", ["100"])[0])
                 if not 1 <= limit <= 1000:
                     raise ValueError("limit must be between 1 and 1000")
-                payload["interventions"] = store.list_entries(limit, project_id, query.get("category", [None])[0])
+                payload["interventions"] = store.list_entries(limit, project_id, query.get("category", [None])[0], project_uid=uid)
         self._send_json(200, payload, ctx=ctx)
 
     def _stream_turn_sse(self, ctx: ng.GatewayContext, thread_id: str, turn_id: str, *, allow_code_read: bool = False) -> None:
@@ -5130,7 +5149,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(201, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
                 return
 
-            if path == "/api/v1/interventions/propose-ideas":
+            if path in ("/api/v1/interventions/propose-ideas", "/api/v1/interventions/propose-one"):
                 self._handle_interventions(path, {})
                 return
 
@@ -5989,8 +6008,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "interventions":
             ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
             store = interventions.InterventionStore(ad)
+            project = ng.ProjectRegistry(ad).get(args.project) if args.project else None
+            uid = project["project_uid"] if project else None
             if args.action == "analyze":
-                report = store.analyze_patterns(args.project)
+                report = store.analyze_patterns(args.project, project_uid=uid)
                 if args.json:
                     print(json.dumps(report, indent=2, ensure_ascii=False))
                 else:
@@ -6002,7 +6023,6 @@ def main(argv: list[str] | None = None) -> int:
                                 print(f"    {pattern['suggested_automation']}")
                 return 0
             if args.action == "record":
-                project = ng.ProjectRegistry(ad).get(args.project) if args.project else None
                 entry = store.record(
                     args.category, args.what, args.why, source="cli", task_summary=args.task_summary,
                     run_id=args.run_id, milestone=args.milestone, session=args.session,
@@ -6011,13 +6031,14 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 rows = [entry]
             else:
-                rows = store.list_entries(args.limit, args.project, args.category)
+                rows = store.list_entries(args.limit, args.project, args.category, project_uid=uid)
             if args.json:
                 result = {"intervention": rows[0]} if args.action == "record" else {"interventions": rows}
                 print(json.dumps(result, indent=2, ensure_ascii=False))
             else:
                 for row in rows:
-                    print(f"{row['ts']} [{row['category']}] {row['what_user_did']} — {row['why_needed']}")
+                    context = " · ".join(str(row[k]) for k in ("run_id", "milestone", "session") if row.get(k) is not None)
+                    print(f"{row['ts']} [{row['category']}] {context} {row['what_user_did']} — {row['why_needed']}")
             return 0
 
         if args.command == "idea":

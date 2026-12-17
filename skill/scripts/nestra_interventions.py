@@ -43,6 +43,36 @@ _TEXT_FIELDS = ("what_user_did", "why_needed", "task_summary")
 _LABELS = ("source", "run_id", "milestone", "project_id", "project_uid")
 
 
+# Only these closed choices cross the Decision Inbox -> registry boundary.
+# Product/scope decisions always use the existing owner-decision path.
+MANUAL_STEPS = {
+    "auth_login": ("Sign in on the Mac", "A required sign-in must be renewed."),
+    "env_setup": ("Finish local setup", "The required environment is not ready."),
+    "manual_click": ("Complete the manual step", "The interface requires a manual interaction."),
+}
+_OUTCOMES = {
+    "answered": "Owner replied in the Decision Inbox",
+    "confirmed": "Owner confirmed the requested step",
+    "declined": "Owner could not complete the step",
+    "retried": "The runner started another attempt",
+    "completed": "The run completed",
+}
+
+
+def _rows(stream):
+    while line := stream.readline(_MAX_LINE):
+        if not line.endswith(b"\n"):
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(_MAX_LINE)
+            continue
+        try:
+            row = json.loads(line.decode())
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
 def _guard() -> ns.RedactionGuard:
     return ns.RedactionGuard(
         value for key, value in os.environ.items()
@@ -104,6 +134,7 @@ class InterventionStore:
         run_id: str | None = None, milestone: str | None = None, session: int | str | None = None,
         project_id: str | None = None, project_uid: str | None = None,
         automatable: bool | None = None, source: str = "runner", task_summary: str = "",
+        event_key: str | None = None, status: str | None = None,
     ) -> dict[str, Any]:
         if category not in CATEGORIES or (automatable is not None and type(automatable) is not bool):
             raise ValueError("invalid category or automatable flag")
@@ -127,6 +158,19 @@ class InterventionStore:
         labels = dict(source=source, run_id=run_id, milestone=milestone,
                       project_id=project_id, project_uid=project_uid)
         row.update({k: self._text(v, 128) if v is not None else None for k, v in labels.items()})
+        if event_key is not None:
+            if not re.fullmatch(r"[a-f0-9]{16}", event_key) or status not in ("waiting", "blocked"):
+                raise ValueError("invalid intervention event")
+            row.update(intervention_id="int_" + event_key, status=status)
+        self._append(row)
+        return row
+
+    def outcome(self, event_key: str, status: str) -> None:
+        if status not in _OUTCOMES or not re.fullmatch(r"[a-f0-9]{16}", event_key):
+            raise ValueError("invalid intervention outcome")
+        self._append({"outcome_for": "int_" + event_key, "status": status, "ts": na.utc_now()})
+
+    def _append(self, row: dict[str, Any]) -> None:
         data = (json.dumps(row, ensure_ascii=False) + "\n").encode()
         with self._locked(write=True) as fd:
             # Keep crash debris isolated without rewriting or truncating history.
@@ -135,7 +179,6 @@ class InterventionStore:
                 data = b"\n" + data
             if os.write(fd, data) != len(data):
                 raise OSError("incomplete intervention write")
-        return row
 
     def _entries(self, project_id: str | None, category: str | None = None,
                  project_uid: str | None = None) -> Iterator[dict[str, Any]]:
@@ -143,20 +186,23 @@ class InterventionStore:
             raise ValueError("invalid category")
         try:
             with self._locked(write=False) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-                while line := stream.readline(_MAX_LINE):
-                    if not line.endswith(b"\n"):
-                        while line and not line.endswith(b"\n"):
-                            line = stream.readline(_MAX_LINE)
-                        continue
-                    try:
-                        row = json.loads(line.decode())
-                    except (ValueError, RecursionError):
-                        continue
-                    if not isinstance(row, dict) or row.get("category") not in CATEGORIES:
+                # Fold the small completion markers into the original incidents.
+                # Two passes under one shared lock preserve order without storing free text.
+                outcomes = {}
+                for row in _rows(stream):
+                    key = row.get("outcome_for")
+                    if (isinstance(key, str) and re.fullmatch(r"int_[a-f0-9]{16}", key)
+                            and isinstance(row.get("status"), str) and row["status"] in _OUTCOMES
+                            and isinstance(row.get("ts"), str)
+                            and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", row["ts"])):
+                        outcomes.setdefault(key, (row["status"], row["ts"]))
+                stream.seek(0)
+                for row in _rows(stream):
+                    if row.get("category") not in CATEGORIES:
                         continue
                     if project_id is not None and row.get("project_id") != project_id:
                         continue
-                    if project_uid and row.get("project_uid") not in (None, project_uid):
+                    if project_uid and row.get("project_uid") != project_uid:
                         continue
                     if category is not None and row["category"] != category:
                         continue
@@ -178,22 +224,30 @@ class InterventionStore:
                         result[field] = self._text(row[field], 128) if isinstance(row.get(field), str) else None
                     if type(row.get("session")) is int:
                         result["session"] = row["session"]
+                    if row.get("status") in ("waiting", "blocked"):
+                        result["status"] = row["status"]
+                        outcome = outcomes.get(row["intervention_id"])
+                        if outcome:
+                            status, ts = outcome
+                            result.update(status=status, updated_at=ts, what_user_did=_OUTCOMES[status])
                     yield result
         except FileNotFoundError:
             return
 
     def list_entries(self, limit: int = 100, project_id: str | None = None,
-                     category: str | None = None) -> list[dict[str, Any]]:
+                     category: str | None = None, *, project_uid: str | None = None) -> list[dict[str, Any]]:
         if type(limit) is not int or limit < 0:
             raise ValueError("invalid limit")
-        return list(reversed(deque(self._entries(project_id, category), maxlen=limit)))
+        return list(reversed(deque(self._entries(project_id, category, project_uid), maxlen=limit)))
 
     def analyze_patterns(self, project_id: str | None = None, *,
-                         project_uid: str | None = None) -> dict[str, Any]:
+                         project_uid: str | None = None, recent: int = 0) -> dict[str, Any]:
+        history = deque(maxlen=recent)
         # Partition first. Even identical causes must never count an explicit veto
         # toward the automation threshold.
         friction, decisions = {}, {}
         for row in self._entries(project_id, project_uid=project_uid):
+            history.append(row)
             category = row["category"]
             owner = category == "owner_decision" or row["automatable"] is False
             bucket = decisions if owner else friction
@@ -214,17 +268,19 @@ class InterventionStore:
         return {
             "delegatable_friction": ranked(p for p in friction.values() if p["automatable"]),
             "owner_decisions": ranked(decisions.values()),
+            **({"recent": list(reversed(history))} if recent else {}),
         }
 
     def propose_automation_ideas(
         self, idea_store: ni.IdeaStore, *, project_id: str, project_uid: str, min_occurrences: int = 2,
+        fingerprint: str | None = None,
     ) -> list[dict[str, Any]]:
         if not project_id or not project_uid or type(min_occurrences) is not int or min_occurrences < 2:
             raise ValueError("a project and at least two occurrences are required")
         created = []
         patterns = self.analyze_patterns(project_id, project_uid=project_uid)
         for pattern in patterns["delegatable_friction"]:
-            if pattern["count"] < min_occurrences:
+            if pattern["count"] < min_occurrences or (fingerprint is not None and pattern["fingerprint"] != fingerprint):
                 continue
             idea, added = idea_store.add_idea(
                 project_uid=project_uid, source={"role": "agent"},
@@ -260,11 +316,18 @@ def _blocker(reason: str) -> tuple[str, str]:
 def record_run_intervention(
     status: str, *, run_id: str, reason: str = "", milestone: str | None = None,
     session: int | None = None, repo_root: str | None = None,
-    redactor: ns.RedactionGuard | None = None,
+    redactor: ns.RedactionGuard | None = None, event_key: str | None = None,
+    manual_step: str | None = None,
 ) -> None:
     """Best-effort side channel. Never wait for the registry or a project writer."""
     auth_dir = na.default_auth_dir()
-    if status == "WAITING_FOR_OWNER":
+    store = InterventionStore(auth_dir, nonblocking=True, redactor=redactor)
+    if status in _OUTCOMES and event_key:
+        store.outcome(event_key, status)
+        return
+    if status == "WAITING_FOR_OWNER" and manual_step in MANUAL_STEPS:
+        category, why = manual_step, MANUAL_STEPS[manual_step][1]
+    elif status == "WAITING_FOR_OWNER":
         category, why = "owner_decision", "An open Decision Inbox question requires owner judgment."
     elif status == "BLOCKED":
         category, why = _blocker(reason)
@@ -280,9 +343,13 @@ def record_run_intervention(
                             if isinstance(p, dict) and p.get("repo_path") == repo_root), {})
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass
-    InterventionStore(auth_dir, nonblocking=True, redactor=redactor).record(
-        category, "Owner input requested" if category == "owner_decision" else "Manual recovery requested",
-        why, run_id=run_id, milestone=milestone, session=session,
+    requested = "Owner input requested" if category == "owner_decision" else "Manual recovery requested"
+    if status == "WAITING_FOR_OWNER" and category in MANUAL_STEPS:
+        requested = MANUAL_STEPS[category][0]
+    store.record(
+        category, requested, why, event_key=event_key, status="waiting" if status == "WAITING_FOR_OWNER" else "blocked",
+        task_summary=MANUAL_STEPS[category][0] if category in MANUAL_STEPS else requested,
+        run_id=run_id, milestone=milestone, session=session,
         project_id=project.get("project_id"), project_uid=project.get("project_uid"),
         automatable=category != "owner_decision",
     )

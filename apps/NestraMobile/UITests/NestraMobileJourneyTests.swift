@@ -96,6 +96,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         let ideas = app.buttons["Saved Ideas"]
         try capture("work", "Work", "Open Work", "Find saved ideas and runs", showing: ideas)
         ideas.tap()
+        ready(app.buttons["Mine"]).tap()
         let explore = app.buttons["Explore"]
         try capture("ideas", "Saved Ideas", "Open Saved Ideas", "Offer Explore on a project idea", showing: explore)
         explore.tap()
@@ -183,6 +184,38 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("hosts", "Hosts & Pairing", "Tap Macs", "Present paired hosts", showing: done)
         done.tap()
         try capture("close_hosts", "Nestra", "Close Hosts", "Restore the thread", showing: resolve)
+    }
+
+    func testInterventionHistory() throws {
+        try launch("intervention_history")
+        ready(work).tap()
+        ready(app.buttons["Saved Ideas"]).tap()
+        let insights = button(containing: "Friction Insights")
+        try capture("overview", "Saved Ideas", "Open Saved Ideas", "Find project interventions", showing: insights)
+        insights.tap()
+        let recent = button(containing: "Recent interventions")
+        try capture("report", "Friction Insights", "Expand project insights",
+                    "Separate repeat blockers and owner judgment", showing: recent)
+        let save = app.buttons["Save as candidate"]
+        XCTAssertEqual(app.buttons.matching(identifier: "Save as candidate").count, 1)
+        recent.tap()
+        let decision = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "Choose planting dates")).firstMatch
+        try capture("history", "Recent interventions", "Expand intervention history",
+                    "Show reason, session and action without inbox answers", showing: decision)
+        ready(app.navigationBars["Recent interventions"].buttons["Done"]).tap()
+        if !save.isHittable { app.swipeUp() }
+        ready(save).tap()
+        let result = app.staticTexts.matching(NSPredicate(
+            format: "label == %@ OR label == %@", "Saved to Candidates. No mission started.", "No new candidate to add."
+        )).firstMatch
+        try capture("saved", "Friction Insights", "Save one candidate",
+                    "Show outcome without starting a mission", showing: result)
+        if !insights.isHittable { app.swipeDown() }
+        ready(insights).tap()
+        ready(app.buttons["Candidates"]).tap()
+        let candidate = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "local calendar")).firstMatch
+        try capture("candidate", "Saved Ideas", "Filter to Candidates", "Offer the idea for review", showing: candidate)
     }
 
     func testNegotiateRecovery() throws {
