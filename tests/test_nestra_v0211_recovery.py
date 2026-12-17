@@ -106,6 +106,10 @@ class TestNegotiationRecovery(unittest.TestCase):
         payload["client_turn_id"] = "resume-2"
         self.assertEqual(_http_json(self.origin, "POST", self.url, token=self.token, payload=payload)[0], 409)
         self.assertEqual(len(list((self.auth / "drafts").glob("*.json"))), 1)
+        history = self.post("Czemu astra unavailable?")
+        self.assertIn("Astra · R1", history["content"])
+        self.assertIn("oba modele zatwierdziły", history["content"])
+        self.assertNotIn("suggested_actions", history)
 
     def test_resume_r2_reuses_exact_draft_and_successful_vote(self):
         self.failing_mode = "negotiate_r2:neon"

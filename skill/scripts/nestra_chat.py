@@ -1998,6 +1998,7 @@ class ChatAndDraftStore:
                         "consensus", "neon_verdict", "astra_verdict", "vetoes", "calls_used", "stage",
                         "diagnostics", "resumable", "resumed")}
                     negotiate_summary["plan_sha256"] = draft["plan_sha256"] if draft else None
+                    negotiate_summary["source_message_id"] = data["source"]
                     self._append_turn_event_if_running(tdir, thread_id, turn_id, "negotiate.summary", negotiate_summary)
                     clean_reply = _trim_cleanly(guard.scrub_text(result["summary"]), _MAX_MESSAGE_CHARS)
                     if draft and result["consensus"] == "approved":
@@ -2052,7 +2053,16 @@ class ChatAndDraftStore:
                 if routed_action == "negotiation_status":
                     # Answer locally from host facts, even if both providers are offline.
                     summary = previous_neg["negotiate_summary"]
-                    details = summary.get("diagnostics") or []
+                    details = list(summary.get("diagnostics") or [])
+                    if summary.get("resumed") and summary.get("source_message_id"):
+                        # A successful resume can have zero failures of its own.
+                        # Explain only attempts belonging to this original request.
+                        details = [
+                            d for msg in prior_messages
+                            for attempt in [msg.get("negotiate_summary") or {}]
+                            if attempt.get("source_message_id") == summary["source_message_id"]
+                            for d in attempt.get("diagnostics", [])
+                        ][-6:]
                     if details:
                         clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
                         if summary.get("consensus") == "veto" and not summary.get("resumable"):
