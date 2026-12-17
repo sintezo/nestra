@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.21.0 — Git-Object Read-Only Agent Tools, Strict Verification Profiles,
+"""Nestra v0.21.1 — Git-Object Read-Only Agent Tools, Strict Verification Profiles,
 Structured Conversational Actions & Host-Side Dual-Model NEGOTIATE Coordinator.
 
 Zero third-party dependencies (Python 3.9+ stdlib).

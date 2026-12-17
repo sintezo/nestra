@@ -219,6 +219,42 @@ class TestNegotiationRecovery(unittest.TestCase):
                 self.assertEqual(adapter.invoke_partner("astra", "negotiate_r1", "test", proc_holder=[]),
                                  (None, expected))
 
+    def test_host_crash_mid_round_then_text_resume(self):
+        # Terminate only an isolated test process. Both R0 answers and one R1
+        # answer must survive even without a terminal SSE event or message.
+        project = self.server.project_registry.get("nestra")
+        node = self.server.node_id
+        code = """
+import os, sys, time, json
+from pathlib import Path
+import nestra_chat as nc
+
+auth, tid, repo, uid, node = sys.argv[1:]
+def run(mode, prompt, limit):
+    if mode == 'negotiate_r1:astra':
+        saved = Path(auth) / 'chat_turns' / tid / 'negotiation.json'
+        while 'r1:neon' not in json.loads(saved.read_text())['results']:
+            time.sleep(.01)
+        os._exit(42)
+    return 'saved reply'
+
+store = nc.ChatAndDraftStore(Path(auth), llm_adapter=nc.HostLLMAdapter(runner=run))
+store.submit_turn(tid, '$nestra first request', node_id=node, project_id='nestra',
+                  project_uid=uid, repo_path=Path(repo), allow_code_read=True)
+time.sleep(8)
+"""
+        result = subprocess.run([sys.executable, "-c", code, str(self.auth), self.tid,
+                                 str(self.repo), project["project_uid"], node],
+                                cwd=Path(nc.__file__).parent, timeout=12)
+        self.assertEqual(result.returncode, 42)
+        self.fail_count = 0
+        completed = self.post("Resume negotiation")
+        self.assertTrue(completed["negotiate_summary"]["resumed"])
+        self.assertEqual(completed["negotiate_summary"]["consensus"], "approved")
+        self.assertEqual(self.counts["negotiate_r0:astra"], 0)
+        self.assertEqual(self.counts["negotiate_r1:neon"], 0)
+        self.assertIn("saved reply", self.prompts[self.failing_mode])
+
     def test_subprocess_failure_classification(self):
         adapter = nc.HostLLMAdapter().for_negotiation(120)
         for code, expected in [(124, "timeout"), (75, "quota"), (1, "process_error"), (0, "empty_response"),
