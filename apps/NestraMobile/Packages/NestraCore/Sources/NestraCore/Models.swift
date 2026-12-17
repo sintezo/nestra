@@ -176,6 +176,84 @@ public struct RegisteredProject: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public enum ConsensusStatus: String, Codable, Hashable, Sendable {
+    case verifiedDual = "verified_dual"
+    case singleModel = "single_model"
+    case divergent = "divergent"
+    case unverified = "unverified"
+}
+
+public struct SeamOptionEvidence: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(reviewer)::\(option)" }
+    public let option: String
+    public let reviewer: String
+    public let verdict: String?
+    public let summary: String
+    public let consequence: String
+    public let evidenceRef: String?
+
+    enum CodingKeys: String, CodingKey {
+        case option, reviewer, verdict, summary, consequence
+        case evidenceRef = "evidence_ref"
+    }
+
+    public init(
+        option: String,
+        reviewer: String,
+        verdict: String? = nil,
+        summary: String,
+        consequence: String,
+        evidenceRef: String? = nil
+    ) {
+        self.option = option
+        self.reviewer = reviewer
+        self.verdict = verdict
+        self.summary = summary
+        self.consequence = consequence
+        self.evidenceRef = evidenceRef
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        option = try c.requiredText(.option)
+        reviewer = try c.requiredText(.reviewer).lowercased()
+        verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
+        summary = try c.requiredText(.summary)
+        consequence = try c.requiredText(.consequence)
+        evidenceRef = try c.decodeIfPresent(String.self, forKey: .evidenceRef)
+    }
+}
+
+public struct SeamComparison: Codable, Hashable, Sendable {
+    public let questionId: String
+    public let consensusStatus: ConsensusStatus
+    public let options: [SeamOptionEvidence]
+
+    enum CodingKeys: String, CodingKey {
+        case questionId = "question_id"
+        case consensusStatus = "consensus_status"
+        case options
+    }
+
+    public init(questionId: String, consensusStatus: ConsensusStatus = .divergent, options: [SeamOptionEvidence]) {
+        self.questionId = questionId
+        self.consensusStatus = consensusStatus
+        self.options = options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try c.requiredText(.questionId)
+        consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .divergent
+        options = try c.decodeIfPresent([SeamOptionEvidence].self, forKey: .options) ?? []
+    }
+
+    public var hasDualOptions: Bool {
+        let distinctReviewers = Set(options.map(\.reviewer))
+        return options.count >= 2 && distinctReviewers.count >= 2
+    }
+}
+
 public struct OpenQuestion: Codable, Equatable, Hashable, Sendable {
     public let questionId: String
     public let prompt: String
@@ -237,6 +315,9 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
     public let approvedAt: String?
     public let rawIsRunning: Bool?
     public let rawSessionsUsed: Int?
+    public let primaryImage: String?
+    public let consensusStatus: ConsensusStatus
+    public let seamComparison: SeamComparison?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -254,6 +335,9 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         case wallUsedS = "wall_used_s"
         case approvedAt = "approved_at"
         case openQuestion = "open_question"
+        case primaryImage = "primary_image"
+        case consensusStatus = "consensus_status"
+        case seamComparison = "seam_comparison"
     }
 
     public init(from decoder: Decoder) throws {
@@ -278,6 +362,9 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         wallUsedS = try c.decodeIfPresent(Double.self, forKey: .wallUsedS)
         approvedAt = try c.decodeIfPresent(String.self, forKey: .approvedAt)
         openQuestion = try c.decodeIfPresent(OpenQuestion.self, forKey: .openQuestion)
+        primaryImage = try c.decodeIfPresent(String.self, forKey: .primaryImage)
+        consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .unverified
+        seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -298,6 +385,9 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         try c.encodeIfPresent(wallUsedS, forKey: .wallUsedS)
         try c.encodeIfPresent(approvedAt, forKey: .approvedAt)
         try c.encodeIfPresent(openQuestion, forKey: .openQuestion)
+        try c.encodeIfPresent(primaryImage, forKey: .primaryImage)
+        try c.encode(consensusStatus, forKey: .consensusStatus)
+        try c.encodeIfPresent(seamComparison, forKey: .seamComparison)
     }
 
     public var isExplicitlyReadyForInitialStart: Bool {
@@ -560,6 +650,9 @@ public struct RunDetail: Codable, Sendable {
     public let committedAnswersByIdem: [String: AnsweredQuestionRecord]
     public let rawIsRunning: Bool?
     public let rawSessionsUsed: Int?
+    public let primaryImage: String?
+    public let consensusStatus: ConsensusStatus
+    public let seamComparison: SeamComparison?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -581,6 +674,9 @@ public struct RunDetail: Codable, Sendable {
         case pendingAnswers = "pending_answers"
         case answeredQuestions = "answered_questions"
         case committedAnswersByIdem = "committed_answers_by_idem"
+        case primaryImage = "primary_image"
+        case consensusStatus = "consensus_status"
+        case seamComparison = "seam_comparison"
     }
 
     public init(from decoder: Decoder) throws {
@@ -618,6 +714,9 @@ public struct RunDetail: Codable, Sendable {
         pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
         answeredQuestions = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .answeredQuestions) ?? [:]
         committedAnswersByIdem = try c.decodeIfPresent([String: AnsweredQuestionRecord].self, forKey: .committedAnswersByIdem) ?? [:]
+        primaryImage = try c.decodeIfPresent(String.self, forKey: .primaryImage)
+        consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .unverified
+        seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -647,6 +746,9 @@ public struct RunDetail: Codable, Sendable {
         try c.encode(pendingAnswers, forKey: .pendingAnswers)
         try c.encode(answeredQuestions, forKey: .answeredQuestions)
         try c.encode(committedAnswersByIdem, forKey: .committedAnswersByIdem)
+        try c.encodeIfPresent(primaryImage, forKey: .primaryImage)
+        try c.encode(consensusStatus, forKey: .consensusStatus)
+        try c.encodeIfPresent(seamComparison, forKey: .seamComparison)
     }
 
     /// Strict fail-closed readiness predicate for initial Start / Retry Start:
@@ -747,6 +849,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public let openQuestion: OpenQuestion
     public let decisionState: String
     public let pendingAnswers: [PendingInboxAnswer]
+    public let seamComparison: SeamComparison?
+    public let consensusStatus: ConsensusStatus
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -757,6 +861,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         case openQuestion = "open_question"
         case decisionState = "decision_state"
         case pendingAnswers = "pending_answers"
+        case seamComparison = "seam_comparison"
+        case consensusStatus = "consensus_status"
     }
 
     public init(from decoder: Decoder) throws {
@@ -769,6 +875,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         openQuestion = try c.decode(OpenQuestion.self, forKey: .openQuestion)
         decisionState = try c.decodeIfPresent(String.self, forKey: .decisionState) ?? "open"
         pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
+        seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
+        consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .unverified
     }
 }
 
