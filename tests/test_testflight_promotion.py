@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
+import json
 import os
 import plistlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UPLOAD_SCRIPT = ROOT / "apps" / "NestraMobile" / "scripts" / "upload_testflight.sh"
+DISTRIBUTE_SCRIPT = ROOT / "apps" / "NestraMobile" / "scripts" / "distribute_testflight.py"
 PROMOTE_SCRIPT = ROOT / "scripts" / "promote-testflight.sh"
 WORKFLOW_FILE = ROOT / ".github" / "workflows" / "testflight.yml"
 
@@ -25,8 +32,9 @@ def _make_executable(path: Path, content: str) -> Path:
 
 def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    for k in ("APPLE_TEAM_ID", "APPLE_BUNDLE_ID", "ASC_KEY_PATH", "ASC_KEY_ID", "ASC_ISSUER_ID"):
+    for k in ("APPLE_TEAM_ID", "APPLE_BUNDLE_ID", "ASC_KEY_PATH", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_INTERNAL_GROUP", "ASC_API_BASE"):
         env.pop(k, None)
+    env["ASC_CONFIG_PATH"] = ""
     if extra:
         env.update(extra)
     return env
@@ -362,6 +370,190 @@ raise SystemExit(0)
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), "1")
+
+    def test_asc_internal_distribute_jwt_polling_and_external_group_refusal(self) -> None:
+        """Verify ES256 JWT generation, PROCESSING->VALID polling, internal group assignment, and external refusal."""
+        sys.path.insert(0, str(DISTRIBUTE_SCRIPT.parent))
+        import distribute_testflight as dt
+
+        # 1) Generate ephemeral P-256 key (.p8) and verify ES256 JWT structure + OpenSSL cryptographic signature
+        p8_path = self.tmp / "AuthKey_TEST1234AB.p8"
+        pub_path = self.tmp / "pub.pem"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(p8_path)], check=True, capture_output=True)
+        subprocess.run(["openssl", "ec", "-in", str(p8_path), "-pubout", "-out", str(pub_path)], check=True, capture_output=True)
+
+        issuer = "11111111-2222-3333-4444-555555555555"
+        token = dt.build_asc_jwt(p8_path, "TEST1234AB", issuer, now=1_700_000_000)
+        parts = token.split(".")
+        self.assertEqual(len(parts), 3)
+
+        def b64d(seg: str) -> bytes:
+            return base64.urlsafe_b64decode(seg + "=" * ((4 - len(seg) % 4) % 4))
+
+        hdr = json.loads(b64d(parts[0]))
+        claims = json.loads(b64d(parts[1]))
+        raw_sig = b64d(parts[2])
+        self.assertEqual(hdr, {"alg": "ES256", "kid": "TEST1234AB", "typ": "JWT"})
+        self.assertEqual(claims["iss"], issuer)
+        self.assertEqual(claims["aud"], "appstoreconnect-v1")
+        self.assertEqual(claims["exp"] - claims["iat"], 1140)
+        self.assertEqual(len(raw_sig), 64)
+
+        # Re-encode P1363 raw signature to DER and verify with OpenSSL public key
+        def int_der(val: bytes) -> bytes:
+            stripped = val.lstrip(b"\x00") or b"\x00"
+            if stripped[0] & 0x80:
+                stripped = b"\x00" + stripped
+            return bytes([0x02, len(stripped)]) + stripped
+
+        r_der = int_der(raw_sig[:32])
+        s_der = int_der(raw_sig[32:])
+        sig_der = bytes([0x30, len(r_der) + len(s_der)]) + r_der + s_der
+        sig_file = self.tmp / "sig.der"
+        sig_file.write_bytes(sig_der)
+        verify = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-verify", str(pub_path), "-signature", str(sig_file)],
+            input=f"{parts[0]}.{parts[1]}".encode("ascii"),
+            capture_output=True,
+        )
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+
+        # 2) Mock App Store Connect HTTP server: PROCESSING -> VALID -> POST internal group; refuse external group
+        state = {"polls": 0, "assigned": [], "auth_headers": [], "fail_state": None}
+
+        class MockASC(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def _send(self, code: int, obj: dict | None = None) -> None:
+                self.send_response(code)
+                if obj is not None:
+                    raw = json.dumps(obj).encode("utf-8")
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                else:
+                    self.end_headers()
+
+            def do_GET(self) -> None:  # noqa: N802
+                state["auth_headers"].append(self.headers.get("Authorization", ""))
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == "/v1/apps":
+                    self._send(200, {"data": [{"id": "app-1", "attributes": {"bundleId": "dev.example.nestra"}}]})
+                    return
+                if parsed.path == "/v1/apps/app-1/betaGroups":
+                    self._send(200, {"data": [
+                        {"id": "grp-int", "attributes": {"name": "PR", "isInternalGroup": True}},
+                        {"id": "grp-ext", "attributes": {"name": "PublicBeta", "isInternalGroup": False}},
+                    ]})
+                    return
+                if parsed.path == "/v1/builds":
+                    state["polls"] += 1
+                    pstate = state["fail_state"] or ("PROCESSING" if state["polls"] == 1 else "VALID")
+                    self._send(200, {"data": [{"id": "build-22", "attributes": {"version": "22", "processingState": pstate}}]})
+                    return
+                self._send(404, {"errors": [{"detail": "not found"}]})
+
+            def do_POST(self) -> None:  # noqa: N802
+                ln = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(ln).decode("utf-8"))
+                state["assigned"].append((self.path, body))
+                self._send(204)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockASC)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            # External group MUST fail closed with zero POSTs!
+            p_ext = subprocess.run(
+                [
+                    sys.executable, str(DISTRIBUTE_SCRIPT),
+                    "--bundle-id", "dev.example.nestra",
+                    "--version", "0.21.0",
+                    "--build", "22",
+                    "--group", "PublicBeta",
+                    "--key-path", str(p8_path),
+                    "--key-id", "TEST1234AB",
+                    "--issuer-id", issuer,
+                    "--asc-config", "",
+                    "--api-base", base,
+                    "--poll-interval-seconds", "0.05",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_ext.returncode, 0)
+            self.assertIn("external TestFlight group", p_ext.stderr)
+            self.assertEqual(state["assigned"], [])
+
+            # Internal group via ~/.nestra/asc.json config -> polls PROCESSING -> VALID -> assigns build-22!
+            asc_cfg = self.tmp / "asc.json"
+            asc_cfg.write_text(json.dumps({
+                "key_path": str(p8_path),
+                "key_id": "TEST1234AB",
+                "issuer_id": issuer,
+                "group": "PR",
+                "bundle_id": "dev.example.nestra",
+            }), encoding="utf-8")
+            p_ok = subprocess.run(
+                [
+                    sys.executable, str(DISTRIBUTE_SCRIPT),
+                    "--version", "0.21.0",
+                    "--build", "22",
+                    "--asc-config", str(asc_cfg),
+                    "--api-base", base,
+                    "--poll-interval-seconds", "0.05",
+                    "--json",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            out = json.loads(p_ok.stdout)
+            self.assertTrue(out["ok"])
+            self.assertTrue(out["internal_only"])
+            self.assertEqual(out["group_name"], "PR")
+            self.assertEqual(out["build_id"], "build-22")
+            self.assertEqual(state["polls"], 2)
+            self.assertEqual(len(state["assigned"]), 1)
+            self.assertEqual(state["assigned"][0][0], "/v1/betaGroups/grp-int/relationships/builds")
+            self.assertTrue(all(h.startswith("Bearer ") for h in state["auth_headers"]))
+
+            # INVALID processingState fails fast
+            state["fail_state"] = "INVALID"
+            p_inv = subprocess.run(
+                [
+                    sys.executable, str(DISTRIBUTE_SCRIPT),
+                    "--version", "0.21.0",
+                    "--build", "22",
+                    "--asc-config", str(asc_cfg),
+                    "--api-base", base,
+                    "--poll-interval-seconds", "0.05",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p_inv.returncode, 0)
+            self.assertIn("INVALID", p_inv.stderr)
+
+            # upload_testflight.sh --group PR --upload WITHOUT .p8 credentials fails closed before archiving
+            p_no_p8 = subprocess.run(
+                [
+                    "bash", str(UPLOAD_SCRIPT),
+                    "--team-id", "ABCDE12345",
+                    "--bundle-id", "dev.example.nestra",
+                    "--version", "0.21.0",
+                    "--build", "22",
+                    "--group", "PR",
+                    "--upload",
+                ],
+                env=_clean_env(),
+                capture_output=True, text=True,
+            )
+            self.assertEqual(p_no_p8.returncode, 2)
+            self.assertIn("requires App Store Connect API (.p8)", p_no_p8.stderr)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
