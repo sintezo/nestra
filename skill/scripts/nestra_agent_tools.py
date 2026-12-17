@@ -11,7 +11,7 @@ import re
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,7 +24,7 @@ MAX_TOTAL_OPS = 8
 MAX_TOOL_BYTES = 32 * 1024
 MAX_READ_LINES = 120
 DEFAULT_NEGOTIATE_BUDGET_S = 300.0
-MAX_NEGOTIATE_CALLS = 7
+MAX_NEGOTIATE_CALLS = 9  # seven primary calls + at most two retries
 
 _SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@-]{0,160}$")
 _SAFE_GLOB_RE = re.compile(r"^[A-Za-z0-9_.*?-]{1,80}$")
@@ -626,268 +626,235 @@ def _extract_json_block(raw: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def run_mobile_negotiate(
+# Keep the original callback interface for standalone users.
+def run_mobile_negotiate(*, invoke_partner, build_canonical_plan, **kwargs) -> dict[str, Any]:
+    return coordinate_mobile_negotiation(
+        invoke_partner=lambda name, stage, prompt, limit: invoke_partner(name, stage, prompt),
+        build_canonical_plan=lambda vision, limit: build_canonical_plan(vision),
+        **kwargs,
+    )
+
+
+_FAILURE_LABELS = {
+    "timeout": ("przekroczono limit czasu", "time limit exceeded"),
+    "quota": ("osiągnięto limit dostawcy", "provider limit reached"),
+    "empty_response": ("brak treści odpowiedzi", "empty response"),
+    "invalid_response": ("niepoprawny format odpowiedzi", "invalid response format"),
+    "process_error": ("błąd procesu na Macu", "process error on the Mac"),
+    "missing_binary": ("brakuje programu na Macu", "missing program on the Mac"),
+    "disabled": ("modele są wyłączone na Macu", "models disabled on the Mac"),
+    "recursion_guard": ("zablokowano zagnieżdżone wywołanie", "nested invocation blocked"),
+    "budget_exhausted": ("wykorzystano budżet negocjacji", "negotiation budget exhausted"),
+    "unavailable": ("brak odpowiedzi, przyczyna nieznana", "no response, reason unknown"),
+    "stale_context": ("zmienił się projekt lub wygasł zapis", "project changed or saved progress expired"),
+}
+
+
+def explain_failure(detail: dict[str, Any], polish: bool) -> str:
+    name = {"planner": "Plan", "neon": "Neon", "astra": "Astra"}.get(detail["partner"], "Nestra")
+    reason = _FAILURE_LABELS[detail["reason"]][0 if polish else 1]
+    elapsed = detail["elapsed_s"]
+    limit = detail["limit_s"]
+    attempt = "próba" if polish else "attempt"
+    return f"{name} · {detail['stage'].upper()} — {reason} ({elapsed:g} s / {limit:g} s, {attempt} {detail['attempt']})."
+
+
+def coordinate_mobile_negotiation(
     *,
     topic: str,
     conversation_json: str,
     repo_evidence: str,
-    invoke_partner: Callable[[str, str, str], tuple[str | None, str]],
-    build_canonical_plan: Callable[[str], tuple[dict[str, Any] | None, str]],
+    invoke_partner: Callable[[str, str, str, float], tuple[str | None, str]],
+    build_canonical_plan: Callable[[str, float], tuple[dict[str, Any] | None, str]],
     emit_activity: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     budget_s: float = DEFAULT_NEGOTIATE_BUDGET_S,
     polish: bool = True,
+    saved: dict[str, Any] | None = None,
+    checkpoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Run bounded host-side Neon x Astra NEGOTIATE (R0 parallel -> R1 cross-offer -> R2 dual sign-off on plan_sha256).
+    """One bounded attempt, including synthesis and retries. Only the coordinator writes progress."""
+    deadline = time.monotonic() + budget_s
+    results = dict(saved or {})
+    diagnostics: list[dict[str, Any]] = []
+    calls = retries = 0
+    stage = "r0"
 
-    `invoke_partner(partner_name, stage, prompt) -> (text, status)` runs Neon or Astra in read-only mode.
-    Returns dict with:
-      - `consensus`: `"approved" | "veto" | "single_model" | "unavailable"`
-      - `summary`: concise owner-facing summary
-      - `neon_verdict`, `astra_verdict`
-      - `vetoes`: list[str]
-      - `draft`: canonical draft dict if consensus == "approved", else None
-      - `calls_used`: int
-    """
-    t0 = time.monotonic()
-    calls_used = 0
+    def check_cancel() -> None:
+        if cancel_check and cancel_check():
+            raise InterruptedError("cancelled")
 
-    def _stopped() -> bool:
-        return bool(cancel_check and cancel_check())
-
-    def _budget_left() -> bool:
-        return (time.monotonic() - t0) < budget_s and calls_used < MAX_NEGOTIATE_CALLS
-
-    def _emit(pl_txt: str, en_txt: str) -> None:
+    def emit(pl: str, en: str) -> None:
         if emit_activity:
-            emit_activity(pl_txt if polish else en_txt)
+            emit_activity(pl if polish else en)
 
-    if _stopped():
-        raise InterruptedError("cancelled")
+    def finish(consensus, message, neon, astra, *, vetoes=None, draft=None, resumable=False):
+        check_cancel()
+        return dict(consensus=consensus, summary=message, neon_verdict=neon, astra_verdict=astra,
+                    vetoes=vetoes or [], draft=draft, calls_used=calls, stage=stage,
+                    diagnostics=diagnostics, resumable=resumable, resumed=saved is not None)
 
-    # Round 0: Parallel independent Neon & Astra proposals
-    _emit("NEGOTIATE R0: Neon i Astra tworzą niezależne propozycje…", "NEGOTIATE R0: Neon & Astra drafting independent proposals…")
-    def _r0_prompt(partner: str) -> str:
-        return (
-            f"You are {partner} in Nestra NEGOTIATE Round 0 (read-only). Propose a concise, concrete architecture & scope "
-            "for the owner's request based ONLY on the quoted conversation and verified repository evidence. "
-            "State key risks and non-goals in max 10 short lines.\n"
-            f"OWNER TOPIC: {topic}\nCONVERSATION: {conversation_json}\nREPO EVIDENCE:\n{repo_evidence[:6000]}\n"
-        )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_neon = pool.submit(invoke_partner, "neon", "negotiate_r0", _r0_prompt("Neon"))
-        f_astra = pool.submit(invoke_partner, "astra", "negotiate_r0", _r0_prompt("Astra"))
-        neon_r0, neon_st = f_neon.result()
-        astra_r0, astra_st = f_astra.result()
-    calls_used += 2
+    def attempt(name, prompt, limit):
+        check_cancel()
+        start = time.monotonic()
+        try:
+            if name == "planner":
+                value, status = build_canonical_plan(prompt, limit)
+            else:
+                value, status = invoke_partner(name, "negotiate_" + stage, prompt, limit)
+        except InterruptedError:
+            raise
+        except (TimeoutError, subprocess.TimeoutExpired):
+            value, status = None, "timeout"
+        except (OSError, subprocess.SubprocessError):
+            value, status = None, "process_error"
+        elapsed = time.monotonic() - start
+        if status == "cancelled":
+            raise InterruptedError("cancelled")
+        if status == "llm":
+            if not value or (isinstance(value, str) and not value.strip()):
+                status = "empty_response"
+            elif stage == "r2":
+                vote = _extract_json_block(value)
+                if not vote or vote.get("verdict") not in ("APPROVE", "VETO"):
+                    status = "invalid_response"
+                else:
+                    # Keep only a structured decision and a short owner-facing explanation.
+                    value = {k: str(vote.get(k) or "")[:240] for k in ("verdict", "plan_sha256", "summary", "veto_reason")}
+            elif name != "planner":
+                value = value.strip()[:2500]
+        return value, status, round(elapsed, 2)
 
-    if _stopped():
-        raise InterruptedError("cancelled")
+    def run_stage(prompts):
+        nonlocal calls, retries
+        check_cancel()
+        missing = {n: p for n, p in prompts.items() if stage + ":" + n not in results}
+        if not missing:
+            return None
+        failures = {}
+        # Parallel partners share wall time. Reserve time for subsequent phases,
+        # releasing that reserve as we advance. Never extend the outer deadline.
+        cap, reserve = {"r0": (100, 120), "r1": (120, 65), "plan": (100, 30), "r2": (90, 0)}[stage]
+        for number in (1, 2):
+            check_cancel()
+            left = deadline - time.monotonic()
+            limit = min(cap, left - min(reserve, left * 0.4))
+            if left <= 0 or calls + len(missing) > MAX_NEGOTIATE_CALLS:
+                break
+            if number == 2:
+                if limit < 5:
+                    break
+                for name in missing:
+                    emit(f"Ponawiam {stage.upper()} · {name.title()}…", f"Retrying {stage.upper()} · {name.title()}…")
+                retries += len(missing)
+            calls += len(missing)
+            with ThreadPoolExecutor(max_workers=len(missing)) as pool:
+                tasks = {pool.submit(attempt, name, prompt, limit): name for name, prompt in missing.items()}
+                for future in as_completed(tasks):
+                    name = tasks[future]
+                    value, status, elapsed = future.result()
+                    check_cancel()
+                    if time.monotonic() >= deadline:
+                        status = "budget_exhausted"
+                    if status == "llm":
+                        results[stage + ":" + name] = value
+                        failures.pop(name, None)
+                        if checkpoint:
+                            checkpoint(results)
+                    else:
+                        detail = dict(partner=name, stage=stage, attempt=number, elapsed_s=elapsed,
+                                      limit_s=round(limit, 2), reason=status if status in _FAILURE_LABELS else "unavailable")
+                        failures[name] = detail
+                        diagnostics.append(detail)
+            # Retry a transient failure once, never a veto, quota or configuration error.
+            retry = [n for n, d in failures.items() if d["reason"] in ("timeout", "empty_response", "invalid_response")]
+            missing = {n: prompts[n] for n in retry[:2 - retries]}
+            if not missing:
+                break
 
-    neon_ok = neon_st == "llm" and bool((neon_r0 or "").strip())
-    astra_ok = astra_st == "llm" and bool((astra_r0 or "").strip())
-    if not neon_ok and not astra_ok:
-        return {
-            "consensus": "unavailable",
-            "summary": "Oba modele (Neon i Astra) są obecnie niedostępne — nie udało się przeprowadzić NEGOTIATE." if polish else "Both Neon and Astra are currently unavailable.",
-            "neon_verdict": "unavailable",
-            "astra_verdict": "unavailable",
-            "vetoes": [],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-    if not neon_ok or not astra_ok:
-        avail = "Neon" if neon_ok else "Astra"
-        missing = "Astra" if neon_ok else "Neon"
-        avail_text = (neon_r0 if neon_ok else astra_r0) or ""
-        return {
-            "consensus": "single_model",
-            "summary": (
-                f"Brak pełnego konsensusu — partner **{missing}** jest niedostępny. Propozycja **{avail}**:\n\n{avail_text[:1200]}"
-                if polish
-                else f"No dual consensus — partner **{missing}** is unavailable. **{avail}** proposal:\n\n{avail_text[:1200]}"
-            ),
-            "neon_verdict": "single_model" if neon_ok else "unavailable",
-            "astra_verdict": "single_model" if astra_ok else "unavailable",
-            "vetoes": [],
-            "draft": None,
-            "calls_used": calls_used,
-        }
+        if time.monotonic() >= deadline or (not failures and any(stage + ":" + n not in results for n in prompts)):
+            if not diagnostics or diagnostics[-1]["reason"] != "budget_exhausted":
+                diagnostics.append(dict(partner=next(iter(prompts)), reason="budget_exhausted", stage=stage,
+                                        attempt=1, elapsed_s=round(budget_s, 2), limit_s=budget_s))
+            return finish("veto", explain_failure(diagnostics[-1], polish), "timeout", "timeout",
+                          vetoes=["budget_exhausted"], resumable=True)
+        if failures:
+            message = "\n".join(explain_failure(d, polish) for d in failures.values())
+            if stage == "plan":
+                return finish("veto", message, "plan_failed", "plan_failed",
+                              vetoes=["canonical_plan_failed"], resumable=True)
+            return finish("single_model" if len(failures) == 1 else "unavailable", message,
+                          "unavailable" if "neon" in failures else "ok",
+                          "unavailable" if "astra" in failures else "ok", resumable=True)
+        return None
 
-    if not _budget_left():
-        return {
-            "consensus": "veto",
-            "summary": "Przekroczono budżet czasu NEGOTIATE przed rundą 1." if polish else "NEGOTIATE time budget exhausted before Round 1.",
-            "neon_verdict": "timeout",
-            "astra_verdict": "timeout",
-            "vetoes": ["budget_exhausted"],
-            "draft": None,
-            "calls_used": calls_used,
-        }
+    check_cancel()
+    if saved is not None:
+        emit("Wznawiam negocjacje z zapisu…", "Resuming saved negotiation…")
+    partners = ("neon", "astra")
+    if any("r0:" + name not in results for name in partners):
+        emit("NEGOTIATE R0: niezależne propozycje…", "NEGOTIATE R0: independent proposals…")
+    failure = run_stage({name: (
+        f"You are {name.title()} in Nestra NEGOTIATE Round 0 (read-only). Propose a concise, concrete architecture & scope "
+        "for the owner's request based ONLY on the quoted conversation and verified repository evidence. "
+        "State key risks and non-goals in max 10 short lines.\n"
+        f"OWNER TOPIC: {topic}\nCONVERSATION: {conversation_json}\nREPO EVIDENCE:\n{repo_evidence[:6000]}\n"
+    ) for name in partners})
+    if failure:
+        return failure
 
-    # Round 1: Parallel Cross-Offer / Veto resolution
-    _emit("NEGOTIATE R1: Neon × Astra konfrontują propozycje…", "NEGOTIATE R1: Neon × Astra cross-reviewing proposals…")
-    r1_prompt_neon = (
-        "You are Neon in Nestra NEGOTIATE Round 1. Review Astra's independent proposal. "
+    stage = "r1"
+    if any("r1:" + name not in results for name in partners):
+        emit("NEGOTIATE R1: konfrontacja propozycji…", "NEGOTIATE R1: cross-review…")
+    failure = run_stage({name: (
+        f"You are {name.title()} in Nestra NEGOTIATE Round 1. Review {other.title()}'s independent proposal. "
         "Respond concisely with ADOPT / DEFEND / VETO (only P1 blockers) / COUNTER-OFFER.\n"
-        f"YOUR R0:\n{neon_r0[:2500]}\n\nASTRA R0:\n{astra_r0[:2500]}\n"
+        f"YOUR R0:\n{results['r0:' + name]}\n\n{other.upper()} R0:\n{results['r0:' + other]}\n"
+    ) for name, other in (("astra", "neon"), ("neon", "astra"))})
+    if failure:
+        return failure
+
+    stage = "plan"
+    if "plan:planner" not in results:
+        emit("Tworzę wspólny plan…", "Drafting a joint plan…")
+    vision = (
+        f"Synthesize the agreed Neon x Astra architecture for: {' '.join(topic.split())[:550]}\n"
+        f"NEON R1:\n{results['r1:neon'][:850]}\nASTRA R1:\n{results['r1:astra'][:850]}\n"
     )
-    r1_prompt_astra = (
-        "You are Astra in Nestra NEGOTIATE Round 1. Review Neon's independent proposal. "
-        "Respond concisely with ADOPT / DEFEND / VETO (only P1 blockers) / COUNTER-OFFER.\n"
-        f"YOUR R0:\n{astra_r0[:2500]}\n\nNEON R0:\n{neon_r0[:2500]}\n"
-    )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_n1 = pool.submit(invoke_partner, "neon", "negotiate_r1", r1_prompt_neon)
-        f_a1 = pool.submit(invoke_partner, "astra", "negotiate_r1", r1_prompt_astra)
-        neon_r1, n1_st = f_n1.result()
-        astra_r1, a1_st = f_a1.result()
-    calls_used += 2
+    failure = run_stage({"planner": vision})
+    if failure:
+        return failure
 
-    if _stopped():
-        raise InterruptedError("cancelled")
-    if n1_st != "llm" or a1_st != "llm":
-        return {
-            "consensus": "single_model",
-            "summary": "Partner przerwał w trakcie Rundy 1 NEGOTIATE — brak pełnego konsensusu." if polish else "A partner dropped during NEGOTIATE Round 1 — no full consensus.",
-            "neon_verdict": "ok" if n1_st == "llm" else "unavailable",
-            "astra_verdict": "ok" if a1_st == "llm" else "unavailable",
-            "vetoes": [],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-    if not _budget_left():
-        return {
-            "consensus": "veto",
-            "summary": "Przekroczono budżet czasu NEGOTIATE po Rundzie 1." if polish else "NEGOTIATE time budget exhausted after Round 1.",
-            "neon_verdict": "timeout",
-            "astra_verdict": "timeout",
-            "vetoes": ["budget_exhausted"],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-
-    # Round 2: Build ONE canonical plan and obtain TWO independent APPROVE/VETO votes bound to identical plan_sha256!
-    _emit("NEGOTIATE R2: buduję kanoniczny plan do obustronnego sign-off…", "NEGOTIATE R2: building canonical plan for dual sign-off…")
-    topic_short = " ".join((topic or "").split())[:550]
-    synthesis_vision = (
-        f"Synthesize the agreed Neon x Astra architecture for: {topic_short}\n"
-        f"NEON R1:\n{(neon_r1 or '')[:850]}\nASTRA R1:\n{(astra_r1 or '')[:850]}\n"
-    )
-    draft, plan_st = build_canonical_plan(synthesis_vision)
-    calls_used += 1
-
-    if _stopped():
-        raise InterruptedError("cancelled")
-    if draft is None or plan_st != "llm":
-        return {
-            "consensus": "veto",
-            "summary": "Nie udało się zbudować kanonicznego planu po Rundzie 1." if polish else "Could not build a canonical plan after Round 1.",
-            "neon_verdict": "plan_failed",
-            "astra_verdict": "plan_failed",
-            "vetoes": ["canonical_plan_failed"],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-
-    if not _budget_left():
-        return {
-            "consensus": "veto",
-            "summary": "Przekroczono budżet czasu NEGOTIATE przed głosowaniem R2." if polish else "NEGOTIATE time budget exhausted before Round 2 vote.",
-            "neon_verdict": "timeout",
-            "astra_verdict": "timeout",
-            "vetoes": ["budget_exhausted"],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-
-    plan_sha = str(draft["plan_sha256"])
-    # Never truncate the canonical plan for R2 sign-off: both partners MUST review every milestone & criterion!
+    draft = results["plan:planner"]
+    plan_sha = draft["plan_sha256"]
     plan_json = json.dumps(draft["plan"], ensure_ascii=False)
-    _emit("NEGOTIATE R2: niezależne głosowanie Neon × Astra nad hashem planu…", "NEGOTIATE R2: independent Neon × Astra sign-off on plan hash…")
-
-    def _vote_prompt(partner: str) -> str:
-        return (
-            f"You are {partner} in Nestra NEGOTIATE Round 2 Final Sign-Off. Review this COMPLETE canonical plan bound to "
-            f"plan_sha256={plan_sha}. Output JSON ONLY: "
-            '{"verdict": "APPROVE" | "VETO", "plan_sha256": "<exact_hash>", "summary": "<1-2 concise lines>", "veto_reason": "<if VETO else empty>"}.\n'
-            f"CANONICAL PLAN:\n{plan_json}\n"
-        )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_nv = pool.submit(invoke_partner, "neon", "negotiate_r2", _vote_prompt("Neon"))
-        f_av = pool.submit(invoke_partner, "astra", "negotiate_r2", _vote_prompt("Astra"))
-        nv_raw, nv_st = f_nv.result()
-        av_raw, av_st = f_av.result()
-    calls_used += 2
-
-    if _stopped():
-        raise InterruptedError("cancelled")
-    if (time.monotonic() - t0) > budget_s:
-        return {
-            "consensus": "veto",
-            "summary": "Przekroczono budżet czasu NEGOTIATE podczas głosowania R2." if polish else "NEGOTIATE time budget exhausted during Round 2 vote.",
-            "neon_verdict": "timeout",
-            "astra_verdict": "timeout",
-            "vetoes": ["budget_exhausted"],
-            "draft": None,
-            "calls_used": calls_used,
-        }
-
-    def _parse_vote(raw: str | None, st: str) -> tuple[str, str, str]:
-        if st != "llm" or not raw:
-            return "UNAVAILABLE", "", "partner_unavailable"
-        obj = _extract_json_block(raw)
-        if obj:
-            v = str(obj.get("verdict") or "").strip().upper()
-            v_sha = str(obj.get("plan_sha256") or "").strip()
-            summ = str(obj.get("summary") or "").strip()
-            reason = str(obj.get("veto_reason") or "").strip()
-            if v == "APPROVE" and v_sha == plan_sha:
-                return "APPROVE", summ, ""
-            if v == "APPROVE" and v_sha != plan_sha:
-                return "VETO", summ, "plan_sha256_mismatch"
-            return "VETO", summ, reason or "partner_veto"
-        up = raw.upper()
-        if "SIGN_OFF: APPROVE" in up and plan_sha[:12].upper() in up and "VETO" not in up:
-            return "APPROVE", raw.strip()[:240], ""
-        return "VETO", raw.strip()[:240], raw.strip()[:240]
-
-    n_verdict, n_summ, n_veto = _parse_vote(nv_raw, nv_st)
-    a_verdict, a_summ, a_veto = _parse_vote(av_raw, av_st)
-
-    if n_verdict == "APPROVE" and a_verdict == "APPROVE":
-        summary_lines = [
-            f"**Konsensus Neon × Astra (`APPROVE`)** — `{plan_sha[:12]}`" if polish else f"**Neon × Astra Consensus (`APPROVE`)** — `{plan_sha[:12]}`",
-            f"- **{'Cel' if polish else 'Goal'}:** {draft['plan']['goal']}",
-        ]
-        if n_summ:
-            summary_lines.append(f"- **Neon:** {n_summ[:220]}")
-        if a_summ:
-            summary_lines.append(f"- **Astra:** {a_summ[:220]}")
-        return {
-            "consensus": "approved",
-            "summary": "\n".join(summary_lines),
-            "neon_verdict": "APPROVE",
-            "astra_verdict": "APPROVE",
-            "vetoes": [],
-            "draft": draft,
-            "calls_used": calls_used,
-        }
-
-    vetoes = [v for v in (f"Neon: {n_veto}" if n_veto else "", f"Astra: {a_veto}" if a_veto else "") if v]
-    if "UNAVAILABLE" in (n_verdict, a_verdict):
-        consensus_kind = "single_model"
-        header = "Brak pełnego konsensusu — jeden z partnerów nie odpowiedział w R2." if polish else "No full consensus — one partner was unavailable in R2."
-    else:
-        consensus_kind = "veto"
-        header = "**Rozbieżność w NEGOTIATE (VETO)** — wymagana decyzja właściciela:" if polish else "**NEGOTIATE VETO** — owner decision needed:"
-    body = "\n".join([header, *[f"- {v}" for v in vetoes]])
-    return {
-        "consensus": consensus_kind,
-        "summary": body,
-        "neon_verdict": n_verdict,
-        "astra_verdict": a_verdict,
-        "vetoes": vetoes,
-        "draft": None,
-        "calls_used": calls_used,
-    }
+    stage = "r2"
+    emit("NEGOTIATE R2: głosowanie nad planem…", "NEGOTIATE R2: independent sign-off…")
+    failure = run_stage({name: (
+        f"You are {name.title()} in Nestra NEGOTIATE Round 2 Final Sign-Off. Review this COMPLETE canonical plan bound to "
+        f"plan_sha256={plan_sha}. Output JSON ONLY: "
+        '{"verdict": "APPROVE" | "VETO", "plan_sha256": "<exact_hash>", "summary": "<1-2 concise lines>", "veto_reason": "<if VETO else empty>"}.\n'
+        f"CANONICAL PLAN:\n{plan_json}\n"
+    ) for name in partners})
+    votes, vetoes, summaries = [], [], []
+    for name in partners:
+        vote = results.get("r2:" + name)
+        if not vote:
+            votes.append("UNAVAILABLE")
+            continue
+        if vote["verdict"] != "APPROVE" or vote["plan_sha256"] != plan_sha:
+            reason = "plan_sha256_mismatch" if vote["plan_sha256"] != plan_sha else vote["veto_reason"] or "partner_veto"
+            vetoes.append(f"{name.title()}: {reason}")
+            votes.append("VETO")
+        else:
+            votes.append("APPROVE")
+            if vote["summary"]:
+                summaries.append(f"- **{name.title()}:** {vote['summary'][:220]}")
+    if vetoes:
+        header = "Rozbieżność w negocjacjach (VETO)" if polish else "Negotiation veto"
+        return finish("veto", "\n".join([header, *vetoes]), *votes, vetoes=vetoes)
+    if failure:
+        return failure
+    header = "**Konsensus Neon × Astra (APPROVE)**" if polish else "**Neon × Astra consensus (APPROVE)**"
+    goal = f"- **{'Cel' if polish else 'Goal'}:** {draft['plan']['goal']}"
+    return finish("approved", "\n".join([header, goal, *summaries]), *votes, draft=draft)
