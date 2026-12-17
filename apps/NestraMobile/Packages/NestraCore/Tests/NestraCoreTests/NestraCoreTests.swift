@@ -2354,5 +2354,28 @@ extension NestraCoreTests {
         XCTAssertEqual(ev.seq, 5)
         XCTAssertEqual(ev.planCard?.milestoneCount, 3)
         XCTAssertEqual(ev.planCard?.executionGate, "ready")
+
+        let draftJSON = """
+        {
+          "draft_id": "draft_0123456789abcdef",
+          "version": 1,
+          "immutable": true,
+          "node_id": "node-1",
+          "project_id": "demo",
+          "base_commit": "\(String(repeating: "b", count: 40))",
+          "plan_sha256": "\(String(repeating: "c", count: 64))",
+          "planner_status": "llm",
+          "goal": "Manual check review",
+          "milestones": [{"id": "M1", "title": "Step", "task": "Run", "covers": ["C1"], "risk": [], "check": ["bash", "-c", "echo hi"]}],
+          "criteria": [{"id": "C1", "text": "Passes", "check": ["python3", "-m", "unittest"], "behavioral": true}],
+          "secrets": [],
+          "approved": false,
+          "execution_gate": "manual_review_required",
+          "execution_gate_reason": "Custom verification checks require review before auto-run (M1: bash)."
+        }
+        """
+        let draft = try decoder.decode(PlanDraft.self, from: Data(draftJSON.utf8))
+        XCTAssertEqual(draft.executionGate, "manual_review_required")
+        XCTAssertEqual(draft.milestones.first?.check, ["bash", "-c", "echo hi"])
     }
 }

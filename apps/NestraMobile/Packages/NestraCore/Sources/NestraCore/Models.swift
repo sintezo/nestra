@@ -431,13 +431,14 @@ public struct MilestoneView: Codable, Identifiable, Hashable, Sendable {
     public let task: String
     public let covers: [String]
     public let risk: [String]
+    public let check: [String]?
     public let status: String
     public let commitSha: String?
     public let attempt: Int
     public let lastError: String
 
     enum CodingKeys: String, CodingKey {
-        case id, title, task, covers, risk, status, attempt
+        case id, title, task, covers, risk, check, status, attempt
         case commitSha = "commit_sha"
         case lastError = "last_error"
     }
@@ -449,6 +450,7 @@ public struct MilestoneView: Codable, Identifiable, Hashable, Sendable {
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
         covers = try c.decodeIfPresent([String].self, forKey: .covers) ?? []
         risk = try c.decodeIfPresent([String].self, forKey: .risk) ?? []
+        check = try c.decodeIfPresent([String].self, forKey: .check)
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "PENDING"
         commitSha = try c.decodeIfPresent(String.self, forKey: .commitSha)
         attempt = try c.decodeIfPresent(Int.self, forKey: .attempt) ?? 0
@@ -997,6 +999,8 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
     public let createdAt: String?
     public let approved: Bool
     public let approvedRunKey: String?
+    public let executionGate: String?
+    public let executionGateReason: String?
 
     enum CodingKeys: String, CodingKey {
         case draftId = "draft_id"
@@ -1009,6 +1013,8 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         case plannerStatus = "planner_status"
         case createdAt = "created_at"
         case approvedRunKey = "approved_run_key"
+        case executionGate = "execution_gate"
+        case executionGateReason = "execution_gate_reason"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1031,6 +1037,8 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         approved = try c.decode(Bool.self, forKey: .approved)
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+        executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
+        executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
         if approved && (approvedRunKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw DecodingError.dataCorruptedError(forKey: .approvedRunKey, in: c, debugDescription: "Missing approved mission")
         }
@@ -1054,7 +1062,9 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         secrets: [String],
         createdAt: String?,
         approved: Bool,
-        approvedRunKey: String?
+        approvedRunKey: String?,
+        executionGate: String? = nil,
+        executionGateReason: String? = nil
     ) {
         self.draftId = draftId
         self.version = version
@@ -1074,6 +1084,8 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.approved = approved
         self.approvedRunKey = approvedRunKey
+        self.executionGate = executionGate
+        self.executionGateReason = executionGateReason
     }
 
     public func markingApproved(runKey: String) -> PlanDraft {

@@ -238,9 +238,265 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
                             resumed.append(json.loads(line[5:].strip()))
                 self.assertEqual(len(resumed), 1)
                 self.assertEqual(resumed[0]["event"], "completed")
+
+                # P1 #4: read,chat-only token MUST receive 403 on GET, SSE, cancel, and client_turn_id reuse
+                # of an owner's code_read_enabled=True turn!
+                owner_tid = t1["turn"]["turn_id"]
+                for m, p, body in (
+                    ("GET", f"/api/v1/chat/threads/{tid}/turns/{owner_tid}", None),
+                    ("GET", f"/api/v1/chat/threads/{tid}/turns/{owner_tid}/stream", None),
+                    ("POST", f"/api/v1/chat/threads/{tid}/turns/{owner_tid}/cancel", {}),
+                    ("POST", f"/api/v1/chat/threads/{tid}/turns", payload_plan),
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                        req(m, p, tok_chat, body)
+                    self.assertEqual(ctx_err.exception.code, 403)
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_p1_milestone_check_is_gated_and_exposed_in_public_draft_view(self) -> None:
+        plan = {
+            "goal": "Check milestone gate",
+            "criteria": [{"id": "C1", "text": "Safe unit test", "check": ["python3", "-m", "unittest"]}],
+            "milestones": [
+                {
+                    "id": "M1",
+                    "title": "Run custom milestone check",
+                    "task": "Verify",
+                    "covers": ["C1"],
+                    "risk": [],
+                    "check": ["bash", "-c", "echo custom"],
+                }
+            ],
+            "permissions": {"allowed_scope": ["worktree"]},
+            "limits": {"wall_s": 3600, "sessions": 4, "retries": 2, "session_s": 900},
+        }
+        gate = nc.evaluate_plan_execution_gate(plan)
+        self.assertEqual(gate["execution_gate"], "manual_review_required")
+        self.assertIn("M1", gate["reason"])
+        view = nc.ChatAndDraftStore.public_draft_view(
+            {
+                "draft_id": "draft_0123456789abcdef",
+                "node_id": "local",
+                "base_commit": "0" * 40,
+                "plan_sha256": "1" * 64,
+                "plan": plan,
+                "permissions": plan["permissions"],
+                "limits": plan["limits"],
+            }
+        )
+        self.assertEqual(view["milestones"][0]["check"], ["bash", "-c", "echo custom"])
+        self.assertEqual(view["execution_gate"], "manual_review_required")
+
+    def test_p1_cancel_during_plan_drafting_is_irreversible_and_creates_no_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+            plan_entered = threading.Event()
+            release_plan = threading.Event()
+
+            def blocking_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    plan_entered.set()
+                    release_plan.wait(timeout=5)
+                    return json.dumps({
+                        "goal": "Late plan after cancel",
+                        "criteria": [{"id": "C1", "text": "Tests", "check": ["python3", "-m", "unittest"]}],
+                        "milestones": [{"id": "M1", "title": "Late", "task": "Late task", "covers": ["C1"], "risk": []}],
+                    })
+                return "Drafting your plan now."
+
+            store = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=blocking_llm))
+            th = store.create_thread(title="", project_id="demo", project_uid="proj_0123456789ab")
+            tid = th["thread_id"]
+            res = store.submit_turn(
+                tid,
+                "Prepare a plan for IdeaHiveView",
+                client_turn_id="ct-cancel-plan",
+                project_id="demo",
+                project_uid="proj_0123456789ab",
+                repo_path=repo,
+                allow_code_read=False,
+            )
+            turn_id = res["turn"]["turn_id"]
+            self.assertTrue(plan_entered.wait(timeout=5))
+            # Cancel while planner is blocked; then release planner and wait for worker exit.
+            cancelled = store.cancel_turn(tid, turn_id)
+            self.assertEqual(cancelled["status"], "cancelled")
+            release_plan.set()
+            time.sleep(0.25)
+
+            final_turn = store.get_turn(tid, turn_id)
+            self.assertEqual(final_turn["status"], "cancelled")
+            self.assertIsNone(final_turn.get("plan_card"))
+            ev_names = [e["event"] for e in store.read_turn_events(tid, turn_id)]
+            self.assertNotIn("draft.ready", ev_names)
+            self.assertNotIn("completed", ev_names)
+            self.assertEqual(store.list_drafts(), [])
+            # Thread must NOT have an assistant message committed for the cancelled turn.
+            self.assertEqual(len(store.get_thread_messages(tid)), 1)
+
+    def test_p1_legacy_messages_and_durable_turns_share_thread_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            legacy_entered = threading.Event()
+            release_legacy = threading.Event()
+
+            def gated_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if "LEGACY_MSG" in prompt:
+                    legacy_entered.set()
+                    release_legacy.wait(timeout=5)
+                    return "Legacy reply"
+                return "Durable reply"
+
+            store = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=gated_llm))
+            tid = store.create_thread()["thread_id"]
+
+            legacy_result: list[dict] = []
+            t = threading.Thread(
+                target=lambda: legacy_result.append(store.send_thread_message(tid, "LEGACY_MSG", snapshot={})),
+                daemon=True,
+            )
+            t.start()
+            self.assertTrue(legacy_entered.wait(timeout=5))
+            # While legacy /messages holds thread lock, durable submit_turn MUST fail with TurnConflictError (409).
+            with self.assertRaises(nc.TurnConflictError):
+                store.submit_turn(tid, "Concurrent durable turn")
+            release_legacy.set()
+            t.join(timeout=5)
+            self.assertEqual(len(legacy_result), 1)
+            self.assertEqual(len(store.get_thread_messages(tid)), 2)
+
+    def test_p1_redaction_guard_scrubs_filenames_hits_excerpts_and_activities(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            _init_repo(repo)
+            secret_tok = "SYNTHSECRET987654321"
+            secret_file = f"config_{secret_tok}.txt"
+            (repo / secret_file).write_text(f"token = {secret_tok}\n", encoding="utf-8")
+            subprocess.run(["git", "add", secret_file], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", f"Add {secret_tok}"],
+                cwd=repo,
+                check=True,
+            )
+            guard = ns.RedactionGuard(secret_values=[secret_tok])
+            activities: list[str] = []
+            res = nc.inspect_project_code(
+                repo,
+                f"Check {secret_file} and {secret_tok}",
+                guard,
+                emit_activity=activities.append,
+            )
+            blob = json.dumps({"res": res, "activities": activities})
+            self.assertNotIn(secret_tok, blob)
+
+    def test_p2_cross_instance_active_turn_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def slow_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                entered.set()
+                release.wait(timeout=5)
+                return "Done"
+
+            store_a = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=slow_llm))
+            store_b = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=slow_llm))
+            tid = store_a.create_thread()["thread_id"]
+            submitted = store_a.submit_turn(tid, "First turn on store A")
+            turn_id = submitted["turn"]["turn_id"]
+            self.assertTrue(entered.wait(timeout=5))
+            try:
+                with self.assertRaises(nc.TurnConflictError):
+                    store_b.submit_turn(tid, "Conflicting turn on store B")
+            finally:
+                release.set()
+                for _ in range(40):
+                    if store_a.get_turn(tid, turn_id)["status"] == "completed":
+                        break
+                    time.sleep(0.05)
+
+    def test_p2_conversation_8_large_pairs_preserves_all_reqs_order_and_attached_context(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+            guard = ns.RedactionGuard()
+            msgs: list[dict] = []
+            for i in range(1, 9):
+                entry: dict = {"role": "user", "content": f"REQ_MARKER_{i} " + ("a" * 1150)}
+                if i == 1:
+                    entry["context"] = {"title": "Only purple flowers", "idea_ids": ["idea_purple"]}
+                msgs.append(entry)
+                msgs.append({"role": "assistant", "content": f"LONG_ASST_{i} " + ("b" * 3900)})
+            msgs.append({"role": "user", "content": "Draft the final plan now"})
+
+            # 1) Turn pairs must NEVER be [assistant, user]
+            chat_conv = nc._conversation(msgs[:-1], guard)
+            parsed_chat = json.loads(chat_conv)
+            for pair in parsed_chat:
+                self.assertEqual(pair[0]["role"], "user")
+                if len(pair) == 2:
+                    self.assertEqual(pair[1]["role"], "assistant")
+
+            # 2) preserve_all_owner_reqs=True MUST keep ALL 8 markers + attached idea title within _HISTORY_CHARS
+            plan_conv = nc._conversation(msgs, guard, preserve_all_owner_reqs=True)
+            self.assertLessEqual(len(plan_conv), nc._HISTORY_CHARS)
+            for i in range(1, 9):
+                self.assertIn(f"REQ_MARKER_{i}", plan_conv)
+            self.assertIn("Only purple flowers", plan_conv)
+
+            # 3) End-to-end: attached idea context reaches the planner prompt via create_plan_from_thread
+            captured_prompts: list[tuple[str, str]] = []
+
+            def spy_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                captured_prompts.append((mode, prompt))
+                return json.dumps({
+                    "goal": "Only purple flowers",
+                    "criteria": [{"id": "C1", "text": "Tests", "check": ["python3", "-m", "unittest"]}],
+                    "milestones": [{"id": "M1", "title": "Purple", "task": "Purple blooms", "covers": ["C1"], "risk": []}],
+                })
+
+            store = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=spy_llm))
+            th = store.create_thread(project_id="demo", project_uid="proj_0123456789ab")
+            tid = th["thread_id"]
+            res = store.submit_turn(
+                tid,
+                "Prepare a plan for this idea",
+                context={"title": "Only purple flowers", "idea_ids": ["idea_purple"]},
+                project_id="demo",
+                project_uid="proj_0123456789ab",
+                repo_path=repo,
+            )
+            turn_id = res["turn"]["turn_id"]
+            for _ in range(40):
+                if store.get_turn(tid, turn_id)["status"] == "completed":
+                    break
+                time.sleep(0.05)
+            plan_prompts = [p for m, p in captured_prompts if m == "plan"]
+            self.assertTrue(plan_prompts)
+            self.assertIn("Only purple flowers", plan_prompts[-1])
+
+    def test_p2_unicode_line_separators_survive_jsonl_and_sse(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            reply_text = "Line one\u2028Line two\u2029Line three"
+            store = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=lambda *_: reply_text))
+            tid = store.create_thread()["thread_id"]
+            res = store.submit_turn(tid, "Test separators")
+            turn_id = res["turn"]["turn_id"]
+            for _ in range(40):
+                if store.get_turn(tid, turn_id)["status"] == "completed":
+                    break
+                time.sleep(0.05)
+            events = store.read_turn_events(tid, turn_id)
+            completed = [e for e in events if e["event"] == "completed"]
+            self.assertEqual(len(completed), 1)
+            self.assertEqual(completed[0]["assistant_message"]["content"], reply_text)
 
 
 if __name__ == "__main__":
