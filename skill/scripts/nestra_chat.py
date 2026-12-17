@@ -1999,6 +1999,13 @@ class ChatAndDraftStore:
                         "diagnostics", "resumable", "resumed")}
                     negotiate_summary["plan_sha256"] = draft["plan_sha256"] if draft else None
                     negotiate_summary["source_message_id"] = data["source"]
+                    # Include prior failures of this request on the resumed card.
+                    if resume and previous_neg:
+                        previous = previous_neg["negotiate_summary"]
+                        if previous.get("source_message_id") == data["source"]:
+                            negotiate_summary["diagnostics"] = (
+                                previous.get("diagnostics", []) + result["diagnostics"]
+                            )[-8:]
                     self._append_turn_event_if_running(tdir, thread_id, turn_id, "negotiate.summary", negotiate_summary)
                     clean_reply = _trim_cleanly(guard.scrub_text(result["summary"]), _MAX_MESSAGE_CHARS)
                     if draft and result["consensus"] == "approved":
@@ -2054,15 +2061,6 @@ class ChatAndDraftStore:
                     # Answer locally from host facts, even if both providers are offline.
                     summary = previous_neg["negotiate_summary"]
                     details = list(summary.get("diagnostics") or [])
-                    if summary.get("resumed") and summary.get("source_message_id"):
-                        # A successful resume can have zero failures of its own.
-                        # Explain only attempts belonging to this original request.
-                        details = [
-                            d for msg in prior_messages
-                            for attempt in [msg.get("negotiate_summary") or {}]
-                            if attempt.get("source_message_id") == summary["source_message_id"]
-                            for d in attempt.get("diagnostics", [])
-                        ][-6:]
                     if details:
                         clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
                         if summary.get("consensus") == "veto" and not summary.get("resumable"):
