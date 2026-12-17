@@ -184,4 +184,70 @@ final class NestraMobileJourneyTests: XCTestCase {
         done.tap()
         try capture("close_hosts", "Nestra", "Close Hosts", "Restore the thread", showing: resolve)
     }
+
+    func testNegotiateRecovery() throws {
+        try launch("negotiate_recovery")
+        try capture("home", "Nestra", "Launch paired", "Start a fresh thread for negotiation", showing: work)
+        ready(button(containing: "Project, General")).tap()
+        ready(app.buttons["Garden Journal"]).tap()
+        ready(button(containing: "Project, Garden Journal"))
+
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("$nestra Plan frost alerts for spring seedlings")
+        let send = app.buttons["Send message"]
+        try capture("compose", "Nestra", "Select Garden Journal and enter $nestra prompt",
+                    "Prepare dual-model negotiation turn", showing: send)
+        send.tap()
+
+        let resume = app.buttons["Resume negotiation"]
+        let solo = app.buttons["Prepare plan (SOLO)"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 20), "Missing Resume negotiation after Astra R1 timeouts")
+        if !resume.isHittable { app.swipeUp() }
+        ready(resume)
+        ready(solo)
+        XCTAssertFalse(app.descendants(matching: .any)["draft-failure-banner"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Paused (Round 1)")).firstMatch.exists)
+        for raw in ["empty_response", "process_error", "budget_exhausted", "partners_unavailable", "missing_binary"] {
+            XCTAssertFalse(
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", raw)).firstMatch.exists,
+                "Raw technical code visible: \(raw)"
+            )
+        }
+        try capture("paused", "Nestra", "Wait for Astra R1 timeout pause",
+                    "Show paused summary and Resume negotiation next to SOLO fallback", showing: resume)
+
+        let detailsToggle = app.buttons["negotiate-diagnostics-toggle"].firstMatch
+        if detailsToggle.exists && detailsToggle.isHittable {
+            detailsToggle.tap()
+            let timedOut = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "timed out")).firstMatch
+            try capture("diagnostics", "Nestra", "Expand Attempt details",
+                        "Show humanized Astra Round 1 timeout attempts without raw codes", showing: timedOut)
+        }
+
+        if !resume.isHittable { app.swipeUp() }
+        ready(resume).tap()
+
+        let review = app.buttons["Review & Launch"]
+        XCTAssertTrue(review.waitForExistence(timeout: 20), "Missing negotiated plan card after Resume negotiation")
+        if !review.isHittable { app.swipeUp() }
+        ready(review)
+        XCTAssertTrue(app.buttons["Revise in chat"].exists)
+        XCTAssertTrue(app.staticTexts["Ready"].exists)
+        XCTAssertTrue(app.staticTexts["Add frost alerts for spring seedlings"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Approved after resume")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Prior attempts")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["draft-failure-banner"].exists)
+        try capture("resumed_card", "Nestra", "Tap Resume negotiation",
+                    "Complete R2 approval with prior attempts and inline plan card", showing: review)
+
+        review.tap()
+        let back = app.navigationBars["Plan Review"].buttons["Done"]
+        try capture("plan_review", "Plan Review", "Tap Review & Launch",
+                    "Inspect negotiated frost alerts plan without approving", showing: back)
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        try capture("return_chat", "Nestra", "Dismiss Plan Review",
+                    "Restore chat with negotiated plan card", showing: review)
+    }
 }

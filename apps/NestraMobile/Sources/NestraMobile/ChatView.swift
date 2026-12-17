@@ -116,13 +116,14 @@ private final class AgentThread {
         } catch { report(error) }
     }
 
-    func send(action: SuggestedAction? = nil) {
+    func send(action: SuggestedAction? = nil, label: String? = nil) {
         if let action {
-            guard !busy, canChat, let last = messages.last, last.role == .assistant,
+            guard !busy, canChat, !action.isConsumed, let last = messages.last, last.role == .assistant,
                   last.planCard == nil, last.suggestedActions?.contains(action) == true else { return }
         } else if !canSend { return }
         let original = text
-        let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: action?.label ?? input,
+        let content = action != nil ? (label ?? action!.label) : input
+        let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: content,
                                   createdAt: "", context: context)
         let requestedIntent = action?.kind ?? intent
         let turn = LiveTurn()
@@ -451,7 +452,12 @@ struct ChatView: View {
                         }.padding(.horizontal, 24).padding(.top, 72)
                     }
                     ForEach(chat.messages) { message in
-                        if message.role == .user || message.content != message.draftFailed?.message {
+                        if message.role == .user
+                            || NegotiatePresentation.shouldShowAssistantBubble(
+                                content: message.content,
+                                summary: message.negotiateSummary,
+                                draftFailed: message.draftFailed
+                            ) {
                             ChatBubble(content: message.content, user: message.role == .user, tag: message.context?.title)
                         }
                         if message.role == .assistant {
@@ -464,7 +470,11 @@ struct ChatView: View {
                         }
                     }
                     if let live = chat.live {
-                        if !live.answer.isEmpty, live.answer != live.draftFailure?.message {
+                        if NegotiatePresentation.shouldShowAssistantBubble(
+                            content: live.answer,
+                            summary: live.summary,
+                            draftFailed: live.draftFailure
+                        ) {
                             ChatBubble(content: live.answer, user: false)
                         }
                         turnDetails(live.summary, live.draftFailure)
@@ -492,61 +502,42 @@ struct ChatView: View {
         }
     }
 
-    private static let allowedDraftSuggestionLabels: Set<String> = [
-        "Przygotuj plan",
-        "Prepare plan",
-        "Przygotuj plan (SOLO)",
-        "Prepare plan (SOLO)",
-        "Spróbuj ponownie przygotować plan",
-        "Retry drafting plan",
-    ]
-    private static let allowedNegotiateSuggestionLabels: Set<String> = [
-        "Rozkmiń z Nestrą (Neon × Astra)",
-        "Negotiate (Neon × Astra)",
-    ]
-
     @ViewBuilder private func suggestions(_ actions: [SuggestedAction]) -> some View {
         let polish = chat.thread?.language == "pl"
         ForEach(actions) { action in
-            if action.kind == "draft_plan" || action.kind == "negotiate_and_plan" {
-                let dual = action.kind == "negotiate_and_plan"
-                let defaultTitle = dual ? (polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)")
-                    : (polish ? "Przygotuj plan" : "Prepare plan")
-                let allowed = dual ? Self.allowedNegotiateSuggestionLabels : Self.allowedDraftSuggestionLabels
-                let title = allowed.contains(action.label) ? action.label : defaultTitle
-                Button {
-                    editing = false
-                    chat.send(action: action)
-                } label: {
-                    Label(title, systemImage: dual ? "bubble.left.and.bubble.right" : "doc.badge.plus")
-                        .frame(maxWidth: .infinity)
+            if let title = NegotiatePresentation.safeActionLabel(for: action, polish: polish) {
+                if action.kind == "resume_negotiate" {
+                    Button {
+                        editing = false
+                        chat.send(action: action, label: title)
+                    } label: {
+                        Label(title, systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle())
+                } else {
+                    let dual = action.kind == "negotiate_and_plan"
+                    Button {
+                        editing = false
+                        chat.send(action: action, label: title)
+                    } label: {
+                        Label(title, systemImage: dual ? "bubble.left.and.bubble.right" : "doc.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraSecondaryButtonStyle())
                 }
-                .buttonStyle(NestraSecondaryButtonStyle())
             }
         }
     }
 
     @ViewBuilder private func turnDetails(_ summary: NegotiateSummary?, _ failure: DraftFailureInfo?) -> some View {
+        let polish = chat.thread?.language == "pl"
         if let summary {
-            let tint = summary.consensus == "approved" ? NestraTheme.emerald
-                : summary.consensus == "veto" ? NestraTheme.amber : NestraTheme.muted
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Neon × Astra · \(summary.consensus.replacingOccurrences(of: "_", with: " ").capitalized)",
-                      systemImage: "bubble.left.and.bubble.right.fill")
-                    .font(.footnote.bold()).foregroundStyle(tint)
-                HStack {
-                    if !summary.neonVerdict.isEmpty { Text("Neon · \(summary.neonVerdict)") }
-                    if !summary.astraVerdict.isEmpty { Text("Astra · \(summary.astraVerdict)") }
-                }.font(.caption).foregroundStyle(NestraTheme.muted)
-                ForEach(Array(summary.vetoes.enumerated()), id: \.offset) { _, reason in
-                    Text(reason).font(.footnote).lineLimit(3)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12).background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            NegotiateSummaryCard(summary: summary, polish: polish)
         }
-        if let failure {
-            MessageFailureBanner(message: failure.message.isEmpty ? "Couldn’t prepare the plan." : failure.message)
+        if NegotiatePresentation.shouldShowDraftFailureBanner(summary: summary, draftFailed: failure), let failure {
+            MessageFailureBanner(message: NegotiatePresentation.safeDraftFailureMessage(failure, polish: polish))
+                .accessibilityIdentifier("draft-failure-banner")
         }
     }
 
@@ -813,6 +804,97 @@ struct ChatView: View {
             chat.text = context.ideaIds?.count == 1 ? "Explore this idea." : "Explore these ideas together."
             chat.send()
         } else { editing = true }
+    }
+}
+
+private struct NegotiateSummaryCard: View {
+    let summary: NegotiateSummary
+    let polish: Bool
+    @State private var showDiagnostics = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color {
+        switch NegotiatePresentation.tone(for: summary) {
+        case .approved: NestraTheme.emerald
+        case .attention: NestraTheme.amber
+        case .neutral: NestraTheme.muted
+        }
+    }
+
+    private var symbol: String {
+        if summary.consensus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "approved" {
+            return "checkmark.seal.fill"
+        }
+        if summary.isResumable {
+            return "arrow.clockwise.circle.fill"
+        }
+        return "bubble.left.and.bubble.right.fill"
+    }
+
+    var body: some View {
+        let neonVerdict = NegotiatePresentation.verdictLabel(summary.neonVerdict, polish: polish)
+        let astraVerdict = NegotiatePresentation.verdictLabel(summary.astraVerdict, polish: polish)
+        let vetoes = summary.vetoes.compactMap { NegotiatePresentation.humanizeVeto($0, polish: polish) }
+        let diagnostics = summary.diagnosticEntries
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 6) {
+            Label(NegotiatePresentation.headerTitle(for: summary, polish: polish), systemImage: symbol)
+                .font(.footnote.bold())
+                .foregroundStyle(tint)
+            if neonVerdict != nil || astraVerdict != nil {
+                HStack(spacing: 10) {
+                    if let neonVerdict { Text("Neon · \(neonVerdict)") }
+                    if let astraVerdict { Text("Astra · \(astraVerdict)") }
+                }
+                .font(.caption)
+                .foregroundStyle(NestraTheme.muted)
+            }
+            ForEach(Array(vetoes.enumerated()), id: \.offset) { _, reason in
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.ink)
+                    .lineLimit(3)
+            }
+            if let toggleTitle = NegotiatePresentation.diagnosticsToggleTitle(for: summary, polish: polish) {
+                Button {
+                    if reduceMotion {
+                        showDiagnostics.toggle()
+                    } else {
+                        withAnimation(.snappy(duration: 0.2)) { showDiagnostics.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(toggleTitle)
+                        Spacer(minLength: 0)
+                        Image(systemName: showDiagnostics ? "chevron.up" : "chevron.down")
+                            .font(.caption2.bold())
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted)
+                    .frame(minHeight: 32, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("negotiate-diagnostics-toggle")
+
+                if showDiagnostics {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(diagnostics.enumerated()), id: \.offset) { _, item in
+                            Text(NegotiatePresentation.diagnosticLine(item, polish: polish))
+                                .font(.caption)
+                                .foregroundStyle(NestraTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(tint.opacity(0.10), in: shape)
+        .overlay { shape.strokeBorder(tint.opacity(0.22), lineWidth: 0.5) }
     }
 }
 

@@ -23,6 +23,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -200,6 +201,14 @@ def _is_english_text(text: str) -> bool:
             " fix ", " why ", " how ", " show ", " prepare ", " review ", " inspect ",
         )
     )
+
+
+def _asks_for_negotiation_status(message: str, *, immediate_followup: bool) -> bool:
+    text = message.lower().strip(" ?!.")
+    if text in {"co się stało", "co sie stalo", "what happened", "dlaczego", "czemu", "why"}:
+        return immediate_followup
+    return bool(re.search(r"\b(?:czemu|dlaczego|powód|przyczyn\w*|status|why|reason|what happened|co się stało)\b", text)
+                and re.search(r"\b(?:astr\w*|neon\w*|negocjac\w*|negotiat\w*|unavailable|timeout|r[012]|partner\w*)\b", text))
 
 
 def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
@@ -527,6 +536,27 @@ class HostLLMAdapter:
         self._runner = runner
         self.timeout_s = max(1.0, float(timeout_s))
 
+    _negotiation = False
+
+    def for_negotiation(self, limit_s: float) -> HostLLMAdapter:
+        # Never change the adapter shared by concurrent chat / plan requests.
+        adapter = copy.copy(self)
+        adapter._negotiation = True
+        adapter.timeout_s = limit_s
+        return adapter
+
+    def _failure(self, reason: str) -> tuple[None, str]:
+        return None, reason if self._negotiation else "model_unavailable"
+
+    def _exit_failure(self, code: int, output: str = "") -> tuple[None, str]:
+        # Bundled CLIs return 1 for both empty output and process errors. Only
+        # recognize their fixed final line. Never forward provider logs.
+        if code == 1 and output.rstrip().endswith(("[Neon] ERROR: empty response from agy",
+                                                   "[Astra] ERROR: empty response from codex")):
+            return self._failure("empty_response")
+        return self._failure({124: "timeout", 75: "quota", 78: "recursion_guard",
+                              127: "missing_binary"}.get(code, "process_error"))
+
     def _resolve_partner_argv(self, *, partner: str, mode: str = "chat") -> list[str] | None:
         """Resolve a SPECIFIC read-only partner ('neon' or 'astra') — never cross-substituting."""
         if os.environ.get("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
@@ -555,15 +585,14 @@ class HostLLMAdapter:
         """Use the launchers' own binary discovery, including non-PATH installs."""
         return self._resolve_partner_argv(partner="neon", mode=mode) or self._resolve_partner_argv(partner="astra", mode=mode)
 
-    @staticmethod
-    def _model_reply(output: str) -> tuple[str | None, str]:
+    def _model_reply(self, output: str) -> tuple[str | None, str]:
         text = (output or "").strip()
         # Some stdin adapters return a failure envelope with a zero exit code.
         if text and text != "model_unavailable":
             result = _extract_json_object(text) if text.startswith("{") else None
             if not result or "model_unavailable" not in (result.get("error"), result.get("model_status")):
                 return text, "llm"
-        return None, "model_unavailable"
+        return self._failure("unavailable" if text else "empty_response")
 
     def _invoke_prompt(
         self,
@@ -581,11 +610,13 @@ class HostLLMAdapter:
             try:
                 runner_mode = f"{mode}:{partner}" if partner else mode
                 return self._model_reply(self._runner(runner_mode, prompt, self.timeout_s))
+            except (TimeoutError, subprocess.TimeoutExpired):
+                return self._failure("timeout")
             except Exception:
-                return None, "model_unavailable"
+                return self._failure("process_error")
 
         if os.environ.get("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
-            return None, "model_unavailable"
+            return self._failure("disabled")
 
         argv: list[str] | None = None
         wrapper = ""
@@ -607,7 +638,7 @@ class HostLLMAdapter:
                 wrapper = "NEON" if Path(argv[1]).name == "run_neon.py" else "ASTRA"
 
         if not argv:
-            return None, "model_unavailable"
+            return self._failure("missing_binary")
 
         try:
             env = ns.build_minimal_subprocess_env()
@@ -619,7 +650,7 @@ class HostLLMAdapter:
                         capture_output=True, text=True, timeout=self.timeout_s, check=False, env=env,
                     )
                     if res.returncode != 0:
-                        return None, "model_unavailable"
+                        return self._exit_failure(res.returncode, res.stdout or "")
                     out = (res.stdout or "").strip()
                 else:
                     proc = subprocess.Popen(
@@ -696,8 +727,10 @@ class HostLLMAdapter:
                             proc_holder.remove(proc)
                     if cancelled_mid or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
                         return None, "cancelled"
-                    if timed_out or proc.returncode != 0:
-                        return None, "model_unavailable"
+                    if timed_out:
+                        return self._failure("timeout")
+                    if proc.returncode != 0:
+                        return self._exit_failure(proc.returncode, stdout_text or "")
                     out = (stdout_text or "").strip()
             if wrapper:
                 # The bundled launchers also print diagnostics and progress to stdout.
@@ -705,8 +738,12 @@ class HostLLMAdapter:
                 reply, end, _ = body.rpartition(f"\n=== END {wrapper} RESPONSE ===")
                 out = reply.strip() if start and end else ""
             return self._model_reply(out)
+        except subprocess.TimeoutExpired:
+            return self._failure("timeout")
+        except FileNotFoundError:
+            return self._failure("missing_binary")
         except (OSError, ValueError, subprocess.SubprocessError):
-            return None, "model_unavailable"
+            return self._failure("process_error")
 
     def invoke_partner(
         self,
@@ -1024,10 +1061,10 @@ class HostLLMAdapter:
         if status == "cancelled" or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
             return None, "cancelled"
         if status != "llm" or not raw:
-            return None, "model_unavailable"
+            return None, status
         parsed = redactor.scrub_obj(_extract_json_object(raw))
         if not parsed:
-            return None, "model_unavailable"
+            return self._failure("invalid_response")
         # Enforce immutable owner boundaries & non-tautological behavioral criteria on LLM output.
         parsed["schema_version"] = "0.6"
         parsed["permissions"] = {"allowed_scope": list(allowed_scope)}
@@ -1043,7 +1080,7 @@ class HostLLMAdapter:
             parsed["criteria"] = []
             for idx, step in enumerate(steps, 1):
                 if not isinstance(step, dict) or not isinstance(step.get("task"), str) or not step["task"].strip():
-                    return None, "model_unavailable"
+                    return self._failure("invalid_response")
                 cid = f"C{idx}"
                 step.setdefault("covers", [cid])
                 parsed["criteria"].append({
@@ -1051,14 +1088,14 @@ class HostLLMAdapter:
                 })
                 step["task"] += f" Include passing unit tests in tests/test_m{idx}_*.py proving this behavior."
         if not isinstance(parsed.get("criteria"), list):
-            return None, "model_unavailable"
+            return self._failure("invalid_response")
         for c in parsed["criteria"]:
             if isinstance(c, dict):
                 c["behavioral"] = True
         try:
             validated = nr.normalize_and_validate_plan(parsed)
         except ValueError:
-            return None, "model_unavailable"
+            return self._failure("invalid_response")
         return validated, "llm"
 
 
@@ -1212,7 +1249,7 @@ def build_plan_from_vision(
     if llm_plan is not None and planner_status == "llm":
         return llm_plan, "llm"
     if require_llm:
-        raise ModelUnavailable("model_unavailable")
+        raise ModelUnavailable(planner_status)
 
     criteria = []
     milestones = []
@@ -1421,6 +1458,9 @@ class ChatAndDraftStore:
                 reconciled["assistant_message_id"] = asst["message_id"]
             if "plan_card" in terminal_ev:
                 reconciled["plan_card"] = terminal_ev.get("plan_card")
+            for key in ("negotiate_summary", "draft_failed"):
+                if key in terminal_ev:
+                    reconciled[key] = terminal_ev[key]
         elif ev_kind == "failed":
             reconciled["error"] = str(terminal_ev.get("error") or "turn_failed")
         return reconciled, True
@@ -1687,7 +1727,7 @@ class ChatAndDraftStore:
                                     isinstance(sa, dict)
                                     and sa.get("id") == clean_action_id
                                     and not sa.get("consumed_at")
-                                    and sa.get("kind") in ("draft_plan", "negotiate_and_plan")
+                                    and sa.get("kind") in ("draft_plan", "negotiate_and_plan", "resume_negotiate")
                                 ):
                                     matched_kind = str(sa["kind"])
                                     break
@@ -1698,6 +1738,17 @@ class ChatAndDraftStore:
                     _consume_last_asst_actions(last_asst)
                     if isinstance(pending, dict) and not pending.get("consumed_at"):
                         pending["consumed_at"] = now
+                previous_neg = next((m for m in reversed(prior_messages) if m.get("negotiate_summary")), None)
+                if routed_action is None and norm_intent == "resume_negotiate":
+                    raise ActionConsumedError("resume_requires_action_id")
+                if routed_action is None and not norm_intent:
+                    if re.fullmatch(r"(?:wzn[oó]w negocjacje|resume negotiation)[.!]?", content, re.I):
+                        routed_action = "resume_negotiate"
+                        _consume_last_asst_actions(last_asst)
+                    elif previous_neg and _asks_for_negotiation_status(
+                        content, immediate_followup=prior_messages[-1] is previous_neg
+                    ):
+                        routed_action = "negotiation_status"
                 if routed_action is None:
                     if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
                         routed_action = "negotiate_and_plan"
@@ -1752,7 +1803,6 @@ class ChatAndDraftStore:
                 na._atomic_write_json_0600(self._thread_file(thread_id), thread)
                 history_snapshot = _conversation(prior_messages, guard)
                 thread_msgs_snapshot = list(thread["messages"])
-                full_plan_conversation = _conversation(thread_msgs_snapshot, guard, preserve_all_owner_reqs=True)
                 thread_summary = self._thread_summary(thread)
 
                 tdir = self._turn_dir(thread_id, turn_id)
@@ -1823,7 +1873,6 @@ class ChatAndDraftStore:
         def _worker() -> None:
             try:
                 use_pl = thread_lang == "pl"
-                snap_obj = snapshot(thread_summary) if callable(snapshot) else (snapshot or {})
                 eff_pid = project_id or thread_summary.get("project_id")
                 eff_puid = project_uid or thread_summary.get("project_uid")
 
@@ -1836,17 +1885,72 @@ class ChatAndDraftStore:
                 clean_reply = ""
                 model_status = "llm"
 
+                progress_file = tdir.parent / "negotiation.json"
+
+                def _recovery_actions(resume: bool) -> list[dict[str, str]]:
+                    primary = ("resume_negotiate", "Wznów negocjacje", "Resume negotiation") if resume else (
+                        "negotiate_and_plan", "Rozkmiń z Nestrą (Neon × Astra)", "Negotiate (Neon × Astra)")
+                    return [
+                        {"id": f"act_{secrets.token_hex(6)}", "kind": kind, "label": pl if use_pl else en}
+                        for kind, pl, en in (primary, ("draft_plan", "Przygotuj plan (SOLO)", "Prepare plan (SOLO)"))
+                    ]
+
+                def _progress_context() -> dict[str, Any]:
+                    return dict(thread=thread_id, node=node_id, project=eff_pid, uid=eff_puid,
+                                repo=str(repo_path.resolve()), head=_git_head_sha(repo_path), code_read=code_read_active)
+
+                def _load_progress() -> dict[str, Any] | None:
+                    if not (eff_pid and eff_puid and repo_path):
+                        return None
+                    try:
+                        data = na._read_json_nofollow(progress_file)
+                        if not data or data.pop("checksum") != nr._canonical_hash(data):
+                            return None
+                        if data["expires"] <= time.time() or data["context"] != _progress_context():
+                            return None
+                        draft = data["results"].get("plan:planner")
+                        if draft and (draft["plan_sha256"] != nr._canonical_hash(draft["plan"])
+                                      or draft["base_commit"] != data["context"]["head"]
+                                      or draft["node_id"] != node_id or draft["project_id"] != eff_pid
+                                      or draft["repo_path"] != data["context"]["repo"] or draft["approved"]):
+                            return None
+                        return data
+                    except (ValueError, KeyError, TypeError, OSError):
+                        return None
+
                 def _run_negotiate_flow(topic_text: str) -> None:
-                    nonlocal staged_draft, negotiate_summary, clean_reply, suggested_actions, new_pending, draft_failed_info
+                    nonlocal staged_draft, negotiate_summary, clean_reply, suggested_actions, draft_failed_info
                     if not (eff_pid and eff_puid and repo_path is not None):
-                        clean_reply = (
-                            "Wybierz projekt przed uruchomieniem NEGOTIATE (Neon × Astra), abym mógł przygotować plan."
-                            if use_pl
-                            else "Select a project before running NEGOTIATE (Neon × Astra) so I can draft a plan."
-                        )
+                        clean_reply = ("Wybierz projekt przed uruchomieniem negocjacji." if use_pl
+                                       else "Select a project before starting negotiations.")
                         return
+                    resume = routed_action == "resume_negotiate"
+                    data = _load_progress() if resume else None
+                    if not resume:
+                        data = dict(context=_progress_context(), expires=time.time() + 86400,
+                                    source=user_msg["message_id"], topic=topic_text, results={})
+                    # Reconstruct the frozen owner request, excluding retry labels and diagnostic questions.
+                    source = next((i for i, m in enumerate(thread_msgs_snapshot)
+                                   if data and m.get("message_id") == data["source"]), None)
+                    if source is None or data is None:
+                        clean_reply = ("Zapis wygasł lub zmienił się projekt. Rozpocznij negocjacje od początku."
+                                       if use_pl else "Saved progress expired or the project changed. Start a new negotiation.")
+                        suggested_actions = _recovery_actions(False)
+                        draft_failed_info = {"error": "stale_context", "message": clean_reply}
+                        self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
+                        return
+                    original = thread_msgs_snapshot[:source + 1]
+
+                    def save_progress(results: dict[str, Any]) -> None:
+                        payload = dict(data, results=results)
+                        with self._locked():
+                            if _stopped():
+                                raise InterruptedError("cancelled")
+                            na._atomic_write_json_0600(progress_file, dict(payload, checksum=nr._canonical_hash(payload)))
+
+                    save_progress(data["results"])
                     repo_ev = ""
-                    if allow_code_read and repo_path is not None:
+                    if allow_code_read and not all("r0:" + name in data["results"] for name in ("neon", "astra")):
                         try:
                             insp = nat.GitReadOnlyInspector(repo_path, guard, max_ops=4)
                             rc = insp.execute_call({"op": "recent_commits", "limit": 5}, emit_activity=_emit_act, polish=use_pl)
@@ -1855,89 +1959,68 @@ class ChatAndDraftStore:
                         except (OSError, ValueError):
                             repo_ev = ""
 
-                    def _build_canon(synth_vision: str) -> tuple[dict[str, Any] | None, str]:
+                    def _invoke(partner, stage, prompt, limit):
+                        text, status = self.llm_adapter.for_negotiation(limit).invoke_partner(
+                            partner, stage, prompt, cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs)
+                        return guard.scrub_text(text) if text else None, status
+
+                    def _build_canon(synth_vision: str, limit: float) -> tuple[dict[str, Any] | None, str]:
                         try:
-                            # Keep combined synthesis + conversation strictly within build_plan_from_vision's max_vision!
                             synth_part = _trim_cleanly(synth_vision, 2400)
-                            conv_budget = max(2000, _HISTORY_CHARS - len(synth_part) - 64)
-                            bounded_conv = _conversation(
-                                thread_msgs_snapshot,
-                                guard,
-                                preserve_all_owner_reqs=True,
-                                max_chars=conv_budget,
-                            )
-                            d = self.create_plan_draft(
-                                node_id=node_id,
-                                repo_path=repo_path,
-                                project_id=eff_pid,
+                            bounded_conv = _conversation(original, guard, preserve_all_owner_reqs=True,
+                                                         max_chars=max(2000, _HISTORY_CHARS - len(synth_part) - 64))
+                            draft = self.create_plan_draft(
+                                node_id=node_id, repo_path=repo_path, project_id=eff_pid,
                                 vision=f"{synth_part}\nCONVERSATION:\n{bounded_conv}",
-                                author=guard.scrub_text(author),
-                                redactor=guard,
-                                require_llm=True,
-                                allow_code_read=allow_code_read,
-                                cancel_event=cancel_ev,
-                                cancel_check=_stopped,
-                                proc_holder=procs,
-                                persist=False,
+                                author=guard.scrub_text(author), redactor=guard, require_llm=True,
+                                allow_code_read=allow_code_read, cancel_event=cancel_ev,
+                                cancel_check=_stopped, proc_holder=procs, persist=False,
+                                planner=self.llm_adapter.for_negotiation(limit),
                             )
-                            return d, "llm"
+                            return draft, "llm"
                         except InterruptedError:
                             raise
-                        except Exception:
-                            return None, "model_unavailable"
+                        except ModelUnavailable as exc:
+                            return None, str(exc)
+                        except (ValueError, TypeError, KeyError):
+                            return None, "invalid_response"
 
-                    neg_res = nat.run_mobile_negotiate(
-                        topic=topic_text,
-                        conversation_json=full_plan_conversation,
-                        repo_evidence=repo_ev,
-                        invoke_partner=lambda partner, stage, pr: self.llm_adapter.invoke_partner(
-                            partner, stage, pr, cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs,
-                        ),
-                        build_canonical_plan=_build_canon,
-                        emit_activity=_emit_act,
-                        cancel_check=_stopped,
-                        polish=use_pl,
+                    result = nat.coordinate_mobile_negotiation(
+                        topic=data["topic"], conversation_json=_conversation(original, guard, preserve_all_owner_reqs=True),
+                        repo_evidence=repo_ev, invoke_partner=_invoke, build_canonical_plan=_build_canon,
+                        emit_activity=_emit_act, cancel_check=_stopped, polish=use_pl,
+                        saved=data["results"] if resume else None, checkpoint=save_progress,
                     )
-                    consensus = str(neg_res.get("consensus") or "unavailable")
-                    negotiate_summary = {
-                        "consensus": consensus,
-                        "neon_verdict": str(neg_res.get("neon_verdict") or ""),
-                        "astra_verdict": str(neg_res.get("astra_verdict") or ""),
-                        "vetoes": list(neg_res.get("vetoes") or []),
-                        "calls_used": int(neg_res.get("calls_used") or 0),
-                        "plan_sha256": neg_res["draft"]["plan_sha256"] if isinstance(neg_res.get("draft"), dict) else None,
-                    }
-                    self._append_turn_event_if_running(
-                        tdir, thread_id, turn_id, "negotiate.summary", negotiate_summary
-                    )
-                    clean_reply = _trim_cleanly(guard.scrub_text(str(neg_res.get("summary") or "")), _MAX_MESSAGE_CHARS)
-                    if consensus == "approved" and isinstance(neg_res.get("draft"), dict):
-                        staged_draft = neg_res["draft"]
+                    draft = result["draft"]
+                    if data["context"] != _progress_context() or (draft and draft["base_commit"] != data["context"]["head"]):
+                        draft = None
+                        result.update(consensus="unavailable", resumable=False, vetoes=["stale_context"],
+                                      summary="Projekt uległ zmianie. Rozpocznij nowe negocjacje." if use_pl
+                                      else "The project changed. Start a new negotiation.")
+                    negotiate_summary = {k: result[k] for k in (
+                        "consensus", "neon_verdict", "astra_verdict", "vetoes", "calls_used", "stage",
+                        "diagnostics", "resumable", "resumed")}
+                    negotiate_summary["plan_sha256"] = draft["plan_sha256"] if draft else None
+                    negotiate_summary["source_message_id"] = data["source"]
+                    # Include prior failures of this request on the resumed card.
+                    if resume and previous_neg:
+                        previous = previous_neg["negotiate_summary"]
+                        if previous.get("source_message_id") == data["source"]:
+                            negotiate_summary["diagnostics"] = (
+                                previous.get("diagnostics", []) + result["diagnostics"]
+                            )[-8:]
+                    self._append_turn_event_if_running(tdir, thread_id, turn_id, "negotiate.summary", negotiate_summary)
+                    clean_reply = _trim_cleanly(guard.scrub_text(result["summary"]), _MAX_MESSAGE_CHARS)
+                    if draft and result["consensus"] == "approved":
+                        staged_draft = draft
+                    elif result["resumable"] or "stale_context" in result["vetoes"]:
+                        suggested_actions = _recovery_actions(result["resumable"])
+                        error = next(iter(result["vetoes"]), None) or "partners_unavailable"
+                        draft_failed_info = {"error": error, "message": clean_reply}
+                        self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
                     else:
-                        # Offer explicit SOLO fallback button when partner unavailable or vetoed.
-                        suggested_actions = [
-                            {
-                                "id": f"act_{secrets.token_hex(6)}",
-                                "kind": "draft_plan",
-                                "label": "Przygotuj plan (SOLO)" if use_pl else "Prepare plan (SOLO)",
-                            }
-                        ]
-                        new_pending = {
-                            "kind": "draft_plan",
-                            "summary": "Przygotuj plan (SOLO)" if use_pl else "Prepare plan (SOLO)",
-                        }
-                        vetoes_list = list(neg_res.get("vetoes") or [])
-                        if consensus == "unavailable" or "canonical_plan_failed" in vetoes_list or "budget_exhausted" in vetoes_list:
-                            err_code = (
-                                "canonical_plan_failed"
-                                if "canonical_plan_failed" in vetoes_list
-                                else ("budget_exhausted" if "budget_exhausted" in vetoes_list else "partners_unavailable")
-                            )
-                            draft_failed_info = {
-                                "error": err_code,
-                                "message": clean_reply,
-                            }
-                            self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
+                        # A veto is final for this plan. No retry or implicit SOLO transition.
+                        suggested_actions = _recovery_actions(False)[1:]
 
                 def _run_direct_draft_plan() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
                     if not (eff_pid and eff_puid and repo_path is not None):
@@ -1977,7 +2060,26 @@ class ChatAndDraftStore:
                         }
 
                 # Path A: Explicit routed NEGOTIATE (via button, pending_action, or "$nestra" / "niech Nestra to rozkmini")
-                if routed_action == "negotiate_and_plan":
+                if routed_action == "negotiation_status":
+                    # Answer locally from host facts, even if both providers are offline.
+                    summary = previous_neg["negotiate_summary"]
+                    details = list(summary.get("diagnostics") or [])
+                    if details:
+                        clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
+                        if summary.get("consensus") == "veto" and not summary.get("resumable"):
+                            clean_reply += "\n" + previous_neg["content"]
+                        if summary.get("consensus") == "approved":
+                            clean_reply += "\n" + ("Ostatecznie oba modele zatwierdziły plan." if use_pl
+                                                   else "Both models ultimately approved the plan.")
+                    else:
+                        clean_reply = previous_neg["content"]
+                        if summary.get("consensus") in ("single_model", "unavailable"):
+                            clean_reply += "\n" + ("Ta wersja hosta nie zapisała przyczyny przerwania." if use_pl
+                                                   else "That host version did not record the cause.")
+                    if summary.get("consensus") in ("single_model", "unavailable") or summary.get("resumable"):
+                        suggested_actions = _recovery_actions(bool(summary.get("resumable") and _load_progress()))
+                    _emit_answer_deltas(clean_reply)
+                elif routed_action in ("negotiate_and_plan", "resume_negotiate"):
                     _run_negotiate_flow(content)
                     _emit_answer_deltas(clean_reply)
 
@@ -2010,6 +2112,7 @@ class ChatAndDraftStore:
 
                 # Path C: Grounded conversational turn with 2-round batched Git-object tools & structured actions
                 else:
+                    snap_obj = snapshot(thread_summary) if callable(snapshot) else (snapshot or {})
                     env_res, model_status = self.llm_adapter.chat_with_tools(
                         message=content,
                         history=history_snapshot,
@@ -2083,6 +2186,10 @@ class ChatAndDraftStore:
                     if cancel_ev.is_set() or cur.get("status") in ("completed", "failed", "cancelled"):
                         return
                     latest_thread = self._read_thread(thread_id)
+                    if (staged_draft or routed_action in ("draft_plan", "resume_negotiate") or negotiate_summary) and not (
+                        negotiate_summary or {}
+                    ).get("resumable"):
+                        progress_file.unlink(missing_ok=True)
                     asst_msg_id = f"msg_{secrets.token_hex(8)}"
 
                     if staged_draft is not None:
@@ -2548,6 +2655,7 @@ class ChatAndDraftStore:
         cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
         persist: bool = True,
+        planner: HostLLMAdapter | None = None,
     ) -> dict[str, Any]:
         """Generate and persist an IMMUTABLE plan draft bound to node, repo, base_commit, and canonical plan_sha256."""
         if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
@@ -2565,7 +2673,7 @@ class ChatAndDraftStore:
             limits=limits,
             secret_refs=secret_refs,
             repo_path=resolved_repo,
-            llm_adapter=self.llm_adapter,
+            llm_adapter=planner or self.llm_adapter,
             redactor=guard,
             require_llm=require_llm,
             allow_code_read=allow_code_read,

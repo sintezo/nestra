@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -45,6 +47,78 @@ def journey_reply(prompt: str) -> str:
     return "Start with **tulips and daffodils**. Record when each flower blooms."
 
 
+def make_journey_runner():
+    """Deterministic in-process runner keeping negotiate_recovery isolated from chat_plan_review."""
+    lock = threading.Lock()
+    r0_counter = 0
+    astra_r1_calls: dict[str, int] = {}
+
+    def runner(mode: str, prompt: str, timeout_s: float) -> str:
+        nonlocal r0_counter
+        if mode in ("negotiate_r0:neon", "r0:neon"):
+            return (
+                "Propose an overnight frost threshold check against forecast lows for planted "
+                "seedlings, with unit tests covering freezing and safe nights."
+            )
+        if mode in ("negotiate_r0:astra", "r0:astra"):
+            with lock:
+                r0_counter += 1
+                pass_id = r0_counter
+            return (
+                f"Propose a seedling frost-risk monitor (pass {pass_id}) storing minimum safe "
+                "temperatures per plant and warning when forecast lows drop below freezing."
+            )
+        if mode in ("negotiate_r1:neon", "r1:neon"):
+            return (
+                "ADOPT Astra's per-plant threshold check; keep scope to one milestone with "
+                "deterministic forecast-low unit tests."
+            )
+        if mode in ("negotiate_r1:astra", "r1:astra"):
+            match = re.search(r"pass (\d+)", prompt)
+            session_key = match.group(1) if match else "default"
+            with lock:
+                attempt = astra_r1_calls.get(session_key, 0) + 1
+                astra_r1_calls[session_key] = attempt
+            if attempt <= 2:
+                raise TimeoutError("Synthetic Astra R1 timeout")
+            return (
+                "ADOPT Neon's single-milestone scope and boundary test coverage for overnight "
+                "frost warnings."
+            )
+        if mode in ("negotiate_r2:neon", "r2:neon", "negotiate_r2:astra", "r2:astra"):
+            sha_match = (
+                re.search(r"plan_sha256=([0-9a-fA-F]{16,128})", prompt)
+                or re.search(r'"plan_sha256"\s*:\s*"([0-9a-fA-F]{16,128})"', prompt)
+            )
+            plan_sha = sha_match.group(1) if sha_match else ""
+            is_neon = mode.endswith(":neon")
+            return json.dumps({
+                "verdict": "APPROVE",
+                "plan_sha256": plan_sha,
+                "summary": (
+                    "Frost threshold scope and behavioral unit tests are clear and bounded."
+                    if is_neon
+                    else "Confirmed single-milestone frost alert plan matches exact plan hash."
+                ),
+                "veto_reason": "",
+            })
+        if (mode == "plan" or mode.startswith("plan:") or prompt.startswith("You are Nestra Architect")) and (
+            "frost alert" in prompt.lower() or "seedling" in prompt.lower()
+        ):
+            return json.dumps({
+                "goal": "Add frost alerts for spring seedlings",
+                "milestones": [{
+                    "id": "M1",
+                    "title": "Track overnight frost risk",
+                    "task": "Warn when forecast lows drop below freezing for planted seedlings.",
+                    "risk": ["logic"],
+                }],
+            })
+        return journey_reply(prompt)
+
+    return runner
+
+
 def journey_config(root: Path, origin: str, template: Path, destination: Path, output: Path) -> None:
     import nestra_auth
     import nestra_qr
@@ -54,7 +128,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
     env = config["NestraMobileUITests"]["EnvironmentVariables"]
     env["NESTRA_JOURNEY_ORIGIN"] = origin
     env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
-    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts"):
+    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery"):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
             env["NESTRA_JOURNEY_URI"] = nestra_qr.build_pairing_uri(
@@ -196,7 +270,17 @@ def serve(root: Path, journey: bool = False) -> int:
     # Keep the workstation name off screen. Use the actual CLI, ephemeral bind,
     # request handlers, authentication and shutdown path without changing production.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    with patch.object(nestra_ui._MissionControlHandler, "log_request", record):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "log_request", record))
+        if journey:
+            import nestra_chat
+            journey_runner = make_journey_runner()
+            orig_adapter_init = nestra_chat.HostLLMAdapter.__init__
+
+            def _journey_adapter_init(self, runner=None, *args, **kwargs):
+                return orig_adapter_init(self, runner=journey_runner if runner is None else runner, *args, **kwargs)
+
+            stack.enter_context(patch.object(nestra_chat.HostLLMAdapter, "__init__", _journey_adapter_init))
         return nestra_ui.main(["ui", "--port", "0", "--runs-root", str(root / "runs"),
                                "--auth-dir", str(root / "auth")])
 
@@ -206,38 +290,100 @@ REQUIRED = {PAIR, "/api/v1/runs", "/api/v1/projects", "/api/v1/projects/garden/i
 
 
 def check_journey_turns(root: Path) -> None:
-    """Match captured chat journeys to actual authenticated HTTP and durable records."""
+    """Match captured chat and negotiate-recovery journeys to actual authenticated HTTP and durable records."""
     import nestra_chat
 
-    count = len(list((root / "raw").glob("*/chat_plan_review/steps.jsonl")))
-    if not count:
+    chat_count = len(list((root / "raw").glob("*/chat_plan_review/steps.jsonl")))
+    neg_count = len(list((root / "raw").glob("*/negotiate_recovery/steps.jsonl")))
+    expected_threads = chat_count + neg_count
+    if not expected_threads:
         return
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    if len(submissions) != 2 * count or len(set(submissions)) != count:
-        sys.exit("Expected a fresh thread with two accepted turns per chat journey.")
+    if len(submissions) != 2 * expected_threads or len(set(submissions)) != expected_threads:
+        sys.exit(
+            f"Expected {expected_threads} fresh threads with two accepted turns each "
+            f"(observed {len(set(submissions))} threads, {len(submissions)} submissions)."
+        )
     store = nestra_chat.ChatDraftStore(root / "auth")
-    for path in set(submissions):
+    verified_chat = 0
+    verified_neg = 0
+    for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
         messages = store.get_thread_messages(thread_id)
         if [m["role"] for m in messages] != ["user", "assistant", "user", "assistant"]:
             sys.exit("Expected two complete chat exchanges.")
-        if (messages[0]["content"] != "Explore this idea."
-                or not messages[0].get("context", {}).get("idea_ids")
-                or [a["kind"] for a in messages[1].get("suggested_actions", [])] != ["draft_plan", "negotiate_and_plan"]
-                or messages[2]["content"] != "Prepare plan"
-                or store.get_turn(thread_id, messages[2]["turn_id"]).get("routed_action") != "draft_plan"):
-            sys.exit("Expected clean message content and a separate idea attachment.")
         for message in messages[::2]:
             turn_id = message["turn_id"]
             turn = store.get_turn(thread_id, turn_id)
             if (not turn["code_read_enabled"] or turn["status"] != "completed"
                     or f"{path}/{turn_id}/stream" not in streams):
                 sys.exit("Expected a completed, streamed turn with code inspection enabled.")
-        card = messages[-1].get("plan_card") or {}
-        if card.get("execution_gate") != "ready" or card.get("approved") is not False:
-            sys.exit("Expected an unapproved inline plan card with an approved verification profile.")
+        first_content = messages[0]["content"]
+        if first_content == "Explore this idea.":
+            if (not messages[0].get("context", {}).get("idea_ids")
+                    or [a["kind"] for a in messages[1].get("suggested_actions", [])] != ["draft_plan", "negotiate_and_plan"]
+                    or messages[2]["content"] != "Prepare plan"
+                    or store.get_turn(thread_id, messages[2]["turn_id"]).get("routed_action") != "draft_plan"):
+                sys.exit("Expected clean message content and a separate idea attachment.")
+            card = messages[-1].get("plan_card") or {}
+            if card.get("execution_gate") != "ready" or card.get("approved") is not False:
+                sys.exit("Expected an unapproved inline plan card with an approved verification profile.")
+            verified_chat += 1
+        elif first_content.startswith("$nestra"):
+            turn1 = store.get_turn(thread_id, messages[0]["turn_id"])
+            turn2 = store.get_turn(thread_id, messages[2]["turn_id"])
+            if turn1.get("routed_action") != "negotiate_and_plan":
+                sys.exit("Expected Turn 1 of negotiate_recovery to route to negotiate_and_plan.")
+            if messages[1].get("plan_card") is not None:
+                sys.exit("Expected paused negotiate Turn 1 to have no plan_card.")
+            paused_summary = messages[1].get("negotiate_summary") or {}
+            paused_diags = paused_summary.get("diagnostics") or []
+            astra_r1_timeouts = [
+                d for d in paused_diags
+                if d.get("partner") == "astra" and d.get("stage") == "r1" and d.get("reason") == "timeout"
+            ]
+            if (paused_summary.get("resumable") is not True
+                    or paused_summary.get("stage") != "r1"
+                    or len(astra_r1_timeouts) < 2):
+                sys.exit(f"Expected resumable R1 negotiation pause with >=2 Astra timeouts: {paused_summary}")
+            actions = messages[1].get("suggested_actions") or []
+            action_kinds = [a.get("kind") for a in actions]
+            resume_action = next((a for a in actions if a.get("kind") == "resume_negotiate"), None)
+            if resume_action is None or "draft_plan" not in action_kinds or not resume_action.get("id"):
+                sys.exit(f"Expected resume_negotiate next to draft_plan SOLO: {actions}")
+            if (turn2.get("routed_action") != "resume_negotiate"
+                    or messages[2]["content"] != "Resume negotiation"
+                    or messages[2].get("action_id") != resume_action["id"]):
+                sys.exit("Expected Turn 2 to submit native Resume negotiation with matching action_id and intent.")
+            resumed_summary = messages[3].get("negotiate_summary") or {}
+            resumed_diags = resumed_summary.get("diagnostics") or []
+            prior_timeouts = [
+                d for d in resumed_diags
+                if d.get("partner") == "astra" and d.get("stage") == "r1" and d.get("reason") == "timeout"
+            ]
+            card = messages[3].get("plan_card") or {}
+            if (resumed_summary.get("consensus") != "approved"
+                    or resumed_summary.get("resumed") is not True
+                    or resumed_summary.get("neon_verdict") != "APPROVE"
+                    or resumed_summary.get("astra_verdict") != "APPROVE"
+                    or not card.get("plan_sha256")
+                    or resumed_summary.get("plan_sha256") != card.get("plan_sha256")
+                    or len(prior_timeouts) < 2):
+                sys.exit(f"Expected approved resumed summary preserving prior timeout diagnostics and exact plan_sha256: {resumed_summary}")
+            if (card.get("execution_gate") != "ready"
+                    or card.get("approved") is not False
+                    or card.get("goal") != "Add frost alerts for spring seedlings"):
+                sys.exit(f"Expected unapproved ready frost-alerts plan card: {card}")
+            verified_neg += 1
+        else:
+            sys.exit(f"Unexpected journey thread starting with: {first_content!r}")
+    if verified_chat != chat_count or verified_neg != neg_count:
+        sys.exit(
+            f"Journey thread count mismatch: verified chat={verified_chat}/{chat_count}, "
+            f"negotiate_recovery={verified_neg}/{neg_count}."
+        )
     if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
         sys.exit("Review-only journeys must never take an approval action.")
     print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")

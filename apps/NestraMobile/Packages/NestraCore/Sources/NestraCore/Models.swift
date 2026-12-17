@@ -19,6 +19,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case forbidden(String)
     case manualReviewRequired(String)
     case permissionsChanged
+    case actionUnavailable
     case httpError(Int, String)
     case redirectBlocked(String)
     case nodeMismatch(expected: String, actual: String)
@@ -37,6 +38,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .missingToken(let node): return "No Keychain credential found for node \(node)."
         case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
         case .permissionsChanged: return "Your Mac updated this device’s permissions."
+        case .actionUnavailable: return "This action is no longer available. Refresh to see the latest state."
         case .forbidden(let msg): return "Permission denied: \(msg)"
         case .manualReviewRequired(let reason):
             let notice = "Review and approve custom verification checks on your Mac first."
@@ -1572,6 +1574,65 @@ public struct SuggestedAction: Codable, Identifiable, Hashable, Sendable {
     public let id: String
     public let kind: String
     public let label: String
+    public let consumedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, label
+        case consumedAt = "consumed_at"
+    }
+
+    public init(id: String, kind: String, label: String, consumedAt: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.consumedAt = consumedAt
+    }
+
+    public var isConsumed: Bool {
+        guard let consumedAt else { return false }
+        return !consumedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+public struct NegotiateDiagnostic: Codable, Hashable, Sendable {
+    public let partner: String
+    public let stage: String
+    public let reason: String
+    public let attempt: Int
+    public let elapsedS: Double
+    public let limitS: Double
+
+    enum CodingKeys: String, CodingKey {
+        case partner, stage, reason, attempt
+        case elapsedS = "elapsed_s"
+        case limitS = "limit_s"
+    }
+
+    public init(
+        partner: String,
+        stage: String,
+        reason: String,
+        attempt: Int = 1,
+        elapsedS: Double = 0,
+        limitS: Double = 0
+    ) {
+        self.partner = partner
+        self.stage = stage
+        self.reason = reason
+        self.attempt = max(1, attempt)
+        self.elapsedS = max(0, elapsedS)
+        self.limitS = max(0, limitS)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        partner = try c.decodeIfPresent(String.self, forKey: .partner) ?? ""
+        stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        attempt = max(1, (try? c.decodeIfPresent(Int.self, forKey: .attempt)) ?? 1)
+        elapsedS = max(0, (try? c.decodeIfPresent(Double.self, forKey: .elapsedS)) ?? 0)
+        limitS = max(0, (try? c.decodeIfPresent(Double.self, forKey: .limitS)) ?? 0)
+    }
 }
 
 public struct NegotiateSummary: Codable, Hashable, Sendable {
@@ -1581,16 +1642,68 @@ public struct NegotiateSummary: Codable, Hashable, Sendable {
     public let vetoes: [String]
     public let callsUsed: Int
     public let planSha256: String?
+    public let stage: String?
+    public let resumable: Bool?
+    public let resumed: Bool?
+    public let diagnostics: [NegotiateDiagnostic]?
 
     enum CodingKeys: String, CodingKey {
         case consensus, neonVerdict = "neon_verdict", astraVerdict = "astra_verdict"
         case vetoes, callsUsed = "calls_used", planSha256 = "plan_sha256"
+        case stage, resumable, resumed, diagnostics
     }
+
+    public init(
+        consensus: String,
+        neonVerdict: String,
+        astraVerdict: String,
+        vetoes: [String] = [],
+        callsUsed: Int = 0,
+        planSha256: String? = nil,
+        stage: String? = nil,
+        resumable: Bool? = nil,
+        resumed: Bool? = nil,
+        diagnostics: [NegotiateDiagnostic]? = nil
+    ) {
+        self.consensus = consensus
+        self.neonVerdict = neonVerdict
+        self.astraVerdict = astraVerdict
+        self.vetoes = vetoes
+        self.callsUsed = callsUsed
+        self.planSha256 = planSha256
+        self.stage = stage
+        self.resumable = resumable
+        self.resumed = resumed
+        self.diagnostics = diagnostics
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        consensus = try c.decode(String.self, forKey: .consensus)
+        neonVerdict = try c.decodeIfPresent(String.self, forKey: .neonVerdict) ?? ""
+        astraVerdict = try c.decodeIfPresent(String.self, forKey: .astraVerdict) ?? ""
+        vetoes = try c.decodeIfPresent([String].self, forKey: .vetoes) ?? []
+        callsUsed = try c.decodeIfPresent(Int.self, forKey: .callsUsed) ?? 0
+        planSha256 = try c.decodeIfPresent(String.self, forKey: .planSha256)
+        stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        resumable = try c.decodeIfPresent(Bool.self, forKey: .resumable)
+        resumed = try c.decodeIfPresent(Bool.self, forKey: .resumed)
+        diagnostics = try? c.decodeIfPresent([NegotiateDiagnostic].self, forKey: .diagnostics)
+    }
+
+    public var isResumable: Bool { resumable == true }
+    public var wasResumed: Bool { resumed == true }
+    public var diagnosticEntries: [NegotiateDiagnostic] { diagnostics ?? [] }
 }
 
 public struct DraftFailureInfo: Codable, Hashable, Sendable {
     public let error: String
     public let message: String
+
+    public init(error: String, message: String) {
+        self.error = error
+        self.message = message
+    }
 }
 
 public struct LinkedThreadRun: Codable, Hashable, Sendable {

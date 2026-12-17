@@ -921,6 +921,9 @@ public final class NestraAPIClient: Sendable {
         var errMsg = HTTPURLResponse.localizedString(forStatusCode: status)
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let code = obj["error"] as? String {
+            if status == 409, code == "action_already_consumed" || code == "action_already_consumed_or_expired" {
+                return .actionUnavailable
+            }
             if status == 403, code == "manual_review_required_on_mac" {
                 return .manualReviewRequired(obj["reason"] as? String ?? "")
             }

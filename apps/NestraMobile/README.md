@@ -184,6 +184,34 @@ The host automatically uses an available local `run_neon.py` or `run_astra.py`
 adapter with its installed CLI. Set `NESTRA_CHAT_LLM_DISABLED=1` on the host
 to disable model calls.
 
+### Resumable negotiation (v0.21.1)
+
+When a partner stops responding, the chat reports the affected stage, partner,
+attempt, elapsed time and time limit. Ask “Czemu Astra unavailable?” or
+“Why did Astra time out?” in that thread for a local explanation. The answer
+uses the recorded negotiation, without a model call or a code search. Older
+turns may lack a recorded cause.
+
+Choose **Resume negotiation** or type **Wznów negocjacje** in the same thread
+to reuse successful responses. **Prepare plan (SOLO)** is an explicit separate
+choice. Only two approvals for the same complete plan hash yield a negotiated
+draft. Resuming never approves a draft or starts a mission.
+
+- Each negotiation or explicit resume has 300 seconds including synthesis and
+  retries. R0, R1, planning and R2 have ceilings of 100, 120, 100 and 90
+  seconds respectively. The host shortens calls as the remaining budget falls.
+  The launcher reserves up to three seconds for shutdown.
+- Timeouts and empty or malformed replies get one automatic retry per affected
+  call if time permits, at most two retries overall. Quota, missing programs,
+  disabled models and vetoes require a user decision.
+- The Mac atomically stores one private checkpoint per thread under the host
+  auth directory. It contains redacted intermediate responses and possibly an
+  unpublished draft. The phone receives only the summary and recovery actions.
+  The original request, host, project identity, Git HEAD and code access must
+  still match. Progress expires after 24 hours and is replaced by a fresh
+  negotiation or cleared on final approval, veto or switching to SOLO.
+  After a host restart, type **Resume negotiation** if no button was delivered.
+
 ## Internal TestFlight Promotion (Single Command)
 
 Promote any tagged release from a clean detached worktree using local Xcode Apple Developer signing (no `.p8` API key required; defaults to local verification without uploading):

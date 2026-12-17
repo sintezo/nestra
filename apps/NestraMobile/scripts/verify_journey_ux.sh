@@ -6,7 +6,7 @@ set +x
 umask 077
 
 usage() {
-    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3] [--appearances light,dark]" >&2
+    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4] [--appearances light,dark]" >&2
     exit 64
 }
 
@@ -148,6 +148,9 @@ if [[ "$journeys_arg" != "all" ]]; then
                 ;;
             3|mission_detail_hosts)
                 test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testMissionDetailHosts")
+                ;;
+            4|negotiate_recovery)
+                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testNegotiateRecovery")
                 ;;
             *)
                 echo "Unknown journey selector: $item" >&2
