@@ -124,6 +124,24 @@ public final class NestraAPIClient: Sendable {
         return detail
     }
 
+    public func fetchInterventionPatterns(
+        projectId: String? = nil, projectUid: String? = nil
+    ) async throws -> InterventionPatternSummary {
+        var path = "/api/v1/interventions/patterns"
+        var query = URLComponents()
+        var items: [URLQueryItem] = []
+        if let projectId { items.append(URLQueryItem(name: "project_id", value: projectId)) }
+        if let projectUid { items.append(URLQueryItem(name: "project_uid", value: projectUid)) }
+        if !items.isEmpty {
+            query.queryItems = items
+            path += "?" + (query.percentEncodedQuery ?? "")
+        }
+        let data = try await sendJSON(method: "GET", path: path)
+        let summary = try decode(InterventionPatternSummary.self, from: data)
+        try assertNodeMatches(summary.nodeId)
+        return summary
+    }
+
     public func fetchRunChanges(runKey: String) async throws -> RunChanges {
         let safeKey = try encodePathSegment(runKey)
         let data = try await sendJSON(method: "GET", path: "/api/v1/runs/\(safeKey)/changes")

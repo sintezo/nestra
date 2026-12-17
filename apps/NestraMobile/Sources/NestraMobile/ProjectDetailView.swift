@@ -11,6 +11,7 @@ struct ProjectDetailView: View {
     let item: FederatedRunItem
     @State private var studio: Studio = .activity
     @State private var detail: RunDetail?
+    @State private var pulse: LiveActivityUpdate?
     @State private var consulting = false
     @State private var expanded = false
     @ScaledMetric(relativeTo: .title2) private var headingLimit: CGFloat = 125
@@ -166,19 +167,26 @@ struct ProjectDetailView: View {
     @ViewBuilder private func panel(_ detail: RunDetail) -> some View {
         switch studio {
         case .activity:
+            let active = online && loadError == nil && detail.hasLiveActivity &&
+                summary?.hasLiveActivity == true && pulse?.isRunning != false
+            let steps = pulse?.liveActivity ?? detail.liveActivity
             HStack {
                 Text("Activity").font(NestraTheme.Typography.title)
                 Spacer()
-                if online, connected, loadError == nil, detail.hasLiveActivity,
-                   summary?.hasLiveActivity == true {
+                if active && connected {
                     LivePulseDot(color: NestraTheme.emerald)
                     Text("Live").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.emerald)
                 } else {
                     Text(activityStatus(detail)).font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
                 }
             }
+            if active && !steps.isEmpty {
+                WorkerPulseCard(steps: steps, connected: connected)
+            }
             if detail.journal.isEmpty {
-                Text("Updates will appear when work begins.").foregroundStyle(NestraTheme.muted)
+                if !active || steps.isEmpty {
+                    Text("Updates will appear when work begins.").foregroundStyle(NestraTheme.muted)
+                }
             } else {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(detail.journal.reversed())) { entry in
@@ -258,7 +266,7 @@ struct ProjectDetailView: View {
         do { api = try coordinator.client(for: item.node) }
         catch { loadError = mobileMessage(error); return }
         var cursor: String?
-        defer { connected = false }
+        defer { connected = false; pulse = nil }
         while !Task.isCancelled {
             do {
                 for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
@@ -269,7 +277,12 @@ struct ProjectDetailView: View {
                     }
                     connected = true
                     if let id = event.id { cursor = id }
-                    if event.shouldTriggerDetailRefresh { await reload() }
+                    if let update = event.liveActivityUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                        pulse = update
+                        if detail?.isRunning != update.isRunning { await reload() }
+                    } else if event.shouldTriggerDetailRefresh {
+                        await reload()
+                    }
                 }
             } catch NestraError.unauthorized, NestraError.missingToken {
                 loadError = "Pair this device with your Mac again."
@@ -282,6 +295,7 @@ struct ProjectDetailView: View {
                 if !Task.isCancelled { await reload() }
             }
             connected = false
+            pulse = nil
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -295,6 +309,53 @@ struct ProjectDetailView: View {
             _ = try await coordinator.triggerRunAction(node: item.node, runKey: item.run.runKey, action: action)
             await reload()
         } catch { actionError = mobileMessage(error) }
+    }
+}
+
+private struct WorkerPulseCard: View {
+    let steps: [LiveActivityStep]
+    let connected: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                if connected { LivePulseDot(color: NestraTheme.cyan) }
+                Text(connected ? "Happening Now" : "Recent activity")
+                    .font(NestraTheme.Typography.heading)
+                Spacer()
+                if let ts = steps.last?.ts,
+                   let date = (try? Date(ts, strategy: .iso8601.time(includingFractionalSeconds: true))) ??
+                    (try? Date(ts, strategy: .iso8601)) {
+                    Text(date, format: .dateTime.hour().minute().second())
+                        .font(.caption.monospacedDigit()).foregroundStyle(NestraTheme.muted)
+                }
+            }
+            ForEach(steps.suffix(expanded ? 12 : 3).reversed()) { step in
+                let tint = step.actor == "Neon" ? NestraTheme.amber : NestraTheme.cyan
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(step.actor)
+                        .font(NestraTheme.Typography.label)
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(tint.opacity(0.10), in: Capsule())
+                        .fixedSize()
+                    Text(step.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(step.id == steps.last?.id ? NestraTheme.ink : NestraTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if steps.count > 3 {
+                Button(expanded ? "Show fewer steps" : "Show all \(steps.count) steps") {
+                    expanded.toggle()
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(NestraTheme.cyan)
+            }
+        }
+        .nestraCard()
     }
 }
 

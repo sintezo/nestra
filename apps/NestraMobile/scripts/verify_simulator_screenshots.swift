@@ -14,7 +14,9 @@ let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true
 let screens = live ? [
     ("live_01_command", "Build a garden journal"),
     ("live_02_chat", "tulips and daffodils"),
-    ("live_03_detail", "List spring flowers")
+    ("live_03_detail", "List spring flowers"),
+    ("live_04_pulse", "Happening Now"),
+    ("live_05_completed", "Completed")
 ].filter { $0.0 == CommandLine.arguments[3] } : [
     ("01_onboarding_dark", "Scan Mac"),
     ("02_command_dark", "Decision needed"),
@@ -71,6 +73,13 @@ for (screen, landmark) in screens {
         }
         if screen == "live_03_detail" && (!text.contains("saved the approved plan") || text.contains("Live")) {
             fail("Expected the approved plan without a Live badge")
+        }
+        if screen == "live_04_pulse" && (!text.contains("Astra") || !text.contains("Running tests")
+            || !text.contains("Live") || text.contains("QA_ENV") || text.contains("hidden-value")) {
+            fail("Expected the live Astra test step")
+        }
+        if screen == "live_05_completed" && (text.contains("Live") || text.contains("Happening Now")) {
+            fail("A stopped mission must hide both indicators")
         }
     }
     print("Verified \(screen) (\(image.width) × \(image.height))")

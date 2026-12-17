@@ -23,9 +23,10 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 - **Zero-Trust Multi-Node Pairing:** Camera QR scan, `nestra://pair` deep link (mandatory confirmation screen — never auto-redeems), or manual code entry. Bearer tokens live exclusively in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
 - **Command** — Parallel federated polling across paired Nestra nodes, owner-priority sorting, protected read-only offline summary cache (`NSFileProtectionComplete`), and live authenticated SSE streaming (`Last-Event-ID`).
 - **Decision Deck** — Review options, send an answer and track confirmation from your Mac. Mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
-- **Project Detail:** Progress bar, milestones, authenticated Living Eyes gallery with pinch-to-zoom, colored What Changed diff viewer, and biometric-gated Start / Resume / Stop.
-- **Project Chat (`Consult` + `Vision → Plan`):** Read-only consultation with explicit `model_status`, plus immutable draft creation over registered projects (`GET /api/v1/projects`) and explicit biometric-gated `Approve & Start`.
-- **Zero-Content Local Notifications:** Best-effort local alerts (`"Nestra czeka na decyzję"` + opaque `notification_id`, deduplicated by `(node_id, notification_id)`). Native APNs arrives in `v0.10.1`.
+- **Project Detail & Happening Now Live Pulse (`v0.15.0`):** Real-time humanized worker steps streamed over SSE from active runs (`Astra` / `Neon` / `Nestra`), milestones, authenticated Living Eyes gallery with pinch-to-zoom, colored What Changed diff viewer, and biometric-gated Start / Resume / Stop.
+- **First-Class Multi-Turn Chat (`v0.13.0`–`v0.14.0`):** Continuous cluster-wide and project-scoped conversations with rendered Markdown, automatic local host LLM discovery (no opt-in flag required), explicit unavailable-model feedback, and 1-tap `Draft Plan` → biometric `Approve & Start`.
+- **Idea Hive & User Intervention Insights (`v0.11.0` / `v0.15.0`):** Frictionless thought capture, agent observations, and recurring friction pattern insights separating genuine owner decisions from automatable busywork.
+- **Native APNs Push Notifications (`v0.13.0`):** Zero-secret time-sensitive APNs alerts via `NestraMobile.entitlements` + local `nestra push configure` on each Mac host (with zero-content local fallback).
 
 ## Install on Your Physical iPhone (2 Minutes)
 1. Copy the local signing template (gitignored):

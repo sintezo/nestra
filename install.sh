@@ -188,6 +188,7 @@ install_target() {
     cp "$SKILL_SRC/scripts/nestra_qr.py" "$skill_dir/scripts/nestra_qr.py"
     cp "$SKILL_SRC/scripts/nestra_chat.py" "$skill_dir/scripts/nestra_chat.py"
     cp "$SKILL_SRC/scripts/nestra_ideas.py" "$skill_dir/scripts/nestra_ideas.py"
+    cp "$SKILL_SRC/scripts/nestra_interventions.py" "$skill_dir/scripts/nestra_interventions.py"
     cp "$SKILL_SRC/scripts/run_neon.py" "$skill_dir/scripts/run_neon.py"
     cp "$SKILL_SRC/scripts/run_astra.py" "$skill_dir/scripts/run_astra.py"
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"

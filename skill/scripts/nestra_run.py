@@ -2371,6 +2371,15 @@ def _notify_run_event(event: str, run_id: str, seq: int, *, web_push: bool = Fal
         pass
 
 
+def _record_intervention(status: str, **fields: Any) -> None:
+    """Keep optional registry failures outside the run's control flow."""
+    try:
+        import nestra_interventions
+        nestra_interventions.record_run_intervention(status, **fields)
+    except Exception:
+        pass
+
+
 def execute_run(
     *,
     state_dir: Path,
@@ -2398,6 +2407,7 @@ def execute_run(
                 journal.append({"event": "BLOCKED", "note": str(exc)})
                 _write_morning_digest(resolved_state, labels, journal)
                 # Rejected approvals have no trusted labels or committed sequence.
+                _record_intervention("BLOCKED", run_id=resolved_state.name, reason="invalid approval")
                 if _RUN_ID_RE.fullmatch(resolved_state.name):
                     _notify_run_event("BLOCKED", resolved_state.name, -1)
         return EXIT_BLOCKED, {"status": "BLOCKED", "reason": str(exc), "human_summary": f"BLOCKED: {exc}"}
@@ -2444,6 +2454,7 @@ def execute_run(
             allowed_scope = plan["permissions"]["allowed_scope"]
             run_id = approval["run_id"]
             seq = st["next_seq"]
+            redactor = None
 
             def record(
                 event: str,
@@ -2476,6 +2487,12 @@ def execute_run(
                 if event == "COMPLETED":
                     _write_morning_digest(resolved_state, approval, [*entries, entry])
                 _append_journal_entry(journal_path, entry)
+                if event in ("QUESTION_OPENED", "BLOCKED"):
+                    _record_intervention(
+                        "WAITING_FOR_OWNER" if event == "QUESTION_OPENED" else "BLOCKED",
+                        run_id=run_id, milestone=milestone, session=sessions_used,
+                        repo_root=approval.get("repo_root"), reason=note, redactor=redactor,
+                    )
                 if event in ("COMPLETED", "BLOCKED", "STALLED", "BUDGET_EXHAUSTED"):
                     _notify_run_event(event, run_id, seq)
                 entries.append(entry)

@@ -394,6 +394,15 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(started.started, true)
         let waiting = try await waitForRun(key, status: "WAITING_FOR_OWNER")
         XCTAssertFalse(waiting.isRunning)
+        let report = try await api.fetchInterventionPatterns()
+        XCTAssertEqual(report.nodeId, node.nodeId)
+        XCTAssertEqual(report.ownerDecisions.first?.category, "owner_decision")
+        XCTAssertEqual(report.ownerDecisions.first?.automatable, false)
+        let filtered = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: projectUID)
+        XCTAssertEqual(filtered.delegatableFriction.first?.whyNeeded, "Missing SDK")
+        XCTAssertNotNil(filtered.delegatableFriction.first?.suggestedAutomation)
+        let other = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: "different")
+        XCTAssertTrue(other.delegatableFriction.isEmpty)
         let inbox = try await api.fetchInbox()
         XCTAssertEqual(inbox.map(\.runKey), [key])
         let question = try XCTUnwrap(inbox.first?.openQuestion)
@@ -443,6 +452,28 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(launch.started, true)
         let active = try await waitForRun(second.runKey, status: "RUNNING", image: "map.png")
         XCTAssertTrue(active.hasLiveActivity)
+        let streaming = Task {
+            try await api.streamEvents(runKey: second.runKey).first {
+                $0.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey)?.liveActivity.last?.phase == "testing"
+            }
+        }
+        let streamTimeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            streaming.cancel()
+        }
+        defer { streamTimeout.cancel() }
+        let frame = try await streaming.value
+        let pulse = try XCTUnwrap(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey))
+        XCTAssertTrue(pulse.isRunning)
+        XCTAssertEqual(pulse.liveActivity.last?.actor, "Astra")
+        XCTAssertEqual(pulse.liveActivity.last?.summary, "Running tests")
+        XCTAssertNil(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: key))
+        XCTAssertNil(frame?.liveActivityUpdate(nodeId: "other", runKey: second.runKey))
+        XCTAssertEqual(frame?.shouldTriggerDetailRefresh, false)
+        let refreshed = try await api.fetchRunDetail(runKey: second.runKey)
+        XCTAssertEqual(refreshed.liveActivity, pulse.liveActivity)
+        XCTAssertEqual(try JSONDecoder().decode(RunDetail.self, from: JSONEncoder().encode(refreshed)).liveActivity,
+                       pulse.liveActivity)
         let fallback = try await api.sendConsult(runKey: second.runKey, message: "How is it going?")
         XCTAssertEqual(fallback.modelStatus, "model_unavailable")
         XCTAssertTrue(fallback.reply.contains("0 of 1"))
@@ -455,6 +486,7 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(stopped.stopped, true)
         let interrupted = try await waitForRun(second.runKey, status: "INTERRUPTED")
         XCTAssertFalse(interrupted.isRunning)
+        XCTAssertTrue(interrupted.liveActivity.isEmpty)
     }
 
     @MainActor
@@ -979,6 +1011,7 @@ final class NestraCoreTests: XCTestCase {
                 let data = makeDetailJSON(isRunning: running, status: status, runId: "test", digestJSON: nil)
                 let detail = try dec.decode(RunDetail.self, from: data)
                 XCTAssertEqual(detail.hasLiveActivity, running && status == "RUNNING")
+                XCTAssertTrue(detail.liveActivity.isEmpty)
                 let summary = try dec.decode(RunSummary.self, from: data)
                 XCTAssertEqual(summary.hasLiveActivity, detail.hasLiveActivity)
             }

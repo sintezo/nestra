@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.8.0 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.15.0 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -59,14 +59,16 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_auth as na  # noqa: E402
 import nestra_chat as nc  # noqa: E402
+from nestra_common import classify_runtime_line  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
 import nestra_ideas as ni  # noqa: E402
+import nestra_interventions as interventions  # noqa: E402
 import nestra_push as np  # noqa: E402
 import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.11.0"
+VERSION = "0.15.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -671,6 +673,133 @@ def _evidence_object(folder: int, filename: str) -> dict[str, Any] | None:
     return None
 
 
+_LIVE_TAIL_BYTES = 128 * 1024
+_LIVE_LINE_BYTES = 16 * 1024
+
+
+def _worker_step(raw: bytes) -> tuple[str, str, str, str] | None:
+    """Only fixed vocabulary leaves this boundary. Never relay even a 'scrubbed' command."""
+    try:
+        line = raw.decode("utf-8").strip()
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            return None
+        if "kind" in row:  # RuntimeEvents._write
+            kind, runtime = row["kind"], row.get("runtime", "")
+            stage, hint = row.get("phase", ""), row.get("summary", "")
+        else:  # Native Codex / agy
+            event, _ = classify_runtime_line(line)
+            kind, runtime, stage, hint = event.kind, event.runtime, event.phase, event.summary
+    except (ValueError, RecursionError):
+        return None
+    if not all(isinstance(s, str) for s in (kind, runtime, stage, hint)):
+        return None
+    if kind in ("log", "user_input", "warning", "") or row.get("credit_reason") == "duplicate_loop":
+        return None
+    if not runtime and kind not in ("nestra_progress", "progress"):
+        runtime = "agy" if kind in ("init", "tool", "agent_response", "result") else "codex"
+    actor = {"codex": "Astra", "astra": "Astra", "agy": "Neon", "neon": "Neon",
+             "gemini": "Neon"}.get(runtime.lower(), "Nestra")
+    done = stage.lower() in ("completed", "done", "success")
+    # Ignore tool output when identifying the action. It can describe unrelated commands.
+    hint = re.split(r" (?:output|result|error|tool_output|tool_result)=", hint[:512], maxsplit=1)[0].lower()
+    if kind in ("thread.started", "turn.started", "init"):
+        phase, summary = "thinking", "Planning the next steps"
+    elif kind in ("turn.completed", "result"):
+        phase, summary = "reviewing", "Finished the worker session"
+    elif kind in ("error", "turn.failed"):
+        phase, summary = "running", "A worker step failed"
+    elif kind in ("agent_message", "agent_response"):
+        phase, summary = "thinking", "Preparing a progress update"
+    elif kind in ("reasoning", "planning", "thinking"):
+        phase, summary = "thinking", "Considering the next change"
+    elif kind == "web_search":
+        phase, summary = "reviewing", "Checked references" if done else "Checking references"
+    elif kind == "file_change" or re.search(
+        r"\b(apply_patch|write_to_file|write_file|edit_file|(?:multi_)?replace_file_content)\b", hint
+    ):
+        phase, summary = "editing", "Updated project files" if done else "Editing project files"
+    elif re.search(r"\b(pytest|unittest|swift test|cargo test|go test|npm test|vitest|jest|xcodebuild\b.*\btest)\b", hint):
+        phase, summary = "testing", "Finished running tests" if done else "Running tests"
+    elif re.search(r"\b(xcodebuild|swift build|cargo build|npm run build|make)\b", hint):
+        phase, summary = "running", "Finished the build step" if done else "Building the project"
+    elif re.search(r"\bgit (diff|status|show|log)\b", hint):
+        phase, summary = "reviewing", "Reviewed changes" if done else "Reviewing changes"
+    elif re.search(r"\b(cat|rg|sed|grep|ls|find|head|tail|view_file|read_file|grep_search|list_dir|find_by_name)\b", hint):
+        phase, summary = "reviewing", "Inspected project files" if done else "Inspecting project files"
+    elif kind in ("command_execution", "tool", "mcp_tool_call", "progress", "nestra_progress"):
+        phase, summary = "running", "Finished a project task" if done else "Running a project task"
+    else:
+        return None
+    return ng.event_timestamp(row), actor, phase, summary
+
+
+def read_live_worker_activity(state_dir: Path, max_items: int = 12) -> list[dict[str, Any]]:
+    """Read a bounded tail of the newest worker log, in chronological order."""
+    if max_items <= 0:
+        return []
+    latest = None
+    try:
+        # macOS returns /var/folders/... for temporary runs. Resolve only the
+        # system alias, leaving every user-controlled component to _open_folder.
+        if sys.platform == "darwin" and state_dir.is_absolute() and len(state_dir.parts) > 1:
+            prefix = Path("/", state_dir.parts[1])
+            if prefix in _OS_ROOT_SYMLINKS:
+                state_dir = prefix.resolve().joinpath(*state_dir.parts[2:])
+        with _open_folder(state_dir / "evidence") as folder:
+            with os.scandir(folder) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= 4096:
+                        return []  # Don't guess which file is current on an incomplete scan.
+                    name = entry.name
+                    if not (name.startswith("events_") and name.endswith(".jsonl") and _SAFE_FILENAME_RE.fullmatch(name)):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        candidate = (info.st_mtime_ns, name, info.st_ino)
+                        if latest is None or candidate > latest:
+                            latest = candidate
+            if latest is None:
+                return []
+            _, name, inode = latest
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_ino != inode:
+                    return []
+                start = max(0, info.st_size - _LIVE_TAIL_BYTES)
+                data = os.pread(fd, info.st_size - start, start)
+            finally:
+                os.close(fd)
+    except OSError:
+        return []
+
+    steps = []
+    end = len(data)
+    for _ in range(512):
+        if not end:
+            break
+        pos = data.rfind(b"\n", 0, end - 1) + 1
+        raw, end = data[pos:end], pos
+        if (start and not pos) or len(raw) > _LIVE_LINE_BYTES:
+            continue
+        step = _worker_step(raw)
+        if not step:
+            continue
+        ts, actor, phase, summary = step
+        # An agent response can arrive as hundreds of text deltas.
+        if steps and steps[-1]["actor"] == actor and steps[-1]["summary"] == summary:
+            continue
+        step_id = hashlib.sha256(f"{inode}:{start + pos}".encode()).hexdigest()[:16]
+        steps.append(dict(id=step_id, ts=ts, actor=actor, phase=phase, summary=summary))
+        if len(steps) >= min(12, max_items):
+            break
+    return steps[::-1]
+
+
 def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     """Strictly read-only detailed snapshot of a single Autopilot run."""
     st_dir = resolve_run_dir(runs_root, run_key)
@@ -767,6 +896,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "wall_limit_s": st["wall_limit_s"],
         "replan_added": st["replan_added"],
         "journal_truncated_tail": truncated_tail,
+        "live_activity": read_live_worker_activity(st_dir) if is_running else [],
         "journal": entries[-120:],
         "journal_entries": len(entries),
         "evidence": {
@@ -2150,16 +2280,15 @@ function stopLiveStream() {
 function renderLiveFeed() {
   const box = root.querySelector(".live-feed");
   if (!box) return;
-  const runtimeOnly = liveActivity.filter(ev => ev.source !== "journal");
-  if (!runtimeOnly.length) {
+  if (!currentDetail?.is_running || !liveActivity.length) {
     box.hidden = true;
     return;
   }
   box.hidden = false;
-  const rows = runtimeOnly.slice(-12).reverse().map(ev => `
-    <div class="live-item ${ev.credited_progress ? "credited" : ""}">
+  const rows = liveActivity.slice(-12).reverse().map(ev => `
+    <div class="live-item credited">
       <time>${esc((ev.ts || "").slice(11, 19))}</time>
-      <span class="badge">${esc(ev.kind || ev.source || "event")}</span>
+      <span class="badge">${esc(ev.actor)}</span>
       <span>${esc(ev.summary || "")}</span>
     </div>`).join("");
   update(box.querySelector(".live-feed-list"), rows);
@@ -2198,9 +2327,8 @@ async function pollLiveStreamStep(ckey) {
           stopLiveStream();
           return;
         }
-        if (evName === "activity") {
-          liveActivity.push(payload);
-          if (liveActivity.length > 60) liveActivity = liveActivity.slice(-60);
+        if (evName === "live_activity" && payload.run_key === runKey) {
+          liveActivity = payload.is_running && Array.isArray(payload.live_activity) ? payload.live_activity : [];
         }
       } catch {}
     }
@@ -2216,16 +2344,16 @@ function connectLiveStream(ckey) {
   stopLiveStream();
   sseTargetKey = ckey;
   sseCursor = "";
-  liveActivity = [];
   pollLiveStreamStep(ckey);
 }
 
 function renderDetail(d) {
   currentDetail = d;
+  liveActivity = Array.isArray(d.live_activity) ? d.live_activity : [];
   if (!root.querySelector(".hero")) {
     root.innerHTML = `<section class="panel hero"></section>
       <section class="panel changes" hidden></section>
-      <section class="panel live-feed" hidden><div class="live-feed-head"><span>Live Activity (SSE)</span><span>Streaming</span></div><div class="live-feed-list"></div></section>
+      <section class="panel live-feed" hidden><div class="live-feed-head"><span>Happening Now</span><span>Live</span></div><div class="live-feed-list"></div></section>
       <details class="tech-drawer">
         <summary>${icon("arrow")} Technical details &amp; diagnostics<small></small></summary>
         <div class="diagnostics">
@@ -3371,6 +3499,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
         self.chat_store = nc.ChatDraftStore(self.device_store.auth_dir)
         self.idea_store = ni.IdeaStore(self.device_store.auth_dir)
+        self.intervention_store = interventions.InterventionStore(self.device_store.auth_dir)
         self.push_manager = np.PushManager(self.device_store.auth_dir)
         self.push_store = np.PushStore(self.device_store.auth_dir)
         self.public_origins = tuple(
@@ -3549,6 +3678,29 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return False
 
+            last_pulse: tuple[bool, list[dict[str, Any]]] | None = None
+
+            def send_activity(event: dict[str, Any]) -> bool:
+                # Even pre-v0.15 replay labels are unnecessary during a live run.
+                if last_pulse and last_pulse[0] and event["source"] != "journal":
+                    event = {**event, "summary": "Worker update"}
+                return send_frame(ng.format_sse_frame("activity", event, event_id=event["cursor"]))
+
+            def send_pulse(running: bool, steps: list[dict[str, Any]]) -> bool:
+                # This is a replaceable window, not a fourth replay cursor. Send
+                # the current window on reconnect, even with an up-to-date ID.
+                nonlocal last_pulse
+                if last_pulse == (running, steps):
+                    return True
+                initial = last_pulse is None
+                last_pulse = running, steps
+                if initial and not running and not last_id:
+                    return True
+                return send_frame(ng.format_sse_frame("live_activity", {
+                    "node_id": self.server.node_id, "run_key": run_key,
+                    "is_running": running, "live_activity": steps,
+                }))
+
             def send_snapshot(state: dict[str, Any], reason: str) -> bool:
                 detail = get_run_detail(self.server.runs_root, run_key)
                 latest_cursor = ng.format_sse_cursor(self.server.node_id, run_key, state["totals"])
@@ -3562,7 +3714,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     "milestones_total": detail["milestones_total"],
                     "latest_cursor": latest_cursor,
                 }
-                return send_frame(ng.format_sse_frame("snapshot", snap, event_id=latest_cursor))
+                return (send_frame(ng.format_sse_frame("snapshot", snap, event_id=latest_cursor))
+                        and send_pulse(detail["is_running"], detail["live_activity"]))
 
             def cursor_has_gap(vec: tuple[int, int, int], state: dict[str, Any]) -> bool:
                 mins = state["mins"]
@@ -3591,8 +3744,11 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     cur_vec = state["totals"]
                 else:
                     cur_vec = parsed_cur[2]
+                    running = _is_run_lock_held(st_dir)
+                    if not send_pulse(running, read_live_worker_activity(st_dir) if running else []):
+                        return
                     for ev in ng.slice_run_stream_events(state, since=cur_vec):
-                        if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                        if not send_activity(ev):
                             return
                         p_ev = ng.parse_sse_cursor(ev["cursor"])
                         if p_ev is not None:
@@ -3602,7 +3758,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     return
                 recent = ng.slice_run_stream_events(state, since=(0, 0, 0))[-30:]
                 for ev in recent:
-                    if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                    if not send_activity(ev):
                         return
                 cur_vec = state["totals"]
 
@@ -3629,8 +3785,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         return
                     cur_vec = state["totals"]
                 else:
+                    # The runner can release its lock after the last journal entry.
+                    if state["totals"] != cur_vec or (last_pulse and last_pulse[0]):
+                        running = _is_run_lock_held(st_dir)
+                        if not send_pulse(running, read_live_worker_activity(st_dir) if running else []):
+                            return
                     for ev in ng.slice_run_stream_events(state, since=cur_vec):
-                        if not send_frame(ng.format_sse_frame("activity", ev, event_id=ev["cursor"])):
+                        if not send_activity(ev):
                             return
                         p_ev = ng.parse_sse_cursor(ev["cursor"])
                         if p_ev is not None:
@@ -3806,6 +3967,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 resolve_run_dir(self.server.runs_root, parts[3])
                 hist = self.server.chat_store.get_history(f"run:{parts[3]}")
                 self._send_json(200, {"node_id": self.server.node_id, "run_key": parts[3], "messages": hist}, ctx=ctx)
+                return
+
+            if path in ("/api/v1/interventions", "/api/v1/interventions/patterns"):
+                self._handle_interventions(path, query)
                 return
 
             # All other read endpoints require `read` scope (or loopback owner).
@@ -4052,22 +4217,71 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             raise ValueError("thread_project_mismatch")
         return project
 
-    def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
+    def _authorize_private(self, path: str) -> ng.GatewayContext | None:
+        """Require credentials even on loopback and pin writes to this exact Origin."""
         mutate = self.command == "POST"
-        # Unlike the public loopback shell, transcripts always require credentials.
+        # Unlike the public loopback shell, private records always require credentials.
         # Report absent credentials consistently before the gateway's POST CSRF check.
         if not self.headers.get("Authorization") and not self.headers.get("X-Nestra-CSRF"):
             self._send_json(401, {"error": "authentication_required"})
-            return
+            return None
         ctx = self._authorize(method=self.command, path=path, required_scope="chat" if mutate else "read")
         if ctx is None:
-            return
+            return None
         principal = ctx.principal
         if principal is None or (principal.is_loopback_owner and not hmac.compare_digest(
             self.headers.get("X-Nestra-CSRF", ""), self.server.csrf_token
         )):
             self._send_json(401, {"error": "authentication_required"}, ctx=ctx)
+            return None
+        if not mutate:
+            return ctx
+        host = ctx.canonical_host
+        host = f"[{host}]" if ":" in host else host
+        scheme = "https" if ctx.is_public_host else "http"
+        explicit = f"{scheme}://{host}:{ctx.effective_host_port}"
+        expected = ng.normalize_origin(explicit, allow_http_loopback=True)
+        origin = self.headers.get("Origin", "").strip().lower()
+        if origin not in (expected, explicit):
+            self._send_json(403, {"error": "forbidden_origin"}, ctx=ctx)
+            return None
+        return ctx
+
+    def _handle_interventions(self, path: str, query: dict[str, list[str]]) -> None:
+        ctx = self._authorize_private(path)
+        if ctx is None:
             return
+        store = self.server.intervention_store
+        payload = {"node_id": self.server.node_id}
+        if self.command == "POST":
+            body = self._read_json_body(ctx)
+            if body is None:
+                return
+            project = self._thread_project(body.get("project_id"))
+            if not project:
+                raise ValueError("project_id is required")
+            ideas = store.propose_automation_ideas(
+                self.server.idea_store, project_id=project["project_id"], project_uid=project["project_uid"],
+                min_occurrences=body.get("min_occurrences", 2),
+            )
+            payload.update(project_id=project["project_id"], ideas=ideas, created=len(ideas))
+        else:
+            project_id = query.get("project_id", [None])[0]
+            if path.endswith("/patterns"):
+                payload.update(store.analyze_patterns(project_id, project_uid=query.get("project_uid", [None])[0]))
+            else:
+                limit = int(query.get("limit", ["100"])[0])
+                if not 1 <= limit <= 1000:
+                    raise ValueError("limit must be between 1 and 1000")
+                payload["interventions"] = store.list_entries(limit, project_id, query.get("category", [None])[0])
+        self._send_json(200, payload, ctx=ctx)
+
+    def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
+        mutate = self.command == "POST"
+        ctx = self._authorize_private(path)
+        if ctx is None:
+            return
+        principal = ctx.principal
         store = self.server.chat_store
         node_id = self.server.node_id
         if not mutate:
@@ -4080,17 +4294,6 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "not_found"}, ctx=ctx)
             return
 
-        # Native chat clients also pin Origin. A missing or different allowlisted
-        # origin cannot authorize a mutation on this node.
-        host = ctx.canonical_host
-        host = f"[{host}]" if ":" in host else host
-        scheme = "https" if ctx.is_public_host else "http"
-        explicit = f"{scheme}://{host}:{ctx.effective_host_port}"
-        expected = ng.normalize_origin(explicit, allow_http_loopback=True)
-        origin = self.headers.get("Origin", "").strip().lower()
-        if origin not in (expected, explicit):
-            self._send_json(403, {"error": "forbidden_origin"}, ctx=ctx)
-            return
         body = self._read_json_body(ctx)
         if body is None:
             return
@@ -4333,6 +4536,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         )
                 is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
                 self._send_json(201, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
+                return
+
+            if path == "/api/v1/interventions/propose-ideas":
+                self._handle_interventions(path, {})
                 return
 
             # Idea Hive capture & read-only Explore (`chat` scope — NEVER executes or approves!).
@@ -4876,6 +5083,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_push.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_push.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    p_int = sub.add_parser("interventions", help="Record manual steps and analyze recurring friction.")
+    actions = p_int.add_subparsers(dest="action", required=True)
+    for action in ("list", "analyze", "record"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--auth-dir", default="", help="Auth store directory.")
+        cmd.add_argument("--project", "--project-id", dest="project", help="Project ID.")
+        cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+        if action != "analyze":
+            cmd.add_argument("--category", choices=interventions.CATEGORIES, required=action == "record")
+        if action == "list":
+            cmd.add_argument("--limit", type=int, default=100)
+        if action == "record":
+            cmd.add_argument("--what", "--what-user-did", required=True)
+            cmd.add_argument("--why", "--why-needed", required=True)
+            cmd.add_argument("--task-summary", default="")
+            cmd.add_argument("--run-id")
+            cmd.add_argument("--milestone")
+            cmd.add_argument("--session", type=int)
+            cmd.add_argument("--automatable", action=argparse.BooleanOptionalAction, default=None)
+
     p_idea = sub.add_parser("idea", help="Manage project-scoped Idea Hive notes (pre-decision memory; never auto-runs).")
     p_idea.add_argument(
         "action",
@@ -5035,6 +5262,40 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"ok": True, "ref": args.ref, "provider": provider.name}))
             else:
                 print(f"Stored secret reference '{args.ref}' in {provider.name}.")
+            return 0
+
+        if args.command == "interventions":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            store = interventions.InterventionStore(ad)
+            if args.action == "analyze":
+                report = store.analyze_patterns(args.project)
+                if args.json:
+                    print(json.dumps(report, indent=2, ensure_ascii=False))
+                else:
+                    for group, patterns in report.items():
+                        print(group.replace("_", " ").capitalize())
+                        for pattern in patterns:
+                            print(f"  {pattern['count']}× [{pattern['category']}] {pattern['why_needed']}")
+                            if pattern.get("suggested_automation"):
+                                print(f"    {pattern['suggested_automation']}")
+                return 0
+            if args.action == "record":
+                project = ng.ProjectRegistry(ad).get(args.project) if args.project else None
+                entry = store.record(
+                    args.category, args.what, args.why, source="cli", task_summary=args.task_summary,
+                    run_id=args.run_id, milestone=args.milestone, session=args.session,
+                    project_id=args.project, project_uid=project["project_uid"] if project else None,
+                    automatable=args.automatable,
+                )
+                rows = [entry]
+            else:
+                rows = store.list_entries(args.limit, args.project, args.category)
+            if args.json:
+                result = {"intervention": rows[0]} if args.action == "record" else {"interventions": rows}
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                for row in rows:
+                    print(f"{row['ts']} [{row['category']}] {row['what_user_did']} — {row['why_needed']}")
             return 0
 
         if args.command == "idea":

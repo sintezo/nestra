@@ -478,6 +478,58 @@ public struct MorningDigest: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct LiveActivityStep: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let ts: String
+    public let actor: String
+    public let phase: String
+    public let summary: String
+}
+
+public struct LiveActivityUpdate: Decodable, Sendable {
+    public let nodeId: String
+    public let runKey: String
+    public let isRunning: Bool
+    public let liveActivity: [LiveActivityStep]
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case isRunning = "is_running"
+        case liveActivity = "live_activity"
+    }
+}
+
+public struct InterventionPatternSummary: Codable, Sendable, Equatable {
+    public struct Pattern: Codable, Sendable, Identifiable, Equatable {
+        public var id: String { "\(category)-\(fingerprint)" }
+        public let category: String
+        public let fingerprint: String
+        public let count: Int
+        public let whyNeeded: String
+        public let lastSeen: String
+        public let automatable: Bool
+        public let suggestedAutomation: String?
+
+        enum CodingKeys: String, CodingKey {
+            case category, fingerprint, count, automatable
+            case whyNeeded = "why_needed"
+            case lastSeen = "last_seen"
+            case suggestedAutomation = "suggested_automation"
+        }
+    }
+
+    public let nodeId: String
+    public let delegatableFriction: [Pattern]
+    public let ownerDecisions: [Pattern]
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case delegatableFriction = "delegatable_friction"
+        case ownerDecisions = "owner_decisions"
+    }
+}
+
 public struct RunDetail: Codable, Sendable {
     public let nodeId: String?
     public let runKey: String
@@ -498,6 +550,7 @@ public struct RunDetail: Codable, Sendable {
     public let wallLimitS: Double
     public let evidence: EvidenceSummary
     public let journal: [JournalEntryView]
+    public let liveActivity: [LiveActivityStep]
     public let digest: MorningDigest?
     public let openQuestion: OpenQuestion?
     public let pendingAnswers: [PendingInboxAnswer]
@@ -515,6 +568,7 @@ public struct RunDetail: Codable, Sendable {
         case persistedStatus = "persisted_status"
         case isRunning = "is_running"
         case reason, goal, branch, milestones, evidence, journal, digest
+        case liveActivity = "live_activity"
         case milestonesDone = "milestones_done"
         case milestonesTotal = "milestones_total"
         case sessionsUsed = "sessions_used"
@@ -552,6 +606,7 @@ public struct RunDetail: Codable, Sendable {
         wallLimitS = try c.decodeIfPresent(Double.self, forKey: .wallLimitS) ?? 0
         evidence = try c.decode(EvidenceSummary.self, forKey: .evidence)
         journal = try c.decodeIfPresent([JournalEntryView].self, forKey: .journal) ?? []
+        liveActivity = try c.decodeIfPresent([LiveActivityStep].self, forKey: .liveActivity) ?? []
         do {
             digest = try c.decodeIfPresent(MorningDigest.self, forKey: .digest)
         } catch {
@@ -584,6 +639,7 @@ public struct RunDetail: Codable, Sendable {
         try c.encode(wallLimitS, forKey: .wallLimitS)
         try c.encode(evidence, forKey: .evidence)
         try c.encode(journal, forKey: .journal)
+        try c.encode(liveActivity, forKey: .liveActivity)
         try c.encodeIfPresent(digest, forKey: .digest)
         try c.encodeIfPresent(openQuestion, forKey: .openQuestion)
         try c.encode(pendingAnswers, forKey: .pendingAnswers)
@@ -1043,10 +1099,21 @@ public struct SSEEvent: Equatable, Sendable {
         self.receivedAt = receivedAt
     }
 
-    /// True for server-emitted SSE events that indicate state or timeline updates (`snapshot`, `activity`, `journal`, `snapshot_reset`).
+    public func liveActivityUpdate(nodeId: String, runKey: String) -> LiveActivityUpdate? {
+        guard event == "live_activity",
+              let update = try? JSONDecoder().decode(LiveActivityUpdate.self, from: Data(data.utf8)),
+              update.nodeId == nodeId, update.runKey == runKey else { return nil }
+        return update
+    }
+
+    /// Worker frames advance the replay cursor. Only journal changes need a new detail request.
     public var shouldTriggerDetailRefresh: Bool {
         switch event {
-        case "snapshot", "activity", "journal", "snapshot_reset":
+        case "activity":
+            struct Activity: Decodable { let source: String }
+            let record = try? JSONDecoder().decode(Activity.self, from: Data(data.utf8))
+            return record?.source != "worker" && record?.source != "challenge"
+        case "snapshot", "journal", "snapshot_reset":
             return true
         default:
             return false

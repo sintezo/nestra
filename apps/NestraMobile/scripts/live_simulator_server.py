@@ -50,6 +50,30 @@ def seed(root: Path) -> None:
                              snapshot={"project": project["label"]})
 
 
+def run_fixture(root: Path) -> None:
+    """Run the approved disposable mission with deterministic worker output."""
+    import nestra_ui
+
+    run, = nestra_ui.discover_runs(root / "runs")
+    worker = [sys.executable, str(Path(__file__).resolve()), "worker", str(root)]
+    script = str(nestra_ui.NESTRA_RUN_SCRIPT)
+    os.execv(sys.executable, [sys.executable, script, "run", "--state-dir", run["state_dir"],
+                              "--worker-argv", json.dumps(worker), "--json"])
+
+
+def worker(root: Path) -> None:
+    print(json.dumps({"type": "item.completed", "item": {
+        "type": "file_change", "changes": [{"kind": "add", "path": "plants.txt"}],
+    }}), flush=True)
+    Path("plants.txt").write_text("Tulips\nDaffodils\n")
+    time.sleep(2)
+    print(json.dumps({"type": "item.started", "item": {
+        "type": "command_execution", "command": "QA_ENV=hidden-value swift test",
+    }}), flush=True)
+    while not (root / "finish").exists():
+        time.sleep(0.1)
+
+
 def serve(root: Path) -> int:
     import nestra_ui
 
@@ -84,7 +108,8 @@ def synced(paths: list[str], screen: str) -> bool:
     if screen == "chat":
         return any(p.startswith("/api/v1/chat/threads/") and p.endswith("/messages") for p in paths)
     if screen == "detail":
-        return any(p.startswith("/api/v1/runs/") and p.count("/") == 4 for p in paths)
+        return (any(p.startswith("/api/v1/runs/") and p.count("/") == 4 for p in paths)
+                and any(p.startswith("/api/v1/runs/") and p.endswith("/events") for p in paths))
     return screen == "command"
 
 
@@ -122,6 +147,10 @@ if __name__ == "__main__":
     with patch("socket.gethostname", return_value="Garden Mac"):
         if sys.argv[1] == "serve":
             sys.exit(serve(directory))
+        elif sys.argv[1] == "run":
+            run_fixture(directory)
+        elif sys.argv[1] == "worker":
+            worker(directory)
         elif sys.argv[1] == "code":
             import nestra_auth
             store = nestra_auth.DeviceStore(directory / "auth")

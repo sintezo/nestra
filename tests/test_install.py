@@ -52,6 +52,7 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "intent_fidelity.py").is_file())
                 self.assertTrue((base / "scripts" / "verify_delivery.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_run.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_interventions.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_ui.py").is_file())
                 self.assertTrue(os.access(base / "scripts" / "run_neon.py", os.X_OK))
                 self.assertTrue(os.access(base / "scripts" / "run_astra.py", os.X_OK))

@@ -45,6 +45,9 @@ def model(prompt: str) -> str:
 def worker() -> None:
     if os.environ["NESTRA_RUN_ID"] == "stop-test":
         import nestra_ui as ui
+        print(json.dumps({"type": "item.started", "item": {
+            "type": "command_execution", "command": "QA_ENV=hidden-value swift test",
+        }}), flush=True)
         # The client waits for this evidence before stopping the active worker.
         image = Path.cwd().parent / "evidence" / "map.png"
         pending = image.with_suffix(".tmp")
@@ -74,7 +77,9 @@ def serve(root: Path) -> None:
     server, url = ui.start_ui_server(runs_root=root / "runs", auth_dir=root / "auth",
                                      worker_argv=command + ["worker"])
     with server:
-        server.project_registry.register(project_id="maps", repo_path=repo, label="Route Maps")
+        project = server.project_registry.register(project_id="maps", repo_path=repo, label="Route Maps")
+        server.intervention_store.record("env_setup", "Installed a tool", "Missing SDK",
+                                         project_id="maps", project_uid=project["project_uid"])
         challenge = server.device_store.create_pairing_challenge(scopes=["read", "chat", "decide"])
         uri = qr.build_pairing_uri(origin=url, node_id=server.node_id, code=challenge["code"],
                                    scopes=challenge["scopes"], expires_at=challenge["expires_at"], label="Phone")
