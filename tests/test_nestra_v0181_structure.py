@@ -256,22 +256,38 @@ class TestV0181ChallengeRegressions(unittest.TestCase):
         self.assertEqual(rm._hostname("https://192.0.2.1/a"), rm._hostname("https://[::ffff:192.0.2.1]/c"))
 
     def test_drag_only_accessible_alternative_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            rm._validate_accessible_alternative("Drag to compare", "alt", gesture="Drag to compare")
-        with self.assertRaises(ValueError):
-            rm._validate_accessible_alternative("Swipe left or right", "alt", gesture="Drag handle")
-        self.assertEqual(
-            rm._validate_accessible_alternative("Toggle buttons A/B and arrow keys", "alt", gesture="Drag handle"),
+        for bad in (
+            "Drag to compare",
+            "Swipe left or right",
+            "Click and drag the handle",
+            "Drag the button left or right",
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected rejection for drag-only alt: {bad}"):
+                rm._validate_accessible_alternative(bad, "alt", gesture="Drag to compare")
+        for good in (
             "Toggle buttons A/B and arrow keys",
-        )
+            "Press Enter for version A or Space for version B",
+            "Drag the seam, or tap the A/B toggle buttons",
+        ):
+            self.assertEqual(
+                rm._validate_accessible_alternative(good, "alt", gesture="Drag handle"),
+                good,
+            )
 
     def test_multilingual_cosmetic_wave1_phrases_rejected(self) -> None:
         for phrase in (
             "Change only the text size",
             "Zmień jedynie rozmiar tekstu",
             "Zmień ikony nawigacji i kolor tła",
+            "Zastąp ikony nawigacji nowymi ikonami",
+            "Zastąp kolor tła panelu niebieskim",
         ):
             self.assertTrue(rm.is_cosmetic_only_change(phrase), f"Expected cosmetic-only rejection for: {phrase}")
+        for structural in (
+            "Zastąp pasek ikon nawigacji bocznym panelem z listą projektów",
+            "Replace the icon-only navigation bar with a persistent sidebar",
+        ):
+            self.assertFalse(rm.is_cosmetic_only_change(structural), f"Expected structural pass for: {structural}")
 
     def test_roadmap_rejects_unknown_changed_projections_without_target(self) -> None:
         roadmap = {

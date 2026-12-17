@@ -105,11 +105,14 @@ def _hostname(url: str) -> str:
     return host
 
 
+_DRAG_PHRASE_RE = re.compile(
+    r"\b(drag\w*|swipe\w*|panning|pinch\w*|przeciąg\w*|przesuw\w*)\b"
+)
 _NON_DRAG_ALT_RE = re.compile(
-    r"\b(tap\w*|click\w*|button\w*|toggle\w*|segment\w*|switch\w*|picker\w*|"
-    r"keyboard|arrow\w*|tab key|shortcut\w*|hotkey\w*|voiceover|talkback|assistive|"
+    r"\b(tap\w*|click\w*|press\w*|enter|space|button\w*|toggle\w*|segment\w*|switch\w*|picker\w*|"
+    r"keyboard|key\w*|arrow\w*|tab\b|shortcut\w*|hotkey\w*|voiceover|talkback|assistive|"
     r"single[\s-]*pointer|stepper\w*|menu\w*|radio\w*|"
-    r"przycisk\w*|przełącznik\w*|stuknięci\w*|klik\w*|klawiatur\w*|strzałk\w*|"
+    r"przycisk\w*|przełącznik\w*|stuknięci\w*|klik\w*|naciśni\w*|klawiatur\w*|klawisz\w*|strzałk\w*|"
     r"wybór|wybierz|pojedyncz\w*)\b"
 )
 
@@ -119,7 +122,13 @@ def _validate_accessible_alternative(value: object, field: str, *, gesture: str 
     norm = " ".join(text.casefold().split())
     if gesture is not None and norm == " ".join(gesture.casefold().split()):
         raise ValueError(f"{field} must provide a non-drag alternative, not repeat gesture")
-    if not _NON_DRAG_ALT_RE.search(norm):
+    clauses = re.split(r"[,.;\n]|\b(?:or|alternatively|instead|lub|albo|zamiast)\b", norm)
+    has_non_drag_clause = any(
+        _NON_DRAG_ALT_RE.search(clause) and not _DRAG_PHRASE_RE.search(clause)
+        for clause in clauses
+        if clause.strip()
+    )
+    if not has_non_drag_clause:
         raise ValueError(
             f"{field} must specify a concrete non-drag single-pointer, keyboard, or assistive control"
         )
@@ -279,11 +288,44 @@ _RESHAPE = re.compile(
 )
 
 
+_STRONG_STRUCT_VERB = re.compile(
+    r"\b(replac\w*|restructur\w*|reorganiz\w*|reorganis\w*|redesign\w*|rebuild\w*|collaps\w*|"
+    r"consolidat\w*|merg\w*|split\w*|flatten\w*|remov\w*|eliminat\w*|convert\w*|"
+    r"zastąp\w*|przebud\w*|przeprojekt\w*|przeorganiz\w*|połącz\w*|scal\w*|rozdziel\w*|"
+    r"usuń\w*|usun\w*|zamień\w*|zamien\w*)\b"
+)
+_COSMETIC_DIRECT_OBJECT = re.compile(
+    r"\b(?:replac\w*|remov\w*|zastąp\w*|zamień\w*|zamien\w*|usuń\w*|usun\w*)\s+"
+    r"(?:only\s+|just\s+|the\s+|wyłącznie\s+|jedynie\s+|tylko\s+)?"
+    r"(?:colou?r\w*|palett\w*|font\w*|text\s+size|"
+    r"icon\w*(?!\s+(?:only\s+)?(?:navigation|tab|side)?\s*(?:bar|rail|panel|menu|sidebar|strip)\b)|"
+    r"shadow\w*|border\w*|background\w*|gradient\w*|"
+    r"kolor\w*|barw\w*|palet\w*|czcionk\w*|rozmiar\w*|ikon\w*|cień|cieni\w*|obramow\w*|tł[oa]\w*|styl\w*)\b"
+)
+
+
 def is_cosmetic_only_change(text: str) -> bool:
     """Look for a separate structural change in English or Polish."""
     words = re.sub(r"[-_]+", " ", text.casefold())
     if not _COSMETIC.search(words):
         return False
+    # Check whole-sentence structural replacement (e.g. "Replace icon-only navigation bar with sidebar"
+    # or "Zastąp pasek ikon nawigacji bocznym panelem") while still rejecting cosmetic swaps
+    # like "Zastąp ikony nawigacji" or "Replace the color of the form".
+    positive_full = re.split(r"\b(?:without|no|not|keeping|preserving|bez|nie|zachowując|pozostawiając)\b", words)[0]
+    if (
+        _STRONG_STRUCT_VERB.search(positive_full)
+        and _STRUCTURE.search(positive_full)
+        and not _COSMETIC_DIRECT_OBJECT.search(positive_full)
+    ):
+        # Ensure at least one structural target exists outside cosmetic property nouns
+        if re.search(
+            r"\b(sidebar\w*|panel\w*|stack\w*|drawer\w*|wizard\w*|tab\s+bar|navigation\s+bar|"
+            r"split\s+view|single\s+canvas|flow\w*|workflow\w*|step\w*|screen\w*|journey\w*|"
+            r"przepływ\w*|krok\w*|ekran\w*|zakładk\w*|ścieżk\w*|układ\w*)\b",
+            positive_full,
+        ):
+            return False
     separators = r"[,.;\n]|\b(?:and|but|then|plus|with|while|alongside|i|oraz|ale|następnie|przy czym|wraz z)\b"
     for clause in re.split(separators, words):
         clause = re.split(r"\b(?:without|no|not|keeping|preserving|bez|nie|zachowując|pozostawiając)\b", clause)[0]
