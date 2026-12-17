@@ -2,6 +2,21 @@ import NestraCore
 import SwiftUI
 
 struct ProjectDetailView: View {
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+
+    var body: some View {
+        if let node = coordinator.currentNode(for: item.node), coordinator.nodeStatuses[node.id]?.unauthorized != true {
+            // Recreate detail, evidence, and consult state together when access changes.
+            MissionDetail(coordinator: coordinator, item: FederatedRunItem(node: node, run: item.run))
+                .id(node)
+        } else {
+            ContentUnavailableView("Mission unavailable", systemImage: "lock")
+        }
+    }
+}
+
+private struct MissionDetail: View {
     private enum Studio: String, CaseIterable {
         case activity = "Activity", diff = "Diff", eyes = "Eyes", digest = "Digest"
     }
@@ -18,6 +33,7 @@ struct ProjectDetailView: View {
     @ScaledMetric(relativeTo: .title2) private var headingLimit: CGFloat = 125
     @State private var connected = false
     @State private var loadError: String?
+    @State private var accessDenied = false
     @State private var actionError: String?
     @State private var isMutating = false
     @State private var refreshID = UUID()
@@ -70,12 +86,12 @@ struct ProjectDetailView: View {
         }
         .task(id: item.id) {
             await reload()
-            if preview == nil { await listenSSE() }
+            if preview == nil, !accessDenied { await listenSSE() }
         }
         // The last journal event can precede release of the runner lock. Reconcile
         // with foreground polling even when the stream has gone quiet.
         .task(id: coordinator.nodeStatuses[item.node.id]?.lastUpdated) {
-            guard preview == nil, online, let summary else { return }
+            guard preview == nil, online, !accessDenied, let summary else { return }
             if let detail {
                 guard detail.status != summary.status || detail.isRunning != summary.isRunning || loadError != nil else { return }
             } else if loadError == nil {
@@ -286,9 +302,15 @@ struct ProjectDetailView: View {
                 return
             }
             detail = value
+            accessDenied = false
             loadError = nil
         } catch {
-            if !Task.isCancelled, requestID == request { loadError = mobileMessage(error) }
+            guard !Task.isCancelled, requestID == request else { return }
+            if case NestraError.forbidden = error {
+                detail = nil
+                accessDenied = true
+            }
+            loadError = mobileMessage(error)
         }
     }
 
@@ -302,10 +324,6 @@ struct ProjectDetailView: View {
             do {
                 for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
                     guard !Task.isCancelled else { return }
-                    if event.event == "revoked" {
-                        loadError = "Pair this device with your Mac again."
-                        return
-                    }
                     connected = true
                     if let id = event.id { cursor = id }
                     if let update = event.liveActivityUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
@@ -315,6 +333,10 @@ struct ProjectDetailView: View {
                         await reload()
                     }
                 }
+            } catch NestraError.permissionsChanged {
+                // The client has refreshed the pairing. A changed node restarts this view.
+                guard !Task.isCancelled, coordinator.currentNode(for: item.node) == item.node else { return }
+                await reload()
             } catch NestraError.unauthorized, NestraError.missingToken {
                 loadError = "Pair this device with your Mac again."
                 return

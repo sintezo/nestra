@@ -10,15 +10,18 @@ public final class NestraAPIClient: Sendable {
     let llmSession: URLSession
     private let llmRedirectDelegate: StrictRedirectDelegate
     private let decoder: JSONDecoder
+    private let accessChanged: (@Sendable (NestraError) async -> Void)?
 
     public init(
         nodeId: String,
         origin: String,
         tokenStore: any SecretTokenStore,
-        allowHTTPLoopback: Bool = true
+        allowHTTPLoopback: Bool = true,
+        accessChanged: (@Sendable (NestraError) async -> Void)? = nil
     ) throws {
         let norm = try OriginGuard.normalize(origin, allowHTTPLoopback: allowHTTPLoopback)
         self.nodeId = nodeId
+        self.accessChanged = accessChanged
         self.approvedOrigin = norm
         self.tokenStore = tokenStore
         let (sess, del) = EphemeralSessionFactory.makeSession(approvedOrigin: norm)
@@ -87,6 +90,13 @@ public final class NestraAPIClient: Sendable {
     }
 
     // MARK: - Authenticated Read Endpoints (`read` scope)
+
+    public func fetchNodeInfo() async throws -> NodeInfo {
+        let data = try await sendJSON(method: "GET", path: "/api/v1/node")
+        let info = try decode(NodeInfo.self, from: data)
+        if let id = info.nodeId { try assertNodeMatches(id) }
+        return info
+    }
 
     public func fetchHealth() async throws -> NodeHealth {
         let data = try await sendJSON(method: "GET", path: "/api/v1/health")
@@ -304,7 +314,7 @@ public final class NestraAPIClient: Sendable {
                         throw NestraError.redirectBlocked(blocked)
                     }
                     guard http.statusCode == 200 else {
-                        throw NestraError.httpError(http.statusCode, "Turn stream rejected")
+                        throw Self.mapHTTPError(status: http.statusCode, data: Data())
                     }
                     var dataLines: [String] = []
                     var lineBytes: [UInt8] = []
@@ -329,6 +339,7 @@ public final class NestraAPIClient: Sendable {
                                 }
                                 continue
                             }
+                            try Self.checkStreamAccess(line)
                             if line.hasPrefix(":") { continue }
                             if line.hasPrefix("data:") {
                                 let val = line.dropFirst(5)
@@ -344,6 +355,7 @@ public final class NestraAPIClient: Sendable {
                 } catch let urlErr as URLError where urlErr.code == .cancelled {
                     continuation.finish()
                 } catch {
+                    await reportAccessChange(error)
                     continuation.finish(throwing: error)
                 }
             }
@@ -710,6 +722,7 @@ public final class NestraAPIClient: Sendable {
                                 }
                                 continue
                             }
+                            try Self.checkStreamAccess(line)
                             if line.hasPrefix(":") { continue }
                             if line.hasPrefix("id:") {
                                 curId = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
@@ -727,6 +740,7 @@ public final class NestraAPIClient: Sendable {
                     }
                     continuation.finish()
                 } catch {
+                    await reportAccessChange(error)
                     continuation.finish(throwing: error)
                 }
             }
@@ -805,6 +819,25 @@ public final class NestraAPIClient: Sendable {
                           expectedStatuses: expectedStatuses, timeoutSeconds: timeoutSeconds)
     }
 
+    /// Control frames have no journal sequence or TurnEvent payload.
+    private static func checkStreamAccess(_ line: String) throws {
+        guard line.hasPrefix("event:") else { return }
+        switch line.dropFirst(6).trimmingCharacters(in: .whitespaces) {
+        case "permissions_changed": throw NestraError.permissionsChanged
+        case "revoked": throw NestraError.unauthorized("device_revoked")
+        default: break
+        }
+    }
+
+    private func reportAccessChange(_ error: Error) async {
+        guard let error = error as? NestraError else { return }
+        switch error {
+        case .unauthorized, .forbidden, .permissionsChanged, .missingToken:
+            await accessChanged?(error)
+        default: break
+        }
+    }
+
     private func sendRaw(
         method: String,
         path: String,
@@ -813,7 +846,13 @@ public final class NestraAPIClient: Sendable {
         expectedStatuses: Set<Int> = [200],
         timeoutSeconds: TimeInterval = 20
     ) async throws -> Data {
-        var req = try makeAuthenticatedRequest(method: method, path: path, body: body, accept: accept)
+        var req: URLRequest
+        do {
+            req = try makeAuthenticatedRequest(method: method, path: path, body: body, accept: accept)
+        } catch {
+            await reportAccessChange(error)
+            throw error
+        }
         req.timeoutInterval = timeoutSeconds
         let longRequest = timeoutSeconds > 20
         let (data, response) = try await Self.perform(
@@ -821,7 +860,9 @@ public final class NestraAPIClient: Sendable {
             delegate: longRequest ? llmRedirectDelegate : redirectDelegate
         )
         guard expectedStatuses.contains(response.statusCode) else {
-            throw Self.mapHTTPError(status: response.statusCode, data: data)
+            let error = Self.mapHTTPError(status: response.statusCode, data: data)
+            await reportAccessChange(error)
+            throw error
         }
         return data
     }

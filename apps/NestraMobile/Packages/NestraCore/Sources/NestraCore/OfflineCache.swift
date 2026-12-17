@@ -70,8 +70,9 @@ public actor OfflineSummaryCache {
         }
     }
 
-    public func clear(nodeId: String) {
-        lastSavedGeneration.removeValue(forKey: nodeId)
+    public func clear(nodeId: String, generation: Int? = nil) {
+        if let generation, generation < lastSavedGeneration[nodeId, default: 0] { return }
+        lastSavedGeneration[nodeId] = generation
         try? FileManager.default.removeItem(at: fileURL(for: nodeId))
     }
 

@@ -4,6 +4,23 @@ import SwiftUI
 struct SeamResolveView: View {
     let coordinator: NestraCoordinator
     let item: FederatedInboxItem
+
+    var body: some View {
+        if let node = coordinator.currentNode(for: item.node), node.hasScope("decide"),
+           coordinator.nodeStatuses[node.id]?.unauthorized != true {
+            DecisionReview(coordinator: coordinator, item: FederatedInboxItem(
+                node: node, item: item.item, deliveryState: item.deliveryState
+            ))
+            .id(node)
+        } else {
+            ContentUnavailableView("Approval access required", systemImage: "lock")
+        }
+    }
+}
+
+private struct DecisionReview: View {
+    let coordinator: NestraCoordinator
+    let item: FederatedInboxItem
     @Environment(\.demoPreview) private var preview
     @Environment(\.dismiss) private var dismiss
     @State private var seamPosition: CGFloat = 0.68

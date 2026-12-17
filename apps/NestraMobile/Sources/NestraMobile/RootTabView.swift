@@ -71,6 +71,14 @@ struct RootTabView: View {
                             PlanPreview(coordinator: coordinator, draft: draft)
                         }
                 }
+                // Navigation values and presented sheets may retain a run, question, or plan.
+                .onChange(of: coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.unauthorized == true }) { _, locked in
+                    guard !locked.isEmpty else { return }
+                    path = NavigationPath()
+                    projects = false
+                    planRequest = nil
+                    nestedPlan = nil
+                }
                 .sheet(isPresented: $projects) {
                     ProjectsView(coordinator: coordinator, onPlan: createNestedPlan)
                         .sheet(item: $nestedPlan, content: plan)
@@ -90,7 +98,7 @@ struct RootTabView: View {
                     await coordinator.refreshNode(node)
                     guard appDelegate.route == route else { return }
                     appDelegate.route = nil
-                    let matches = coordinator.runs.filter { $0.node == node && $0.run.runId == runID }
+                    let matches = coordinator.runs.filter { $0.node == coordinator.currentNode(for: node) && $0.run.runId == runID }
                     guard matches.count == 1, let match = matches.first else { return }
                     if route.event == "WAITING_FOR_OWNER" {
                         if let question = coordinator.inboxItems.first(where: { $0.matches(match) }) {

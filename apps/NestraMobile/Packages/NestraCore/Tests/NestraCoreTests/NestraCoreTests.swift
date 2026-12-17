@@ -36,6 +36,36 @@ private func repoRoot() -> URL {
 }
 
 final class NestraCoreTests: XCTestCase {
+    func testLegacyPairingAndFuturePermissions() throws {
+        let decoder = JSONDecoder()
+        let old = try decoder.decode(PairedNodeConfig.self, from: Data("""
+        {"nodeId":"mac","deviceId":"phone","pairedAt":123,"displayName":"Mac",
+         "origin":"https://mac.invalid","scopes":["read"]}
+        """.utf8))
+        XCTAssertNil(old.role)
+        XCTAssertEqual(old.permissionsRevision, 0)
+        XCTAssertEqual(old.credentialGeneration, 0)
+        XCTAssertEqual(old.roleTitle, "Viewer")
+        let legacy = try decoder.decode(NodeInfo.self, from: Data(#"{"node_id":"mac","version":"0.19"}"#.utf8))
+        XCTAssertNil(legacy.permissionsRevision)
+        XCTAssertNil(legacy.credentialGeneration)
+        XCTAssertNil(legacy.scopes)
+        let info = try decoder.decode(NodeInfo.self, from: Data("""
+        {"node_id":"mac","device_id":"phone","scopes":["read","future_action"],"role":"future",
+         "permissions_revision":7,"credential_generation":2}
+        """.utf8))
+        let updated = old.withUpdatedPermissions(scopes: try XCTUnwrap(info.scopes), role: info.role,
+            permissionsRevision: try XCTUnwrap(info.permissionsRevision),
+            credentialGeneration: try XCTUnwrap(info.credentialGeneration))
+        XCTAssertEqual(info.deviceId, old.deviceId)
+        XCTAssertTrue(updated.samePairing(as: old))
+        XCTAssertEqual(updated.roleTitle, "Custom")
+        XCTAssertTrue(updated.hasScope("read"))
+        XCTAssertFalse(updated.hasScope("future_action"))
+        XCTAssertFalse(updated.hasScope("decide"))
+        XCTAssertEqual(try decoder.decode(PairedNodeConfig.self, from: JSONEncoder().encode(updated)), updated)
+    }
+
     func testApprovalActivityHidesPlanHashAndBranch() {
         XCTAssertEqual(humanizeRunReason("Approved plan 012345abcdef on branch nestra/autopilot-spring"),
                        "Your Mac saved the approved plan.")
@@ -373,6 +403,131 @@ struct NestraLiveTests {
             #expect(replies.3.plannerStatus == "llm")
             #expect(replies.4.exchange.reply == "Try a local tile pack.")
         }
+    }
+
+    @Test func testLivePermissionSyncDowngradeAndRevocation() async throws {
+        try await withLiveServer { payload in
+            try await Self.verifyPermissionSync(payload)
+        }
+    }
+
+    @MainActor
+    private static func verifyPermissionSync(_ payload: PairingPayload) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OfflineSummaryCache(directory: directory)
+        let tokens = InMemoryTokenStore()
+        let metadata = InMemoryMetadataStore()
+        let coordinator = NestraCoordinator(tokenStore: tokens, metadataStore: metadata, cache: cache)
+        let original = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+        let credential = try #require(try tokens.loadToken(for: original.id))
+        let api = try coordinator.client(for: original)
+        #expect(!original.hasScope("code_read"))
+
+        // Only the test's loopback Mac session can edit the paired phone's role.
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "\(original.origin)/api/csrf")!)
+        struct Session: Decodable { let csrf_token: String }
+        let csrf = try JSONDecoder().decode(Session.self, from: data).csrf_token
+        func changeRole(_ role: String?) async throws {
+            let action = role == nil ? "revoke" : "scopes"
+            let path = "/api/v1/devices/\(original.deviceId)/\(action)"
+            var request = URLRequest(url: URL(string: original.origin + path)!)
+            request.httpMethod = "POST"
+            request.setValue(original.origin, forHTTPHeaderField: "Origin")
+            request.setValue(csrf, forHTTPHeaderField: "X-Nestra-CSRF")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(role.map { ["role": $0] } ?? [:])
+            let (_, response) = try await URLSession.shared.data(for: request)
+            try #require((response as? HTTPURLResponse)?.statusCode == 200)
+        }
+
+        try await changeRole("owner")
+        await coordinator.refreshNode(original)
+        let owner = try #require(coordinator.nodes.first)
+        #expect(owner.roleTitle == "Owner")
+        #expect(owner.hasScope("code_read"))
+        #expect(owner.permissionsRevision > original.permissionsRevision)
+        #expect(owner.pairedAt == original.pairedAt)
+        #expect(metadata.loadNodes() == [owner])
+        #expect(try tokens.loadToken(for: owner.id) == credential)
+
+        let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
+        let run = try await api.approveDraft(draft, runId: "permission-sync")
+        _ = try await api.startRun(runKey: run.runKey)
+        let deadline = ContinuousClock.now + .seconds(15)
+        while try await api.fetchRunDetail(runKey: run.runKey).status != "WAITING_FOR_OWNER" {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await coordinator.refreshAll()
+        #expect(!coordinator.inboxItems.isEmpty)
+        #expect(coordinator.draftsByNode[owner.id]?.isEmpty == false)
+
+        let thread = try await api.createChatThread(title: "Inspect code", projectId: "maps")
+        let submitted = try await api.submitTurn(threadId: thread.id, message: "Cache the route",
+                                                  clientTurnId: UUID().uuidString)
+        try #require(submitted.turn.codeReadEnabled)
+
+        // The first event establishes that this exact stream is already listening.
+        var events = api.streamEvents(runKey: run.runKey).makeAsyncIterator()
+        let first = try await events.next()
+        try #require(first != nil)
+        try await changeRole("advisor")
+        do {
+            while try await events.next() != nil {}
+            Issue.record("Expected a permission-change control frame")
+        } catch NestraError.permissionsChanged {}
+        #expect(coordinator.nodes.first?.roleTitle == "Advisor")
+        #expect(coordinator.nodes.first?.hasScope("code_read") == false)
+        #expect(coordinator.inboxItems.isEmpty)
+
+        do {
+            _ = try await coordinator.listChatMessages(on: owner, threadId: thread.id)
+            Issue.record("An advisor cannot read a code-backed thread")
+        } catch NestraError.forbidden {}
+        do {
+            var protected = api.streamTurnEvents(threadId: thread.id, turnId: submitted.turn.id).makeAsyncIterator()
+            _ = try await protected.next()
+            Issue.record("The turn stream must map HTTP 403 to forbidden")
+        } catch NestraError.forbidden {}
+        #expect(coordinator.nodeStatuses[owner.id]?.online == true)
+        #expect(coordinator.nodeStatuses[owner.id]?.unauthorized == false)
+
+        try await changeRole("viewer")
+        do {
+            _ = try await api.createChatThread()
+            Issue.record("Viewer must not create chat threads")
+        } catch NestraError.forbidden {}
+        let viewer = try #require(coordinator.nodes.first)
+        #expect(viewer.roleTitle == "Viewer")
+        #expect(viewer.permissionsRevision > owner.permissionsRevision)
+        #expect(viewer.pairedAt == owner.pairedAt)
+        #expect(metadata.loadNodes() == [viewer])
+        #expect(coordinator.nodeStatuses[viewer.id]?.online == true)
+        #expect(coordinator.nodeStatuses[viewer.id]?.unauthorized == false)
+        #expect(coordinator.nodeStatuses[viewer.id]?.errorMessage?.contains("permission") == true)
+        #expect(coordinator.draftsByNode[viewer.id] == nil)
+        #expect(coordinator.inboxItems.isEmpty)
+        #expect(!coordinator.runs.isEmpty)
+        #expect(await cache.load(nodeId: viewer.id)?.inbox.isEmpty == true)
+        await coordinator.refreshDrafts(for: owner)
+        #expect(coordinator.draftsByNode[viewer.id] == nil)
+
+        try await changeRole("owner")
+        await coordinator.refreshNode(original)
+        let live = try #require(coordinator.nodes.first)
+        _ = try await coordinator.captureIdea(on: live, projectId: "maps", text: "Cache regions")
+        #expect(!coordinator.ideasByProject.isEmpty)
+        #expect(!coordinator.inboxItems.isEmpty)
+        #expect(coordinator.draftsByNode[live.id]?.isEmpty == false)
+        try await changeRole(nil)
+        await coordinator.refreshAll()
+        #expect(coordinator.nodeStatuses[live.id]?.unauthorized == true)
+        #expect(coordinator.nodeStatuses[live.id]?.usingOfflineCache == false)
+        #expect(coordinator.runs.isEmpty && coordinator.inboxItems.isEmpty)
+        #expect(coordinator.ideasByProject.isEmpty && coordinator.draftsByNode.isEmpty)
+        #expect(coordinator.projectsByNode.isEmpty)
+        #expect(await cache.load(nodeId: live.id) == nil)
     }
 
     @Test func testArchivingQueuedDecisionClearsWaitingNoticeAndOfflineInbox() async throws {
@@ -916,8 +1071,14 @@ struct NestraLiveTests {
             if case .unauthorized = err {} else { Issue.record("Expected .unauthorized, got \(err)") }
         }
         await coord.refreshNode(paired)
-        #expect(coord.nodeStatuses[paired.id]?.usingOfflineCache == true)
-        #expect(coord.runs.map(\.run.runKey) == remaining)
+        #expect(coord.nodeStatuses[paired.id]?.unauthorized == true)
+        #expect(coord.nodeStatuses[paired.id]?.usingOfflineCache == false)
+        #expect(coord.runs.isEmpty)
+        #expect(coord.inboxItems.isEmpty)
+        #expect(coord.recentlyCommittedDecisions.isEmpty)
+        #expect(coord.projectsByNode[paired.id] == nil)
+        #expect(coord.draftsByNode[paired.id] == nil)
+        #expect(await cache.load(nodeId: paired.id) == nil)
     }
 
     @MainActor
@@ -1489,6 +1650,19 @@ extension NestraLiveTests {
                 if self.path == "/__stats":
                     with lock:
                         return self._send(200, {"start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
+                if self.path == "/api/v1/node":
+                    with lock:
+                        mode = state["mode"]
+                    if mode == "delayed_owner":
+                        detail_entered.set()
+                        detail_release.wait(timeout=5.0)
+                        return self._send(200, {"node_id":"node-primary", "device_id":"dev-primary",
+                            "scopes":["read","chat","decide","code_read"], "role":"owner", "permissions_revision":1})
+                    if mode in ("viewer", "wrong_device", "wrong_node"):
+                        return self._send(200, {"node_id":"other" if mode == "wrong_node" else "node-primary",
+                            "device_id":"other" if mode == "wrong_device" else "dev-primary",
+                            "scopes":["read"], "role":"viewer", "permissions_revision":2})
+                    return self._send(404, {"error":"not_found"})
                 if self.path == "/api/v1/health":
                     with lock:
                         mode = state["mode"]
@@ -1767,6 +1941,28 @@ extension NestraLiveTests {
         #expect(coord.drafts(for: "node-primary", projectId: nil).isEmpty, "Nil project must not expose drafts")
         #expect(coord.drafts(for: "node-primary", projectId: "").isEmpty, "Empty project must not expose drafts")
         #expect(coord.drafts(for: "node-primary", projectId: "proj-a").map(\.draftId) == ["d-1"], "Foreign-node draft must be excluded")
+
+        // Identity checks must precede permission writes. Gate an older poll until the
+        // new viewer state has reached both memory and the persistent metadata store.
+        for mode in ["wrong_device", "wrong_node"] {
+            try await postControl(["mode": mode])
+            await coord.refreshNode(node)
+            #expect(coord.nodes == [node])
+            #expect(meta.loadNodes() == [node])
+        }
+        try await postControl(["mode": "delayed_owner", "reset_detail_gate": true])
+        let oldPoll = Task { await coord.refreshNode(node) }
+        let (gate, _) = try await URLSession.shared.data(from: URL(string: "\(origin)/__wait_detail_gate")!)
+        try #require(try JSONDecoder().decode([String: Bool].self, from: gate)["entered"] == true)
+        try await postControl(["mode": "viewer"])
+        await coord.refreshAll()
+        try await postControl(["release_detail_gate": true])
+        _ = await oldPoll.value
+        #expect(coord.nodes.first?.permissionsRevision == 2)
+        #expect(coord.nodes.first?.scopes == ["read"])
+        #expect(meta.loadNodes() == coord.nodes)
+        #expect(coord.draftsByNode[node.id] == nil)
+        #expect(coord.nodeStatuses[node.id]?.online == true)
     }
 
     @MainActor
@@ -2124,6 +2320,24 @@ extension NestraCoreTests {
         XCTAssertEqual(counts, [0, 0], "Unpair must unregister before discarding the credential")
         server.waitUntilExit()
         XCTAssertEqual(server.terminationStatus, 0)
+    }
+
+    @MainActor
+    func testTransportFailureKeepsOfflineSummariesWithoutLocking() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
+                                            cache: OfflineSummaryCache(directory: directory))
+        try await withChatHosts { payloads in
+            _ = try await coordinator.confirmAndCompletePairing(payload: payloads[0], deviceLabel: "Phone")
+        }
+        let node = try XCTUnwrap(coordinator.nodes.first)
+        await coordinator.refreshNode(node)
+        let status = try XCTUnwrap(coordinator.nodeStatuses[node.id])
+        XCTAssertFalse(status.online)
+        XCTAssertFalse(status.unauthorized)
+        XCTAssertTrue(status.usingOfflineCache)
+        XCTAssertEqual(coordinator.projectsByNode[node.id]?.first?.id, "maps")
     }
 
     @MainActor
