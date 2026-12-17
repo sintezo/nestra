@@ -101,11 +101,13 @@ final class NestraMobileJourneyTests: XCTestCase {
         let back = app.navigationBars["Plan Review"].buttons.firstMatch
         try capture("plan", "Plan Review", "Draft Plan", "Present milestones and limits", showing: back)
         let approve = button(containing: "Approve & Launch")
-        for index in 1...5 {
-            app.swipeUp()
-            try capture("checks_\(index)", "Plan Review", "Scroll through checks",
-                        "Show criteria and the approval action", showing: back)
-            if approve.isHittable { break }
+        if !approve.isHittable {
+            for index in 1...5 {
+                app.swipeUp()
+                try capture("checks_\(index)", "Plan Review", "Scroll through checks",
+                            "Show criteria and the approval action", showing: back)
+                if approve.isHittable { break }
+            }
         }
         ready(approve) // Never approve or launch the proposed mission.
         back.tap()

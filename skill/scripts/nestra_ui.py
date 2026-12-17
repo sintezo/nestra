@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -5254,9 +5254,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    # Forward Autopilot subcommands verbatim to nestra_run.py
+    # Forward Autopilot and v0.18 Product Baseline subcommands verbatim
     if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status"):
         return nr.main(raw_argv)
+    if raw_argv and raw_argv[0] == "product":
+        import nestra_baseline as nbase
+        return nbase.main(raw_argv[1:])
 
     args = parse_args(raw_argv)
     if args.command is None:

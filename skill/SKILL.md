@@ -98,7 +98,7 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 
 - `--verify-worktree`: creates a disposable detached Git worktree (mirroring HEAD + uncommitted edits), runs Neon in `auto`+sandbox inside it so tests/repro scripts execute cleanly without touching your checkout, and removes the worktree automatically on exit.
 - `--mode read-only` (default when `--verify-worktree` is omitted): uses `agy --mode plan --sandbox` for pure strategy, docs, or non-git audits.
-- `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`, `ux-journey`.
+- `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`, `ux-journey`, `product-baseline`.
 - `--image <path>` (repeatable): exposes validated PNG/JPG/WEBP screenshots/Storyboards read-only via `--add-dir` for multimodal inspection (parity with `run_astra.py`).
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
 - `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews as objective runtime evidence.

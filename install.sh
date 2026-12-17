@@ -190,6 +190,8 @@ install_target() {
     cp "$SKILL_SRC/scripts/nestra_ideas.py" "$skill_dir/scripts/nestra_ideas.py"
     cp "$SKILL_SRC/scripts/nestra_interventions.py" "$skill_dir/scripts/nestra_interventions.py"
     cp "$SKILL_SRC/scripts/nestra_profiles.py" "$skill_dir/scripts/nestra_profiles.py"
+    cp "$SKILL_SRC/scripts/nestra_baseline.py" "$skill_dir/scripts/nestra_baseline.py"
+    cp "$SKILL_SRC/scripts/nestra_roadmap.py" "$skill_dir/scripts/nestra_roadmap.py"
     cp "$SKILL_SRC/scripts/run_neon.py" "$skill_dir/scripts/run_neon.py"
     cp "$SKILL_SRC/scripts/run_astra.py" "$skill_dir/scripts/run_astra.py"
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"
@@ -203,6 +205,8 @@ install_target() {
       "$skill_dir/scripts/calibrate.py" \
       "$skill_dir/scripts/intent_fidelity.py" \
       "$skill_dir/scripts/verify_delivery.py" \
+      "$skill_dir/scripts/nestra_baseline.py" \
+      "$skill_dir/scripts/nestra_roadmap.py" \
       "$skill_dir/scripts/nestra_run.py" \
       "$skill_dir/scripts/nestra_ui.py"
     log "  [ok] installed skill & scripts to $skill_dir"
