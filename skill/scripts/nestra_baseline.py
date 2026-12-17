@@ -343,6 +343,28 @@ def import_capture_from_dir(
 
     if not journeys_map:
         pngs = sorted(p for p in capture_dir.glob("*.png") if p.is_file() and not p.is_symlink())
+        flat_pngs = [p for p in pngs if not re.match(r"^storyboard_(.+)_(light|dark)$", p.stem, re.I)]
+        flat_stems_lower = {p.stem.lower() for p in flat_pngs}
+
+        def _parse_flat_stem(stem: str) -> tuple[str, str, str]:
+            token_matches = list(re.finditer(r"(?<=[_-])(light|dark)(?=$|[_-])", stem, re.I))
+            chosen = None
+            for m in token_matches:
+                tok = m.group(1).lower()
+                opp = "dark" if tok == "light" else "light"
+                counterpart = (stem[:m.start(1)] + opp + stem[m.end(1):]).lower()
+                if counterpart in flat_stems_lower:
+                    chosen = m
+                    break
+            if chosen is None and token_matches:
+                chosen = token_matches[-1]
+            if chosen is not None:
+                jid_raw = stem[:chosen.start(1)].rstrip("_-")
+                theme = chosen.group(1).lower()
+                step_raw = stem[chosen.end(1):].lstrip("_-") or "frame_01"
+                return jid_raw, theme, step_raw
+            return stem, ("dark" if "dark" in stem.lower() else "light"), "frame_01"
+
         for p in pngs:
             stem = p.stem
             m_sb = re.match(r"^storyboard_(.+)_(light|dark)$", stem, re.I)
@@ -370,14 +392,7 @@ def import_capture_from_dir(
                     }],
                 })
             else:
-                m_tail = re.match(r"^(.+?)[_-](light|dark)$", stem, re.I)
-                m_mid = None if m_tail else re.match(r"^(.+?)[_-](light|dark)[_-](.+)$", stem, re.I)
-                if m_tail:
-                    jid_raw, theme, step_raw = m_tail.group(1), m_tail.group(2).lower(), "frame_01"
-                elif m_mid:
-                    jid_raw, theme, step_raw = m_mid.group(1), m_mid.group(2).lower(), m_mid.group(3)
-                else:
-                    jid_raw, theme, step_raw = stem, ("dark" if "dark" in stem.lower() else "light"), "frame_01"
+                jid_raw, theme, step_raw = _parse_flat_stem(stem)
                 jid = re.sub(r"[^A-Za-z0-9._-]+", "_", jid_raw).strip("_")[:64] or "capture"
                 step_id = re.sub(r"[^A-Za-z0-9._-]+", "_", step_raw).strip("_")[:64] or "frame_01"
                 fsha = file_sha256(p)

@@ -140,15 +140,16 @@ class ProductBaselineTests(unittest.TestCase):
             self.assertEqual(cap_sh["status"], "COMPLETE")
             self.assertEqual(cap_sh["journeys"][0]["id"], "flow")
 
-            # Flat light/dark PNG pairs (including names containing 'dark' like set_dark_mode_light/dark) group cleanly!
+            # Flat light/dark PNG pairs (both trailing theme AND mid-stem theme with 'dark' in step name) group cleanly!
             flat_dir = Path(tmp) / "flat"
             flat_dir.mkdir()
             (flat_dir / "set_dark_mode_light.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 32)
             (flat_dir / "set_dark_mode_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"2" * 32)
+            (flat_dir / "settings_light_switch_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"3" * 32)
+            (flat_dir / "settings_dark_switch_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"4" * 32)
             cap_flat = nb.import_capture_from_dir(capture_dir=flat_dir, baseline_id="flat-1", commit="abc", platform="web")
             self.assertEqual(cap_flat["status"], "COMPLETE")
-            self.assertEqual(len(cap_flat["journeys"]), 1)
-            self.assertEqual(cap_flat["journeys"][0]["id"], "set_dark_mode")
+            self.assertEqual([j["id"] for j in cap_flat["journeys"]], ["set_dark_mode", "settings"])
 
     def test_baseline_forbids_global_numeric_product_score_and_unknown_refs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nestra-v018-base-") as tmp:
@@ -481,14 +482,15 @@ class ProductBaselineTests(unittest.TestCase):
             self.assertEqual(disk_digest["product_delta"]["verdict"], "LEAP")
             self.assertIn("Verified from disk", (st_dir / "evidence" / "digest.md").read_text(encoding="utf-8"))
 
-            # Malformed evidence/product_delta.json MUST still emit UNVERIFIED instead of omitting product_delta!
-            (st_dir / "evidence" / "product_delta.json").write_text("{broken json", encoding="utf-8")
-            nr._write_morning_digest(st_dir, app_disk, [
-                {"seq": 1, "event": "APPROVED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
-                {"seq": 2, "event": "COMPLETED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
-            ])
-            bad_digest = json.loads((st_dir / "evidence" / "digest.json").read_text(encoding="utf-8"))
-            self.assertEqual(bad_digest["product_delta"]["verdict"], "UNVERIFIED")
+            # Malformed OR invalid-verdict evidence/product_delta.json MUST emit UNVERIFIED!
+            for bad_payload in ("{broken json", json.dumps({"verdict": True}), json.dumps({"verdict": "INVALID"}), json.dumps({"verdict": "   "})):
+                (st_dir / "evidence" / "product_delta.json").write_text(bad_payload, encoding="utf-8")
+                nr._write_morning_digest(st_dir, app_disk, [
+                    {"seq": 1, "event": "APPROVED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+                    {"seq": 2, "event": "COMPLETED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+                ])
+                bad_digest = json.loads((st_dir / "evidence" / "digest.json").read_text(encoding="utf-8"))
+                self.assertEqual(bad_digest["product_delta"]["verdict"], "UNVERIFIED", bad_payload)
 
 
 if __name__ == "__main__":

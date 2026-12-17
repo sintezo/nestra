@@ -2778,12 +2778,13 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
                         with os.fdopen(pfd, "r", encoding="utf-8") as pstream:
                             pfd = None
                             raw_pd = json.loads(pstream.read())
-                            if isinstance(raw_pd, dict) and raw_pd.get("verdict"):
-                                digest["product_delta"] = raw_pd
+                            pd_verdict = raw_pd.get("verdict") if isinstance(raw_pd, dict) else None
+                            if isinstance(pd_verdict, str) and pd_verdict.strip() in ("LEAP", "TIE_NO_LEAP", "REGRESSION", "UNVERIFIED"):
+                                digest["product_delta"] = {**raw_pd, "verdict": pd_verdict.strip()}
                             elif digest.get("product_upgrade"):
                                 digest["product_delta"] = {
                                     "verdict": "UNVERIFIED",
-                                    "reason": "Malformed evidence/product_delta.json (missing verdict).",
+                                    "reason": "Malformed evidence/product_delta.json (invalid verdict).",
                                 }
                 except Exception:
                     if digest.get("product_upgrade"):
