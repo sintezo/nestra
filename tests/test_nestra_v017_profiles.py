@@ -56,8 +56,14 @@ class ProfileResolverTests(unittest.TestCase):
                 self.assertEqual(res["profiles"], ["engineering"])
                 self.assertFalse(res["escalated"])
                 self.assertFalse(res["requires_visual_evidence"])
-        # Real Android layout XML & Compose Screen Kotlin MUST still trigger product + visual evidence.
-        for ui_path in ("android/app/src/main/res/layout/activity_main.xml", "android/ui/LoginScreen.kt"):
+        # Real Android layout XML, values themes/strings XML, MainActivity.java & Compose Screen Kotlin MUST trigger product + visual evidence.
+        for ui_path in (
+            "android/app/src/main/res/layout/activity_main.xml",
+            "android/app/src/main/res/values/themes.xml",
+            "res/values/strings.xml",
+            "app/src/MainActivity.java",
+            "android/ui/LoginScreen.kt",
+        ):
             with self.subTest(ui_path=ui_path):
                 res = np_mod.resolve_profiles(
                     explicit_profiles=["engineering"],
@@ -218,7 +224,10 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
             base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
-            (repo / "render.js").write_text("export function f() { return '<button>Go</button>'; }\n", encoding="utf-8")
+            # Also test as 33rd untracked file (>32) and >262144 bytes!
+            for idx in range(35):
+                (repo / f"a_{idx:02d}.txt").write_text("plain\n", encoding="utf-8")
+            (repo / "render.js").write_text(("/* pad */\n" * 30000) + "export function f() { return '<button>Go</button>'; }\n", encoding="utf-8")
             plan = {"goal": "Add helper module", "criteria": []}
             ms = {"id": "M1", "title": "M1", "task": "Add render helper", "covers": [], "risk": []}
 
@@ -320,6 +329,26 @@ class RunnerProfileGateIntegrationTests(unittest.TestCase):
         self.assertFalse(v_omitted["ok"])
         self.assertTrue(v_omitted["unverified"])
         self.assertEqual(v_omitted["profile_results"], {"engineering": "PASS", "product": "UNVERIFIED"})
+
+        # Strict native single-profile product run with bare global APPROVE (no PROFILE_VERDICT[product]) MUST fail closed as UNVERIFIED!
+        prod_only = {
+            "profiles": ["product"],
+            "routing_source": "explicit",
+            "reasons": ["explicit:product"],
+            "escalated": False,
+            "requires_visual_evidence": True,
+        }
+        v_prod_bare = nr._challenge_verdict(
+            nr.BoundedResult(0, "Looks good.\nCHALLENGE_VERDICT: APPROVE\n", "", 0.5, False, False, None),
+            "/tmp/ev.txt",
+            0.5,
+            profile_decision=prod_only,
+            has_visual_evidence=True,
+            enforce_visual_evidence=True,
+        )
+        self.assertFalse(v_prod_bare["ok"])
+        self.assertTrue(v_prod_bare["unverified"])
+        self.assertEqual(v_prod_bare["profile_results"], {"product": "UNVERIFIED"})
 
         # Reviewer explicitly passes engineering and flags product P1 -> blocked!
         res_split = nr.BoundedResult(

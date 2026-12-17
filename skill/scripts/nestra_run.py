@@ -1876,25 +1876,26 @@ def _resolve_milestone_profiles(
 ) -> dict[str, Any]:
     """Single shared quality-profile resolver used identically across execute, recovery, and reconcile."""
     files, diff_text, untracked = _git_changed_files_and_diff(wt, base_sha, end_ref=end_ref)
+    untracked_ui_hit = False
     if end_ref is None and untracked:
         wt_resolved = wt.resolve()
-        extra_chunks: list[str] = []
-        for uf in untracked[:32]:
+        max_file_bytes = 20 * 1024 * 1024
+        for uf in untracked:
             up = wt / uf
             if up.is_symlink() or not up.is_file():
                 continue
             try:
                 if not _is_relative_to(up.resolve(), wt_resolved):
                     continue
-                if up.stat().st_size > 262144:
-                    continue
+                if up.stat().st_size > max_file_bytes:
+                    untracked_ui_hit = True
+                    break
                 content = up.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if content:
-                extra_chunks.append("\n".join(f"+{ln}" for ln in content.splitlines()))
-        if extra_chunks:
-            diff_text = f"{diff_text}\n" + "\n".join(extra_chunks) if diff_text else "\n".join(extra_chunks)
+            if content and np_mod._UI_MARKUP_RE.search(content):
+                untracked_ui_hit = True
+                break
     covered = set(ms.get("covers") or [])
     ms_criteria = [c for c in (plan.get("criteria") or []) if c.get("id") in covered]
     return np_mod.resolve_profiles(
@@ -1905,6 +1906,7 @@ def _resolve_milestone_profiles(
         criteria=ms_criteria,
         touched_files=files,
         diff_text=diff_text,
+        untracked_ui_hit=untracked_ui_hit,
     )
 
 
@@ -2322,9 +2324,9 @@ def _challenge_verdict(
 
     def attach_profiles(payload: dict[str, Any], *, default_status: str, ignore_stdout: bool = False) -> dict[str, Any]:
         parsed_prof = {} if ignore_stdout else np_mod.parse_profile_verdicts(stdout)
-        # Fail-closed on multi-profile approvals: omitted profiles MUST NOT silently inherit PASS
+        # Fail-closed on multi-profile OR product approvals: omitted profiles MUST NOT silently inherit PASS
         # when partial per-profile verdicts were emitted OR when running the native strict gate.
-        if len(req_profiles) > 1 and default_status == "PASS" and (parsed_prof or enforce_visual_evidence):
+        if (len(req_profiles) > 1 or "product" in req_profiles) and default_status == "PASS" and (parsed_prof or enforce_visual_evidence):
             missing_default = "UNVERIFIED"
         else:
             missing_default = default_status

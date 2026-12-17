@@ -32,9 +32,10 @@ _GUI_EXT_RE = re.compile(
     r"(?i)\.(swift|tsx|jsx|vue|svelte|html|css|scss|less|storyboard|xib|qml|dart)$"
 )
 _ANDROID_UI_RE = re.compile(
-    r"(?i)((^|/)res/(layout|navigation|menu|drawable)[^/]*/[^/]+\.xml$|"
-    r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.kt$|"
-    r"(activity|fragment|screen|view|dialog|sheet)\.kt$)"
+    r"(?i)((^|/)res/(layout|navigation|menu|drawable|values)[^/]*/[^/]+\.xml$|"
+    r"(^|/)strings\.xml$|"
+    r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.(kt|java)$|"
+    r"(activity|fragment|screen|view|dialog|sheet)\.(kt|java)$)"
 )
 _GUI_DIR_RE = re.compile(
     r"(?i)(^|/)(ui|views?|screens?|pages?|components?|routes?|templates?|frontend|mobile|ios|android|web|app/sources)/"
@@ -113,6 +114,14 @@ def _classify_path(path: str) -> tuple[bool, bool, bool]:
     return is_eng, is_prod, is_gui
 
 
+_UI_MARKUP_RE = re.compile(
+    r"(preferredColorScheme|NavigationStack|TabView|ViewBuilder|@State\s+private\s+var|aria-label|<button)"
+)
+_DIFF_UI_MARKUP_RE = re.compile(
+    r"(?m)^\+.*(preferredColorScheme|NavigationStack|TabView|ViewBuilder|@State\s+private\s+var|aria-label|<button)"
+)
+
+
 def resolve_profiles(
     *,
     explicit_profiles: Any = None,
@@ -122,6 +131,7 @@ def resolve_profiles(
     criteria: Iterable[dict[str, Any]] | None = None,
     touched_files: Iterable[str] | None = None,
     diff_text: str = "",
+    untracked_ui_hit: bool = False,
 ) -> dict[str, Any]:
     """Resolve required quality profiles with one-way post-execution diff escalation.
 
@@ -188,12 +198,11 @@ def resolve_profiles(
     if gui_hits and "product" not in base_profiles:
         escalated_profiles.add("product")
         reasons.append(f"diff_escalation:product({gui_hits[0]})")
-    if diff_text and not gui_hits:
-        if re.search(r"(?m)^\+.*(preferredColorScheme|NavigationStack|TabView|ViewBuilder|@State\s+private\s+var|aria-label|<button)", diff_text):
-            requires_visual = True
-            if "product" not in base_profiles and "product" not in escalated_profiles:
-                escalated_profiles.add("product")
-                reasons.append("diff_escalation:product(ui_markup)")
+    if not gui_hits and (untracked_ui_hit or (diff_text and _DIFF_UI_MARKUP_RE.search(diff_text))):
+        requires_visual = True
+        if "product" not in base_profiles and "product" not in escalated_profiles:
+            escalated_profiles.add("product")
+            reasons.append("diff_escalation:product(ui_markup)")
 
     final_set = base_profiles | escalated_profiles
     if not final_set:
