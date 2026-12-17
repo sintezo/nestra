@@ -143,6 +143,8 @@ def _normalize_turn_context(raw: Any, guard: ns.RedactionGuard) -> dict[str, Any
 def _wants_plan_card(message: str, intent: str | None = None) -> bool:
     if (intent or "").strip().lower() in ("draft_plan", "plan", "revise_plan"):
         return True
+    if nat.is_negated_request(message or ""):
+        return False
     return bool(_PLAN_INTENT_RE.search(message or ""))
 
 
@@ -628,23 +630,36 @@ class HostLLMAdapter:
                         proc_holder.append(proc)
 
                     def _kill_proc_tree() -> None:
+                        pgid: int | None = None
                         try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                            pgid = os.getpgid(proc.pid)
                         except OSError:
+                            pgid = None
+                        if pgid is not None:
+                            try:
+                                os.killpg(pgid, signal.SIGTERM)
+                            except OSError:
+                                pass
+                        else:
                             try:
                                 proc.terminate()
                             except OSError:
                                 pass
                         try:
-                            proc.wait(timeout=0.3)
+                            proc.wait(timeout=0.25)
                         except subprocess.TimeoutExpired:
+                            pass
+                        # Always SIGKILL the entire process group so grandchildren ignoring SIGTERM cannot survive!
+                        if pgid is not None:
                             try:
-                                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                                os.killpg(pgid, signal.SIGKILL)
                             except OSError:
-                                try:
-                                    proc.kill()
-                                except OSError:
-                                    pass
+                                pass
+                        else:
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
                         try:
                             proc.communicate(timeout=1.0)
                         except (OSError, subprocess.SubprocessError):
@@ -1493,9 +1508,12 @@ class ChatAndDraftStore:
         ctrl = self._turn_controls.get(key)
         if ctrl is not None:
             ctrl["cancel"].set()
+            pgids: list[int] = []
             for proc in list(ctrl.get("procs") or []):
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    pgid = os.getpgid(proc.pid)
+                    pgids.append(pgid)
+                    os.killpg(pgid, signal.SIGTERM)
                 except OSError:
                     try:
                         proc.terminate()
@@ -1504,6 +1522,11 @@ class ChatAndDraftStore:
             worker: threading.Thread | None = ctrl.get("worker")
             if worker is not None and worker.is_alive():
                 worker.join(timeout=3.0)
+            for pgid in pgids:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
         tdir = self._turn_dir(thread_id, turn_id)
         with self._locked():
             disk_raw = na._read_json_nofollow(tdir / "turn.json")
@@ -1592,6 +1615,27 @@ class ChatAndDraftStore:
                             "thread": self._thread_summary(thread),
                             "reused": True,
                         }
+                if clean_action_id:
+                    # Reject already-consumed/expired action_id BEFORE active_turn_in_progress so fast double-taps get exact 409!
+                    pending_chk = thread.get("pending_action")
+                    pending_active_chk = self._is_pending_action_active(pending_chk)
+                    is_known_consumed = (
+                        isinstance(pending_chk, dict)
+                        and pending_chk.get("action_id") == clean_action_id
+                        and not pending_active_chk
+                    )
+                    if not is_known_consumed:
+                        for m in reversed(thread["messages"]):
+                            if m.get("role") != "assistant":
+                                continue
+                            for sa in m.get("suggested_actions") or []:
+                                if isinstance(sa, dict) and sa.get("id") == clean_action_id and sa.get("consumed_at"):
+                                    is_known_consumed = True
+                                    break
+                            if is_known_consumed:
+                                break
+                    if is_known_consumed:
+                        raise ActionConsumedError("action_already_consumed_or_expired")
                 active = self._find_active_durable_turn_unlocked(thread_id)
                 if active is not None:
                     raise TurnConflictError(f"active_turn_in_progress:{active['turn_id']}")

@@ -778,6 +778,182 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 if old_dis is not None:
                     os.environ["NESTRA_CHAT_LLM_DISABLED"] = old_dis
 
+    def test_challenge_round2_edge_case_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+
+            # 1) P2 #3: Negated English & Polish phrases NEVER trigger plan or NEGOTIATE
+            self.assertFalse(nc._wants_plan_card("OK, do not create a plan"))
+            self.assertFalse(nc._wants_plan_card("OK, ale nie rób jeszcze planu"))
+            self.assertEqual(nat.classify_owner_confirmation("Nie uruchom NEGOTIATE", has_pending=True), "decline")
+            self.assertEqual(nat.classify_owner_confirmation("Nie uruchom NEGOTIATE", has_pending=False), "none")
+
+            # 2) P2 #4: Budget exceeded AFTER R1 with BOTH partners OK -> veto + budget_exhausted (NOT single_model!)
+            def slow_r1(partner: str, stage: str, prompt: str) -> tuple[str, str]:
+                if stage == "negotiate_r1":
+                    time.sleep(0.08)
+                return f"{partner} {stage} ok", "llm"
+
+            res_r1_to = nat.run_mobile_negotiate(
+                topic="R1 timeout",
+                conversation_json="[]",
+                repo_evidence="",
+                invoke_partner=slow_r1,
+                build_canonical_plan=lambda _: (None, "model_unavailable"),
+                budget_s=0.05,
+                polish=False,
+            )
+            self.assertEqual(res_r1_to["consensus"], "veto")
+            self.assertIn("budget_exhausted", res_r1_to["vetoes"])
+
+            # 3) P2 #5: 3200-char topic MUST still preserve BOTH NEON R1 and ASTRA R1 in synthesis vision!
+            captured_synth: list[str] = []
+
+            def long_topic_partner(partner: str, stage: str, prompt: str) -> tuple[str, str]:
+                if stage == "negotiate_r1":
+                    return f"{partner.upper()}_UNIQUE_R1_STANCE_MARKER", "llm"
+                if stage == "negotiate_r2":
+                    import re
+                    m = re.search(r"plan_sha256=([a-f0-9]{64})", prompt)
+                    return json.dumps({"verdict": "APPROVE", "plan_sha256": m.group(1) if m else "", "summary": "ok"}), "llm"
+                return f"{partner} r0", "llm"
+
+            def capture_plan(synth: str) -> tuple[dict | None, str]:
+                captured_synth.append(synth)
+                p = nr.normalize_and_validate_plan({
+                    "schema_version": "0.6",
+                    "goal": "Long topic goal",
+                    "criteria": [{"id": "C1", "text": "Passes", "check": ["python3", "-m", "unittest"], "behavioral": True}],
+                    "milestones": [{"id": "M1", "title": "Step", "task": "Do it", "covers": ["C1"], "risk": []}],
+                    "limits": {"wall_s": 3600, "sessions": 4, "retries": 2, "session_s": 900},
+                    "permissions": {"allowed_scope": ["worktree"]},
+                })
+                return {"plan": p, "plan_sha256": nr._canonical_hash(p)}, "llm"
+
+            res_lt = nat.run_mobile_negotiate(
+                topic="T" * 3200,
+                conversation_json="[]",
+                repo_evidence="",
+                invoke_partner=long_topic_partner,
+                build_canonical_plan=capture_plan,
+                budget_s=10.0,
+                polish=False,
+            )
+            self.assertEqual(res_lt["consensus"], "approved")
+            self.assertEqual(len(captured_synth), 1)
+            self.assertIn("NEON_UNIQUE_R1_STANCE_MARKER", captured_synth[0])
+            self.assertIn("ASTRA_UNIQUE_R1_STANCE_MARKER", captured_synth[0])
+            self.assertLessEqual(len(captured_synth[0]), 2500)
+
+            # 4) P1 #2: Second tap with SAME action_id while first turn is STILL running returns 409 action_already_consumed!
+            gate_ev = threading.Event()
+            entered_plan = threading.Event()
+
+            def slow_plan_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    entered_plan.set()
+                    gate_ev.wait(timeout=5.0)
+                    return json.dumps({
+                        "goal": "Slow plan",
+                        "criteria": [{"id": "C1", "text": "Ok", "check": ["python3", "-m", "unittest"], "behavioral": True}],
+                        "milestones": [{"id": "M1", "title": "M1", "task": "Do", "covers": ["C1"], "risk": []}],
+                    })
+                return json.dumps({
+                    "reply": "Mogę przygotować plan.",
+                    "pending_action": {"kind": "draft_plan", "summary": "Przygotuj plan"},
+                    "suggested_actions": [{"kind": "draft_plan", "label": "Przygotuj plan"}],
+                })
+
+            srv, _ = ui.start_ui_server(runs_root=tmp / "r2", auth_dir=tmp / "a2", host="127.0.0.1", port=0)
+            srv.chat_store.llm_adapter = nc.HostLLMAdapter(runner=slow_plan_llm)
+            srv.project_registry.register(project_id="nestra", repo_path=repo, label="Nestra")
+            ch = srv.device_store.create_pairing_challenge(scopes=["read", "chat", "code_read", "decide"], label="iPhone")
+            _, pr = srv.device_store.redeem_pairing_challenge(code=ch["code"], device_label="iPhone")
+            tok = pr["token"]
+            origin = f"http://127.0.0.1:{srv.server_port}"
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.04}, daemon=True)
+            t.start()
+            try:
+                tid = _http_json(origin, "POST", "/api/v1/chat/threads", token=tok, payload={"project_id": "nestra"})[1]["thread"]["thread_id"]
+                t0 = _http_json(origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok, payload={"message": "Sprawdź", "client_turn_id": "r2-0"})[1]["turn"]["turn_id"]
+                _wait_turn(origin, tok, tid, t0)
+                sa_id = _http_json(origin, "GET", f"/api/v1/chat/threads/{tid}/messages", token=tok)[1]["messages"][-1]["suggested_actions"][0]["id"]
+
+                # First tap starts slow planner
+                st1, r1 = _http_json(
+                    origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                    payload={"message": "Przygotuj plan", "intent": "draft_plan", "action_id": sa_id, "client_turn_id": "r2-tap-1"},
+                )
+                self.assertEqual(st1, 202, r1)
+                self.assertTrue(entered_plan.wait(timeout=5.0))
+                try:
+                    # Second tap DURING running first turn MUST return 409 action_already_consumed (NOT active_turn_in_progress)!
+                    st2, r2 = _http_json(
+                        origin, "POST", f"/api/v1/chat/threads/{tid}/turns", token=tok,
+                        payload={"message": "Przygotuj plan", "intent": "draft_plan", "action_id": sa_id, "client_turn_id": "r2-tap-2"},
+                    )
+                    self.assertEqual(st2, 409, r2)
+                    self.assertEqual(r2["error"], "action_already_consumed")
+                finally:
+                    gate_ev.set()
+                _wait_turn(origin, tok, tid, r1["turn"]["turn_id"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # 5) P2 #7: Grandchild ignoring SIGTERM is STILL killed promptly by SIGKILL on pgid!
+            gc_pid_file = tmp / "grandchild.pid"
+            parent_script = tmp / "spawn_grandchild.py"
+            gc_script = tmp / "ignore_term.py"
+            gc_script.write_text(
+                f"import os, pathlib, signal, time\n"
+                f"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                f"pathlib.Path({str(gc_pid_file)!r}).write_text(str(os.getpid()))\n"
+                f"time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            parent_script.write_text(
+                f"import subprocess, sys, time\n"
+                f"p = subprocess.Popen([sys.executable, {str(gc_script)!r}])\n"
+                f"time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            auth_gc = tmp / "auth_gc"
+            old_env = os.environ.get("NESTRA_CHAT_LLM_ARGV")
+            old_dis = os.environ.get("NESTRA_CHAT_LLM_DISABLED")
+            os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([sys.executable, str(parent_script)])
+            os.environ.pop("NESTRA_CHAT_LLM_DISABLED", None)
+            try:
+                store_a = nc.ChatAndDraftStore(auth_gc, llm_adapter=nc.HostLLMAdapter(timeout_s=30.0))
+                store_b = nc.ChatAndDraftStore(auth_gc, llm_adapter=nc.HostLLMAdapter(timeout_s=30.0))
+                tid_gc = store_a.create_thread()["thread_id"]
+                sub_gc = store_a.submit_turn(tid_gc, "Spawn grandchild")
+                for _ in range(80):
+                    if gc_pid_file.is_file():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(gc_pid_file.is_file(), "Grandchild never started")
+                gc_pid = int(gc_pid_file.read_text().strip())
+                store_b.cancel_turn(tid_gc, sub_gc["turn"]["turn_id"])
+                gc_dead = False
+                for _ in range(40):
+                    try:
+                        os.kill(gc_pid, 0)
+                    except ProcessLookupError:
+                        gc_dead = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(gc_dead, f"SIGTERM-ignoring grandchild {gc_pid} survived cross-instance cancel_turn!")
+            finally:
+                if old_env is None:
+                    os.environ.pop("NESTRA_CHAT_LLM_ARGV", None)
+                else:
+                    os.environ["NESTRA_CHAT_LLM_ARGV"] = old_env
+                if old_dis is not None:
+                    os.environ["NESTRA_CHAT_LLM_DISABLED"] = old_dis
+
 
 if __name__ == "__main__":
     unittest.main()

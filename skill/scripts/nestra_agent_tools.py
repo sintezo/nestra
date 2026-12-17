@@ -59,10 +59,18 @@ _NEGOTIATE_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _NEGATION_CLAUSE_RE = re.compile(
-    r"\b(ale\s+nie|nie\s+r[oó]b|nie\s+tw[oó]rz|nie\s+przygot\w*|jeszcze\s+nie|nie\s+teraz|"
-    r"poczekaj|wstrzymaj|don'?t|do\s+not|not\s+yet|wait\b|hold\s+off)\b",
+    r"(?:^|\b)(?:ale\s+nie|nie\s+(?:r[oó]b|tw[oó]rz|przygot\w*|uruchom\w*|uruchamiaj|odpal\w*|rozkmin\w*|planuj|generuj|chc[eę]|teraz)|"
+    r"jeszcze\s+nie|poczekaj|wstrzymaj|don'?t|do\s+not|not\s+yet|never\s+(?:create|draft|make|run|start)|wait\b|hold\s+off)\b",
     re.IGNORECASE,
 )
+
+
+def is_negated_request(message: str) -> bool:
+    """Return True when the owner explicitly declines, defers, or negates creating a plan or running NEGOTIATE."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    return bool(_NEGATION_CLAUSE_RE.search(text) or _NEGATIVE_RE.match(text))
 
 
 def is_sensitive_repo_path(rel_path: str) -> bool:
@@ -524,15 +532,13 @@ def classify_owner_confirmation(message: str, *, has_pending: bool) -> str:
     text = (message or "").strip()
     if not text:
         return "none"
-    if _NEGATION_CLAUSE_RE.search(text):
+    if is_negated_request(text):
         return "decline" if has_pending else "none"
     if _NEGOTIATE_INTENT_RE.search(text):
         if "?" not in text or "$nestra" in text.lower():
             return "negotiate"
     if not has_pending:
         return "none"
-    if _NEGATIVE_RE.match(text):
-        return "decline"
     # Short or direct confirmation while a pending_action is active.
     if _AFFIRMATIVE_RE.match(text) and len(text) <= 180 and "?" not in text:
         return "confirm"
@@ -740,7 +746,7 @@ def run_mobile_negotiate(
 
     if _stopped():
         raise InterruptedError("cancelled")
-    if n1_st != "llm" or a1_st != "llm" or not _budget_left():
+    if n1_st != "llm" or a1_st != "llm":
         return {
             "consensus": "single_model",
             "summary": "Partner przerwał w trakcie Rundy 1 NEGOTIATE — brak pełnego konsensusu." if polish else "A partner dropped during NEGOTIATE Round 1 — no full consensus.",
@@ -750,12 +756,23 @@ def run_mobile_negotiate(
             "draft": None,
             "calls_used": calls_used,
         }
+    if not _budget_left():
+        return {
+            "consensus": "veto",
+            "summary": "Przekroczono budżet czasu NEGOTIATE po Rundzie 1." if polish else "NEGOTIATE time budget exhausted after Round 1.",
+            "neon_verdict": "timeout",
+            "astra_verdict": "timeout",
+            "vetoes": ["budget_exhausted"],
+            "draft": None,
+            "calls_used": calls_used,
+        }
 
     # Round 2: Build ONE canonical plan and obtain TWO independent APPROVE/VETO votes bound to identical plan_sha256!
     _emit("NEGOTIATE R2: buduję kanoniczny plan do obustronnego sign-off…", "NEGOTIATE R2: building canonical plan for dual sign-off…")
+    topic_short = " ".join((topic or "").split())[:550]
     synthesis_vision = (
-        f"Synthesize the agreed Neon x Astra architecture for: {topic}\n"
-        f"NEON R1:\n{(neon_r1 or '')[:1800]}\nASTRA R1:\n{(astra_r1 or '')[:1800]}\n"
+        f"Synthesize the agreed Neon x Astra architecture for: {topic_short}\n"
+        f"NEON R1:\n{(neon_r1 or '')[:850]}\nASTRA R1:\n{(astra_r1 or '')[:850]}\n"
     )
     draft, plan_st = build_canonical_plan(synthesis_vision)
     calls_used += 1

@@ -492,13 +492,15 @@ struct ChatView: View {
         }
     }
 
-    private static let allowedSuggestionLabels: Set<String> = [
+    private static let allowedDraftSuggestionLabels: Set<String> = [
         "Przygotuj plan",
         "Prepare plan",
         "Przygotuj plan (SOLO)",
         "Prepare plan (SOLO)",
         "Spróbuj ponownie przygotować plan",
         "Retry drafting plan",
+    ]
+    private static let allowedNegotiateSuggestionLabels: Set<String> = [
         "Rozkmiń z Nestrą (Neon × Astra)",
         "Negotiate (Neon × Astra)",
     ]
@@ -510,7 +512,8 @@ struct ChatView: View {
                 let dual = action.kind == "negotiate_and_plan"
                 let defaultTitle = dual ? (polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)")
                     : (polish ? "Przygotuj plan" : "Prepare plan")
-                let title = Self.allowedSuggestionLabels.contains(action.label) ? action.label : defaultTitle
+                let allowed = dual ? Self.allowedNegotiateSuggestionLabels : Self.allowedDraftSuggestionLabels
+                let title = allowed.contains(action.label) ? action.label : defaultTitle
                 Button {
                     editing = false
                     chat.send(action: action)
