@@ -31,11 +31,12 @@ _TEST_FILE_RE = re.compile(
 _GUI_EXT_RE = re.compile(
     r"(?i)\.(swift|tsx|jsx|vue|svelte|html|css|scss|less|storyboard|xib|qml|dart)$"
 )
-_ANDROID_UI_RE = re.compile(
+_ANDROID_RES_UI_RE = re.compile(
     r"(?i)((^|/)res/(layout|navigation|menu|drawable|values)[^/]*/[^/]+\.xml$|"
-    r"(^|/)strings\.xml$|"
-    r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.(kt|java)$|"
-    r"(activity|fragment|screen|view|dialog|sheet)\.(kt|java)$)"
+    r"(^|/)(ui|views?|screens?|compose|activity|fragment|android)/.*\.(kt|java)$)"
+)
+_ANDROID_CLASS_UI_RE = re.compile(
+    r"(^|/|[^A-Za-z]|[a-z])(Activity|Fragment|Screen|View|Dialog|Sheet)\.(kt|java)$"
 )
 _GUI_DIR_RE = re.compile(
     r"(?i)(^|/)(ui|views?|screens?|pages?|components?|routes?|templates?|frontend|mobile|ios|android|web|app/sources)/"
@@ -98,7 +99,7 @@ def _classify_path(path: str) -> tuple[bool, bool, bool]:
     if _DOC_COPY_EXT_RE.search(norm):
         return False, False, False
     low = norm.lower()
-    is_android_ui = bool(_ANDROID_UI_RE.search(norm))
+    is_android_ui = bool(_ANDROID_RES_UI_RE.search(norm) or _ANDROID_CLASS_UI_RE.search(norm))
     is_backend_ext = bool(_BACKEND_ONLY_EXT_RE.search(norm))
     is_gui = (
         bool(_GUI_EXT_RE.search(norm))

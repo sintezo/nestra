@@ -47,7 +47,14 @@ class ProfileResolverTests(unittest.TestCase):
         self.assertFalse(res["requires_visual_evidence"])
 
     def test_backend_xml_routes_and_kotlin_do_not_false_escalate_product(self) -> None:
-        for path in ("backend/pom.xml", "backend/routes/health.py", "backend/src/Parser.kt"):
+        for path in (
+            "backend/pom.xml",
+            "backend/routes/health.py",
+            "backend/src/Parser.kt",
+            "backend/src/UserService.java",
+            "backend/src/model/BookReview.java",
+            "backend/src/main/resources/strings.xml",
+        ):
             with self.subTest(path=path):
                 res = np_mod.resolve_profiles(
                     goal="Harden backend health endpoint and parser",
