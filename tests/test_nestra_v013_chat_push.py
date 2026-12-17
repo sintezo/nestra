@@ -122,7 +122,7 @@ class ChatThreads(PairedServer):
         if mode == "plan":
             return json.dumps({
                 "goal": "Support offline maps",
-                "criteria": [{"id": "C1", "text": "Map loads offline", "check": ["python3", "test_map.py"]}],
+                "criteria": [{"id": "C1", "text": "Map loads offline", "check": ["python3", "-m", "unittest", "test_map.py"]}],
                 "milestones": [{"id": "M1", "task": "Cache map tiles", "covers": ["C1"]}],
             })
         return f"Reply number {len(self.prompts)}"

@@ -434,31 +434,40 @@ class TestNestraV010Backend(unittest.TestCase):
         self.assertTrue(nr._head_has_exact_milestone_trailer(wt_rec, "rec-empty", "M10"))
         self.assertFalse(nr._head_has_exact_milestone_trailer(wt_rec, "rec-empty", "M1"))
 
-        # P2 #4: Fallback behavioral check must reject BOTH 0-test files AND all-skipped test suites, and pass on >=1 executed passing test!
+        # P2 #4: Fallback behavioral check uses host-approved `python3 -m unittest` (zero `-c`) and runner enforcement
+        # rejects 0-test, all-skipped, and expected-failure-only suites while passing >=1 real passing test!
+        import nestra_agent_tools as nat
         beh_cmd = nc._behavioral_check_for_milestone(1)
+        self.assertEqual(
+            nc.evaluate_plan_execution_gate({"criteria": [{"id": "C1", "check": beh_cmd}]})["execution_gate"],
+            "ready",
+        )
         tdir = self.repo / "tests"
         tdir.mkdir(exist_ok=True)
         empty_test = tdir / "test_m1_empty.py"
         empty_test.write_text("# zero tests here\n", encoding="utf-8")
         p_zero = subprocess.run(beh_cmd, cwd=str(self.repo), capture_output=True, text=True, check=False)
-        self.assertNotEqual(p_zero.returncode, 0, "0 tests run must FAIL behavioral check")
+        ok_zero, _ = nat.check_behavioral_unittest_executed(beh_cmd, p_zero.stdout, p_zero.stderr)
+        self.assertFalse(p_zero.returncode == 0 and ok_zero, "0 tests run must FAIL behavioral check")
 
         empty_test.write_text(
             "import unittest\nclass T(unittest.TestCase):\n    @unittest.skip('skipped')\n    def test_s(self): pass\n",
             encoding="utf-8",
         )
         p_skip = subprocess.run(beh_cmd, cwd=str(self.repo), capture_output=True, text=True, check=False)
-        self.assertNotEqual(p_skip.returncode, 0, "All-skipped suite must FAIL behavioral check")
+        ok_skip, _ = nat.check_behavioral_unittest_executed(beh_cmd, p_skip.stdout, p_skip.stderr)
+        self.assertFalse(p_skip.returncode == 0 and ok_skip, "All-skipped suite must FAIL behavioral check")
 
-        # Expected-failure-only suite must FAIL (0 real addSuccess)
+        # Expected-failure-only suite must FAIL (0 real passing tests)
         empty_test.write_text(
             "import unittest\nclass T(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_xf(self): self.fail('xf')\n",
             encoding="utf-8",
         )
         p_xf = subprocess.run(beh_cmd, cwd=str(self.repo), capture_output=True, text=True, check=False)
-        self.assertNotEqual(p_xf.returncode, 0, "Expected-failure-only suite must FAIL behavioral check")
+        ok_xf, _ = nat.check_behavioral_unittest_executed(beh_cmd, p_xf.stdout, p_xf.stderr)
+        self.assertFalse(p_xf.returncode == 0 and ok_xf, "Expected-failure-only suite must FAIL behavioral check")
 
-        # 1 real passing test + 1 skipped setUpClass must PASS (`addSuccess >= 1` and `wasSuccessful()`)
+        # 1 real passing test + 1 skipped setUpClass must PASS
         empty_test.write_text(
             "import unittest\n"
             "class S(unittest.TestCase):\n"
@@ -470,7 +479,8 @@ class TestNestraV010Backend(unittest.TestCase):
             encoding="utf-8",
         )
         p_real = subprocess.run(beh_cmd, cwd=str(self.repo), capture_output=True, text=True, check=False)
-        self.assertEqual(p_real.returncode, 0, p_real.stderr)
+        ok_real, err_real = nat.check_behavioral_unittest_executed(beh_cmd, p_real.stdout, p_real.stderr)
+        self.assertTrue(p_real.returncode == 0 and ok_real, f"{p_real.stderr} {err_real}")
         empty_test.unlink()
 
         # P1 #1b: Genuine failing test printing stderr on base MUST count as BASE_RED_VERIFIED and complete when fixed!

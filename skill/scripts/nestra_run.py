@@ -53,6 +53,7 @@ from nestra_common import (
     DEFAULT_IDLE_TIMEOUT_SECONDS, UNSTRUCTURED_WARNING, ProgressWatchdog, RuntimeEvents,
     classify_runtime_line, empty_telemetry, open_event_log, timeout_seconds,
 )
+import nestra_agent_tools as nat
 import nestra_profiles as np_mod
 import nestra_secrets as ns
 
@@ -1760,6 +1761,14 @@ def _run_verification_checks(
         # A check may enforce its own deadline and exit 124 before our watchdog.
         check_timeout = bool(to) or rc == 124
         ok = (rc == 0) and not check_timeout and not intr and lerr is None
+        beh_err = ""
+        if ok and key.startswith("criterion:"):
+            cid = key.split(":", 1)[1]
+            if criteria_by_id.get(cid, {}).get("behavioral"):
+                beh_ok, beh_err = nat.check_behavioral_unittest_executed(argv, stdout, stderr)
+                if not beh_ok:
+                    ok = False
+                    rc = 1
         if ok:
             passed += 1
         else:
@@ -1773,7 +1782,7 @@ def _run_verification_checks(
                 "timed_out": check_timeout,
                 "interrupted": intr,
                 "launch_error": lerr,
-                "error": lerr or ((stderr or stdout).strip()[-400:] if not ok else ""),
+                "error": lerr or beh_err or ((stderr or stdout).strip()[-400:] if not ok else ""),
             }
         )
         if check_timeout:
