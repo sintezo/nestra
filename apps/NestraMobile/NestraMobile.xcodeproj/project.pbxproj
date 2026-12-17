@@ -25,7 +25,18 @@
 		AA0000010000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000013 /* Assets.xcassets */; };
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
 		AA0000010000000000000009 /* render_app_icon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
+		AA0000010000000000000021 /* NestraMobileJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000021 /* NestraMobileJourneyTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		FF0000010000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FF0000010000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FF0000010000000000000001;
+			remoteInfo = NestraMobile;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* NestraMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestraMobileApp.swift; sourceTree = "<group>"; };
@@ -50,6 +61,8 @@
 		BB0000010000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000010000000000000020 /* NestraMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NestraMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000010000000000000014 /* render_app_icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = render_app_icon.swift; path = scripts/render_app_icon.swift; sourceTree = SOURCE_ROOT; };
+		BB0000010000000000000021 /* NestraMobileJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestraMobileJourneyTests.swift; sourceTree = "<group>"; };
+		BB0000010000000000000022 /* NestraMobileUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NestraMobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,6 +80,7 @@
 		DD0000010000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				DD0000010000000000000007 /* UITests */,
 				DD0000010000000000000002 /* Sources */,
 				DD0000010000000000000006 /* Resources */,
 				DD0000010000000000000004 /* Config */,
@@ -119,6 +133,7 @@
 		DD0000010000000000000005 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				BB0000010000000000000022 /* NestraMobileUITests.xctest */,
 				BB0000010000000000000020 /* NestraMobile.app */,
 			);
 			name = Products;
@@ -130,6 +145,14 @@
 				BB0000010000000000000013 /* Assets.xcassets */,
 			);
 			path = Resources;
+			sourceTree = "<group>";
+		};
+		DD0000010000000000000007 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000010000000000000021 /* NestraMobileJourneyTests.swift */,
+			);
+			path = UITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -154,6 +177,20 @@
 			productName = NestraMobile;
 			productReference = BB0000010000000000000020 /* NestraMobile.app */;
 			productType = "com.apple.product-type.application";
+		};
+		FF0000010000000000000002 /* NestraMobileUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000010000000000000003 /* Build configuration list for PBXNativeTarget "NestraMobileUITests" */;
+			buildPhases = (
+				CC0000010000000000000004 /* Sources */,
+			);
+			dependencies = (
+				FF0000010000000000000004 /* PBXTargetDependency */,
+			);
+			name = NestraMobileUITests;
+			productName = NestraMobileUITests;
+			productReference = BB0000010000000000000022 /* NestraMobileUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
 
@@ -181,6 +218,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				FF0000010000000000000002 /* NestraMobileUITests */,
 				FF0000010000000000000001 /* NestraMobile */,
 			);
 		};
@@ -221,7 +259,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000010000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000021 /* NestraMobileJourneyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FF0000010000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FF0000010000000000000001 /* NestraMobile */;
+			targetProxy = FF0000010000000000000003 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		220000010000000000000001 /* Debug */ = {
@@ -293,6 +347,26 @@
 			};
 			name = Release;
 		};
+		220000010000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.nestra.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = NestraMobile;
+			};
+			name = Debug;
+		};
+		220000010000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.nestra.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = NestraMobile;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -310,6 +384,15 @@
 			buildConfigurations = (
 				220000010000000000000003 /* Debug */,
 				220000010000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		110000010000000000000003 /* Build configuration list for PBXNativeTarget "NestraMobileUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				220000010000000000000005 /* Debug */,
+				220000010000000000000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

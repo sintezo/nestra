@@ -159,7 +159,7 @@ struct NestraMobileApp: App {
 
     init() {
         #if DEBUG && targetEnvironment(simulator)
-        if qa != nil {
+        if qa != nil || CommandLine.arguments.contains("--qa-unpaired") {
             preview = nil
             _coordinator = State(initialValue: NestraCoordinator(
                 tokenStore: InMemoryTokenStore(), metadataStore: LiveQA.EmptyStore(),
@@ -182,6 +182,9 @@ struct NestraMobileApp: App {
             #if DEBUG && targetEnvironment(simulator)
             if let qa {
                 LiveQARoot(qa: qa, coordinator: coordinator).environmentObject(appDelegate)
+            } else if CommandLine.arguments.contains("--qa-unpaired") {
+                RootTabView(coordinator: coordinator, pendingDeepLinkPayload: .constant(nil))
+                    .environmentObject(appDelegate)
             } else {
                 standardRoot
             }
@@ -266,7 +269,8 @@ struct LiveQA {
               let code = value("--qa-live-code"), !code.isEmpty,
               let name = value("--qa-screen"), let screen = Screen(rawValue: name) else { return nil }
         self.screen = screen
-        payload = PairingPayload(origin: origin, nodeId: "", code: code, scopes: ["read", "chat"],
+        let scopes = arguments.contains("--qa-journey") ? ["read", "chat", "decide"] : ["read", "chat"]
+        payload = PairingPayload(origin: origin, nodeId: "", code: code, scopes: scopes,
                                  expiresAt: nil, expiresAtRaw: "", label: "Simulator")
     }
 }
