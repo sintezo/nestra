@@ -47,7 +47,7 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 
 ## Agent journeys on the simulator
 
-Run all three XCUITest journeys on a disposable simulator from the repository root.
+Run all five XCUITest journeys on a disposable simulator from the repository root.
 
 ```bash
 bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobile/.build/journeys --appearances light,dark
@@ -56,8 +56,9 @@ bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobi
 The test server uses a synthetic project and scripted model replies. Pairing,
 project reads, durable turn submission, event streams and plan drafts use the
 real host endpoints. Each appearance captures pairing, idea exploration through
-plan review, and Seam comparison through mission evidence and Mac management.
-The tests leave approvals untouched. Inspect the six storyboard PNGs,
+plan review, Seam comparison through mission evidence and Mac management,
+negotiation recovery and a single candidate saved from intervention history.
+The tests leave approvals untouched. Inspect the ten storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
@@ -183,6 +184,25 @@ Live multi-turn mobile **Chat** connects to `/api/v1/chat/threads` on paired Mac
 The host automatically uses an available local `run_neon.py` or `run_astra.py`
 adapter with its installed CLI. Set `NESTRA_CHAT_LLM_DISABLED=1` on the host
 to disable model calls.
+
+### Intervention history and automation ideas
+
+Open **Work → Saved Ideas**, select a project and expand **Friction Insights**.
+**Recent interventions** shows up to 20 stops with the time, run, milestone and
+worker session when available. The list records when the runner accepted the
+answer. A confirmation means the owner selected **Completed**. A retry means a
+new worker attempt started. Neither guarantees that the task passed verification.
+
+For a recurring blocker, **Save as candidate** adds just that suggestion to
+**Candidates**. The Mac requires two matching occurrences and ignores duplicates,
+including previously archived suggestions. Owner decisions never offer this
+button. The reader needs `read` and saving also needs `chat`. Older hosts
+continue to show the pattern summary without the new controls. Changing a
+project registration keeps its previous history separate.
+
+The synthetic `--journeys 5` test covers both appearances with a shared project.
+It checks that one candidate survives two submissions and that no draft is
+linked, no owner decision is sent and no mission starts.
 
 ### Resumable negotiation (v0.21.1)
 

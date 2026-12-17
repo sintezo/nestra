@@ -251,6 +251,18 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - Set `--idle-timeout-seconds` for both workers and reviews, or override reviews with `NESTRA_CHALLENGE_IDLE_TIMEOUT_S` and `NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S`. The optional JSON argv hooks `--challenge-justify-argv` and `--challenge-approver-argv` receive context on stdin. The journal stores requests, decisions, durations and evidence paths.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
 
+### Owner intervention history
+
+For a necessary manual prerequisite inside an approved Autopilot worker, write
+`{"manual_step":"auth_login"}`, `{"manual_step":"env_setup"}` or
+`{"manual_step":"manual_click"}` to `NESTRA_QUESTION_OUT_FILE` and exit 0.
+Keep product, permission and scope choices in a standard owner question.
+Never ask for secrets in the inbox. After resume, verify a confirmed step.
+Respect a declined step. For repeated blockers, inspect
+`nestra interventions analyze --project <id> --json` and offer the owner an
+individual candidate under **Saved Ideas → Friction Insights**. A saved idea
+does not authorize execution.
+
 ## 3.8. Mission Control (`v0.7` — Standalone Local Web UI & Terminal `watch`)
 
 To operate Nestra independently of T3 Code (while remaining 100% compatible with T3 Code sessions and Codex CLI via shared `~/.nestra/runs/` state), use `skill/scripts/nestra_ui.py` or the installed `nestra` CLI wrapper:

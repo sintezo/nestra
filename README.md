@@ -411,6 +411,45 @@ python3 benchmarks/profile_eval.py --json
 
 ---
 
+## Intervention history
+
+An approved worker that needs a manual step can write one of the following
+requests to `NESTRA_QUESTION_OUT_FILE` and exit successfully. Use the existing
+question format for choices that require the owner’s judgment.
+
+| Request | Action in Decision Inbox |
+| --- | --- |
+| `{"manual_step":"auth_login"}` | Sign in on the Mac |
+| `{"manual_step":"env_setup"}` | Finish local setup |
+| `{"manual_step":"manual_click"}` | Complete a manual interface action |
+
+The runner pauses, sends the existing zero-content notification and waits for
+the owner. Keep credentials on the device where they are needed. Never paste
+passwords or codes in the inbox. The answer becomes effective only when the
+runner commits it on resume. A worker must verify the prerequisite independently.
+Each attempt consumes the approved session and retry budgets.
+
+The private registry records the time, project, run, milestone, session, action
+and reason. Automatic entries use fixed descriptions. They never copy a worker
+prompt, an inbox answer, a file path or a command log into the registry. A
+completion marker updates the original stop without counting it twice.
+The registry is best effort. A locked or unavailable file can leave gaps and
+the run journal remains authoritative. Old entries without a registration UID
+are available in the unfiltered local list. They do not enter a new project's
+suggestions. Keep manually recorded descriptions free of sensitive information.
+
+```bash
+nestra interventions list --project garden --limit 20 --json
+nestra interventions analyze --project garden --json
+```
+
+In [Nestra Mobile](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
+review the history under **Work → Saved Ideas → Friction Insights**. Select
+**Save as candidate** for an individual recurring cause. This creates a draft
+idea for review, leaves the run untouched and never delegates owner decisions.
+
+---
+
 ## v0.18 — Product Baseline & Ambitious UX/UI Upgrade Roadmap
 
 `v0.18.0` turns the `product` quality profile from defensive bug-catching into **measurable product-craft leaps** via [`skill/scripts/nestra_baseline.py`](skill/scripts/nestra_baseline.py) and [`skill/scripts/nestra_roadmap.py`](skill/scripts/nestra_roadmap.py):
