@@ -603,7 +603,60 @@ CHALLENGE_LENSES: dict[str, str] = {
         "LENS [PERFORMANCE]: Hunt for O(N^2) blowups, unbounded memory growth, N+1 queries, "
         "blocking I/O on hot paths, and algorithmic worst-case triggers."
     ),
+    "ux-journey": (
+        "LENS [UX JOURNEY & VISUAL COHESION]: Inspect the provided chronological journey Storyboard PNGs, "
+        "full-resolution step captures, and transition log as a skeptical non-technical product owner. "
+        "Hunt for: (1) unintended Dark/Light theme flips or surface mismatches across consecutive screens, "
+        "(2) technical/plumbing UI leaks (raw code/commands, internal IDs, filenames, protocol acronyms) "
+        "dominating ordinary user screens, and (3) broken visual hierarchy, clipped/obscured primary CTAs, "
+        "dead ends, or lost flow context. Treat any manifest luma/OCR fields strictly as advisory hints, "
+        "never as proof. Allow intentional media/camera/Diff/Diagnostics exceptions when clearly contextualized. "
+        "Report every finding as: Claim -> Evidence (exact step pair e.g. Step 2->3) -> User Impact -> Severity (P1/P2). "
+        "End with exactly one verdict line: `CHALLENGE_VERDICT: APPROVE`, `CHALLENGE_VERDICT: FIX_REQUIRED` "
+        "(confirmed P1), or `CHALLENGE_VERDICT: UNVERIFIED` (incomplete journey, stale capture, or missing pixel access)."
+    ),
 }
+
+SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def validate_image_paths(images: list[str]) -> list[str]:
+    """Resolve and validate image file paths fail-closed (regular non-empty supported images only)."""
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in images:
+        p = Path(raw).expanduser()
+        if not p.exists() or not p.is_file():
+            raise ValueError(f"image file does not exist: {os.path.abspath(os.path.expanduser(raw))}")
+        real = p.resolve()
+        if not real.is_file():
+            raise ValueError(f"image path is not a regular file: {real}")
+        if real.suffix.lower() not in SUPPORTED_IMAGE_EXTENSIONS:
+            raise ValueError(
+                f"unsupported image extension '{real.suffix}' (allowed: {', '.join(SUPPORTED_IMAGE_EXTENSIONS)}): {real}"
+            )
+        if real.stat().st_size <= 0:
+            raise ValueError(f"image file is empty: {real}")
+        key = str(real)
+        if key not in seen:
+            seen.add(key)
+            resolved.append(key)
+    return resolved
+
+
+def build_image_inspection_block(resolved_images: list[str]) -> str:
+    """Render a multimodal image inspection directive for CLI bridges that read images via `read_file`."""
+    if not resolved_images:
+        return ""
+    lines = [
+        "\n\n--- ATTACHED VISUAL EVIDENCE (MULTIMODAL INSPECTION REQUIRED) ---",
+        "You MUST visually inspect EVERY attached image below using `read_file` before rendering a verdict.",
+        "If you cannot open or visually inspect any required image, DO NOT issue APPROVE — emit `CHALLENGE_VERDICT: UNVERIFIED`.",
+    ]
+    for idx, img in enumerate(resolved_images, 1):
+        lines.append(f"  {idx}. {img}")
+    lines.append("--- END ATTACHED VISUAL EVIDENCE ---\n")
+    return "\n".join(lines)
 
 
 def check_recursion_guard() -> tuple[bool, int, int]:

@@ -40,6 +40,17 @@ This guide defines the repeatable, agent-executable release workflow for promoti
 
 All promotions run from a **clean detached Git worktree** at the requested tag so your active checkout and working tree are never modified.
 
+### Step 0 — Whole-Journey Visual & UX Review (Before Cutting Mobile Releases)
+
+Before promoting a mobile release that changes screens, navigation, themes, or owner actions, run the interactive Light + Dark journey capture against the synthetic live server and review the chronological Storyboards with a blind multimodal `ux-journey` CHALLENGE:
+
+```bash
+bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir /tmp/nestra-journey-qa
+```
+
+- Inspect the generated `storyboard_*_light.png`, `storyboard_*_dark.png`, full-resolution step captures, and `manifest.json` via a blind multimodal reviewer (`--lens ux-journey --image ...`).
+- Do **not** recommend a TestFlight upload if the visual journey review returns `FIX_REQUIRED` / `BLOCKED` (unintended Dark/Light flip, obscured primary CTA, raw code/technical leak dominating ordinary screens) or `UNVERIFIED` (incomplete journey, stale capture, or reviewer lacked pixel access).
+
 ### Step 1 — Local Verification Without Uploading (Always Run First)
 
 ```bash

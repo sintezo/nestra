@@ -35,6 +35,7 @@ from nestra_common import (  # noqa: E402
     disposable_verify_worktree,
     is_quota_error,
     stream_partner,
+    validate_image_paths,
 )
 
 
@@ -186,15 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"[Astra] ERROR: workspace does not exist: {workspace_path}")
         return 2
 
-    resolved_images: list[str] = []
-    for img in args.image:
-        img_path = os.path.abspath(os.path.expanduser(img))
-        if not os.path.isfile(img_path):
-            emit(f"[Astra] ERROR: image file does not exist: {img_path}")
-            return 2
-        resolved_images.append(img_path)
-
     try:
+        resolved_images = validate_image_paths(args.image)
         intent_block = build_intent_context_block(
             args.intent_file or None, args.raw_prompt_file or None
         )
@@ -259,9 +253,10 @@ def main(argv: list[str] | None = None) -> int:
 
         wt_tag = " verify-worktree=on" if using_wt else ""
         lens_tag = f" lens={args.lens}" if args.lens != "general" else ""
+        img_tag = f" images={len(resolved_images)}" if resolved_images else ""
         emit(
             f"[Astra] model={args.model} effort={args.effort} mode={effective_mode} "
-            f"(sandbox={sandbox_mode}) nestra={args.nestra_mode}{lens_tag}{wt_tag}"
+            f"(sandbox={sandbox_mode}) nestra={args.nestra_mode}{lens_tag}{img_tag}{wt_tag}"
         )
 
         env = child_env_with_depth(os.environ, depth)
