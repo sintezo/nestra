@@ -2767,6 +2767,29 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
             images = sorted(f.name for f in files if f.name.startswith("living_eyes_")
                             and f.name.lower().endswith(".png") and f.is_file(follow_symlinks=False))
         digest = _morning_digest(approval, entries, images)
+        if "product_delta" not in digest:
+            try:
+                pfd = os.open("product_delta.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            except OSError:
+                pfd = None
+            if pfd is not None:
+                try:
+                    if stat.S_ISREG(os.fstat(pfd).st_mode):
+                        with os.fdopen(pfd, "r", encoding="utf-8") as pstream:
+                            pfd = None
+                            raw_pd = json.loads(pstream.read())
+                            if isinstance(raw_pd, dict) and raw_pd.get("verdict"):
+                                digest["product_delta"] = raw_pd
+                except Exception:
+                    pass
+                finally:
+                    if pfd is not None:
+                        os.close(pfd)
+            elif digest.get("product_upgrade"):
+                digest["product_delta"] = {
+                    "verdict": "UNVERIFIED",
+                    "reason": "Awaiting post-run capture and Tier 1 owner blind delta comparison.",
+                }
         try:
             import nestra_ideas
             digest["observations_captured"] = nestra_ideas.count_staged_observations(state_dir / "evidence")[0]

@@ -22,10 +22,34 @@ def digest(obj: dict) -> str:
 
 
 def example_documents() -> dict:
-    baseline = {"schema_version": 1, "baseline_id": "review-01", "findings": [
-        {"id": "F1", "title": "Decisions require switching tabs"},
-        {"id": "F2", "title": "History lacks context"},
-    ]}
+    capture = baseline_mod.validate_capture({
+        "schema_version": 1,
+        "baseline_id": "review-01",
+        "subject": {"commit": "abc1234", "build_sha256": "1" * 64, "fixture_sha256": "2" * 64, "platform": "ios"},
+        "journeys": [{"id": "review", "user_goal": "Approve plan", "variants": [
+            {"theme": "light", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "a" * 64}]},
+            {"theme": "dark", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "b" * 64}]},
+        ]}],
+    })
+    baseline = baseline_mod.validate_baseline({
+        "schema_version": 1,
+        "baseline_id": "review-01",
+        "capture_sha256": baseline_mod.canonical_sha256(capture),
+        "dimensions": {
+            d: {"tier": "FUNCTIONAL_GENERIC", "evidence_refs": ["review/light/s1"], "summary": f"Observed {d}", "counterevidence": "Checked dark"}
+            for d in baseline_mod.DIMENSIONS
+        },
+        "findings": [
+            {"id": "F1", "dimension": "ux_friction", "kind": "observation", "evidence_refs": ["review/light/s1"],
+             "observation": "Decisions require switching tabs", "user_consequence": "Lost context",
+             "counterevidence": "Keyboard shortcut exists", "verification": "Count tab switches"},
+            {"id": "F2", "dimension": "information_architecture", "kind": "observation", "evidence_refs": ["review/dark/s1"],
+             "observation": "History lacks context", "user_consequence": "Hard to audit prior decisions",
+             "counterevidence": "Export exists", "verification": "Open history inline"},
+        ],
+        "strengths": ["Keyboard shortcuts"],
+        "coverage_gaps": [],
+    }, capture=capture)
     binding = {"schema_version": 1, "baseline_id": baseline["baseline_id"], "baseline_sha256": digest(baseline)}
     target = {
         **binding,
@@ -135,8 +159,18 @@ def evaluate() -> dict:
         **b_before,
         "dimensions": {**b_before["dimensions"], "theme_polish": {"tier": "BROKEN", "evidence_refs": ["review/dark/s1"], "summary": "contrast regression"}},
     }, capture=cap_complete)
-    d_tie = baseline_mod.compare_baselines(b_before, b_before, target_dimensions=["ux_friction"])
-    d_reg = baseline_mod.compare_baselines(b_before, b_reg, target_dimensions=["ux_friction"])
+    d_tie = baseline_mod.compare_baselines(b_before, b_before, before_capture=cap_complete, after_capture=cap_complete, target_dimensions=["ux_friction"])
+    d_reg = baseline_mod.compare_baselines(b_before, b_reg, before_capture=cap_complete, after_capture=cap_complete, target_dimensions=["ux_friction"])
+    b_adv = baseline_mod.validate_baseline({
+        **b_before,
+        "dimensions": {**b_before["dimensions"], "ux_friction": {"tier": "COHESIVE", "evidence_refs": ["review/light/s1"], "summary": "improved"}},
+    }, capture=cap_complete)
+    d_no_owner = baseline_mod.compare_baselines(b_before, b_adv, before_capture=cap_complete, after_capture=cap_complete, target_dimensions=["ux_friction"])
+    d_no_caps = baseline_mod.compare_baselines(b_before, b_adv, target_dimensions=["ux_friction"], owner_blind_vote={"preference": "C_OVER_A"})
+    d_leap = baseline_mod.compare_baselines(
+        b_before, b_adv, before_capture=cap_complete, after_capture=cap_complete,
+        target_dimensions=["ux_friction"], owner_blind_vote={"preference": "C_OVER_A"},
+    )
 
     checks = {
         "two_prototypes_required": bad_prototypes(first),
@@ -155,9 +189,12 @@ def evaluate() -> dict:
         "delta_tie_and_regression_blocked": (
             d_tie["verdict"] == "TIE_NO_LEAP"
             and d_reg["verdict"] == "REGRESSION"
-            and d_tie["external_human_panel"]["status"] == "UNVERIFIED"
+            and d_no_owner["verdict"] == "UNVERIFIED"
+            and d_no_caps["verdict"] == "UNVERIFIED"
+            and d_leap["verdict"] == "LEAP"
+            and d_leap["external_human_panel"]["status"] == "UNVERIFIED"
         ),
-        "tampered_baseline_rejected": rejected(lambda: compile_plan(baseline=dict(docs["baseline"], changed=True))),
+        "tampered_baseline_rejected": rejected(lambda: compile_plan(baseline=dict(docs["baseline"], strengths=["Altered"]))),
         "tampered_target_rejected": rejected(lambda: compile_plan(target=dict(target, product_promise="Altered"))),
         "calibration_round_trip": calibration_probe(),
     }

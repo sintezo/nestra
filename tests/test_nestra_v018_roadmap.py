@@ -194,7 +194,8 @@ class PlanTests(Documents):
 
     def test_each_hash_link_and_identity(self):
         for key, value, reason in [
-            ("baseline", dict(self.baseline, added=1), "baseline_sha256"),
+            ("baseline", dict(self.baseline, strengths=["altered"]), "baseline_sha256"),
+            ("baseline", {}, "schema_version"),
             ("target", dict(self.target, chosen_rationale="altered"), "target_sha256"),
             ("target", dict(self.target, baseline_sha256="0" * 64), "baseline_sha256"),
             ("target", dict(self.target, baseline_sha256=digest(self.baseline).upper()), "baseline_sha256"),
@@ -299,6 +300,9 @@ class CommandTests(Documents):
             plan = Path(tmp, "plan.json")
             self.assertEqual(json.loads(plan.read_text()), self.compile(wave=2))
             Path(tmp, "baseline.json").write_text("{}")
+            invalid_base = cli(*args, expected=2)
+            self.assertIn("schema_version", invalid_base.stderr)
+            Path(tmp, "baseline.json").write_text(json.dumps(dict(self.baseline, strengths=["tampered"])))
             failure = cli(*args, expected=2)
             self.assertIn("baseline_sha256", failure.stderr)
             self.assertNotIn("Traceback", failure.stderr)

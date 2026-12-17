@@ -61,9 +61,16 @@ def canonical_sha256(obj: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _reject_symlink_path(path: Path, label: str = "file") -> None:
+    """Refuse symlinks on the target path itself (checked BEFORE any .resolve())."""
+    if path.is_symlink():
+        raise ValueError(f"{label} must not be a symlink: {path}")
+
+
 def file_sha256(path: Path) -> str:
     """Compute SHA-256 of a regular, non-symlink file."""
-    if path.is_symlink() or not path.is_file():
+    _reject_symlink_path(path, "artifact")
+    if not path.is_file():
         raise ValueError(f"artifact must be a regular non-symlink file: {path}")
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -267,10 +274,15 @@ def import_capture_from_dir(
     if not capture_dir.is_dir():
         raise ValueError(f"capture directory does not exist: {capture_dir}")
 
-    manifest_path = capture_dir / "journey_manifest.json"
+    manifest_path = None
+    for cand in ("manifest.json", "journey_manifest.json"):
+        p_cand = capture_dir / cand
+        if p_cand.is_file() and not p_cand.is_symlink():
+            manifest_path = p_cand
+            break
     journeys_map: dict[str, dict[str, Any]] = {}
 
-    if manifest_path.is_file() and not manifest_path.is_symlink():
+    if manifest_path is not None:
         raw_manifest = _read_json_no_symlink(manifest_path)
         entries = raw_manifest.get("journeys") if isinstance(raw_manifest, dict) else None
         if isinstance(entries, list):
@@ -278,20 +290,30 @@ def import_capture_from_dir(
                 if not isinstance(entry, dict):
                     continue
                 jid = str(entry.get("journey") or entry.get("id") or "journey").strip()
-                theme = str(entry.get("theme") or "light").strip().lower()
+                theme = str(entry.get("appearance") or entry.get("theme") or "light").strip().lower()
                 goal = str(entry.get("user_goal") or f"Complete {jid} journey").strip()
+                frames_dir_rel = str(entry.get("frames_dir") or "").strip()
+                frames_root = (capture_dir / frames_dir_rel) if frames_dir_rel else capture_dir
+                raw_frames = entry.get("frames") or entry.get("steps") or []
                 vp = entry.get("viewport")
                 if not (isinstance(vp, list) and len(vp) == 2):
-                    vp = list(default_viewport)
-                raw_frames = entry.get("frames") or entry.get("steps") or []
+                    first_fr = raw_frames[0] if raw_frames and isinstance(raw_frames[0], dict) else {}
+                    if isinstance(first_fr.get("width"), int) and isinstance(first_fr.get("height"), int) and first_fr["width"] > 0 and first_fr["height"] > 0:
+                        vp = [int(first_fr["width"]), int(first_fr["height"])]
+                    else:
+                        vp = list(default_viewport)
                 steps: list[dict[str, Any]] = []
                 for idx, fr in enumerate(raw_frames):
                     if not isinstance(fr, dict):
                         continue
-                    fname = str(fr.get("file") or fr.get("frame_path") or "").strip()
-                    fpath = (capture_dir / fname) if fname else None
+                    fname = str(fr.get("filename") or fr.get("file") or fr.get("frame_path") or "").strip()
+                    fpath = (frames_root / fname) if fname else None
+                    if fpath is not None and (not fpath.is_file() or fpath.is_symlink()):
+                        # Fallback to capture_dir directly when frames_dir wasn't used for this filename
+                        alt = capture_dir / fname
+                        fpath = alt if (alt.is_file() and not alt.is_symlink()) else fpath
                     fsha = file_sha256(fpath) if (fpath and fpath.is_file() and not fpath.is_symlink()) else None
-                    sid = str(fr.get("id") or fr.get("label") or f"step_{idx + 1:02d}")
+                    sid = str(fr.get("id") or fr.get("slug") or fr.get("label") or f"step_{idx + 1:02d}")
                     sid_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", sid).strip("_") or f"step_{idx + 1:02d}"
                     steps.append({
                         "id": sid_clean[:80],
@@ -299,7 +321,7 @@ def import_capture_from_dir(
                         "expected": str(fr.get("expected") or ""),
                         "observed": str(fr.get("observed") or fr.get("screen") or ""),
                         "frame_sha256": fsha,
-                        "frame_path": str(fpath.relative_to(capture_dir)) if (fpath and fpath.is_file()) else fname,
+                        "frame_path": str(fpath.relative_to(capture_dir)) if (fpath and fpath.is_file() and not fpath.is_symlink()) else fname,
                         "semantics_ref": str(fr.get("semantics_ref") or ""),
                         "elapsed_ms": int(fr.get("elapsed_ms", 0)),
                         "scrolls_needed": int(fr.get("scrolls_needed", 0)),
@@ -348,27 +370,37 @@ def import_capture_from_dir(
                     }],
                 })
             else:
-                theme = "dark" if "dark" in stem.lower() else "light"
-                jid = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_")[:64] or "capture"
+                m_flat = re.match(r"^(.+?)[_-](light|dark)(?:[_-](.+))?$", stem, re.I)
+                if m_flat:
+                    jid_raw, theme, step_raw = m_flat.group(1), m_flat.group(2).lower(), (m_flat.group(3) or "frame_01")
+                else:
+                    jid_raw, theme, step_raw = stem, ("dark" if "dark" in stem.lower() else "light"), "frame_01"
+                jid = re.sub(r"[^A-Za-z0-9._-]+", "_", jid_raw).strip("_")[:64] or "capture"
+                step_id = re.sub(r"[^A-Za-z0-9._-]+", "_", step_raw).strip("_")[:64] or "frame_01"
                 fsha = file_sha256(p)
                 j_bucket = journeys_map.setdefault(jid, {"id": jid, "user_goal": f"Inspect {jid}", "variants": []})
-                j_bucket["variants"].append({
-                    "theme": theme,
-                    "viewport": list(default_viewport),
-                    "text_scale": 1.0,
-                    "steps": [{
-                        "id": "frame_01",
-                        "action": f"Capture {p.name}",
-                        "expected": "Rendered UI",
-                        "observed": p.name,
-                        "frame_sha256": fsha,
-                        "frame_path": p.name,
-                        "semantics_ref": "",
-                        "elapsed_ms": 0,
-                        "scrolls_needed": 0,
-                        "taps_needed": 0,
-                    }],
-                })
+                existing_v = next((v for v in j_bucket["variants"] if v["theme"] == theme), None)
+                step_entry = {
+                    "id": step_id,
+                    "action": f"Capture {p.name}",
+                    "expected": "Rendered UI",
+                    "observed": p.name,
+                    "frame_sha256": fsha,
+                    "frame_path": p.name,
+                    "semantics_ref": "",
+                    "elapsed_ms": 0,
+                    "scrolls_needed": 0,
+                    "taps_needed": 0,
+                }
+                if existing_v is not None:
+                    existing_v["steps"].append(step_entry)
+                else:
+                    j_bucket["variants"].append({
+                        "theme": theme,
+                        "viewport": list(default_viewport),
+                        "text_scale": 1.0,
+                        "steps": [step_entry],
+                    })
 
     if not journeys_map:
         raise ValueError(f"no journey_manifest.json or PNG captures found in {capture_dir}")
@@ -513,7 +545,8 @@ def validate_baseline(data: Any, *, capture: dict[str, Any] | None = None) -> di
     coverage_gaps = sorted(set(
         [str(g).strip() for g in (data.get("coverage_gaps") or []) if str(g).strip()] + capture_gaps
     ))
-    evidence_status = "UNVERIFIED" if coverage_gaps else "COMPLETE"
+    raw_ev_status = str(data.get("evidence_status") or "").strip().upper()
+    evidence_status = "UNVERIFIED" if (coverage_gaps or raw_ev_status == "UNVERIFIED") else "COMPLETE"
 
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -590,6 +623,12 @@ def evaluate_ux_metrics(
     }
 
 
+_VALID_OWNER_PREFERENCES = frozenset({
+    "C_OVER_A", "C_OVER_B", "AFTER_PREFERRED", "TIE",
+    "BEFORE_PREFERRED", "A_OVER_C", "B_OVER_C",
+})
+
+
 def aggregate_external_panel(
     votes: list[dict[str, Any]],
     *,
@@ -597,7 +636,7 @@ def aggregate_external_panel(
     min_c_over_a_pct: float = 80.0,
     min_c_over_b_pct: float = 70.0,
 ) -> dict[str, Any]:
-    """Aggregate Tier 2 external blind human panel votes honestly (UNVERIFIED until N >= min_raters)."""
+    """Aggregate Tier 2 external blind human panel votes honestly (UNVERIFIED until N >= min_raters unique raters)."""
     if not votes:
         return {
             "status": "UNVERIFIED",
@@ -606,31 +645,44 @@ def aggregate_external_panel(
             "c_vs_a": {"wins": 0, "losses": 0, "ties": 0, "total": 0, "win_rate_pct": 0.0},
             "c_vs_b": {"wins": 0, "losses": 0, "ties": 0, "total": 0, "win_rate_pct": 0.0},
         }
-    raters: set[str] = set()
+    c_vs_a_raters: set[str] = set()
+    c_vs_b_raters: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
     c_vs_a = {"wins": 0, "losses": 0, "ties": 0, "total": 0}
     c_vs_b = {"wins": 0, "losses": 0, "ties": 0, "total": 0}
     for idx, v in enumerate(votes):
         if not isinstance(v, dict):
-            continue
-        raters.add(str(v.get("rater_id") or f"rater_{idx}"))
-        pair = str(v.get("pair") or "").upper()
-        winner = str(v.get("winner") or "").upper()
-        bucket = c_vs_a if pair == "C_VS_A" else (c_vs_b if pair == "C_VS_B" else None)
-        if bucket is None:
-            continue
+            raise ValueError(f"external vote[{idx}] must be a JSON object")
+        rater_id = _require_str(v.get("rater_id"), f"external_votes[{idx}].rater_id")
+        pair = _require_str(v.get("pair"), f"external_votes[{idx}].pair").upper()
+        winner = _require_str(v.get("winner"), f"external_votes[{idx}].winner").upper()
+        if pair == "C_VS_A":
+            allowed_winners = ("C", "A", "TIE")
+            bucket, rater_set = c_vs_a, c_vs_a_raters
+        elif pair == "C_VS_B":
+            allowed_winners = ("C", "B", "TIE")
+            bucket, rater_set = c_vs_b, c_vs_b_raters
+        else:
+            raise ValueError(f"external_votes[{idx}].pair must be C_VS_A or C_VS_B, got {pair!r}")
+        if winner not in allowed_winners:
+            raise ValueError(f"external_votes[{idx}].winner must be one of {allowed_winners}, got {winner!r}")
+        if (rater_id, pair) in seen_pairs:
+            raise ValueError(f"duplicate vote for rater {rater_id!r} on pair {pair!r}")
+        seen_pairs.add((rater_id, pair))
+        rater_set.add(rater_id)
         bucket["total"] += 1
         if winner == "C":
             bucket["wins"] += 1
         elif winner == "TIE":
             bucket["ties"] += 1
-        elif winner in ("A", "B"):
+        else:
             bucket["losses"] += 1
 
     for bucket in (c_vs_a, c_vs_b):
         bucket["win_rate_pct"] = round(100.0 * bucket["wins"] / bucket["total"], 1) if bucket["total"] else 0.0
 
-    n_raters = len(raters)
-    if n_raters < min_raters or c_vs_a["total"] < min_raters:
+    all_raters = c_vs_a_raters | c_vs_b_raters
+    if len(c_vs_a_raters) < min_raters or (c_vs_b["total"] > 0 and len(c_vs_b_raters) < min_raters):
         status = "UNVERIFIED"
     else:
         a_ok = c_vs_a["win_rate_pct"] >= min_c_over_a_pct
@@ -638,7 +690,7 @@ def aggregate_external_panel(
         status = "PASS" if (a_ok and b_ok) else "TIE_NO_LEAP"
     return {
         "status": status,
-        "raters": n_raters,
+        "raters": len(all_raters),
         "min_raters": min_raters,
         "c_vs_a": c_vs_a,
         "c_vs_b": c_vs_b,
@@ -649,15 +701,18 @@ def compare_baselines(
     before_baseline: dict[str, Any],
     after_baseline: dict[str, Any],
     *,
+    before_capture: dict[str, Any] | None = None,
+    after_capture: dict[str, Any] | None = None,
     target_dimensions: list[str] | None = None,
     owner_blind_vote: dict[str, Any] | None = None,
     external_votes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Produce canonical `delta.json`: fail closed on regression, missing evidence, or TIE / NO_LEAP."""
-    before = validate_baseline(before_baseline)
-    after = validate_baseline(after_baseline)
+    """Produce canonical `delta.json`: fail closed on regression, missing captures/owner vote, or TIE / NO_LEAP."""
+    before = validate_baseline(before_baseline, capture=before_capture)
+    after = validate_baseline(after_baseline, capture=after_capture)
     before_sha = canonical_sha256(before)
     after_sha = canonical_sha256(after)
+    captures_verified = (before_capture is not None) and (after_capture is not None)
 
     dim_deltas: dict[str, dict[str, Any]] = {}
     regressions: list[str] = []
@@ -692,33 +747,41 @@ def compare_baselines(
 
     owner_status = "UNVERIFIED"
     owner_summary: dict[str, Any] = {"status": "UNVERIFIED"}
-    if isinstance(owner_blind_vote, dict) and owner_blind_vote:
-        pref = str(owner_blind_vote.get("preference") or "").upper()
+    if owner_blind_vote is not None:
+        if not isinstance(owner_blind_vote, dict) or not owner_blind_vote:
+            raise ValueError("owner_blind_vote must be a non-empty dict when provided")
+        pref = _require_str(owner_blind_vote.get("preference"), "owner_blind_vote.preference").upper()
+        if pref not in _VALID_OWNER_PREFERENCES:
+            raise ValueError(f"unknown owner_blind_vote.preference: {pref!r} (allowed: {sorted(_VALID_OWNER_PREFERENCES)})")
         if pref in ("C_OVER_A", "C_OVER_B", "AFTER_PREFERRED"):
             owner_status = "PASS"
         elif pref == "TIE":
             owner_status = "TIE_NO_LEAP"
-        elif pref in ("BEFORE_PREFERRED", "A_OVER_C", "B_OVER_C"):
+        else:
             owner_status = "REGRESSION"
-        owner_summary = {**owner_blind_vote, "status": owner_status}
+        owner_summary = {**owner_blind_vote, "preference": pref, "status": owner_status}
 
     # Verdict precedence (strictly fail-closed):
-    # 1. Incomplete evidence in before or after -> UNVERIFIED
-    # 2. Any dimension regression, UX effectiveness regression, or owner preferring BEFORE -> REGRESSION
-    # 3. No regression, but zero target advances / TIE -> TIE_NO_LEAP
-    # 4. At least one advance (and all requested target_dimensions advanced) with zero regression -> LEAP
-    if before["evidence_status"] != "COMPLETE" or after["evidence_status"] != "COMPLETE":
-        verdict = "UNVERIFIED"
-        reason = "Incomplete capture coverage in before or after baseline."
-    elif regressions or ux_eval["status"] == "REGRESSION" or owner_status == "REGRESSION":
+    # 1. Any confirmed dimension regression, UX effectiveness regression, or owner preferring BEFORE -> REGRESSION
+    # 2. Incomplete capture coverage or unverified capture bindings -> UNVERIFIED
+    # 3. No regression, but zero target advances / owner TIE -> TIE_NO_LEAP
+    # 4. Missing Tier 1 owner blind vote -> UNVERIFIED (cannot claim visual LEAP without owner blind preference)
+    # 5. Complete captures + advances + zero regressions + owner blind PASS -> LEAP
+    if regressions or ux_eval["status"] == "REGRESSION" or owner_status == "REGRESSION":
         verdict = "REGRESSION"
         reason = f"Regressed dimensions={regressions}, ux={ux_eval['status']}, owner={owner_status}."
+    elif not captures_verified or before["evidence_status"] != "COMPLETE" or after["evidence_status"] != "COMPLETE":
+        verdict = "UNVERIFIED"
+        reason = "Incomplete or unverified capture provenance for before/after baselines."
     elif owner_status == "TIE_NO_LEAP" or not advances or missed_targets:
         verdict = "TIE_NO_LEAP"
         reason = f"No confirmed quality leap (advances={advances}, missed_targets={missed_targets}, owner={owner_status})."
+    elif owner_status != "PASS":
+        verdict = "UNVERIFIED"
+        reason = "Automated checks advanced with zero regressions, awaiting Tier 1 owner blind vote."
     else:
         verdict = "LEAP"
-        reason = f"Confirmed advancement on {advances} with zero regressions."
+        reason = f"Confirmed advancement on {advances} with zero regressions and owner blind PASS."
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -726,6 +789,7 @@ def compare_baselines(
         "after_baseline_id": after["baseline_id"],
         "before_baseline_sha256": before_sha,
         "after_baseline_sha256": after_sha,
+        "captures_verified": captures_verified,
         "verdict": verdict,
         "reason": reason,
         "dimension_deltas": dim_deltas,
@@ -744,10 +808,12 @@ def compare_baselines(
 # ---------------------------------------------------------------------------
 
 def _embed_image_data_uri(path: Path) -> str:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"image must be a regular non-symlink file: {path}")
-    raw = path.read_bytes()
-    ext = path.suffix.lower()
+    raw_path = path.expanduser()
+    _reject_symlink_path(raw_path, "image")
+    if not raw_path.is_file():
+        raise ValueError(f"image must be a regular non-symlink file: {raw_path}")
+    raw = raw_path.read_bytes()
+    ext = raw_path.suffix.lower()
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
@@ -790,7 +856,8 @@ def generate_blind_pack(
 
         frame_blocks: list[str] = []
         for f_idx, fr in enumerate(v.get("frames") or []):
-            fpath = Path(fr["path"]).expanduser().resolve()
+            fpath = Path(fr["path"]).expanduser()
+            _reject_symlink_path(fpath, "frame image")
             data_uri = _embed_image_data_uri(fpath)
             cap = html.escape(str(fr.get("label") or f"Frame {f_idx + 1}"))
             frame_blocks.append(
@@ -916,6 +983,8 @@ def main(argv: list[str] | None = None) -> int:
     p_delta = sub.add_parser("delta", help="Compare before vs after baseline.json into fail-closed delta.json")
     p_delta.add_argument("--before", required=True, type=Path)
     p_delta.add_argument("--after", required=True, type=Path)
+    p_delta.add_argument("--before-capture", type=Path, help="capture.json corresponding to --before baseline")
+    p_delta.add_argument("--after-capture", type=Path, help="capture.json corresponding to --after baseline")
     p_delta.add_argument("--target-dimensions", default="", help="Comma-separated target dimensions")
     p_delta.add_argument("--owner-preference", default="", help="C_OVER_A | C_OVER_B | AFTER_PREFERRED | TIE | BEFORE_PREFERRED")
     p_delta.add_argument("--votes-file", type=Path, help="Optional Tier 2 external blind panel votes JSON")
@@ -969,12 +1038,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.subcommand == "delta":
             before = _read_json_no_symlink(args.before)
             after = _read_json_no_symlink(args.after)
+            before_cap = _read_json_no_symlink(args.before_capture) if args.before_capture else None
+            after_cap = _read_json_no_symlink(args.after_capture) if args.after_capture else None
             targets = [t.strip() for t in args.target_dimensions.split(",") if t.strip()]
             owner_vote = {"preference": args.owner_preference.strip()} if args.owner_preference.strip() else None
             ext_votes = _read_json_no_symlink(args.votes_file) if args.votes_file else None
             delta = compare_baselines(
                 before,
                 after,
+                before_capture=before_cap,
+                after_capture=after_cap,
                 target_dimensions=targets,
                 owner_blind_vote=owner_vote,
                 external_votes=ext_votes if isinstance(ext_votes, list) else None,

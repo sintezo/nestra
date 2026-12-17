@@ -229,19 +229,21 @@ def compile_roadmap_to_plan(
     default_check: list[str], limits: dict | None = None, permissions: dict | None = None,
 ) -> dict:
     """Bind the complete source documents, even when compiling only a subset."""
+    from nestra_baseline import validate_baseline
     from nestra_profiles import resolve_profiles
     from nestra_run import normalize_and_validate_plan
 
-    validate_target(target)
-    if not isinstance(baseline, dict) or target["baseline_sha256"] != canonical_sha256(baseline):
+    target_norm = validate_target(target)
+    baseline_norm = validate_baseline(baseline)
+    if target_norm["baseline_sha256"] != canonical_sha256(baseline_norm):
         raise ValueError("target baseline_sha256 mismatch")
-    ordered = _ordered_initiatives(roadmap, _finding_ids(baseline))
-    baseline_id = target["baseline_id"]
-    if roadmap["baseline_id"] != baseline_id or baseline.get("baseline_id", baseline_id) != baseline_id:
+    ordered = _ordered_initiatives(roadmap, _finding_ids(baseline_norm))
+    baseline_id = target_norm["baseline_id"]
+    if roadmap["baseline_id"] != baseline_id or baseline_norm["baseline_id"] != baseline_id:
         raise ValueError("baseline_id mismatch")
-    if roadmap["baseline_sha256"] != target["baseline_sha256"]:
+    if roadmap["baseline_sha256"] != target_norm["baseline_sha256"]:
         raise ValueError("roadmap baseline_sha256 mismatch")
-    if roadmap["target_sha256"] != canonical_sha256(target):
+    if roadmap["target_sha256"] != canonical_sha256(target_norm):
         raise ValueError("roadmap target_sha256 mismatch")
     selected = _select(ordered, wave, initiative_ids)
     criteria, milestones = [], []

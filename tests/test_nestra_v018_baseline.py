@@ -105,6 +105,34 @@ class ProductBaselineTests(unittest.TestCase):
             self.assertEqual(cap_ok["status"], "COMPLETE")
             self.assertEqual(cap_ok["coverage_gaps"], [])
 
+            # Native manifest.json (with appearance + frames_dir + missing frame) MUST be imported & marked UNVERIFIED!
+            nm_dir = Path(tmp) / "native"
+            (nm_dir / "frames" / "chat_light").mkdir(parents=True)
+            (nm_dir / "frames" / "chat_dark").mkdir(parents=True)
+            (nm_dir / "frames" / "chat_light" / "01_cmd.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"L" * 32)
+            # Dark frame intentionally missing!
+            (nm_dir / "manifest.json").write_text(json.dumps({
+                "journeys": [
+                    {"id": "chat", "appearance": "light", "frames_dir": "frames/chat_light",
+                     "steps": [{"slug": "cmd", "filename": "01_cmd.png", "width": 1206, "height": 2622}]},
+                    {"id": "chat", "appearance": "dark", "frames_dir": "frames/chat_dark",
+                     "steps": [{"slug": "cmd", "filename": "01_cmd.png", "width": 1206, "height": 2622}]},
+                ],
+            }), encoding="utf-8")
+            cap_nm = nb.import_capture_from_dir(capture_dir=nm_dir, baseline_id="nm-1", commit="abc", platform="ios")
+            self.assertEqual(cap_nm["status"], "UNVERIFIED")
+            self.assertIn("step:chat/dark/cmd:missing_frame", cap_nm["coverage_gaps"])
+
+            # Flat light/dark PNG pair MUST group into ONE complete journey!
+            flat_dir = Path(tmp) / "flat"
+            flat_dir.mkdir()
+            (flat_dir / "home_light.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 32)
+            (flat_dir / "home_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"2" * 32)
+            cap_flat = nb.import_capture_from_dir(capture_dir=flat_dir, baseline_id="flat-1", commit="abc", platform="web")
+            self.assertEqual(cap_flat["status"], "COMPLETE")
+            self.assertEqual(len(cap_flat["journeys"]), 1)
+            self.assertEqual(cap_flat["journeys"][0]["id"], "home")
+
     def test_baseline_forbids_global_numeric_product_score_and_unknown_refs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nestra-v018-base-") as tmp:
             cap = _sample_capture(Path(tmp))
@@ -131,17 +159,23 @@ class ProductBaselineTests(unittest.TestCase):
                 },
             )
             # Identical tiers -> TIE_NO_LEAP (never passes as LEAP!)
-            tie_delta = nb.compare_baselines(before, before, target_dimensions=["visual_identity"])
+            tie_delta = nb.compare_baselines(
+                before, before, before_capture=cap, after_capture=cap,
+                target_dimensions=["visual_identity"], owner_blind_vote={"preference": "C_OVER_A"},
+            )
             self.assertEqual(tie_delta["verdict"], "TIE_NO_LEAP")
             self.assertEqual(tie_delta["external_human_panel"]["status"], "UNVERIFIED")
 
             # Regression on one dimension even while another improves -> REGRESSION!
             after_reg = _sample_baseline(cap, tier_overrides={"visual_identity": "CRAFT", "theme_polish": "BROKEN"})
-            reg_delta = nb.compare_baselines(before, after_reg, target_dimensions=["visual_identity"])
+            reg_delta = nb.compare_baselines(
+                before, after_reg, before_capture=cap, after_capture=cap,
+                target_dimensions=["visual_identity"], owner_blind_vote={"preference": "C_OVER_A"},
+            )
             self.assertEqual(reg_delta["verdict"], "REGRESSION")
             self.assertEqual(reg_delta["regressions"], ["theme_polish"])
 
-            # Real advancement + UX improvement + owner blind preference -> LEAP, external panel still UNVERIFIED!
+            # Real advancement WITHOUT owner vote OR WITHOUT captures -> UNVERIFIED (never false LEAP!)
             after_leap = _sample_baseline(
                 cap,
                 tier_overrides={"visual_identity": "COHESIVE", "information_architecture": "CRAFT"},
@@ -150,9 +184,32 @@ class ProductBaselineTests(unittest.TestCase):
                     "triage_inbox": {"actions": 2, "scrolls": 0, "elapsed_ms": 3000, "success_rate": 1.0},
                 },
             )
+            no_owner_delta = nb.compare_baselines(
+                before, after_leap, before_capture=cap, after_capture=cap,
+                target_dimensions=["visual_identity", "information_architecture"],
+            )
+            self.assertEqual(no_owner_delta["verdict"], "UNVERIFIED")
+
+            no_caps_delta = nb.compare_baselines(
+                before, after_leap,
+                target_dimensions=["visual_identity", "information_architecture"],
+                owner_blind_vote={"preference": "C_OVER_A"},
+            )
+            self.assertEqual(no_caps_delta["verdict"], "UNVERIFIED")
+
+            # Unknown owner preference raises ValueError!
+            with self.assertRaisesRegex(ValueError, "unknown owner_blind_vote.preference"):
+                nb.compare_baselines(
+                    before, after_leap, before_capture=cap, after_capture=cap,
+                    owner_blind_vote={"preference": "BOGUS"},
+                )
+
+            # Real advancement + verified captures + UX improvement + owner blind preference -> LEAP!
             leap_delta = nb.compare_baselines(
                 before,
                 after_leap,
+                before_capture=cap,
+                after_capture=cap,
                 target_dimensions=["visual_identity", "information_architecture"],
                 owner_blind_vote={"preference": "C_OVER_A"},
             )
@@ -160,6 +217,15 @@ class ProductBaselineTests(unittest.TestCase):
             self.assertEqual(leap_delta["ux_metrics"]["status"], "PASS")
             self.assertEqual(leap_delta["owner_blind_vote"]["status"], "PASS")
             self.assertEqual(leap_delta["external_human_panel"]["status"], "UNVERIFIED")
+
+            # Tier 2 panel rejects duplicate votes from same rater & empty dicts!
+            with self.assertRaisesRegex(ValueError, "duplicate vote"):
+                nb.aggregate_external_panel([
+                    {"rater_id": "r1", "pair": "C_VS_A", "winner": "C"},
+                    {"rater_id": "r1", "pair": "C_VS_A", "winner": "C"},
+                ])
+            with self.assertRaisesRegex(ValueError, "rater_id"):
+                nb.aggregate_external_panel([{}])
 
             # Tier 2 panel aggregation: 8/10 C_VS_A and 7/10 C_VS_B -> PASS!
             panel_votes = (
@@ -169,7 +235,10 @@ class ProductBaselineTests(unittest.TestCase):
             panel_delta = nb.compare_baselines(
                 before,
                 after_leap,
+                before_capture=cap,
+                after_capture=cap,
                 target_dimensions=["visual_identity"],
+                owner_blind_vote={"preference": "C_OVER_A"},
                 external_votes=panel_votes,
             )
             self.assertEqual(panel_delta["external_human_panel"]["status"], "PASS")
@@ -200,6 +269,20 @@ class ProductBaselineTests(unittest.TestCase):
             decoded = {nb.decode_blind_vote(opt, Path(res["key_path"])) for opt in res["options"]}
             self.assertEqual(decoded, {"A_v017", "C_v018"})
             self.assertEqual(nb.decode_blind_vote("TIE", Path(res["key_path"])), "TIE")
+
+            # Symlink PNG MUST be rejected BEFORE .resolve()!
+            sym = root / "link.png"
+            sym.symlink_to(p1)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                nb.generate_blind_pack(
+                    title="Symlink Test",
+                    variants=[
+                        {"true_id": "A", "frames": [{"label": "L", "path": sym}]},
+                        {"true_id": "B", "frames": [{"label": "L", "path": p2}]},
+                    ],
+                    out_dir=root / "pack_sym",
+                    seed=1,
+                )
 
     def test_product_baseline_lens_and_runner_plan_hash_binding_and_digest(self) -> None:
         self.assertIn("product-baseline", ncom.CHALLENGE_LENSES)
@@ -332,13 +415,35 @@ class ProductBaselineTests(unittest.TestCase):
             t_path.write_text(json.dumps(target), encoding="utf-8")
             self.assertEqual(nui.main(["product", "validate-target", "--target", str(t_path)]), 0)
 
-            # Installer copies BOTH v0.18 modules
+            # Installer copies BOTH v018 modules
             env = dict(os.environ, HOME=str(root / "home"))
             installer = Path(__file__).resolve().parents[1] / "install.sh"
             subprocess.run(["bash", str(installer), "--target", "codex"], env=env, check=True, capture_output=True)
             scripts_dir = root / "home" / ".codex" / "skills" / "nestra" / "scripts"
             self.assertTrue((scripts_dir / "nestra_baseline.py").is_file())
             self.assertTrue((scripts_dir / "nestra_roadmap.py").is_file())
+
+            # _write_morning_digest automatically loads evidence/product_delta.json from state_dir!
+            st_dir = root / "state"
+            (st_dir / "evidence").mkdir(parents=True)
+            (st_dir / "evidence" / "product_delta.json").write_text(
+                json.dumps({"verdict": "LEAP", "reason": "Verified from disk", "blind_pack_html": "/tmp/pack.html"}),
+                encoding="utf-8",
+            )
+            app_disk = {
+                "run_id": "disk-delta",
+                "branch": "feat/prod",
+                "base_sha": "0" * 40,
+                "worktree_path": str(root / "wt"),
+                "plan_snapshot": validated_plan,
+            }
+            nr._write_morning_digest(st_dir, app_disk, [
+                {"seq": 1, "event": "APPROVED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+                {"seq": 2, "event": "COMPLETED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+            ])
+            disk_digest = json.loads((st_dir / "evidence" / "digest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disk_digest["product_delta"]["verdict"], "LEAP")
+            self.assertIn("Verified from disk", (st_dir / "evidence" / "digest.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
