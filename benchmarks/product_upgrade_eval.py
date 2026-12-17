@@ -143,8 +143,9 @@ def evaluate() -> dict:
         }]}],
     })
     cap_complete = baseline_mod.validate_capture({
-        **cap_incomplete,
-        "coverage_gaps": [],
+        "schema_version": 1,
+        "baseline_id": "review-01",
+        "subject": cap_incomplete["subject"],
         "journeys": [{"id": "review", "user_goal": "Approve plan", "variants": [
             {"theme": "light", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "a" * 64}]},
             {"theme": "dark", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "b" * 64}]},
@@ -159,7 +160,10 @@ def evaluate() -> dict:
         **b_before,
         "dimensions": {**b_before["dimensions"], "theme_polish": {"tier": "BROKEN", "evidence_refs": ["review/dark/s1"], "summary": "contrast regression"}},
     }, capture=cap_complete)
-    d_tie = baseline_mod.compare_baselines(b_before, b_before, before_capture=cap_complete, after_capture=cap_complete, target_dimensions=["ux_friction"])
+    d_tie = baseline_mod.compare_baselines(
+        b_before, b_before, before_capture=cap_complete, after_capture=cap_complete,
+        target_dimensions=["ux_friction"], owner_blind_vote={"preference": "C_OVER_A"},
+    )
     d_reg = baseline_mod.compare_baselines(b_before, b_reg, before_capture=cap_complete, after_capture=cap_complete, target_dimensions=["ux_friction"])
     b_adv = baseline_mod.validate_baseline({
         **b_before,

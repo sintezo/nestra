@@ -241,7 +241,8 @@ def validate_capture(data: Any) -> dict[str, Any]:
         journeys.append({"id": jid, "user_goal": user_goal, "variants": variants})
 
     dedup_gaps = sorted(set(str(g).strip() for g in coverage_gaps if str(g).strip()))
-    status = "UNVERIFIED" if dedup_gaps else "COMPLETE"
+    raw_status = str(data.get("status") or "").strip().upper()
+    status = "UNVERIFIED" if (dedup_gaps or raw_status == "UNVERIFIED") else "COMPLETE"
     return {
         "schema_version": SCHEMA_VERSION,
         "baseline_id": baseline_id,
@@ -275,16 +276,19 @@ def import_capture_from_dir(
         raise ValueError(f"capture directory does not exist: {capture_dir}")
 
     manifest_path = None
-    for cand in ("manifest.json", "journey_manifest.json"):
+    raw_manifest = None
+    for cand in ("journey_manifest.json", "manifest.json"):
         p_cand = capture_dir / cand
         if p_cand.is_file() and not p_cand.is_symlink():
-            manifest_path = p_cand
-            break
+            parsed = _read_json_no_symlink(p_cand)
+            if isinstance(parsed, dict) and isinstance(parsed.get("journeys"), list):
+                manifest_path = p_cand
+                raw_manifest = parsed
+                break
     journeys_map: dict[str, dict[str, Any]] = {}
 
-    if manifest_path is not None:
-        raw_manifest = _read_json_no_symlink(manifest_path)
-        entries = raw_manifest.get("journeys") if isinstance(raw_manifest, dict) else None
+    if manifest_path is not None and isinstance(raw_manifest, dict):
+        entries = raw_manifest.get("journeys")
         if isinstance(entries, list):
             for entry in entries:
                 if not isinstance(entry, dict):
@@ -308,10 +312,6 @@ def import_capture_from_dir(
                         continue
                     fname = str(fr.get("filename") or fr.get("file") or fr.get("frame_path") or "").strip()
                     fpath = (frames_root / fname) if fname else None
-                    if fpath is not None and (not fpath.is_file() or fpath.is_symlink()):
-                        # Fallback to capture_dir directly when frames_dir wasn't used for this filename
-                        alt = capture_dir / fname
-                        fpath = alt if (alt.is_file() and not alt.is_symlink()) else fpath
                     fsha = file_sha256(fpath) if (fpath and fpath.is_file() and not fpath.is_symlink()) else None
                     sid = str(fr.get("id") or fr.get("slug") or fr.get("label") or f"step_{idx + 1:02d}")
                     sid_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", sid).strip("_") or f"step_{idx + 1:02d}"
@@ -370,9 +370,12 @@ def import_capture_from_dir(
                     }],
                 })
             else:
-                m_flat = re.match(r"^(.+?)[_-](light|dark)(?:[_-](.+))?$", stem, re.I)
-                if m_flat:
-                    jid_raw, theme, step_raw = m_flat.group(1), m_flat.group(2).lower(), (m_flat.group(3) or "frame_01")
+                m_tail = re.match(r"^(.+?)[_-](light|dark)$", stem, re.I)
+                m_mid = None if m_tail else re.match(r"^(.+?)[_-](light|dark)[_-](.+)$", stem, re.I)
+                if m_tail:
+                    jid_raw, theme, step_raw = m_tail.group(1), m_tail.group(2).lower(), "frame_01"
+                elif m_mid:
+                    jid_raw, theme, step_raw = m_mid.group(1), m_mid.group(2).lower(), m_mid.group(3)
                 else:
                     jid_raw, theme, step_raw = stem, ("dark" if "dark" in stem.lower() else "light"), "frame_01"
                 jid = re.sub(r"[^A-Za-z0-9._-]+", "_", jid_raw).strip("_")[:64] or "capture"
@@ -461,6 +464,7 @@ def validate_baseline(data: Any, *, capture: dict[str, Any] | None = None) -> di
     capture_sha = _require_sha256(data.get("capture_sha256"), "capture_sha256")
     valid_refs: set[str] | None = None
     capture_gaps: list[str] = []
+    capture_unverified = False
     if capture is not None:
         cap_v = validate_capture(capture)
         expected_cap_sha = canonical_sha256(cap_v)
@@ -470,6 +474,7 @@ def validate_baseline(data: Any, *, capture: dict[str, Any] | None = None) -> di
             raise ValueError(f"baseline_id mismatch between baseline ({baseline_id}) and capture ({cap_v['baseline_id']})")
         valid_refs = _collect_capture_refs(cap_v)
         capture_gaps = list(cap_v.get("coverage_gaps") or [])
+        capture_unverified = cap_v["status"] != "COMPLETE"
 
     raw_dims = data.get("dimensions")
     if not isinstance(raw_dims, dict):
@@ -546,7 +551,7 @@ def validate_baseline(data: Any, *, capture: dict[str, Any] | None = None) -> di
         [str(g).strip() for g in (data.get("coverage_gaps") or []) if str(g).strip()] + capture_gaps
     ))
     raw_ev_status = str(data.get("evidence_status") or "").strip().upper()
-    evidence_status = "UNVERIFIED" if (coverage_gaps or raw_ev_status == "UNVERIFIED") else "COMPLETE"
+    evidence_status = "UNVERIFIED" if (coverage_gaps or capture_unverified or raw_ev_status == "UNVERIFIED") else "COMPLETE"
 
     out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -708,11 +713,18 @@ def compare_baselines(
     external_votes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Produce canonical `delta.json`: fail closed on regression, missing captures/owner vote, or TIE / NO_LEAP."""
-    before = validate_baseline(before_baseline, capture=before_capture)
-    after = validate_baseline(after_baseline, capture=after_capture)
+    before_cap_v = validate_capture(before_capture) if before_capture is not None else None
+    after_cap_v = validate_capture(after_capture) if after_capture is not None else None
+    before = validate_baseline(before_baseline, capture=before_cap_v)
+    after = validate_baseline(after_baseline, capture=after_cap_v)
     before_sha = canonical_sha256(before)
     after_sha = canonical_sha256(after)
-    captures_verified = (before_capture is not None) and (after_capture is not None)
+    captures_verified = (
+        before_cap_v is not None
+        and after_cap_v is not None
+        and before_cap_v["status"] == "COMPLETE"
+        and after_cap_v["status"] == "COMPLETE"
+    )
 
     dim_deltas: dict[str, dict[str, Any]] = {}
     regressions: list[str] = []
@@ -764,21 +776,25 @@ def compare_baselines(
     # Verdict precedence (strictly fail-closed):
     # 1. Any confirmed dimension regression, UX effectiveness regression, or owner preferring BEFORE -> REGRESSION
     # 2. Incomplete capture coverage or unverified capture bindings -> UNVERIFIED
-    # 3. No regression, but zero target advances / owner TIE -> TIE_NO_LEAP
-    # 4. Missing Tier 1 owner blind vote -> UNVERIFIED (cannot claim visual LEAP without owner blind preference)
-    # 5. Complete captures + advances + zero regressions + owner blind PASS -> LEAP
+    # 3. Explicit owner TIE -> TIE_NO_LEAP
+    # 4. Missing Tier 1 owner blind vote -> UNVERIFIED (cannot finalize visual verdict without owner blind vote)
+    # 5. Zero target advances -> TIE_NO_LEAP
+    # 6. Complete captures + advances + zero regressions + owner blind PASS -> LEAP
     if regressions or ux_eval["status"] == "REGRESSION" or owner_status == "REGRESSION":
         verdict = "REGRESSION"
         reason = f"Regressed dimensions={regressions}, ux={ux_eval['status']}, owner={owner_status}."
     elif not captures_verified or before["evidence_status"] != "COMPLETE" or after["evidence_status"] != "COMPLETE":
         verdict = "UNVERIFIED"
         reason = "Incomplete or unverified capture provenance for before/after baselines."
-    elif owner_status == "TIE_NO_LEAP" or not advances or missed_targets:
+    elif owner_status == "TIE_NO_LEAP":
         verdict = "TIE_NO_LEAP"
-        reason = f"No confirmed quality leap (advances={advances}, missed_targets={missed_targets}, owner={owner_status})."
+        reason = f"Owner blind review reported TIE / NO_LEAP (advances={advances})."
     elif owner_status != "PASS":
         verdict = "UNVERIFIED"
-        reason = "Automated checks advanced with zero regressions, awaiting Tier 1 owner blind vote."
+        reason = "Awaiting Tier 1 owner blind vote before finalizing visual delta verdict."
+    elif not advances or missed_targets:
+        verdict = "TIE_NO_LEAP"
+        reason = f"No confirmed quality leap (advances={advances}, missed_targets={missed_targets}, owner={owner_status})."
     else:
         verdict = "LEAP"
         reason = f"Confirmed advancement on {advances} with zero regressions and owner blind PASS."

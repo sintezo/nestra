@@ -2780,8 +2780,17 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
                             raw_pd = json.loads(pstream.read())
                             if isinstance(raw_pd, dict) and raw_pd.get("verdict"):
                                 digest["product_delta"] = raw_pd
+                            elif digest.get("product_upgrade"):
+                                digest["product_delta"] = {
+                                    "verdict": "UNVERIFIED",
+                                    "reason": "Malformed evidence/product_delta.json (missing verdict).",
+                                }
                 except Exception:
-                    pass
+                    if digest.get("product_upgrade"):
+                        digest["product_delta"] = {
+                            "verdict": "UNVERIFIED",
+                            "reason": "Malformed or unreadable evidence/product_delta.json.",
+                        }
                 finally:
                     if pfd is not None:
                         os.close(pfd)

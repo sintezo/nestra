@@ -110,7 +110,8 @@ class ProductBaselineTests(unittest.TestCase):
             (nm_dir / "frames" / "chat_light").mkdir(parents=True)
             (nm_dir / "frames" / "chat_dark").mkdir(parents=True)
             (nm_dir / "frames" / "chat_light" / "01_cmd.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"L" * 32)
-            # Dark frame intentionally missing!
+            # Dark frame intentionally missing; even if root dir has 01_cmd.png it MUST NOT substitute!
+            (nm_dir / "01_cmd.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"R" * 32)
             (nm_dir / "manifest.json").write_text(json.dumps({
                 "journeys": [
                     {"id": "chat", "appearance": "light", "frames_dir": "frames/chat_light",
@@ -123,15 +124,31 @@ class ProductBaselineTests(unittest.TestCase):
             self.assertEqual(cap_nm["status"], "UNVERIFIED")
             self.assertIn("step:chat/dark/cmd:missing_frame", cap_nm["coverage_gaps"])
 
-            # Flat light/dark PNG pair MUST group into ONE complete journey!
+            # Unrelated web manifest.json MUST NOT shadow a valid journey_manifest.json!
+            shadow_dir = Path(tmp) / "shadow"
+            shadow_dir.mkdir()
+            (shadow_dir / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"A" * 32)
+            (shadow_dir / "b.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"B" * 32)
+            (shadow_dir / "manifest.json").write_text(json.dumps({"name": "PWA App"}), encoding="utf-8")
+            (shadow_dir / "journey_manifest.json").write_text(json.dumps({
+                "journeys": [
+                    {"id": "flow", "theme": "light", "frames": [{"id": "s1", "file": "a.png"}]},
+                    {"id": "flow", "theme": "dark", "frames": [{"id": "s1", "file": "b.png"}]},
+                ]
+            }), encoding="utf-8")
+            cap_sh = nb.import_capture_from_dir(capture_dir=shadow_dir, baseline_id="sh-1", commit="abc", platform="web")
+            self.assertEqual(cap_sh["status"], "COMPLETE")
+            self.assertEqual(cap_sh["journeys"][0]["id"], "flow")
+
+            # Flat light/dark PNG pairs (including names containing 'dark' like set_dark_mode_light/dark) group cleanly!
             flat_dir = Path(tmp) / "flat"
             flat_dir.mkdir()
-            (flat_dir / "home_light.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 32)
-            (flat_dir / "home_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"2" * 32)
+            (flat_dir / "set_dark_mode_light.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 32)
+            (flat_dir / "set_dark_mode_dark.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"2" * 32)
             cap_flat = nb.import_capture_from_dir(capture_dir=flat_dir, baseline_id="flat-1", commit="abc", platform="web")
             self.assertEqual(cap_flat["status"], "COMPLETE")
             self.assertEqual(len(cap_flat["journeys"]), 1)
-            self.assertEqual(cap_flat["journeys"][0]["id"], "home")
+            self.assertEqual(cap_flat["journeys"][0]["id"], "set_dark_mode")
 
     def test_baseline_forbids_global_numeric_product_score_and_unknown_refs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="nestra-v018-base-") as tmp:
@@ -174,6 +191,25 @@ class ProductBaselineTests(unittest.TestCase):
             )
             self.assertEqual(reg_delta["verdict"], "REGRESSION")
             self.assertEqual(reg_delta["regressions"], ["theme_polish"])
+
+            # Missing owner vote even with identical tiers -> UNVERIFIED (not TIE_NO_LEAP)!
+            unv_no_vote = nb.compare_baselines(
+                before, before, before_capture=cap, after_capture=cap,
+                target_dimensions=["visual_identity"],
+            )
+            self.assertEqual(unv_no_vote["verdict"], "UNVERIFIED")
+
+            # Explicit status=UNVERIFIED on capture MUST NOT be overwritten to COMPLETE or allow LEAP!
+            cap_unv = nb.validate_capture({**cap, "status": "UNVERIFIED"})
+            self.assertEqual(cap_unv["status"], "UNVERIFIED")
+            b_from_unv = _sample_baseline(cap_unv, tier_overrides={"visual_identity": "CRAFT"})
+            self.assertEqual(b_from_unv["evidence_status"], "UNVERIFIED")
+            unv_cap_delta = nb.compare_baselines(
+                before, b_from_unv, before_capture=cap, after_capture=cap_unv,
+                target_dimensions=["visual_identity"], owner_blind_vote={"preference": "C_OVER_A"},
+            )
+            self.assertEqual(unv_cap_delta["verdict"], "UNVERIFIED")
+            self.assertFalse(unv_cap_delta["captures_verified"])
 
             # Real advancement WITHOUT owner vote OR WITHOUT captures -> UNVERIFIED (never false LEAP!)
             after_leap = _sample_baseline(
@@ -444,6 +480,15 @@ class ProductBaselineTests(unittest.TestCase):
             disk_digest = json.loads((st_dir / "evidence" / "digest.json").read_text(encoding="utf-8"))
             self.assertEqual(disk_digest["product_delta"]["verdict"], "LEAP")
             self.assertIn("Verified from disk", (st_dir / "evidence" / "digest.md").read_text(encoding="utf-8"))
+
+            # Malformed evidence/product_delta.json MUST still emit UNVERIFIED instead of omitting product_delta!
+            (st_dir / "evidence" / "product_delta.json").write_text("{broken json", encoding="utf-8")
+            nr._write_morning_digest(st_dir, app_disk, [
+                {"seq": 1, "event": "APPROVED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+                {"seq": 2, "event": "COMPLETED", "milestone": None, "attempt": 0, "elapsed_s": 0.0, "evidence": None},
+            ])
+            bad_digest = json.loads((st_dir / "evidence" / "digest.json").read_text(encoding="utf-8"))
+            self.assertEqual(bad_digest["product_delta"]["verdict"], "UNVERIFIED")
 
 
 if __name__ == "__main__":
