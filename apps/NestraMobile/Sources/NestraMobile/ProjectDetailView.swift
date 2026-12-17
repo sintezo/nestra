@@ -145,24 +145,42 @@ struct ProjectDetailView: View {
             if !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
                 Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
+            let promoteLaunch = !running && status != "COMPLETED" && item.node.hasScope("decide")
             HStack(spacing: 10) {
-                Button { consulting = true } label: {
-                    Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(NestraPrimaryButtonStyle())
-                .disabled(!item.node.hasScope("chat"))
-                if status != "COMPLETED" && item.node.hasScope("decide") {
+                if promoteLaunch {
                     Button {
-                        Task { await runAction(running ? "stop" : resume ? "resume" : "start") }
+                        Task { await runAction(resume ? "resume" : "start") }
                     } label: {
-                        Label(running ? "Stop" : resume ? "Resume" : "Start",
-                              systemImage: running ? "stop.fill" : "play.fill")
-                            .foregroundStyle(running ? NestraTheme.rose : NestraTheme.ink)
+                        Label(resume ? "Resume" : "Start", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle())
+                    .disabled(!online || isMutating || detail == nil || loadError != nil || !canControl)
+
+                    Button { consulting = true } label: {
+                        Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NestraSecondaryButtonStyle())
-                    .disabled(!online || isMutating || detail == nil || loadError != nil || !canControl)
+                    .disabled(!item.node.hasScope("chat"))
+                } else {
+                    Button { consulting = true } label: {
+                        Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle())
+                    .disabled(!item.node.hasScope("chat"))
+                    if status != "COMPLETED" && item.node.hasScope("decide") {
+                        Button {
+                            Task { await runAction("stop") }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                                .foregroundStyle(NestraTheme.rose)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NestraSecondaryButtonStyle())
+                        .disabled(!online || isMutating || detail == nil || loadError != nil || !canControl)
+                    }
                 }
             }
             if !online {
@@ -710,7 +728,7 @@ private struct EvidenceTile: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                 HStack {
-                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Text(humanizeEvidenceName(name)).lineLimit(1).truncationMode(.tail)
                     Spacer()
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                 }
@@ -734,15 +752,31 @@ private struct EvidenceTile: View {
             } catch { failed = !Task.isCancelled }
         }
         .fullScreenCover(isPresented: $presented) {
-            if let image { EvidenceLightbox(image: image, name: name) }
+            if let image { EvidenceLightbox(image: image, title: humanizeEvidenceName(name)) }
         }
     }
+}
+
+private func humanizeEvidenceName(_ filename: String) -> String {
+    var stem = (filename as NSString).deletingPathExtension
+    for prefix in ["living_eyes_live_", "living_eyes_", "storyboard_"] {
+        if stem.hasPrefix(prefix) {
+            stem = String(stem.dropFirst(prefix.count))
+            break
+        }
+    }
+    stem = stem.replacingOccurrences(of: #"^\d+_"#, with: "", options: .regularExpression)
+    let words = stem.split(whereSeparator: { $0 == "_" || $0 == "-" }).map { word -> String in
+        let s = String(word)
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+    return words.isEmpty ? "Visual check" : words.joined(separator: " ")
 }
 
 private struct EvidenceLightbox: View {
     @Environment(\.dismiss) private var dismiss
     let image: UIImage
-    let name: String
+    let title: String
     @State private var scale: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
     @State private var offset: CGSize = .zero
@@ -785,15 +819,15 @@ private struct EvidenceLightbox: View {
                         scale = scale > 1 ? 1 : 2.5
                         offset = .zero
                     }
-                    .accessibilityLabel(name)
+                    .accessibilityLabel(title)
                     .accessibilityAdjustableAction { direction in
                         scale = bounded(scale + (direction == .increment ? 1 : -1))
                         offset = .zero
                     }
             }
             .clipped()
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle(name)
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -803,6 +837,5 @@ private struct EvidenceLightbox: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }

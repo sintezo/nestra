@@ -28,6 +28,7 @@ from nestra_common import (  # noqa: E402
     open_event_log,
     add_timeout_options,
     build_delivery_report_block,
+    build_image_inspection_block,
     build_intent_context_block,
     build_preamble,
     check_recursion_guard,
@@ -35,6 +36,7 @@ from nestra_common import (  # noqa: E402
     disposable_verify_worktree,
     is_quota_error,
     stream_partner,
+    validate_image_paths,
 )
 
 
@@ -126,6 +128,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Optional path to a v0.5 verify_delivery.py JSON report to inject read-only runtime evidence.",
     )
+    parser.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        help="Optional image file(s) to expose read-only for multimodal inspection (repeatable).",
+    )
     add_timeout_options(parser)
     return parser.parse_args(argv)
 
@@ -170,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        resolved_images = validate_image_paths(args.image)
         intent_block = build_intent_context_block(
             args.intent_file or None, args.raw_prompt_file or None
         )
@@ -178,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(f"[Neon] ERROR: {exc}")
         return 2
 
+    image_block = build_image_inspection_block(resolved_images)
     full_prompt = (
         build_preamble(
             "Gemini 4 Neon High", "the lead model", args.nestra_mode, args.lens, args.creative_axis
@@ -185,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         + task
         + intent_block
         + delivery_block
+        + image_block
     )
 
     wt_ctx = (
@@ -223,6 +234,18 @@ def main(argv: list[str] | None = None) -> int:
             command.append("--disable-slash-commands")
         if args.timeout_seconds > 0:
             command.extend(["--print-timeout", f"{math.ceil(args.timeout_seconds)}s"])
+        effective_ws_resolved = effective_ws.resolve()
+        added_dirs: set[str] = set()
+        for img_path in resolved_images:
+            parent_dir = Path(img_path).parent.resolve()
+            try:
+                parent_dir.relative_to(effective_ws_resolved)
+                in_ws = True
+            except ValueError:
+                in_ws = False
+            if not in_ws and str(parent_dir) not in added_dirs:
+                added_dirs.add(str(parent_dir))
+                command.extend(["--add-dir", str(parent_dir)])
 
         env = child_env_with_depth(os.environ, depth)
         # Ensure `agy` uses its normal logged-in Keychain session rather than T3's file-storage override.
@@ -230,9 +253,10 @@ def main(argv: list[str] | None = None) -> int:
 
         wt_tag = " verify-worktree=on" if using_wt else ""
         lens_tag = f" lens={args.lens}" if args.lens != "general" else ""
+        img_tag = f" images={len(resolved_images)}" if resolved_images else ""
         emit(
             f"[Neon] model={args.model} mode={effective_mode} ({agy_mode}+sandbox) "
-            f"nestra={args.nestra_mode}{lens_tag}{wt_tag}"
+            f"nestra={args.nestra_mode}{lens_tag}{img_tag}{wt_tag}"
         )
 
         process = subprocess.Popen(

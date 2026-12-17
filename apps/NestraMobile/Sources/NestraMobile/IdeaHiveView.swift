@@ -509,6 +509,8 @@ struct IdeaHiveView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Mark Candidate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

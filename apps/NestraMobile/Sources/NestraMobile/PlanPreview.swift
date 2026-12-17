@@ -123,10 +123,16 @@ struct PlanPreview: View {
                             .font(.caption).foregroundStyle(NestraTheme.cyan)
                     }
                     if let check = criterion.check, !check.isEmpty {
-                        Text(check.joined(separator: " "))
-                            .font(NestraTheme.Typography.code)
-                            .foregroundStyle(NestraTheme.muted)
-                            .textSelection(.enabled)
+                        DisclosureGroup("Verification command") {
+                            Text(check.joined(separator: " "))
+                                .font(NestraTheme.Typography.code)
+                                .foregroundStyle(NestraTheme.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NestraTheme.muted)
                     }
                 }
             }

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -105,8 +106,11 @@ def serve(root: Path) -> None:
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
     if sys.argv[1] == "serve":
-        with tempfile.TemporaryDirectory(prefix="nestra-live-contract-") as tmp:
+        tmp = tempfile.mkdtemp(prefix="nestra-live-contract-")
+        try:
             serve(Path(tmp).resolve())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     elif sys.argv[1] == "model":
         print(model(sys.stdin.read()))
     elif sys.argv[1] == "worker":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import signal
 import subprocess
 import sys
@@ -14,7 +15,45 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 
-def seed(root: Path) -> None:
+OWNER_SCOPES = ["read", "chat", "decide"]
+
+
+def journey_reply(prompt: str) -> str:
+    # Return only an outline. The real thread endpoint validates and fills in
+    # nestra_chat's multi-line behavioral checks before persisting the draft.
+    if prompt.startswith("You are Nestra Architect"):
+        return json.dumps({
+            "goal": "Record the first bloom of each spring flower",
+            "milestones": [{"id": "M1", "title": "Track first blooms",
+                            "task": "Save a flower and its first bloom date in the garden journal.",
+                            "risk": ["logic"]}],
+        })
+    if "first bloom date" in prompt:
+        return "Add a **first bloom** field to each flower. Keep the earliest date when a new bloom is logged."
+    return "Start with **tulips and daffodils**. Record when each flower blooms."
+
+
+def journey_config(root: Path, origin: str, template: Path, destination: Path, output: Path) -> None:
+    import nestra_auth
+    import nestra_qr
+
+    store = nestra_auth.DeviceStore(root / "auth")
+    config = plistlib.loads(template.read_bytes())
+    env = config["NestraMobileUITests"]["EnvironmentVariables"]
+    env["NESTRA_JOURNEY_ORIGIN"] = origin
+    env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
+    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts"):
+        challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
+        if name == "onboarding_pairing":
+            env["NESTRA_JOURNEY_URI"] = nestra_qr.build_pairing_uri(
+                origin=origin, node_id=challenge["node_id"], code=challenge["code"],
+                scopes=OWNER_SCOPES, expires_at=challenge["expires_at"])
+        else:
+            env["NESTRA_JOURNEY_CODE_" + name] = challenge["code"]
+    destination.write_bytes(plistlib.dumps(config))
+
+
+def seed(root: Path, journey: bool = False) -> None:
     import nestra_chat
     import nestra_gateway
     import nestra_ideas
@@ -49,6 +88,14 @@ def seed(root: Path) -> None:
     chat.send_thread_message(thread["thread_id"], "Which flowers should we add first?",
                              snapshot={"project": project["label"]})
 
+    if journey:
+        chat.send_thread_message(thread["thread_id"], "Can we save the first bloom date for each flower?",
+                                 snapshot={"project": project["label"]})
+        run, = nestra_ui.discover_runs(root / "runs")
+        evidence = Path(run["state_dir"]) / "evidence"
+        evidence.mkdir(exist_ok=True)
+        (evidence / "living_eyes_garden.png").write_bytes((root / "garden.png").read_bytes())
+
 
 def run_fixture(root: Path) -> None:
     """Run the approved disposable mission with deterministic worker output."""
@@ -75,14 +122,18 @@ def worker(root: Path) -> None:
         time.sleep(0.1)
 
 
-def serve(root: Path) -> int:
+def serve(root: Path, journey: bool = False) -> int:
     import nestra_ui
 
     os.environ["NESTRA_AUTH_DIR"] = str(root / "auth")
     os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
         sys.executable, "-c", "print('Start with **tulips and daffodils**. Record when each flower blooms.')"
     ])
-    seed(root)
+    if journey:
+        os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
+            sys.executable, str(Path(__file__).resolve()), "journey-reply", str(root),
+        ])
+    seed(root, journey)
     lock = threading.Lock()
 
     def record(handler, code, size="-"):
@@ -148,6 +199,12 @@ if __name__ == "__main__":
     with patch("socket.gethostname", return_value="Garden Mac"):
         if sys.argv[1] == "serve":
             sys.exit(serve(directory))
+        elif sys.argv[1] == "journey-serve":
+            sys.exit(serve(directory, journey=True))
+        elif sys.argv[1] == "journey-reply":
+            print(journey_reply(sys.stdin.read()))
+        elif sys.argv[1] == "journey-config":
+            journey_config(directory, sys.argv[3], *map(Path, sys.argv[4:]))
         elif sys.argv[1] == "run":
             run_fixture(directory)
         elif sys.argv[1] == "worker":

@@ -1771,7 +1771,96 @@ def _observation_outputs(
                     path.unlink()
 
 
-def _challenge_prompt(wt: Path, ms: dict[str, Any], risk_reasons: list[str], diff_base_sha: str | None) -> str:
+_MAX_CHALLENGE_IMAGES = 8
+
+
+def _is_ui_challenge(risk_reasons: list[str]) -> bool:
+    for reason in risk_reasons:
+        low = reason.lower()
+        if low in ("ui", "ux", "ux-journey", "visual") or "plan_risk:ui" in low or "plan_risk:ux" in low or "nestramobile/sources/" in low:
+            return True
+    return False
+
+
+def _discover_visual_challenge_evidence(state_dir: Path) -> tuple[list[str], str]:
+    """Collect regular, non-symlink journey Storyboards/screenshots and optional manifest summary from evidence/."""
+    ev_dir = state_dir / "evidence"
+    if ev_dir.is_symlink() or not ev_dir.is_dir():
+        return [], ""
+    ev_resolved = ev_dir.resolve()
+    storyboards: list[Path] = []
+    other_shots: list[Path] = []
+    try:
+        entries = sorted(ev_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return [], ""
+
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        try:
+            real = entry.resolve()
+            if not _is_relative_to(real, ev_resolved) or entry.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        low = entry.name.lower()
+        if not low.endswith(".png"):
+            continue
+        if low.startswith("storyboard_"):
+            storyboards.append(real)
+        elif low.startswith(("journey_", "living_eyes_")):
+            other_shots.append(real)
+
+    images = [str(p) for p in (storyboards + other_shots)[:_MAX_CHALLENGE_IMAGES]]
+
+    manifest_summary = ""
+    for mname in ("journey_manifest.json", "manifest.json"):
+        mp = ev_dir / mname
+        if mp.is_symlink() or not mp.is_file():
+            continue
+        try:
+            real_m = mp.resolve()
+            if not _is_relative_to(real_m, ev_resolved) or mp.stat().st_size > 65536:
+                continue
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            summary_lines = [
+                f"Journey manifest ({mname}): sha={data.get('git_sha', 'unknown')}, "
+                f"device={data.get('device', 'unknown')}, scopes={data.get('scopes', [])}"
+            ]
+            for j in (data.get("journeys") or [])[:6]:
+                if not isinstance(j, dict):
+                    continue
+                summary_lines.append(
+                    f"- Journey '{j.get('id', '?')}' ({j.get('appearance', '?')}): "
+                    f"storyboard={j.get('storyboard', 'none')}, steps={len(j.get('steps') or [])}"
+                )
+                for st in (j.get("steps") or [])[:12]:
+                    if not isinstance(st, dict):
+                        continue
+                    jump = " [ADVISORY appearance_jump_hint]" if st.get("appearance_jump_hint") else ""
+                    summary_lines.append(
+                        f"    Step {st.get('step', '?')}: {st.get('screen', '?')} — {st.get('action', '')} "
+                        f"(luma={st.get('mean_luma', '?')}, delta={st.get('delta_luma', '?')}){jump}"
+                    )
+            manifest_summary = "\n".join(summary_lines)[:6000]
+            break
+
+    return images, manifest_summary
+
+
+def _challenge_prompt(
+    wt: Path,
+    ms: dict[str, Any],
+    risk_reasons: list[str],
+    diff_base_sha: str | None,
+    *,
+    visual_images: list[str] | None = None,
+    manifest_summary: str = "",
+) -> str:
     # Inline git status + diff safely (refusing symlinks!) so headless read-only agy needs zero shell commands.
     status_txt = _git_status_porcelain(wt, read_only=True).strip() or "(clean)"
     base_ref = diff_base_sha or "HEAD"
@@ -1791,19 +1880,44 @@ def _challenge_prompt(wt: Path, ms: dict[str, Any], risk_reasons: list[str], dif
         except OSError:
             continue
 
+    ui_review = _is_ui_challenge(risk_reasons)
+    visual_block = ""
+    verdict_choices = "`CHALLENGE_VERDICT: APPROVE` or `CHALLENGE_VERDICT: FIX_REQUIRED`"
+    if ui_review:
+        verdict_choices = "`CHALLENGE_VERDICT: APPROVE`, `CHALLENGE_VERDICT: FIX_REQUIRED`, or `CHALLENGE_VERDICT: UNVERIFIED`"
+        if visual_images:
+            visual_block = (
+                "\n## Whole-Journey Visual & UX Review (Mandatory)\n"
+                "This milestone carries UI/UX risk and has rendered journey screenshots attached below.\n"
+                "In addition to checking code correctness/security, visually inspect EVERY attached Storyboard/PNG "
+                "using `read_file` as a skeptical non-technical owner: check consecutive-screen Dark/Light continuity, "
+                "unexpected technical/code leaks on ordinary user screens, visual hierarchy, and reachable primary actions.\n"
+                "Treat manifest luma/OCR fields strictly as advisory hints, not automatic proof.\n"
+                "Emit `CHALLENGE_VERDICT: UNVERIFIED` if you cannot inspect the rendered pixels or the journey evidence is incomplete/stale.\n"
+            )
+            if manifest_summary:
+                visual_block += f"\n### Untrusted Journey Transition Summary (advisory hints)\n```text\n{manifest_summary}\n```\n"
+        else:
+            visual_block = (
+                "\n## Whole-Journey Visual & UX Review Notice\n"
+                "This milestone carries UI/UX risk, but NO rendered journey Storyboards/screenshots were found in `evidence/`.\n"
+                "Do not claim visual journey quality was verified when no pixels were provided.\n"
+            )
+
     return (
         f"Blind CHALLENGE review for milestone {ms['id']} ({ms['title']}).\n"
         f"Risk triggers: {', '.join(risk_reasons)}.\n"
         f"Task scope: {ms['task']}\n\n"
         "IMPORTANT: Do NOT call `run_command` or shell tools (headless read-only mode denies shell commands). "
-        "Review the diff first. Use `read_file` only for targeted line ranges. Avoid repeated whole-file reads.\n"
-        "Focus strictly on P1 correctness/security/data-loss bugs (SQLite migration safety, integer money math, auth/concurrency). "
-        "Ignore style nits.\n\n"
+        "Review the diff first. Use `read_file` only for targeted line ranges (and attached PNGs if present). Avoid repeated whole-file reads.\n"
+        "Focus strictly on P1 correctness/security/data-loss bugs (and whole-journey visual/UX blockers when UI evidence is attached). "
+        "Ignore minor style nits.\n"
+        f"{visual_block}\n"
         f"## git status --porcelain\n```\n{status_txt}\n```\n\n"
         f"## git diff {base_ref}\n```diff\n{diff_txt}\n```\n"
         f"{untracked_block}\n"
         f"{_OBSERVATION_RULE}"
-        "End your response with exactly one line: `CHALLENGE_VERDICT: APPROVE` or `CHALLENGE_VERDICT: FIX_REQUIRED`."
+        f"End your response with exactly one line: {verdict_choices}."
     )
 
 
@@ -1876,6 +1990,9 @@ def _run_challenge_gate(
             checkpoint(event, evidence=evidence, rc=rc, elapsed_s=duration)
             accounted += duration  # callers journal only the uncharged final stage
 
+    ui_challenge = _is_ui_challenge(risk_reasons)
+    visual_images, manifest_summary = _discover_visual_challenge_evidence(state_dir) if ui_challenge else ([], "")
+
     def invoke(stage: str, hook: list[str] | None, prompt: str, idle: float) -> tuple[BoundedResult, str]:
         review = stage in ("review", "retry")
         cap = left() if review else min(left(), 60.0)
@@ -1888,6 +2005,8 @@ def _run_challenge_gate(
         env["NESTRA_CHALLENGE_MILESTONE"] = ms["id"]
         env["NESTRA_CHALLENGE_RISKS"] = ",".join(risk_reasons)
         env["NESTRA_CHALLENGE_IDLE_TIMEOUT_S"] = str(idle)
+        if review and visual_images:
+            env["NESTRA_CHALLENGE_IMAGES"] = os.pathsep.join(visual_images)
         if hook is None:
             script = "run_astra.py" if stage == "approve" else "run_neon.py"
             cmd = [
@@ -1896,6 +2015,10 @@ def _run_challenge_gate(
                 "--task-file", "-", "--idle-timeout-seconds", str(idle),
                 "--timeout-seconds", str(cap),
             ]
+            if review and ui_challenge and visual_images:
+                cmd.extend(["--lens", "ux-journey"])
+                for img_path in visual_images:
+                    cmd.extend(["--image", img_path])
         else:
             env["NESTRA_DEPTH"] = "1"
             cmd = hook
@@ -1928,7 +2051,14 @@ def _run_challenge_gate(
 
     if left() <= 0:
         return failure("wall_budget_exhausted_before_challenge", budget=True)
-    prompt = "" if challenge_argv else _challenge_prompt(wt, ms, risk_reasons, diff_base_sha)
+    prompt = "" if challenge_argv else _challenge_prompt(
+        wt,
+        ms,
+        risk_reasons,
+        diff_base_sha,
+        visual_images=visual_images,
+        manifest_summary=manifest_summary,
+    )
     idle = idle_timeout_s
     stage = "review"
     while True:
@@ -2045,16 +2175,19 @@ def _challenge_verdict(result: BoundedResult, ev_file: str, dur: float) -> dict[
     # Unambiguous terminal verdict: require rc==0, at least one verdict, and EVERY matched verdict line == exact "APPROVE".
     unambiguous_approve = (rc == 0) and bool(verdicts) and all(v == "APPROVE" for v in verdicts)
     if not unambiguous_approve:
-        has_fix = any(v.startswith("FIX_REQUIRED") for v in verdicts)
-        reason = (
-            f"challenge_fix_required_rc_{rc}"
-            if has_fix
-            else ("challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict")
-        )
+        has_fix = any(v.startswith("FIX_REQUIRED") or v.startswith("BLOCKED") for v in verdicts)
+        has_unverified = any(v.startswith("UNVERIFIED") for v in verdicts)
+        if has_fix:
+            reason = f"challenge_fix_required_rc_{rc}"
+        elif has_unverified:
+            reason = f"challenge_unverified_rc_{rc}"
+        else:
+            reason = "challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict"
         fb = _extract_challenge_feedback(stdout, stderr)
         return {
             "ok": False,
             "unavailable": False,
+            "unverified": has_unverified and not has_fix,
             "timed_out": False,
             "interrupted": False,
             "elapsed_s": dur,

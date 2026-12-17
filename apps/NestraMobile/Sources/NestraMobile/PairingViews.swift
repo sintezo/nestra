@@ -103,16 +103,10 @@ struct PairingFlowSheet: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("Host domain", systemImage: "desktopcomputer")
+                    Label("Mac", systemImage: "desktopcomputer")
                         .font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
-                    Text(verbatim: payload.origin)
-                        .font(.headline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    Divider()
-                    Text("Node").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
-                    if let knownMac { Text(knownMac.displayName).font(.headline) }
-                    Text(verbatim: payload.nodeId.isEmpty ? "Checked when pairing" : payload.nodeId)
-                        .font(NestraTheme.Typography.code).textSelection(.enabled)
-                    Divider()
+                    Text(knownMac?.displayName ?? friendlyHost(payload.origin))
+                        .font(.headline).fixedSize(horizontal: false, vertical: true)
                     if let expiry = payload.expiresAt {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let remaining = max(0, Int(ceil(expiry.timeIntervalSince(context.date))))
@@ -126,6 +120,19 @@ struct PairingFlowSheet: View {
                         Label("Your Mac checks expiration when pairing.", systemImage: "timer")
                             .font(.footnote).foregroundStyle(NestraTheme.muted)
                     }
+                    Divider()
+                    DisclosureGroup("Connection details") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: payload.origin)
+                            Text(verbatim: payload.nodeId.isEmpty ? "Host ID verified when pairing" : payload.nodeId)
+                        }
+                        .font(NestraTheme.Typography.code)
+                        .foregroundStyle(NestraTheme.muted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                    }
+                    .font(.footnote.weight(.medium))
                 }
                 .nestraCard()
                 VStack(alignment: .leading, spacing: 10) {
@@ -174,6 +181,16 @@ struct PairingFlowSheet: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(NestraTheme.canvas.ignoresSafeArea())
+    }
+
+    private func friendlyHost(_ origin: String) -> String {
+        guard let comps = URLComponents(string: origin), let host = comps.host, !host.isEmpty else {
+            return origin
+        }
+        if host == "127.0.0.1" || host == "localhost" {
+            return "Local Mac"
+        }
+        return host
     }
 
     private func capability(_ scope: String) -> some View {
@@ -250,46 +267,50 @@ struct QRScannerSheet: View {
     @State private var authorized = false
 
     var body: some View {
+        let cameraLive = authorized && cameraError == nil
         ZStack {
-            Color.black.ignoresSafeArea()
-            if let cameraError {
-                ContentUnavailableView("Camera unavailable", systemImage: "camera.fill",
-                                       description: Text(cameraError))
-            } else if authorized {
+            if cameraLive {
+                Color.black.ignoresSafeArea()
                 AVQRScannerView(onScan: onScan, onError: { cameraError = $0 })
                     .ignoresSafeArea()
                 ScannerReticle().ignoresSafeArea().allowsHitTesting(false)
             } else {
-                ProgressView().tint(.white)
+                NestraTheme.canvas.ignoresSafeArea()
+                if let cameraError {
+                    ContentUnavailableView("Camera unavailable", systemImage: "camera.fill",
+                                           description: Text(cameraError))
+                } else {
+                    ProgressView()
+                }
             }
             VStack {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark").font(.headline)
                             .frame(width: 44, height: 44)
-                            .background(.black.opacity(0.65), in: Circle())
+                            .background(cameraLive ? AnyShapeStyle(.black.opacity(0.65)) : AnyShapeStyle(NestraTheme.secondarySurface), in: Circle())
                     }
                     .accessibilityLabel("Close scanner")
                     Spacer()
                     Label("Pair a Mac", systemImage: "qrcode.viewfinder")
                         .font(.headline).padding(.horizontal, 16).frame(minHeight: 44)
-                        .background(.black.opacity(0.65), in: Capsule())
+                        .background(cameraLive ? AnyShapeStyle(.black.opacity(0.65)) : AnyShapeStyle(NestraTheme.secondarySurface), in: Capsule())
                 }
                 Spacer()
-                if cameraError == nil {
+                if cameraLive {
                     Text("Center the QR code from your Mac in the frame.")
                         .font(.headline).multilineTextAlignment(.center)
                         .padding(16).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
                 }
                 Button("Enter code manually", action: onManual)
                     .font(.subheadline.bold()).frame(minHeight: 48)
-                    .tint(.white).padding(.horizontal, 16)
-                    .background(.black.opacity(0.72), in: Capsule())
+                    .padding(.horizontal, 18)
+                    .background(cameraLive ? AnyShapeStyle(.black.opacity(0.72)) : AnyShapeStyle(NestraTheme.secondarySurface), in: Capsule())
             }
             .padding(.horizontal, 22).padding(.vertical, 12)
         }
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
+        .foregroundStyle(cameraLive ? Color.white : NestraTheme.ink)
+        .tint(cameraLive ? Color.white : NestraTheme.cyan)
         .task(id: phase) {
             guard phase == .active else { return }
             guard AVCaptureDevice.default(for: .video) != nil else {

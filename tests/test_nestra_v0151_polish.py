@@ -172,7 +172,7 @@ class ArchiveTests(PairedServer):
         self.assertTrue(ui.discover_runs(self.runs, include_archived=True)[0]["archived"])
         watch = [cli, "watch", "--runs-root", str(self.runs), "--json"]
         listed = json.loads(subprocess.check_output(watch + ["--include-archived"], env=env))
-        self.assertEqual(listed["version"], "0.15.1")
+        self.assertEqual(listed["version"], ui.VERSION)
         self.assertEqual(listed["runs"][0]["state_dir"], str(self.state))
         self.assertTrue(listed["runs"][0]["archived"])
         self.assertFalse(json.loads(subprocess.check_output(cmd + ["--undo"], env=env))["archived"])

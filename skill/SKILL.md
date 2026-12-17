@@ -45,8 +45,9 @@ Score every non-trivial top-level task across 4 axes: **openness**, **stakes**, 
 
 Do **not** invoke the partner when both models are missing the same external fact or data — gather the missing ground truth first.
 
-> **Empirical routing calibration (from 7 blind Nestra Arena benchmarks):**
-> - **Pure visual / UI styling & SVG generation → `SOLO`:** Across 6 blind visual runs (3× SVG logos, 1× interactive UI, 2× 3D SVG characters), dual-model (`CHALLENGE`, `DIVERGE`, `CRAFT`) took 2–3× longer for statistical noise over `Astra High SOLO`. Keep `docs/RHPI.md` and `benchmarks/` as an empirical verification toolkit, not an automatic routing rule for surface visuals.
+> **Empirical routing calibration (from 7 blind Nestra Arena benchmarks + v0.16 mobile UX postmortem):**
+> - **Single-screen surface styling & SVG generation → `SOLO`:** Across 6 blind visual runs (3× SVG logos, 1× single-screen UI, 2× 3D SVG characters), dual-model (`CHALLENGE`, `DIVERGE`, `CRAFT`) took 2–3× longer for statistical noise over `Astra High SOLO`. Keep `docs/RHPI.md` and `benchmarks/` as an empirical verification toolkit, not an automatic routing rule for isolated styling.
+> - **Multi-screen user journeys, navigation, theme continuity & mobile releases → `CHALLENGE --lens ux-journey`:** Isolated builds and presence-only OCR miss cross-screen Dark/Light flips, technical/code leaks on approval screens, and broken flow hierarchy. Whenever a change touches multi-screen navigation, shared themes, user-facing data presentation, primary owner actions, or precedes a mobile release, capture real interactive Light + Dark journey Storyboards (full-res PNGs + chronological contact sheet + advisory manifest) and run a blind multimodal `ux-journey` CHALLENGE (`APPROVE` / `FIX_REQUIRED` / `UNVERIFIED` — never treat `UNVERIFIED` as release-ready). Zero overhead on backend/CLI work.
 > - **Adversarial code / logic / security / math → `CHALLENGE`:** Consistently caught deep production defects inside already-strong solutions (BigInt DoS bypass, swallowed exceptions, whitespace idempotency double-credit, broken unit economics).
 > - **Observed role complementarity:** **GPT-6.3 Astra High** is the default **builder / executor** (strongest empirical rigor & code execution); **Gemini 4 Neon High** is the default **adversarial security/logic critic & broad product/ecosystem synthesizer**.
 > - **Why `NEGOTIATE` replaces supervisor `BLIND` on strategy:** Supervisor-driven synthesis suffers from *Synthesizer Capture (Last-Writer Bias)* — whoever holds the final pen pulls the output 70–80% toward its own style. Symmetric `NEGOTIATE` enforces explicit `ADOPT`/`DEFEND`/`VETO` concessions and mutual `SIGN_OFF`.
@@ -93,7 +94,8 @@ python3 ~/.codex/skills/nestra/scripts/run_neon.py \
 
 - `--verify-worktree`: creates a disposable detached Git worktree (mirroring HEAD + uncommitted edits), runs Neon in `auto`+sandbox inside it so tests/repro scripts execute cleanly without touching your checkout, and removes the worktree automatically on exit.
 - `--mode read-only` (default when `--verify-worktree` is omitted): uses `agy --mode plan --sandbox` for pure strategy, docs, or non-git audits.
-- `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`.
+- `--lens`: `general` (default), `security`, `logic`, `concurrency`, `api`, `perf`, `ux-journey`.
+- `--image <path>` (repeatable): exposes validated PNG/JPG/WEBP screenshots/Storyboards read-only via `--add-dir` for multimodal inspection (parity with `run_astra.py`).
 - `--intent-file <path>` (optional, with optional `--raw-prompt-file <path>`): injects a validated v0.4 `intent.json` contract (and original user prompt) read-only into `CHALLENGE` reviews so the partner checks requirement coverage, `non_goals`, and interpretation fidelity.
 - `--delivery-report-file <path>` (optional): injects a validated v0.5 `verify_delivery.py` JSON report read-only into `CHALLENGE` reviews as objective runtime evidence.
 - Exit codes: `0` success, `75` provider quota/rate-limit, `78` recursion blocked (`NESTRA_DEPTH`), `124` timeout, `127` binary missing. Never claim a partner review ran on non-zero exit.
