@@ -656,7 +656,8 @@ def explain_failure(detail: dict[str, Any], polish: bool) -> str:
     elapsed = detail["elapsed_s"]
     limit = detail["limit_s"]
     attempt = "próba" if polish else "attempt"
-    return f"{name} · {detail['stage'].upper()} — {reason} ({elapsed:g} s / {limit:g} s, {attempt} {detail['attempt']})."
+    timing = f"{elapsed:g} s / {limit:g} s" if elapsed >= 1 else f"limit {limit:g} s"
+    return f"{name} · {detail['stage'].upper()} — {reason} ({timing}, {attempt} {detail['attempt']})."
 
 
 def coordinate_mobile_negotiation(
@@ -784,8 +785,8 @@ def coordinate_mobile_negotiation(
                 return finish("veto", message, "plan_failed", "plan_failed",
                               vetoes=["canonical_plan_failed"], resumable=True)
             return finish("single_model" if len(failures) == 1 else "unavailable", message,
-                          "unavailable" if "neon" in failures else "ok",
-                          "unavailable" if "astra" in failures else "ok", resumable=True)
+                          failures.get("neon", {}).get("reason", "ok"),
+                          failures.get("astra", {}).get("reason", "ok"), resumable=True)
         return None
 
     check_cancel()

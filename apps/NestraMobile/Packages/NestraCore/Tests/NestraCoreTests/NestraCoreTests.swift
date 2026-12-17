@@ -3030,6 +3030,9 @@ extension NestraCoreTests {
             "unavailable", "invalid_response", "disabled", "recursion_guard",
             "missing_binary", "stale_context",
         ]
+        let malformed = NegotiateDiagnostic(partner: "astra", stage: "r1", reason: "timeout",
+                                             elapsedS: 1e100, limitS: 1e100)
+        XCTAssertTrue(NegotiatePresentation.diagnosticLine(malformed, polish: true).contains("przekroczono limit czasu"))
         let partners = ["astra", "neon", "planner"]
         let stages = ["r0", "r1", "plan", "r2"]
 

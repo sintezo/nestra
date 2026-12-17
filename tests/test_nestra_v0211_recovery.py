@@ -76,6 +76,7 @@ class TestNegotiationRecovery(unittest.TestCase):
         interrupted = self.post()
         summary = interrupted["negotiate_summary"]
         self.assertEqual(summary["calls_used"], 5)
+        self.assertEqual(summary["astra_verdict"], "timeout")
         self.assertTrue(summary["resumable"])
         self.assertEqual([d["reason"] for d in summary["diagnostics"]], ["timeout", "timeout"])
         self.assertGreater(self.limits[self.failing_mode], 60)

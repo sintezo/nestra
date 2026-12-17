@@ -70,7 +70,7 @@ public enum NegotiatePresentation {
         switch failure.error.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "model_unavailable", "partners_unavailable":
             return polish
-                ? "Model na Macu był chwilowo niedostępny — nie udało się przygotować planu."
+                ? "Model na Macu brak odpowiedzi — nie udało się przygotować planu."
                 : "The model on your Mac was temporarily unavailable — couldn’t prepare the plan."
         case "budget_exhausted":
             return polish
@@ -162,29 +162,29 @@ public enum NegotiatePresentation {
     public static func reasonLabel(_ reason: String, polish: Bool) -> String {
         switch reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "timeout":
-            return polish ? "przekroczył limit czasu" : "timed out"
+            return polish ? "przekroczono limit czasu" : "timed out"
         case "quota":
-            return polish ? "osiągnął limit użycia" : "reached its usage limit"
+            return polish ? "osiągnięto limit użycia" : "reached its usage limit"
         case "empty_response":
-            return polish ? "zwrócił pustą odpowiedź" : "returned an empty reply"
+            return polish ? "pusta odpowiedź" : "returned an empty reply"
         case "process_error":
-            return polish ? "zatrzymał się z błędem" : "stopped unexpectedly"
+            return polish ? "błąd procesu" : "stopped unexpectedly"
         case "budget_exhausted":
-            return polish ? "wyczerpał limit czasu negocjacji" : "reached the negotiation time limit"
+            return polish ? "wykorzystano czas negocjacji" : "reached the negotiation time limit"
         case "unavailable":
-            return polish ? "był chwilowo niedostępny" : "was temporarily unavailable"
+            return polish ? "brak odpowiedzi" : "was temporarily unavailable"
         case "invalid_response":
-            return polish ? "zwrócił nieczytelną odpowiedź" : "returned an unreadable reply"
+            return polish ? "nieczytelna odpowiedź" : "returned an unreadable reply"
         case "disabled":
-            return polish ? "jest wyłączony na Macu" : "is turned off on your Mac"
+            return polish ? "wyłączono na Macu" : "is turned off on your Mac"
         case "recursion_guard":
-            return polish ? "został wstrzymany przez ochronę pętli" : "was paused to prevent a loop"
+            return polish ? "zablokowano zagnieżdżone wywołanie" : "was paused to prevent a loop"
         case "missing_binary":
-            return polish ? "nie jest zainstalowany na Macu" : "is not installed on your Mac"
+            return polish ? "brak programu na Macu" : "is not installed on your Mac"
         case "stale_context":
-            return polish ? "wymagał odświeżenia kontekstu wątku" : "needed fresh thread context"
+            return polish ? "wymagane odświeżenie wątku" : "needed fresh thread context"
         default:
-            return polish ? "nie mógł dokończyć tego kroku" : "couldn’t finish this step"
+            return polish ? "nie ukończono kroku" : "couldn’t finish this step"
         }
     }
 
@@ -241,7 +241,7 @@ public enum NegotiatePresentation {
         case "canonical_plan_failed", "plan_failed":
             mapped = polish ? "Nie udało się zbudować uzgodnionego planu." : "Couldn’t build the agreed plan."
         case "partners_unavailable", "partner_unavailable", "model_unavailable", "unavailable":
-            mapped = polish ? "Partner był chwilowo niedostępny." : "Partner was temporarily unavailable."
+            mapped = polish ? "Partner brak odpowiedzi." : "Partner was temporarily unavailable."
         case "plan_sha256_mismatch":
             mapped = polish ? "Weryfikacja planu się nie zgadzała." : "Plan verification didn’t match."
         case "partner_veto":
@@ -261,8 +261,8 @@ public enum NegotiatePresentation {
     }
 
     private static func formatTiming(elapsedS: Double, limitS: Double) -> String? {
-        let hasElapsed = elapsedS > 0
-        let hasLimit = limitS > 0
+        let hasElapsed = elapsedS > 0 && elapsedS <= 86400
+        let hasLimit = limitS > 0 && limitS <= 86400
         guard hasElapsed || hasLimit else { return nil }
 
         let limitText = hasLimit ? "\(max(1, Int(limitS.rounded()))) s" : nil
