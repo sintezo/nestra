@@ -39,6 +39,7 @@ from typing import Any, Iterator
 
 import nestra_auth as na
 import nestra_run as nr
+import nestra_secrets as ns
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -498,13 +499,48 @@ class ProjectRegistry:
             return sorted(out, key=lambda p: str(p.get("label") or "").lower())
 
 
+def event_timestamp(row: dict[str, Any]) -> str:
+    value = row.get("ts") or row.get("timestamp")
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})?", value
+    ):
+        return value
+    return ""
+
+
+def _runtime_replay(row: dict[str, Any], guard: ns.RedactionGuard) -> dict[str, Any]:
+    # The original activity channel travels alongside live_activity. Don't leak
+    # the underlying command, output or model response through cursor replay.
+    kind, phase, reason = row.get("kind"), row.get("phase"), row.get("credit_reason")
+    summary = row.get("summary")
+    legacy = ("runtime" not in row and row.get("credited_progress") is True
+              and kind in ("command_execution", "worker", "step", "challenge_check")
+              and event_timestamp(row) and isinstance(summary, str))
+    if legacy and re.fullmatch(r"[a-z0-9-]{1,40}(?: exit=[0-9]{1,3})?", summary):
+        summary = guard.scrub_text(summary)
+    else:
+        summary = "Worker update"
+    return {
+        "ts": event_timestamp(row),
+        "kind": kind if kind in ("thread.started", "turn.started", "turn.completed", "turn.failed",
+                                 "command_execution", "file_change", "mcp_tool_call", "web_search",
+                                 "agent_message", "reasoning", "agent_response", "tool", "result",
+                                 "init", "planning", "progress", "nestra_progress", "log", "error") else "event",
+        "phase": phase if phase in ("started", "updated", "completed", "ACTIVE", "DONE", "failed") else "",
+        "credited_progress": row.get("credited_progress") is True,
+        "credit_reason": reason if reason in ("accepted", "non_progress_event", "empty_payload",
+                                              "unstructured_log", "duplicate_loop", "expired") else "",
+        "summary": summary,
+    }
+
+
 def _safe_read_jsonl_fd(dir_fd: int, name: str, window: int = _SSE_REPLAY_LIMIT) -> tuple[int, list[dict[str, Any]]]:
-    """Stream JSONL rows via dir_fd + O_NOFOLLOW using O(window) memory with no byte cutoff.
+    """Stream JSONL via dir_fd + O_NOFOLLOW, capping individual records at 64 KiB.
 
     Returns `(total_valid_rows, tail_rows)` so cursors remain strictly monotonic even on
     multi-megabyte event logs with tens of thousands of rows.
     """
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
@@ -519,7 +555,11 @@ def _safe_read_jsonl_fd(dir_fd: int, name: str, window: int = _SSE_REPLAY_LIMIT)
         tail: deque[dict[str, Any]] = deque(maxlen=max(1, window))
         with os.fdopen(fd, "rb") as f:
             fd = -1
-            for raw_line in f:
+            for raw_line in iter(lambda: f.readline(65537), b""):
+                if len(raw_line) > 65536:
+                    while raw_line and not raw_line.endswith(b"\n"):
+                        raw_line = f.readline(65537)
+                    continue
                 line = raw_line.decode("utf-8", "replace").strip()
                 if not line:
                     continue
@@ -528,7 +568,7 @@ def _safe_read_jsonl_fd(dir_fd: int, name: str, window: int = _SSE_REPLAY_LIMIT)
                     if isinstance(obj, dict):
                         total += 1
                         tail.append(obj)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
         return total, list(tail)
     finally:
@@ -601,6 +641,10 @@ def collect_run_stream_state(
         na.reject_symlink_chain(ev_dir, stop_at=state_dir, label="evidence")
         ev_fd = os.open(str(ev_dir), dir_flags)
         all_names = os.listdir(ev_fd)
+        guard = ns.RedactionGuard(
+            v for k, v in os.environ.items()
+            if k.startswith("NESTRA_SECRET_") or k.endswith(("_TOKEN", "_API_KEY", "_PASSWORD", "_SECRET"))
+        )
         worker_files = sorted(n for n in all_names if n.startswith("events_") and n.endswith(".jsonl"))
         challenge_files = sorted(n for n in all_names if n.startswith("challenge_events_") and n.endswith(".jsonl"))
         for group_kind, group_files in (("worker", worker_files), ("challenge", challenge_files)):
@@ -611,22 +655,8 @@ def collect_run_stream_state(
                 file_start_line = file_total - len(file_tail) + 1
                 running_total += file_total
                 for offset, row in enumerate(file_tail):
-                    collected.append(
-                        (
-                            str(row.get("ts") or ""),
-                            name,
-                            file_start_line + offset,
-                            {
-                                "source": group_kind,
-                                "ts": str(row.get("ts") or ""),
-                                "kind": str(row.get("kind") or "event"),
-                                "phase": str(row.get("phase") or ""),
-                                "credited_progress": bool(row.get("credited_progress", False)),
-                                "credit_reason": str(row.get("credit_reason") or ""),
-                                "summary": str(row.get("summary") or row.get("kind") or "")[:_MAX_LIVE_EVENT_SUMMARY],
-                            },
-                        )
-                    )
+                    event = {"source": group_kind, **_runtime_replay(row, guard)}
+                    collected.append((event["ts"], name, file_start_line + offset, event))
             collected.sort(key=lambda item: (item[0], item[1], item[2]))
             windowed = collected[-limit:] if len(collected) > limit else collected
             start_seq = max(1, running_total - len(windowed) + 1)

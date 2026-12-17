@@ -63,6 +63,10 @@ struct IdeaHiveView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if project != nil {
+                        if preview == nil, let node = selectedNode, let project, node.hasScope("read") {
+                            FrictionInsights(coordinator: coordinator, node: node, project: project)
+                                .id([node.id, project.id, project.projectUid ?? ""])
+                        }
                         filters
                         if let statusMessage {
                             Text(statusMessage).font(.footnote).foregroundStyle(NestraTheme.muted)
@@ -685,5 +689,72 @@ struct IdeaHiveView: View {
                 suggestedVision: suggested
             )
         )
+    }
+}
+
+private struct FrictionInsights: View {
+    let coordinator: NestraCoordinator
+    let node: PairedNodeConfig
+    let project: RegisteredProject
+    @State private var expanded = false
+    @State private var report: InterventionPatternSummary?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 12) {
+                if let report {
+                    if report.delegatableFriction.isEmpty && report.ownerDecisions.isEmpty {
+                        Text("No intervention patterns yet for this project.")
+                    }
+                    section("Could be automated", patterns: report.delegatableFriction, suggestions: true)
+                    section("Needs your judgment", patterns: report.ownerDecisions, suggestions: false)
+                } else if let errorMessage {
+                    Text(errorMessage)
+                } else {
+                    ProgressView()
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(NestraTheme.muted)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Friction Insights", systemImage: "chart.bar")
+                .font(NestraTheme.Typography.heading)
+        }
+        .tint(NestraTheme.cyan)
+        .nestraCard()
+        .task(id: expanded) {
+            report = nil
+            errorMessage = nil
+            guard expanded else { return }
+            do {
+                let api = try coordinator.client(for: node)
+                let result = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: project.projectUid)
+                if !Task.isCancelled { report = result }
+            } catch NestraError.httpError(404, _) {
+                if !Task.isCancelled { errorMessage = "Update Nestra on your Mac to see intervention patterns." }
+            } catch {
+                if !Task.isCancelled { errorMessage = mobileMessage(error) }
+            }
+        }
+    }
+
+    @ViewBuilder private func section(
+        _ title: String, patterns: [InterventionPatternSummary.Pattern], suggestions: Bool
+    ) -> some View {
+        if !patterns.isEmpty {
+            Text(title).font(.subheadline.bold()).foregroundStyle(NestraTheme.ink)
+            ForEach(patterns) { pattern in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(pattern.count)×  \(pattern.whyNeeded)").foregroundStyle(NestraTheme.ink)
+                    if suggestions, pattern.automatable, let suggestion = pattern.suggestedAutomation {
+                        Text(suggestion)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }

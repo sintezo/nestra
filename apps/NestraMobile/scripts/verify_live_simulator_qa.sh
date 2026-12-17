@@ -15,7 +15,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/nestra-live.XXXXXXXX")
 bundle=dev.nestra.mobile.liveqa
 udid=
 server=
+runner=
 cleanup() {
+    if [[ -n $runner ]]; then
+        touch "$work/finish"
+        wait "$runner" || true
+    fi
     if [[ -n $server ]]; then
         kill "$server" 2>/dev/null || true
         wait "$server" || true
@@ -45,6 +50,7 @@ xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --ba
 xcrun simctl install "$udid" "$work/BuildData/Build/Products/Debug-iphonesimulator/NestraMobile.app"
 
 # No inherited auth, project roots, Git configuration or model commands.
+touch "$work/server.log"
 env -i HOME="$work" PATH="$PATH" python3 "$helper" serve "$work" >"$work/server.log" &
 server=$!
 deadline=$((SECONDS + 30))
@@ -56,14 +62,8 @@ until origin=$(grep -Eo 'http://127\.0\.0\.1:[0-9]+' "$work/server.log"); do
     sleep 0.2
 done
 
-capture() {
-    local index=$1 screen=$2 code
-    local name="live_0${index}_${screen}"
-    code=$(python3 "$helper" code "$work")
-    echo "Syncing $screen"
-    xcrun simctl launch "$udid" "$bundle" --qa-live-origin "$origin" --qa-live-code "$code" \
-        --qa-screen "$screen" -AppleLanguages '(en)' -AppleLocale en_US >/dev/null
-    python3 "$helper" check "$work" "$index"
+verify_screen() {
+    local name=$1
     # A successful request can precede the SwiftUI navigation transition.
     local deadline=$((SECONDS + 15))
     while true; do
@@ -74,6 +74,28 @@ capture() {
         fi
         if (( SECONDS >= deadline )); then exit 1; fi
     done
+}
+capture() {
+    local index=$1 screen=$2 code
+    code=$(python3 "$helper" code "$work")
+    echo "Syncing $screen"
+    xcrun simctl launch "$udid" "$bundle" --qa-live-origin "$origin" --qa-live-code "$code" \
+        --qa-screen "$screen" -AppleLanguages '(en)' -AppleLocale en_US >/dev/null
+    python3 "$helper" check "$work" "$index"
+    verify_screen "live_0${index}_${screen}"
+    if [[ $screen == detail ]]; then
+        # Stay on the same screen and connection as the run starts and stops.
+        env -i HOME="$work" PATH="$PATH" NESTRA_AUTH_DIR="$work/auth" \
+            GIT_AUTHOR_NAME=Simulator GIT_COMMITTER_NAME=Simulator \
+            GIT_AUTHOR_EMAIL=qa@example.invalid GIT_COMMITTER_EMAIL=qa@example.invalid \
+            python3 "$helper" run "$work" >"$work/runner.log" &
+        runner=$!
+        verify_screen live_04_pulse
+        touch "$work/finish"
+        wait "$runner"
+        runner=
+        verify_screen live_05_completed
+    fi
     xcrun simctl terminate "$udid" "$bundle"
 }
 capture 1 command
@@ -84,4 +106,4 @@ wait "$server"
 server=
 python3 "$helper" check "$work" 3
 mv -f "$work"/living_eyes_live_*.png "$work/live_http_trace.json" "$out/"
-echo "Verified three live screens and saved the HTTP trace in $out"
+echo "Verified five live captures and saved the HTTP trace in $out"

@@ -187,3 +187,103 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
         for count in (1, 0):
             code, result = request("/propose-ideas", chat, origin)
             self.assertEqual((code, result.get("created")), (200, count), result)
+
+
+class LiveActivityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.state = self.root / "runs" / "demo"
+        self.evidence = self.state / "evidence"
+
+    def test_native_and_normalized_rows_never_forward_free_text(self):
+        self.evidence.mkdir(parents=True)
+        path = self.evidence / "events_M1_a1.jsonl"
+        rows = [
+            {"type": "item.started", "item": {"type": "command_execution",
+                                             "command": "QA_ENV=hidden-value swift test"}},
+            {"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE",
+             "tool_info": {"name": "view_file", "parameters": {"Path": "/private/hidden-value"}}}},
+            {"runtime": "codex", "kind": "file_change", "summary": "add /hidden-value"},
+            {"runtime": "agy", "kind": "agent_response", "ts": "hidden-value", "summary": "hidden-value"},
+            {"runtime": "custom", "kind": "nestra_progress", "summary": "hidden-value"},
+            {"kind": "log", "summary": "hidden-value"},
+            {"kind": [], "phase": {}},
+        ]
+        path.write_text("invalid\n" + "".join(json.dumps(r) + "\n" for r in rows) + '{"type":')
+        items = ui.read_live_worker_activity(self.state)
+        self.assertEqual([(i["actor"], i["phase"]) for i in items], [
+            ("Astra", "testing"), ("Neon", "reviewing"), ("Astra", "editing"),
+            ("Neon", "thinking"), ("Nestra", "running"),
+        ])
+        self.assertNotIn("hidden-value", json.dumps(items))
+        self.assertNotIn("QA_ENV", json.dumps(items))
+        self.assertEqual(len({i["id"] for i in items}), len(items))
+        self.assertEqual(ui.read_live_worker_activity(self.state, 2), items[-2:])
+        self.assertFalse(ui.read_live_worker_activity(self.state, 0))
+
+    def test_bounded_latest_tail_and_pinned_paths(self):
+        self.evidence.mkdir(parents=True)
+        older = self.evidence / "events_Z_a1.jsonl"
+        older.write_text('{"kind":"reasoning"}\n')
+        os.utime(older, (1, 1))
+        newest = self.evidence / "events_A_a2.jsonl"
+        with newest.open("wb") as stream:
+            stream.seek(4 * 1024 * 1024)
+            stream.write(b'\n' + b'{"kind":"file_change"}\n{"kind":"web_search"}\n' * 24)
+        os.mkfifo(self.evidence / "events_pipe.jsonl")
+        with mock.patch.object(os, "pread", wraps=os.pread) as read:
+            items = ui.read_live_worker_activity(self.state, 1000000)
+            self.assertLessEqual(sum(call.args[1] for call in read.call_args_list), 128 * 1024)
+        self.assertEqual(len(items), 12)
+        self.assertEqual(items[-1]["phase"], "reviewing")
+        with newest.open("a") as stream:
+            stream.write('{"kind":"agent_message"}\n')
+        self.assertEqual(ui.read_live_worker_activity(self.state)[:-1], items[1:])
+        real = self.root / "real"
+        newest.rename(real)
+        newest.symlink_to(real)
+        older.unlink()
+        self.assertFalse(ui.read_live_worker_activity(self.state))
+        self.evidence.rename(self.root / "elsewhere")
+        self.evidence.symlink_to(self.root / "elsewhere")
+        real.rename(self.root / "elsewhere" / "events_other.jsonl")
+        self.assertFalse(ui.read_live_worker_activity(self.state))
+
+    def test_open_stream_advances_and_clears_without_journal_writes(self):
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, _base_plan()),
+                        run_id="demo", state_dir=self.state)
+        self.evidence.mkdir(exist_ok=True)
+        path = self.evidence / "events_M1_a1.jsonl"
+        path.write_text('{"kind":"file_change","runtime":"codex","summary":"hidden-value"}\n')
+        running = threading.Event()
+        running.set()
+        with mock.patch.object(ui, "_is_run_lock_held", side_effect=lambda _: running.is_set()):
+            server, url = ui.start_ui_server(runs_root=self.state.parent, auth_dir=self.root / "auth",
+                                             sse_poll_interval=0.05)
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+            self.addCleanup(server.shutdown)
+            key = ui._run_key_for(self.state.parent, self.state)
+            with urllib.request.urlopen(url.rstrip("/") + f"/api/v1/runs/{key}/events", timeout=5) as stream:
+                def pulse():
+                    for _ in range(60):
+                        line = stream.readline()
+                        self.assertTrue(line)
+                        self.assertNotIn(b"hidden-value", line)
+                        if line == b"event: live_activity\n":
+                            return json.loads(stream.readline()[6:])
+                    self.fail("No live activity update")
+
+                self.assertEqual(pulse()["live_activity"][-1]["phase"], "editing")
+                with path.open("a") as log:
+                    log.write('{"runtime":"agy","kind":"tool","summary":"tool: pytest QA_ENV=hidden-value"}\n')
+                next_step = pulse()["live_activity"][-1]
+                self.assertEqual((next_step["actor"], next_step["phase"]), ("Neon", "testing"))
+                running.clear()
+                stopped = pulse()
+                self.assertFalse(stopped["is_running"])
+                self.assertEqual(stopped["live_activity"], [])
