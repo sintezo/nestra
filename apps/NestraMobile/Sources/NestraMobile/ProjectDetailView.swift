@@ -736,6 +736,7 @@ private struct EvidenceTile: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("evidence-tile-\(name)")
         .disabled(image == nil)
         .task(id: name) {
             guard image == nil else { return }

@@ -1,173 +1,234 @@
 import NestraCore
 import SwiftUI
 
-struct DecisionDeck: View {
+struct SeamResolveView: View {
     let coordinator: NestraCoordinator
-    @State private var selectedID: String?
-    @State private var answers: [String: String] = [:]
-    @State private var custom: Set<String> = []
-    @State private var submitting: String?
-    @State private var failure: (id: String, message: String)?
+    let item: FederatedInboxItem
+    @Environment(\.demoPreview) private var preview
+    @Environment(\.dismiss) private var dismiss
+    @State private var seamPosition: CGFloat = 0.68
+    @State private var answer = ""
+    @State private var writing = false
+    @State private var custom = false
+    @State private var submitting = false
+    @State private var failure: String?
     @FocusState private var editing: Bool
 
-    var body: some View {
-        let items = coordinator.inboxItems
-        if let current = items.first(where: { $0.id == selectedID })
-            ?? items.first(where: { $0.deliveryState == .open }) ?? items.first {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Label(current.deliveryState == .queued ? "Answer sent" : "Decision needed",
-                          systemImage: current.deliveryState == .queued ? "paperplane.fill" : "hand.raised.fill")
-                        .font(.subheadline.bold())
-                    Spacer()
-                    if items.count > 1, let index = items.firstIndex(of: current) {
-                        Button {
-                            editing = false
-                            selectedID = items[(index + 1) % items.count].id
-                        } label: {
-                            HStack {
-                                Text("\(index + 1) of \(items.count)")
-                                Image(systemName: "chevron.right")
-                            }
-                            .font(NestraTheme.Typography.label)
-                            .frame(minHeight: 44)
-                        }
-                        .accessibilityLabel("Next decision, showing \(index + 1) of \(items.count)")
-                        .disabled(submitting != nil)
-                    }
-                }
-                .foregroundStyle(NestraTheme.amber)
+    private var question: OpenQuestion { item.item.openQuestion }
+    private var options: [String] { (question.options ?? []).filter { !$0.isEmpty } }
+    private var pair: (a: SeamOptionEvidence, b: SeamOptionEvidence)? {
+        guard let comparison = item.item.seamComparison, comparison.hasDualOptions,
+              comparison.questionId == question.questionId else { return nil }
+        let eligible = comparison.options.filter { options.isEmpty || options.contains($0.option) }
+        guard let a = eligible.first(where: { $0.reviewer == "neon" }) ?? eligible.first else { return nil }
+        let others = eligible.filter { $0.reviewer != a.reviewer && $0.option != a.option }
+        guard let b = others.first(where: { $0.reviewer == "astra" }) ?? others.first else { return nil }
+        return (a, b)
+    }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    if let project = coordinator.federatedRun(nodeId: current.node.id, runKey: current.item.runKey) {
-                        NavigationLink {
-                            ProjectDetailView(coordinator: coordinator, item: project)
-                        } label: {
-                            Text("\(current.node.displayName) · \(project.missionTitle) ↗")
-                                .lineLimit(2)
+    private var inspectedOption: SeamOptionEvidence? {
+        guard let pair, seamPosition != 0.5 else { return nil }
+        return seamPosition > 0.5 ? pair.a : pair.b
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(item.node.displayName).font(.subheadline).foregroundStyle(NestraTheme.muted)
+                Text(question.prompt).font(.system(.title2, design: .serif, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let pair {
+                    comparison(pair.a, pair.b)
+                    if let option = inspectedOption {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(option.option).font(.headline)
+                            Text(option.consequence).font(.subheadline).foregroundStyle(NestraTheme.muted)
                         }
                     } else {
-                        Text(current.node.displayName)
+                        Text("Choose a side to inspect its impact.").foregroundStyle(NestraTheme.muted)
                     }
-                    Text(current.item.openQuestion.prompt)
-                        .font(NestraTheme.Typography.title)
-                        .foregroundStyle(NestraTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(NestraTheme.muted)
-
-                if current.deliveryState == .queued {
+                if !coordinator.inboxItems.contains(item) {
+                    Label("This decision has changed. Return to Today.", systemImage: "arrow.clockwise")
+                } else if item.deliveryState == .queued {
                     Label("Waiting for your Mac to confirm.", systemImage: "clock")
-                        .foregroundStyle(NestraTheme.amber)
-                } else if coordinator.nodeStatuses[current.node.id]?.online != true {
+                } else if coordinator.nodeStatuses[item.node.id]?.online != true {
                     Label("Reconnect to your Mac to answer.", systemImage: "wifi.slash")
-                } else if !current.node.hasScope("decide") {
+                } else if !item.node.hasScope("decide") {
                     Label("Ask the Mac owner for approval access.", systemImage: "lock")
                 } else {
-                    choices(current)
-                        .id(current.id)
+                    if pair == nil {
+                        choices
+                    } else {
+                        DisclosureGroup("Other answers", isExpanded: $custom) { choices.padding(.top, 8) }
+                            .font(.subheadline)
+                    }
+                    approval
+                }
+                DisclosureGroup("Safe copy · Mac permissions") {
+                    Text("Approval sends your answer to \(item.node.displayName) and requests a resume in the mission worktree. The Mac keeps its existing permissions and limits.")
+                        .font(.footnote).foregroundStyle(NestraTheme.muted)
+                        .padding(.top, 8)
+                }
+                .font(.subheadline.weight(.medium))
+            }
+            .disabled(submitting)
+            .padding(20).frame(maxWidth: 680).frame(maxWidth: .infinity)
+        }
+        .background(NestraTheme.canvas.ignoresSafeArea())
+        .foregroundStyle(NestraTheme.ink)
+        .navigationTitle("Resolve").navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func comparison(_ a: SeamOptionEvidence, _ b: SeamOptionEvidence) -> some View {
+        VStack(spacing: 12) {
+            GeometryReader { geo in
+                let size = geo.size
+                let x = size.width * seamPosition
+                ZStack(alignment: .topLeading) {
+                    layer(b, color: NestraTheme.astra, alignment: .trailing)
+                    layer(a, color: NestraTheme.neon, alignment: .leading)
+                        .mask(alignment: .leading) { Rectangle().frame(width: x) }
+                    HStack(spacing: 0) {
+                        NestraTheme.neon.frame(width: 2)
+                        NestraTheme.astra.frame(width: 2)
+                    }
+                    .overlay {
+                        Image(systemName: "arrow.left.and.right").font(.caption.bold())
+                            .frame(width: 28, height: 28).studioThumbCapsule()
+                    }
+                    .offset(x: x - 2)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 3).onChanged { value in
+                    inspect(value.location.x / max(size.width, 1))
+                })
+            }
+            .aspectRatio(1.5, contentMode: .fit)
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("seam-canvas")
+            .accessibilityLabel("Compare \(a.option) and \(b.option)")
+            .accessibilityValue(inspectedOption?.option ?? "50 / 50")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: inspect(seamPosition < 0.5 ? 0.5 : 0.96)
+                case .decrement: inspect(seamPosition > 0.5 ? 0.5 : 0.04)
+                @unknown default: break
                 }
             }
-            .padding(18)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-                shape.fill(NestraTheme.surface)
-                    .overlay(shape.fill(LinearGradient(colors: [NestraTheme.amber.opacity(0.13), .clear],
-                                                       startPoint: .topLeading, endPoint: .center)))
-                    .overlay(shape.strokeBorder(NestraTheme.amber.opacity(0.76), lineWidth: 1.4))
-            }
-            .onChange(of: items.map(\.id)) { _, ids in
-                answers = answers.filter { ids.contains($0.key) }
-                custom.formIntersection(ids)
+            .sensoryFeedback(.selection, trigger: inspectedOption?.id)
+            HStack(spacing: 6) {
+                control("A · \(a.reviewer.capitalized)", 0.96, seamPosition > 0.5, NestraTheme.neon)
+                control("50 / 50", 0.5, seamPosition == 0.5, NestraTheme.muted)
+                control("B · \(b.reviewer.capitalized)", 0.04, seamPosition < 0.5, NestraTheme.astra)
             }
         }
     }
 
-    private func choices(_ current: FederatedInboxItem) -> some View {
-        let id = current.id
-        let options = (current.item.openQuestion.options ?? []).filter { !$0.isEmpty }
-        let answer = Binding(get: { answers[id] ?? "" }, set: { answers[id] = $0 })
-        let text = answer.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(spacing: 10) {
+    private func inspect(_ fraction: CGFloat) {
+        seamPosition = min(0.96, max(0.04, fraction))
+        custom = false
+        editing = false
+        failure = nil
+    }
+
+    private func control(_ title: String, _ position: CGFloat, _ active: Bool, _ color: Color) -> some View {
+        Button { inspect(position) } label: {
+            Text(title).font(.subheadline.weight(.semibold))
+                .foregroundStyle(active ? color : NestraTheme.muted)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? NestraTheme.surface : NestraTheme.secondarySurface, in: Capsule())
+                .overlay { Capsule().strokeBorder(active ? color : .clear, lineWidth: 1) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func layer(_ option: SeamOptionEvidence, color: Color, alignment: HorizontalAlignment) -> some View {
+        StudioEvidence(coordinator: coordinator, node: item.node, runKey: item.item.runKey,
+                       filename: option.evidenceRef) {
+            VStack(alignment: alignment, spacing: 10) {
+                Text(option.reviewer.capitalized).foregroundStyle(color).font(.caption.bold())
+                Text(option.option).font(.title3.bold())
+                Text(option.summary).font(.subheadline).foregroundStyle(NestraTheme.muted)
+            }
+            .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
+            .frame(maxWidth: .infinity, alignment: alignment == .leading ? .leading : .trailing)
+            .padding(20)
+        }
+    }
+
+    private var choices: some View {
+        VStack(spacing: 10) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                let selected = !custom.contains(id) && option == answer.wrappedValue
+                let selected = !writing && option == answer
                 Button {
                     editing = false
-                    custom.remove(id)
-                    answer.wrappedValue = option
+                    writing = false
+                    answer = option
                 } label: {
                     HStack(spacing: 12) {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? NestraTheme.amber : NestraTheme.muted)
-                        Text(option)
-                            .font(.subheadline.weight(.semibold))
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
+                            .foregroundStyle(selected ? NestraTheme.emerald : NestraTheme.muted)
+                        Text(option).multilineTextAlignment(.leading)
+                        Spacer()
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 48)
-                    .background(selected ? NestraTheme.amber.opacity(0.14) : NestraTheme.secondarySurface,
-                                in: RoundedRectangle(cornerRadius: 14))
+                    .frame(minHeight: 32).nestraCard(padding: 12, radius: 14)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }
-            if options.isEmpty || custom.contains(id) {
-                TextField("Write your answer", text: answer, axis: .vertical)
-                    .focused($editing)
-                    .lineLimit(2...6)
-                    .padding(12)
-                    .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14))
+            if options.isEmpty || writing {
+                TextField("Write your answer", text: $answer, axis: .vertical)
+                    .focused($editing).lineLimit(2...6)
+                    .padding(12).background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14))
             } else {
                 Button("Write another answer") {
-                    custom.insert(id)
-                    answer.wrappedValue = ""
+                    writing = true
+                    answer = ""
                     editing = true
                 }
-                .font(.subheadline.weight(.medium))
                 .frame(minHeight: 44)
             }
+        }
+    }
+
+    private var approval: some View {
+        let usingSeam = pair != nil && !custom
+        let text = usingSeam ? inspectedOption?.option ?? "" : answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (usingSeam || (!writing && !options.isEmpty)) && !text.isEmpty ? "Approve \(text) · Face ID" : "Approve answer · Face ID"
+        return VStack(spacing: 10) {
             if text.unicodeScalars.count > 2000 {
                 Text("Shorten your answer to 2,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-            if failure?.id == id {
-                Text(failure?.message ?? "").font(.footnote).foregroundStyle(NestraTheme.rose)
-            }
+            if let failure { Text(failure).font(.footnote).foregroundStyle(NestraTheme.rose) }
             Button {
                 editing = false
-                Task { await submit(current, text) }
+                Task { await submit(text) }
             } label: {
-                if submitting == id {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Label("Confirm & Resume with Face ID", systemImage: "faceid")
-                        .frame(maxWidth: .infinity)
-                }
+                if submitting { ProgressView().frame(maxWidth: .infinity) }
+                else { Label(title, systemImage: "faceid").frame(maxWidth: .infinity) }
             }
-            .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-            .disabled(text.isEmpty || text.unicodeScalars.count > 2000)
+            .buttonStyle(NestraPrimaryButtonStyle())
+            .disabled(preview != nil || text.isEmpty || text.unicodeScalars.count > 2000)
+            Text("Preview does not approve").font(.footnote).foregroundStyle(NestraTheme.muted)
         }
-        .disabled(submitting != nil)
-        .sensoryFeedback(.selection, trigger: custom.contains(id) ? "" : options.first(where: { $0 == text }) ?? "")
     }
 
-    private func submit(_ item: FederatedInboxItem, _ text: String) async {
-        guard submitting == nil, !text.isEmpty, coordinator.inboxItems.contains(item),
+    private func submit(_ text: String) async {
+        guard preview == nil, !submitting, !text.isEmpty, text.unicodeScalars.count <= 2000,
+              coordinator.inboxItems.contains(item), item.node.hasScope("decide"),
               item.deliveryState == .open, coordinator.nodeStatuses[item.node.id]?.online == true else { return }
-        submitting = item.id
+        submitting = true
         failure = nil
-        defer { submitting = nil }
+        defer { submitting = false }
         do {
             let response = try await coordinator.submitDecision(item: item, answer: text, resume: true)
-            answers.removeValue(forKey: item.id)
-            custom.remove(item.id)
-            selectedID = nil
             if response.deliveryState == .committed { NestraHaptics.success() }
+            dismiss()
         } catch {
-            failure = (item.id, mobileMessage(error))
+            failure = mobileMessage(error)
             NestraHaptics.warning()
         }
     }

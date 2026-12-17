@@ -368,7 +368,7 @@ struct ConsultThread: View {
         guard message.modelStatus == "model_unavailable" else { return message.reply }
         // Only translate generated status lines, never the owner's question or code.
         return message.reply.components(separatedBy: "\n").map { line in
-            if line == "Open the Decision Inbox to answer." { return "Open Command to answer." }
+            if line == "Open the Decision Inbox to answer." { return "Open Today to answer." }
             for prefix in ["Last update: ", "Next step: "] where line.hasPrefix(prefix) {
                 return prefix + humanizeRunReason(String(line.dropFirst(prefix.count)))
             }

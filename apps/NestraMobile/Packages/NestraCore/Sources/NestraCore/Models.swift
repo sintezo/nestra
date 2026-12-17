@@ -624,6 +624,7 @@ public struct InterventionPatternSummary: Codable, Sendable, Equatable {
 
 public struct RunDetail: Codable, Sendable {
     public let nodeId: String?
+    public let projectId: String?
     public let runKey: String
     public let hostName: String
     public let runId: String
@@ -656,6 +657,7 @@ public struct RunDetail: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
+        case projectId = "project_id"
         case runKey = "run_key"
         case hostName = "host_name"
         case runId = "run_id"
@@ -682,6 +684,7 @@ public struct RunDetail: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
         runKey = try c.requiredText(.runKey)
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
         runId = try c.requiredText(.runId)
@@ -722,6 +725,7 @@ public struct RunDetail: Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encodeIfPresent(projectId, forKey: .projectId)
         try c.encode(runKey, forKey: .runKey)
         try c.encode(hostName, forKey: .hostName)
         try c.encode(runId, forKey: .runId)
