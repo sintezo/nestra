@@ -70,7 +70,7 @@ public enum NegotiatePresentation {
         switch failure.error.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "model_unavailable", "partners_unavailable":
             return polish
-                ? "Model na Macu brak odpowiedzi — nie udało się przygotować planu."
+                ? "Model na Macu był chwilowo niedostępny — nie udało się przygotować planu."
                 : "The model on your Mac was temporarily unavailable — couldn’t prepare the plan."
         case "budget_exhausted":
             return polish
@@ -241,7 +241,7 @@ public enum NegotiatePresentation {
         case "canonical_plan_failed", "plan_failed":
             mapped = polish ? "Nie udało się zbudować uzgodnionego planu." : "Couldn’t build the agreed plan."
         case "partners_unavailable", "partner_unavailable", "model_unavailable", "unavailable":
-            mapped = polish ? "Partner brak odpowiedzi." : "Partner was temporarily unavailable."
+            mapped = polish ? "Partner był chwilowo niedostępny." : "Partner was temporarily unavailable."
         case "plan_sha256_mismatch":
             mapped = polish ? "Weryfikacja planu się nie zgadzała." : "Plan verification didn’t match."
         case "partner_veto":
