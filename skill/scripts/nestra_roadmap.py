@@ -6,6 +6,7 @@ import argparse
 import ipaddress
 import json
 import re
+import socket
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -82,7 +83,7 @@ def _check_baseline(data: dict, baseline: dict, label: str) -> None:
 
 
 def _hostname(url: str) -> str:
-    """Compare hosts independently of scheme, port, case and DNS trailing dot."""
+    """Compare hosts independently of scheme, port, case, IPv4/IPv6 encoding and DNS trailing dot."""
     parsed = urlsplit(url)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname
             or re.search(r"[\s\\\x00-\x1f]", url)):
@@ -91,10 +92,38 @@ def _hostname(url: str) -> str:
     _ = parsed.port
     host = parsed.hostname.encode("idna").decode("ascii").lower().rstrip(".")
     if ":" in host:
-        return str(ipaddress.IPv6Address(host))
+        v6 = ipaddress.IPv6Address(host)
+        return str(v6.ipv4_mapped) if v6.ipv4_mapped is not None else str(v6)
     if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*", host):
         raise ValueError("invalid reference url hostname")
+    labels = host.split(".")
+    if labels and all(re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", part) for part in labels):
+        try:
+            return socket.inet_ntoa(socket.inet_aton(host))
+        except OSError as exc:
+            raise ValueError(f"invalid IPv4 reference hostname: {host!r}") from exc
     return host
+
+
+_NON_DRAG_ALT_RE = re.compile(
+    r"\b(tap\w*|click\w*|button\w*|toggle\w*|segment\w*|switch\w*|picker\w*|"
+    r"keyboard|arrow\w*|tab key|shortcut\w*|hotkey\w*|voiceover|talkback|assistive|"
+    r"single[\s-]*pointer|stepper\w*|menu\w*|radio\w*|"
+    r"przycisk\w*|przełącznik\w*|stuknięci\w*|klik\w*|klawiatur\w*|strzałk\w*|"
+    r"wybór|wybierz|pojedyncz\w*)\b"
+)
+
+
+def _validate_accessible_alternative(value: object, field: str, *, gesture: str | None = None) -> str:
+    text = _text(value, field).strip()
+    norm = " ".join(text.casefold().split())
+    if gesture is not None and norm == " ".join(gesture.casefold().split()):
+        raise ValueError(f"{field} must provide a non-drag alternative, not repeat gesture")
+    if not _NON_DRAG_ALT_RE.search(norm):
+        raise ValueError(
+            f"{field} must specify a concrete non-drag single-pointer, keyboard, or assistive control"
+        )
+    return text
 
 
 def _clean_fields(obj: dict, *keys: str) -> dict:
@@ -140,15 +169,22 @@ def validate_research(data: dict, *, baseline: dict | None = None) -> dict:
             raise ValueError("unknown sacred_cows_removed projection")
         removals.append(removal)
     vision["sacred_cows_removed"] = removals
-    vision["bespoke_signature_object"] = _clean_fields(
+    sig = _clean_fields(
         vision.get("bespoke_signature_object"), "name", "object", "gesture", "data_binding", "accessible_alternative",
     )
+    sig["accessible_alternative"] = _validate_accessible_alternative(
+        sig["accessible_alternative"],
+        "vision.bespoke_signature_object.accessible_alternative",
+        gesture=sig["gesture"],
+    )
+    vision["bespoke_signature_object"] = sig
     return {**data, "references": references, "vision": vision}
 
 
 def _validate_directions(target: dict, baseline: dict, research: dict) -> set[str]:
     """Return only the projections changed by the chosen direction."""
     fingerprints, chosen_changes = set(), set()
+    sig_gesture = research["vision"]["bespoke_signature_object"]["gesture"]
     for proto in target["direction_prototypes"]:
         structure = validate_journey_structure(proto.get("journey_structure"))
         diff = compare_journey_structures(baseline["journey_structure"], structure)
@@ -161,7 +197,11 @@ def _validate_directions(target: dict, baseline: dict, research: dict) -> set[st
         if proto["id"] == target["chosen_direction_id"]:
             chosen_changes = changed
         validate_contrast_pairs(proto.get("contrast_pairs"), require_themes=REQUIRED_THEMES)
-        _fields(proto, "accessible_alternative")
+        _validate_accessible_alternative(
+            proto.get("accessible_alternative"),
+            f"{proto['id']}.accessible_alternative",
+            gesture=sig_gesture,
+        )
         _fields(proto.get("buildability"), "data_source", "implementation_mechanism", "fallback_when_missing", "behavior_test")
     claimed = {r["projection"] for r in research["vision"]["sacred_cows_removed"]}
     if claimed - chosen_changes:
@@ -216,9 +256,11 @@ def validate_target(data: dict, *, baseline: dict | None = None, research: dict 
 _COSMETIC = re.compile(
     r"\b(colou?rs?|recolou?r\w*|palettes?|hues?|gradients?|backgrounds?|borders?|radius|radii|"
     r"round(?:ed|ing)? corners?|paddings?|margins?|spacing|gaps?|fonts?|typeface|typography|"
-    r"shadows?|tints?|opacity|strokes?|cosmetic|restyl\w*|reskin\w*|cień|tł(?:o|a|u|em)|tle|"
+    r"(?:text|font|type|icon)\s+sizes?|line\s+height|letter\s+spacing|icons?|iconography|"
+    r"glyphs?|shadows?|tints?|opacity|strokes?|cosmetic|restyl\w*|reskin\w*|cień|tł(?:o|a|u|em)|tle|"
+    r"(?:rozmiar|wielkoś\w*)\s+(?:tekstu|czcionk\w*|pisma|ikon\w*)|"
     r"(?:kolor|barw|palet|czcionk|obramow|cieni|zaokrągl|odstęp|margines|przemalow|"
-    r"kosmetyczn|motyw|gradient|typografi)\w*)\b"
+    r"kosmetyczn|motyw|gradient|typografi|ikon|piktogram|interlini)\w*)\b"
 )
 _STRUCTURE = re.compile(
     r"\b(information architecture|ia|hierarchy|flows?|workflows?|navigation|layout|states?|"
@@ -283,6 +325,8 @@ def _ordered_initiatives(
                 raise ValueError(f"roadmap {key} mismatch")
         if data["target_sha256"] != canonical_sha256(target):
             raise ValueError("roadmap target_sha256 mismatch")
+    elif research is not None:
+        validate_research(research, baseline=baseline)
     items = _items(data, "initiatives")
     seen = set()
     for item in items:
@@ -299,10 +343,15 @@ def _ordered_initiatives(
             _strings(item, key)
         for key in ("preserve", "dependencies", "risk"):
             _strings(item, key, 0)
-        if changes is not None:
-            unsupported = set(_strings(item, "changed_projections")) - changes
-            if unsupported:
-                raise ValueError(f"{item['id']}: unsupported changed_projections: {sorted(unsupported)}")
+        if "changed_projections" in item or changes is not None:
+            declared = set(_strings(item, "changed_projections"))
+            unknown_proj = declared - set(JOURNEY_PROJECTIONS)
+            if unknown_proj:
+                raise ValueError(f"{item['id']}: unknown changed_projections: {sorted(unknown_proj)}")
+            if changes is not None:
+                unsupported = declared - changes
+                if unsupported:
+                    raise ValueError(f"{item['id']}: unsupported changed_projections: {sorted(unsupported)}")
         if finding_ids is not None:
             missing = set(item["finding_ids"]) - finding_ids
             if missing:

@@ -12,6 +12,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import nestra_baseline as nb
+import nestra_roadmap as rm
 import nestra_run as nr
 
 
@@ -236,6 +237,69 @@ class TestRunnerResearchBinding(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             nr.normalize_and_validate_plan(_minimal_plan(research_sha="not-a-sha"))
+
+        # Strict JSON type checks: int and explicit null must fail closed
+        plan_int = _minimal_plan(research_sha=None)
+        plan_int["product_upgrade"]["research_sha256"] = 10**63
+        with self.assertRaises(ValueError):
+            nr.normalize_and_validate_plan(plan_int)
+
+        plan_null = _minimal_plan(research_sha=None)
+        plan_null["product_upgrade"]["research_sha256"] = None
+        with self.assertRaises(ValueError):
+            nr.normalize_and_validate_plan(plan_null)
+
+
+class TestV0181ChallengeRegressions(unittest.TestCase):
+    def test_ipv4_equivalent_hosts_collapse_in_research_gate(self) -> None:
+        self.assertEqual(rm._hostname("https://192.0.2.1/a"), rm._hostname("https://192.0.2.001/b"))
+        self.assertEqual(rm._hostname("https://192.0.2.1/a"), rm._hostname("https://[::ffff:192.0.2.1]/c"))
+
+    def test_drag_only_accessible_alternative_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            rm._validate_accessible_alternative("Drag to compare", "alt", gesture="Drag to compare")
+        with self.assertRaises(ValueError):
+            rm._validate_accessible_alternative("Swipe left or right", "alt", gesture="Drag handle")
+        self.assertEqual(
+            rm._validate_accessible_alternative("Toggle buttons A/B and arrow keys", "alt", gesture="Drag handle"),
+            "Toggle buttons A/B and arrow keys",
+        )
+
+    def test_multilingual_cosmetic_wave1_phrases_rejected(self) -> None:
+        for phrase in (
+            "Change only the text size",
+            "Zmień jedynie rozmiar tekstu",
+            "Zmień ikony nawigacji i kolor tła",
+        ):
+            self.assertTrue(rm.is_cosmetic_only_change(phrase), f"Expected cosmetic-only rejection for: {phrase}")
+
+    def test_roadmap_rejects_unknown_changed_projections_without_target(self) -> None:
+        roadmap = {
+            "schema_version": 1,
+            "baseline_id": "base-v0181",
+            "baseline_sha256": "1" * 64,
+            "target_sha256": "2" * 64,
+            "initiatives": [
+                {
+                    "id": "init-1",
+                    "wave": 1,
+                    "vertical_slice": True,
+                    "title": "Replace 4-tab bar",
+                    "target_principle": "Visual first",
+                    "structural_change": "Replace 4-tab navigation with single canvas and stack",
+                    "expected_delta": "Remove 2 taps",
+                    "effort": "M",
+                    "finding_ids": ["f1"],
+                    "affected_journeys": ["core"],
+                    "acceptance_checks": ["test_core"],
+                    "evidence_required": ["light/dark png"],
+                    "changed_projections": ["palette"],
+                    "target_dimension_jumps": {"information_architecture": ["FUNCTIONAL_GENERIC", "COHESIVE"]},
+                }
+            ],
+        }
+        with self.assertRaises(ValueError):
+            rm.validate_roadmap(roadmap)
 
     def test_replan_forbids_mutating_or_dropping_research_sha256(self) -> None:
         base_plan = nr.normalize_and_validate_plan(_minimal_plan(research_sha="a" * 64))
