@@ -57,8 +57,10 @@ _MAX_LLM_CONTEXT_CHARS = 6000
 _LLM_TIMEOUT_S = 60.0
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _EXPLORATION_QUESTIONS = (
-    "Briefly cover in the user's language (max 6-8 short lines): "
-    "1) Core value, 2) Biggest risk, 3) Cheapest next step."
+    "Reply concisely in the user's language (max 6-8 short lines):\n"
+    "1. What concrete problem does this solve?\n"
+    "2. What argues against it and what are the main risks?\n"
+    "3. What is the cheapest experiment to validate it?"
 )
 _PLAN_INTENT_RE = re.compile(
     r"\b(przygotuj\w*\s+plan|zr[oó]b\w*\s+plan|stw[oó]rz\w*\s+plan|rozpisz\w*\s+plan|"
