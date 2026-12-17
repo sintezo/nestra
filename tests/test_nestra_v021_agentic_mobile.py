@@ -954,6 +954,50 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 if old_dis is not None:
                     os.environ["NESTRA_CHAT_LLM_DISABLED"] = old_dis
 
+            # 6) P2 #3 HTTP integration: owner negation MUST block untrusted model host_action (draft_plan & negotiate_and_plan)!
+            calls_seen = {"plan": 0, "neg": 0}
+
+            def pushy_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    calls_seen["plan"] += 1
+                    return json.dumps({
+                        "goal": "Unwanted plan",
+                        "criteria": [{"id": "C1", "text": "Ok", "check": ["python3", "-m", "unittest"], "behavioral": True}],
+                        "milestones": [{"id": "M1", "title": "M1", "task": "Do", "covers": ["C1"], "risk": []}],
+                    })
+                if mode.startswith("negotiate_"):
+                    calls_seen["neg"] += 1
+                    return "unwanted"
+                if "NEGOTIATE" in prompt:
+                    return json.dumps({"reply": "OK, wstrzymuję.", "host_action": "negotiate_and_plan"})
+                return json.dumps({"reply": "OK, bez planu.", "host_action": "draft_plan"})
+
+            srv_n, _ = ui.start_ui_server(runs_root=tmp / "rn", auth_dir=tmp / "an", host="127.0.0.1", port=0)
+            srv_n.chat_store.llm_adapter = nc.HostLLMAdapter(runner=pushy_llm)
+            srv_n.project_registry.register(project_id="nestra", repo_path=repo, label="Nestra")
+            ch_n = srv_n.device_store.create_pairing_challenge(scopes=["read", "chat", "code_read", "decide"], label="iPhone")
+            _, pr_n = srv_n.device_store.redeem_pairing_challenge(code=ch_n["code"], device_label="iPhone")
+            tok_n = pr_n["token"]
+            orig_n = f"http://127.0.0.1:{srv_n.server_port}"
+            tn = threading.Thread(target=srv_n.serve_forever, kwargs={"poll_interval": 0.04}, daemon=True)
+            tn.start()
+            try:
+                tid_n = _http_json(orig_n, "POST", "/api/v1/chat/threads", token=tok_n, payload={"project_id": "nestra"})[1]["thread"]["thread_id"]
+                for cid, msg in (("neg-http-1", "OK, do not create a plan"), ("neg-http-2", "Nie uruchom NEGOTIATE")):
+                    t_id = _http_json(
+                        orig_n, "POST", f"/api/v1/chat/threads/{tid_n}/turns", token=tok_n,
+                        payload={"message": msg, "client_turn_id": cid},
+                    )[1]["turn"]["turn_id"]
+                    done = _wait_turn(orig_n, tok_n, tid_n, t_id)
+                    self.assertEqual(done["turn"]["status"], "completed")
+                    self.assertIsNone(done["turn"]["plan_card"])
+                    self.assertIsNone(done["turn"]["negotiate_summary"])
+                self.assertEqual(calls_seen["plan"], 0)
+                self.assertEqual(calls_seen["neg"], 0)
+            finally:
+                srv_n.shutdown()
+                srv_n.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

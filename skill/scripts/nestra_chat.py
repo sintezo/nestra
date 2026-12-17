@@ -2032,9 +2032,13 @@ class ChatAndDraftStore:
                         return
 
                     clean_reply = _trim_cleanly(guard.scrub_text(str(env_res["reply"])), _MAX_MESSAGE_CHARS)
-                    host_action = env_res.get("host_action")
-                    if host_action is None and _wants_plan_card(content, intent):
-                        host_action = "draft_plan"
+                    # Owner negation ALWAYS overrides untrusted model-returned host_action!
+                    if nat.is_negated_request(content):
+                        host_action = None
+                    else:
+                        host_action = env_res.get("host_action")
+                        if host_action is None and _wants_plan_card(content, intent):
+                            host_action = "draft_plan"
 
                     if host_action == "negotiate_and_plan" and eff_pid and eff_puid and repo_path is not None and not _stopped():
                         _run_negotiate_flow(content)
