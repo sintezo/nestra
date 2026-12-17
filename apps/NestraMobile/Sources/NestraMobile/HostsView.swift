@@ -102,12 +102,13 @@ private struct HostsView: View {
     private func hostCard(_ node: PairedNodeConfig) -> some View {
         let status = coordinator.nodeStatuses[node.id]
         let online = status?.online == true
+        let locked = status?.unauthorized == true
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: "desktopcomputer").foregroundStyle(NestraTheme.cyan)
                 Text(node.displayName).font(.headline)
                 Spacer()
-                Text(online ? "Online" : status?.errorMessage == nil ? "Connecting" : "Offline")
+                Text(locked ? "Locked" : online ? "Online" : status?.errorMessage == nil ? "Connecting" : "Offline")
                     .font(NestraTheme.Typography.label)
                     .foregroundStyle(online ? NestraTheme.emerald : NestraTheme.amber)
             }
@@ -115,16 +116,37 @@ private struct HostsView: View {
                 Text("Last update \(date.formatted(date: .abbreviated, time: .shortened))")
                     .font(.footnote).foregroundStyle(NestraTheme.muted)
             }
-            Text(pairingAccess(node.scopes)).font(.subheadline)
-            pushStatus(node)
-                .font(.footnote.weight(.medium))
-                .task(id: node) { _ = try? await coordinator.fetchPushStatus(on: node) }
+            if locked {
+                Label("Access revoked. Pair this device with your Mac again.", systemImage: "lock.fill")
+                    .foregroundStyle(NestraTheme.amber)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Permissions granted by your Mac").font(.footnote).foregroundStyle(NestraTheme.muted)
+                    Text(node.roleTitle).font(.headline)
+                    ForEach(node.scopes.filter(node.hasScope), id: \.self) { scope in
+                        Label(pairingAccess([scope]), systemImage: "checkmark")
+                    }
+                    if online, let message = status?.errorMessage {
+                        Text(message).font(.footnote).foregroundStyle(NestraTheme.amber)
+                    }
+                    Button("Refresh permissions", systemImage: "arrow.clockwise") {
+                        Task {
+                            let notes = await coordinator.refreshNode(node)
+                            await LocalNotificationBridge.postZeroContent(notes)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+                pushStatus(node)
+                    .font(.footnote.weight(.medium))
+                    .task(id: node) { _ = try? await coordinator.fetchPushStatus(on: node) }
+            }
             Divider()
             DisclosureGroup("Diagnostics") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(node.origin)
                     Text("Mac ID: \(node.nodeId)")
-                    Text("Access: \(node.scopes.joined(separator: ", "))")
+                    if !locked { Text("Access: \(node.scopes.joined(separator: ", "))") }
                     if let version = status?.version { Text("Version: \(version)") }
                     ForEach(coordinator.draftsByNode[node.id] ?? []) { plan in
                         Text("\(plan.goal) · \(plan.draftId)")
@@ -175,6 +197,7 @@ func mobileMessage(_ error: Error) -> String? {
     case .biometricsUnavailable: "Enable Face ID or Touch ID on this device to continue."
     case .biometricsFailed: "Verification didn’t finish. Try again when ready."
     case .unauthorized, .missingToken: "Pair this device with your Mac again."
+    case .permissionsChanged: "Your Mac updated this device’s permissions."
     case .forbidden: "Your Mac hasn’t granted this device permission for that action."
     case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
     case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."

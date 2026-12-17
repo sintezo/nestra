@@ -34,7 +34,11 @@ struct PlanPreview: View {
         let phase = coordinator.lifecyclePhase(for: current)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let node = coordinator.nodes.first(where: { $0.id == draft.nodeId }) {
+                if coordinator.nodeStatuses[draft.nodeId]?.unauthorized == true {
+                    ContentUnavailableView("Plan locked", systemImage: "lock")
+                } else if let node = coordinator.nodes.first(where: { $0.id == draft.nodeId }), !node.canViewDrafts {
+                    ContentUnavailableView("Plan access required", systemImage: "lock")
+                } else if let node = coordinator.nodes.first(where: { $0.id == draft.nodeId }) {
                     HStack {
                         StatusPill(status: phase.badgeStatus(online: coordinator.nodeStatuses[node.id]?.online == true))
                         Spacer()

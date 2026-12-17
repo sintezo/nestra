@@ -4,6 +4,7 @@ import Observation
 public struct NodeRuntimeStatus: Identifiable, Sendable {
     public var id: String { node.nodeId }
     public let node: PairedNodeConfig
+    public var unauthorized = false
     public var online: Bool
     public var version: String?
     public var lastUpdated: Date?
@@ -100,6 +101,7 @@ public final class NestraCoordinator {
     public private(set) var isRefreshing: Bool = false
     public var lastError: String?
 
+    @ObservationIgnored private var reconcilingAccess: Set<String> = []
     private var nodeRefreshGeneration: [String: Int] = [:]
     private var draftFetchGeneration: [String: Int] = [:]
     private var ideaFetchGeneration: [String: Int] = [:]
@@ -185,11 +187,50 @@ public final class NestraCoordinator {
     }
     #endif
 
+    /// Permission snapshots can change without replacing a pairing. Never follow a
+    /// saved selection across a change of origin, device or pairing timestamp.
+    public func currentNode(for node: PairedNodeConfig) -> PairedNodeConfig? {
+        nodes.first { $0.samePairing(as: node) }
+    }
+
+    private func isCurrent(_ node: PairedNodeConfig) -> Bool {
+        nodes.contains(node) && nodeStatuses[node.id]?.unauthorized != true
+    }
+
+    private func handleAccessChange(_ error: NestraError, for pairing: PairedNodeConfig) async {
+        guard let node = currentNode(for: pairing), isCurrent(node) else { return }
+        switch error {
+        case .unauthorized, .missingToken:
+            nodeRefreshGeneration[node.id, default: 0] += 1
+            var locked = NodeRuntimeStatus(node: node, errorMessage: error.localizedDescription)
+            locked.unauthorized = true
+            nodeStatuses[node.id] = locked
+            clients[node.id] = nil
+            pushStatuses[node.id] = nil
+            purgeContent(for: node)
+            await cache.clear(nodeId: node.id, generation: nodeRefreshGeneration[node.id])
+        case .forbidden, .permissionsChanged:
+            // A denied refresh endpoint may itself report 403. Reconcile at most once.
+            guard reconcilingAccess.insert(node.id).inserted else { return }
+            defer { reconcilingAccess.remove(node.id) }
+            // The observing screen may disappear as soon as permissions are published.
+            // Finish fetching allowed summaries even if its stream has been cancelled.
+            _ = await Task { await self.refreshNode(node) }.value
+            if case .forbidden = error, let live = currentNode(for: node), isCurrent(live) {
+                nodeStatuses[node.id]?.online = true
+                nodeStatuses[node.id]?.usingOfflineCache = false
+                nodeStatuses[node.id]?.errorMessage = "Your Mac hasn’t granted permission for that action."
+            }
+        default: break
+        }
+    }
+
     public func client(for node: PairedNodeConfig) throws -> NestraAPIClient {
         #if targetEnvironment(simulator)
         guard !(metadataStore is PreviewStore) else { throw NestraError.forbidden("Read-only preview") }
         #endif
-        guard nodes.contains(node) else { throw NestraError.forbidden("Unknown or replaced pairing") }
+        guard currentNode(for: node) != nil else { throw NestraError.forbidden("Unknown or replaced pairing") }
+        guard nodeStatuses[node.id]?.unauthorized != true else { throw NestraError.unauthorized("session_locked") }
         if let existing = clients[node.nodeId], existing.approvedOrigin == node.origin {
             return existing
         }
@@ -198,7 +239,9 @@ public final class NestraCoordinator {
             origin: node.origin,
             tokenStore: tokenStore,
             allowHTTPLoopback: allowHTTPLoopback
-        )
+        ) { [weak self] error in
+            await self?.handleAccessChange(error, for: node)
+        }
         clients[node.nodeId] = created
         return created
     }
@@ -214,24 +257,27 @@ public final class NestraCoordinator {
             tokenStore: tokenStore,
             allowHTTPLoopback: allowHTTPLoopback
         )
+        nodeRefreshGeneration[paired.id, default: 0] += 1
+        purgeContent(for: paired)
         nodes.removeAll { $0.nodeId == paired.nodeId }
         nodes.append(paired)
         metadataStore.saveNodes(nodes)
         clients.removeValue(forKey: paired.nodeId)
         nodeStatuses[paired.nodeId] = NodeRuntimeStatus(node: paired, online: true, lastUpdated: Date())
         pushStatuses[paired.id] = nil
+        await cache.clear(nodeId: paired.id, generation: nodeRefreshGeneration[paired.id])
         async let registration: Void = registerCachedPushToken(on: paired)
         await refreshAll()
         await registration
-        return paired
+        return currentNode(for: paired) ?? paired
     }
 
     public func removeNode(_ node: PairedNodeConfig) async {
-        guard nodes.contains(node), removingNodes.insert(node.id).inserted else { return }
+        guard currentNode(for: node) != nil, removingNodes.insert(node.id).inserted else { return }
         defer { removingNodes.remove(node.id) }
         // Keep the pairing credential until the host has had a chance to unregister this device.
         _ = try? await unregisterPushToken(on: node)
-        guard nodes.contains(node) else { return }
+        guard currentNode(for: node) != nil else { return }
         do {
             try tokenStore.deleteToken(for: node.nodeId)
         } catch {
@@ -242,24 +288,36 @@ public final class NestraCoordinator {
         clients.removeValue(forKey: node.nodeId)
         nodes.removeAll { $0.nodeId == node.nodeId }
         nodeStatuses.removeValue(forKey: node.nodeId)
-        runsByNode.removeValue(forKey: node.nodeId)
-        inboxByNode.removeValue(forKey: node.nodeId)
-        projectsByNode.removeValue(forKey: node.nodeId)
-        draftsByNode.removeValue(forKey: node.nodeId)
-        unavailableDraftNodes.remove(node.nodeId)
-        nodeRefreshGeneration.removeValue(forKey: node.nodeId)
-        draftFetchGeneration.removeValue(forKey: node.nodeId)
-        let prefix = "\(node.nodeId)::"
-        ideasByProject = ideasByProject.filter { !$0.key.hasPrefix(prefix) }
-        ideaCaptureMutedByProject = ideaCaptureMutedByProject.filter { !$0.key.hasPrefix(prefix) }
-        ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
-        knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
-        approvedDraftRunKeys = approvedDraftRunKeys.filter { !$0.key.hasPrefix(prefix) }
-        submittedDecisions = submittedDecisions.filter { $0.value.nodeId != node.nodeId }
-        recentlyCommittedDecisions.removeAll { $0.nodeId == node.nodeId }
+        nodeRefreshGeneration[node.id, default: 0] += 1
+        purgeContent(for: node)
         metadataStore.saveNodes(nodes)
+        await cache.clear(nodeId: node.id, generation: nodeRefreshGeneration[node.id])
+    }
+
+    private func purgeContent(for node: PairedNodeConfig, retainAllowed: Bool = false) {
+        let prefix = "\(node.id)::"
+        if !retainAllowed || !node.hasScope("read") {
+            runsByNode[node.id] = nil
+            projectsByNode[node.id] = nil
+            ideasByProject = ideasByProject.filter { !$0.key.hasPrefix(prefix) }
+            ideaCaptureMutedByProject = ideaCaptureMutedByProject.filter { !$0.key.hasPrefix(prefix) }
+            ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
+            knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
+        }
+        if !retainAllowed || !node.hasScope("decide") {
+            inboxByNode[node.id] = nil
+            submittedDecisions = submittedDecisions.filter { $0.value.nodeId != node.id }
+            recentlyCommittedDecisions.removeAll { $0.nodeId == node.id }
+        }
+        // Reload plan content after any downgrade, preserving approval evidence
+        // only if this device still has access to plans.
+        draftsByNode[node.id] = nil
+        unavailableDraftNodes.remove(node.id)
+        draftFetchGeneration[node.id, default: 0] += 1
+        if !retainAllowed || !node.canViewDrafts {
+            approvedDraftRunKeys = approvedDraftRunKeys.filter { !$0.key.hasPrefix(prefix) }
+        }
         rebuildFederatedLists()
-        await cache.clear(nodeId: node.nodeId)
     }
 
     /// Independent per-node foreground polling loop so a slow host NEVER delays healthy hosts' refresh cadence!
@@ -273,12 +331,11 @@ public final class NestraCoordinator {
             for t in activeNodeTasks.values { t.cancel() }
         }
         while !Task.isCancelled {
-            let currentPairings = Set(nodes)
-            for (pairing, task) in activeNodeTasks where !currentPairings.contains(pairing) {
+            for (pairing, task) in activeNodeTasks where currentNode(for: pairing) == nil {
                 task.cancel()
                 activeNodeTasks.removeValue(forKey: pairing)
             }
-            for node in nodes where activeNodeTasks[node] == nil {
+            for node in nodes where !activeNodeTasks.keys.contains(where: node.samePairing) {
                 let targetNode = node
                 activeNodeTasks[node] = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
@@ -297,15 +354,16 @@ public final class NestraCoordinator {
 
     /// Refresh drafts for a specific node with a monotonic generation guard so stale async responses are discarded.
     public func refreshDrafts(for node: PairedNodeConfig) async {
+        guard let node = currentNode(for: node), isCurrent(node), node.canViewDrafts else { return }
         let nextGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
         draftFetchGeneration[node.nodeId] = nextGen
         do {
             let fetched = try await client(for: node).listDrafts()
-            guard nodes.contains(node), draftFetchGeneration[node.id] == nextGen else { return }
+            guard isCurrent(node), draftFetchGeneration[node.id] == nextGen else { return }
             unavailableDraftNodes.remove(node.id)
             draftsByNode[node.id] = normalizeDrafts(fetched, for: node.id)
         } catch {
-            if nodes.contains(node), draftFetchGeneration[node.id] == nextGen, !Task.isCancelled {
+            if isCurrent(node), draftFetchGeneration[node.id] == nextGen, !Task.isCancelled {
                 unavailableDraftNodes.insert(node.id)
             }
         }
@@ -346,101 +404,103 @@ public final class NestraCoordinator {
     /// Refresh a single node and immediately publish its updated state + authoritative decision commitments.
     @discardableResult
     public func refreshNode(_ node: PairedNodeConfig) async -> [ZeroContentNotificationPayload] {
-        guard nodes.contains(node) else { return [] }
-        let apiOpt = try? client(for: node)
-        let cacheRef = self.cache
-        let refreshGen = (nodeRefreshGeneration[node.nodeId] ?? 0) + 1
-        nodeRefreshGeneration[node.nodeId] = refreshGen
-        let draftGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
-        draftFetchGeneration[node.nodeId] = draftGen
-        let res = await Self.fetchSingleNodeOffMain(node: node, api: apiOpt, cache: cacheRef)
-        return await applyNodeFetchResult(
-            node: res.node,
-            api: apiOpt,
-            status: res.status,
-            runs: res.runs,
-            inbox: res.inbox,
-            projects: res.projects,
-            drafts: res.drafts,
-            refreshGen: refreshGen,
-            draftGen: draftGen
-        )
+        guard var node = currentNode(for: node), isCurrent(node) else { return [] }
+        let id = node.id
+        nodeRefreshGeneration[id, default: 0] += 1
+        let generation = nodeRefreshGeneration[id, default: 0]
+        draftFetchGeneration[id, default: 0] += 1
+        var draftGen = draftFetchGeneration[id, default: 0]
+        do {
+            let api = try client(for: node)
+            let version: String?
+            do {
+                let info = try await api.fetchNodeInfo()
+                guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
+                if let device = info.deviceId, device != node.deviceId {
+                    throw NestraError.decodingFailed("Mac returned a different paired device")
+                }
+                version = info.version
+                let revision = info.permissionsRevision ?? node.permissionsRevision
+                let credential = info.credentialGeneration ?? node.credentialGeneration
+                guard credential >= node.credentialGeneration,
+                      credential > node.credentialGeneration || revision >= node.permissionsRevision else { return [] }
+                let updated = node.withUpdatedPermissions(
+                    scopes: info.scopes ?? node.scopes, role: info.role ?? (info.scopes == nil ? node.role : nil),
+                    permissionsRevision: revision, credentialGeneration: credential
+                )
+                if updated != node, let index = nodes.firstIndex(of: node) {
+                    let sameCredential = credential == node.credentialGeneration
+                    let lostAccess = !sameCredential || !Set(node.scopes).isSubset(of: updated.scopes)
+                    node = updated
+                    nodes[index] = updated
+                    metadataStore.saveNodes(nodes)
+                    nodeStatuses[id] = NodeRuntimeStatus(node: updated, online: true, version: version)
+                    if lostAccess {
+                        purgeContent(for: updated, retainAllowed: sameCredential)
+                        draftGen = draftFetchGeneration[id, default: 0]
+                        await cache.clear(nodeId: id, generation: generation)
+                    } else {
+                        rebuildFederatedLists()
+                    }
+                }
+            } catch NestraError.httpError(404, _) {
+                version = try await api.fetchHealth().version
+            }
+            guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
+            let fetchInbox = node.hasScope("decide")
+            let fetchDrafts = node.canViewDrafts
+            async let runs = api.fetchRuns()
+            async let inbox = fetchInbox ? api.fetchInbox() : []
+            async let projects = api.fetchProjects()
+            async let drafts = fetchDrafts ? try? api.listDrafts() : nil
+            let snapshot = try await (runs, inbox, projects, drafts)
+            return await applyNodeFetchResult(
+                node: node, api: api,
+                status: NodeRuntimeStatus(node: node, online: true, version: version, lastUpdated: Date()),
+                runs: snapshot.0, inbox: snapshot.1, projects: snapshot.2, drafts: snapshot.3,
+                refreshGen: generation, draftGen: draftGen
+            )
+        } catch is CancellationError {
+            return []
+        } catch {
+            guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
+            switch error as? NestraError {
+            case .unauthorized, .missingToken:
+                return [] // The client's access callback has already locked this pairing.
+            case .forbidden, .nodeMismatch, .decodingFailed, .redirectBlocked:
+                nodeStatuses[id] = NodeRuntimeStatus(node: node, online: true, errorMessage: error.localizedDescription)
+                purgeContent(for: node)
+                await cache.clear(nodeId: id, generation: generation)
+                return []
+            default:
+                let cached = await cache.load(nodeId: id)
+                let status = NodeRuntimeStatus(node: node, lastUpdated: cached?.updatedAt,
+                                               usingOfflineCache: cached != nil, errorMessage: error.localizedDescription)
+                return await applyNodeFetchResult(
+                    node: node, api: nil, status: status, runs: cached?.runs ?? [],
+                    inbox: node.hasScope("decide") ? cached?.inbox ?? [] : [],
+                    projects: cached?.projects ?? [], drafts: nil, refreshGen: generation, draftGen: draftGen
+                )
+            }
+        }
     }
 
-    /// Parallel federated refresh across all paired nodes; publishes each host incrementally so slow/offline hosts NEVER block healthy hosts.
+    /// Publish each host independently through the same guarded path used by foreground polling.
     @discardableResult
     public func refreshAll() async -> [ZeroContentNotificationPayload] {
         #if targetEnvironment(simulator)
         guard !(metadataStore is PreviewStore) else { return [] }
         #endif
-        guard !nodes.isEmpty else {
-            runsByNode.removeAll()
-            inboxByNode.removeAll()
-            runs = []
-            inboxItems = []
-            return []
-        }
         isRefreshing = true
         defer { isRefreshing = false }
-
-        let currentNodes = nodes
-        var prepared: [(PairedNodeConfig, NestraAPIClient?, Int, Int)] = []
-        for node in currentNodes {
-            let rGen = (nodeRefreshGeneration[node.nodeId] ?? 0) + 1
-            nodeRefreshGeneration[node.nodeId] = rGen
-            let dGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
-            draftFetchGeneration[node.nodeId] = dGen
-            prepared.append((node, try? client(for: node), rGen, dGen))
-        }
-        let cacheRef = self.cache
-
-        struct NodeFetchOutcome: Sendable {
-            let node: PairedNodeConfig
-            let api: NestraAPIClient?
-            let status: NodeRuntimeStatus
-            let runs: [RunSummary]
-            let inbox: [InboxItem]
-            let projects: [RegisteredProject]
-            let drafts: [PlanDraft]?
-            let refreshGen: Int
-            let draftGen: Int
-        }
-
-        var newNotifications: [ZeroContentNotificationPayload] = []
-        await withTaskGroup(of: NodeFetchOutcome.self) { group in
-            for (node, apiOpt, rGen, dGen) in prepared {
-                group.addTask {
-                    let res = await Self.fetchSingleNodeOffMain(node: node, api: apiOpt, cache: cacheRef)
-                    return NodeFetchOutcome(
-                        node: res.node,
-                        api: apiOpt,
-                        status: res.status,
-                        runs: res.runs,
-                        inbox: res.inbox,
-                        projects: res.projects,
-                        drafts: res.drafts,
-                        refreshGen: rGen,
-                        draftGen: dGen
-                    )
-                }
+        return await withTaskGroup(of: [ZeroContentNotificationPayload].self) { group in
+            for node in nodes {
+                group.addTask { await self.refreshNode(node) }
             }
-            for await out in group {
-                let alerts = await applyNodeFetchResult(
-                    node: out.node,
-                    api: out.api,
-                    status: out.status,
-                    runs: out.runs,
-                    inbox: out.inbox,
-                    projects: out.projects,
-                    drafts: out.drafts,
-                    refreshGen: out.refreshGen,
-                    draftGen: out.draftGen
-                )
-                newNotifications.append(contentsOf: alerts)
-            }
+            var alerts: [ZeroContentNotificationPayload] = []
+            for await batch in group { alerts.append(contentsOf: batch) }
+            return alerts
         }
-
-        return newNotifications
     }
 
     private func applyNodeFetchResult(
@@ -456,7 +516,7 @@ public final class NestraCoordinator {
     ) async -> [ZeroContentNotificationPayload] {
         // Guard the entire node snapshot against out-of-order delayed responses so older state
         // can NEVER overwrite newer `RUNNING`/`COMPLETED` runs, offline cache, or draft lifecycle!
-        guard nodes.contains(node), nodeRefreshGeneration[node.nodeId] == refreshGen else {
+        guard isCurrent(node), nodeRefreshGeneration[node.nodeId] == refreshGen else {
             return []
         }
         if status.online, nodeStatuses[node.id]?.online != true, cachedPushToken != nil,
@@ -468,7 +528,7 @@ public final class NestraCoordinator {
         inboxByNode[node.nodeId] = nodeInbox
         reconcileProjectIdeaIdentities(nodeId: node.nodeId, incomingProjects: nodeProjects)
         projectsByNode[node.nodeId] = nodeProjects
-        if status.online, draftFetchGeneration[node.id] == draftGen {
+        if status.online, node.canViewDrafts, draftFetchGeneration[node.id] == draftGen {
             if let nodeDrafts {
                 unavailableDraftNodes.remove(node.id)
                 draftsByNode[node.id] = normalizeDrafts(nodeDrafts, for: node.id)
@@ -487,6 +547,7 @@ public final class NestraCoordinator {
             try? await cache.save(snapshot, generation: refreshGen)
         }
 
+        guard isCurrent(node), nodeRefreshGeneration[node.id] == refreshGen else { return [] }
         if status.online, let api {
             let openKeysOnNode = Set(nodeInbox.map {
                 decisionKey(nodeId: node.nodeId, runKey: $0.runKey, questionId: $0.openQuestion.questionId, seq: $0.openQuestion.seq)
@@ -497,7 +558,7 @@ public final class NestraCoordinator {
                 guard let detail = try? await api.fetchRunDetail(runKey: info.runKey) else {
                     continue
                 }
-                guard detail.runId == info.runId, nodes.contains(node),
+                guard detail.runId == info.runId, isCurrent(node),
                       submittedDecisions[dKey]?.idempotencyKey == info.idempotencyKey else { continue }
                 let winner = detail.committedAnswersByIdem[info.idempotencyKey]
                     ?? detail.committedAnswersByIdem.values.first {
@@ -516,6 +577,7 @@ public final class NestraCoordinator {
             }
         }
 
+        guard isCurrent(node), nodeRefreshGeneration[node.id] == refreshGen else { return [] }
         var alerts: [ZeroContentNotificationPayload] = []
         for item in nodeInbox {
             let dKey = decisionKey(nodeId: node.nodeId, runKey: item.runKey, questionId: item.openQuestion.questionId, seq: item.openQuestion.seq)
@@ -528,6 +590,7 @@ public final class NestraCoordinator {
             }
         }
 
+        guard isCurrent(node), nodeRefreshGeneration[node.id] == refreshGen else { return [] }
         rebuildFederatedLists()
         return alerts
     }
@@ -580,64 +643,6 @@ public final class NestraCoordinator {
         }
     }
 
-    private nonisolated static func fetchSingleNodeOffMain(
-        node: PairedNodeConfig,
-        api: NestraAPIClient?,
-        cache: OfflineSummaryCache
-    ) async -> (
-        node: PairedNodeConfig,
-        status: NodeRuntimeStatus,
-        runs: [RunSummary],
-        inbox: [InboxItem],
-        projects: [RegisteredProject],
-        drafts: [PlanDraft]?
-    ) {
-        do {
-            guard let api else {
-                throw NestraError.invalidOrigin(node.origin)
-            }
-            async let healthTask = api.fetchHealth()
-            async let runsTask = api.fetchRuns()
-            async let inboxTask = api.fetchInbox()
-            async let projTask = api.fetchProjects()
-            async let draftsTask = try? api.listDrafts()
-            let (health, nodeRuns, nodeInbox, nodeProjects, nodeDrafts) = try await (
-                healthTask, runsTask, inboxTask, projTask, draftsTask
-            )
-            let now = Date()
-            let st = NodeRuntimeStatus(
-                node: node,
-                online: true,
-                version: health.version,
-                lastUpdated: now,
-                usingOfflineCache: false,
-                errorMessage: nil
-            )
-            return (node, st, nodeRuns, nodeInbox, nodeProjects, nodeDrafts)
-        } catch {
-            if let cached = await cache.load(nodeId: node.nodeId) {
-                let st = NodeRuntimeStatus(
-                    node: node,
-                    online: false,
-                    version: nil,
-                    lastUpdated: cached.updatedAt,
-                    usingOfflineCache: true,
-                    errorMessage: error.localizedDescription
-                )
-                return (node, st, cached.runs, cached.inbox, cached.projects, nil)
-            }
-            let st = NodeRuntimeStatus(
-                node: node,
-                online: false,
-                version: nil,
-                lastUpdated: nil,
-                usingOfflineCache: false,
-                errorMessage: error.localizedDescription
-            )
-            return (node, st, [], [], [], nil)
-        }
-    }
-
     // MARK: - Biometric-Gated Mutations (`decide` scope)
 
     public func submitDecision(
@@ -656,6 +661,7 @@ public final class NestraCoordinator {
             idempotencyKey: idemKey,
             resume: resume
         )
+        guard isCurrent(item.node) else { throw CancellationError() }
         let resolvedIdem = res.idempotencyKey ?? idemKey
         let info = SubmittedDecisionInfo(
             nodeId: item.node.nodeId,
@@ -701,6 +707,7 @@ public final class NestraCoordinator {
         try await biometricGate.authorize(reason: "Approve this plan on \(node.displayName)")
         let api = try client(for: node)
         let approval = try await api.approveDraft(draft, runId: runId)
+        guard isCurrent(node) else { throw CancellationError() }
         // Immediately record approval in authoritative local ledger & draft cache BEFORE start/refresh,
         // so even `201 approve -> 500 start -> 503 drafts` NEVER leaves the cached draft as `.draft`!
         recordApprovedDraft(draft, on: node.nodeId, runKey: approval.runKey)
@@ -879,7 +886,7 @@ public final class NestraCoordinator {
         }
         try await biometricGate.authorize(reason: "Archive this Nestra run")
         let result = try await client(for: node).archiveRun(runKey: runKey)
-        guard nodes.contains(node) else { return result }
+        guard isCurrent(node) else { return result }
 
         // A refresh started before the host confirmed the archive may still contain this run.
         let generation = nodeRefreshGeneration[node.id, default: 0] + 1
@@ -969,7 +976,7 @@ public final class NestraCoordinator {
     public func createPlanFromChatThread(on node: PairedNodeConfig, threadId: String,
                                          projectId: String) async throws -> PlanDraft {
         let draft = try await client(for: node).createPlanFromChatThread(threadId: threadId, projectId: projectId)
-        guard nodes.contains(node) else { throw CancellationError() }
+        guard isCurrent(node) else { throw CancellationError() }
         draftFetchGeneration[node.id, default: 0] += 1
         draftsByNode[node.id, default: []].removeAll { $0.id == draft.id }
         draftsByNode[node.id, default: []].insert(draft, at: 0)
@@ -1013,17 +1020,18 @@ public final class NestraCoordinator {
     // Serialize per pairing so a token rotation or late register cannot race the final DELETE.
     private func pushOperation(on node: PairedNodeConfig,
                                perform: @escaping @Sendable (NestraAPIClient) async throws -> PushStatus) async throws -> PushStatus {
+        guard let node = currentNode(for: node) else { throw CancellationError() }
         let api = try client(for: node)
         let previous = pushOperations[node.id]
         let operation = Task {
             _ = await previous?.result
-            guard nodes.contains(node) else { throw CancellationError() }
+            guard currentNode(for: node) != nil else { throw CancellationError() }
             do {
                 let status = try await perform(api)
-                if nodes.contains(node) { pushStatuses[node.id] = status }
+                if currentNode(for: node) != nil, nodeStatuses[node.id]?.unauthorized != true { pushStatuses[node.id] = status }
                 return status
             } catch {
-                if nodes.contains(node) { pushStatuses[node.id] = nil }
+                if currentNode(for: node) != nil, nodeStatuses[node.id]?.unauthorized != true { pushStatuses[node.id] = nil }
                 throw error
             }
         }
@@ -1147,7 +1155,7 @@ public final class NestraCoordinator {
             includeStale: includeStale
         )
         // Guard against node removal, rebind, or any newer refresh/mutation that happened while GET was in flight!
-        guard nodes.contains(where: { $0.nodeId == node.nodeId }) else { return [] }
+        guard isCurrent(node) else { return [] }
         let respUid = res.projectUid.isEmpty ? nil : res.projectUid
         let finalKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
         // Check generation FIRST before mutating any slug->UID mappings so a stale GET can NEVER revert a rebind!
@@ -1213,7 +1221,7 @@ public final class NestraCoordinator {
         let api = try client(for: node)
         let res = try await api.createIdea(projectId: projectId, text: text, kind: kind, why: why)
         let respUid = res.idea.projectUid.isEmpty ? nil : res.idea.projectUid
-        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+        guard isCurrent(node), shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
             return res
         }
         let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
@@ -1266,7 +1274,7 @@ public final class NestraCoordinator {
             candidateNote: candidateNote
         )
         let respUid = updated.projectUid.isEmpty ? nil : updated.projectUid
-        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+        guard isCurrent(node), shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
             return updated
         }
         let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)
@@ -1297,7 +1305,7 @@ public final class NestraCoordinator {
         let api = try client(for: node)
         let res = try await api.setIdeaCaptureMuted(projectId: projectId, muted: muted)
         let respUid = res.projectUid.isEmpty ? nil : res.projectUid
-        guard shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
+        guard isCurrent(node), shouldCommitIdeaMutation(nodeId: node.nodeId, projectId: projectId, responseUid: respUid) else {
             return res
         }
         let key = ideaProjectKey(nodeId: node.nodeId, projectId: projectId, projectUid: respUid)

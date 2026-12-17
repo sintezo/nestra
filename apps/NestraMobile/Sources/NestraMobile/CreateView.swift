@@ -61,6 +61,13 @@ struct CreateView: View {
                 ProjectDetailView(coordinator: coordinator, item: item)
             }
         }
+        .onChange(of: mac?.hasScope("chat")) { _, allowed in
+            if allowed != true {
+                selectionEpoch += 1
+                vision = ""
+                ideaIDs = []
+            }
+        }
         .onChange(of: coordinator.nodes.map(\.id)) { _, ids in
             if let macID, !ids.contains(macID), let next = ids.first {
                 path = NavigationPath()
@@ -276,7 +283,7 @@ private struct ConsultView: View {
                     .font(.subheadline.bold()).lineLimit(2).frame(minHeight: 44)
             }
             .padding(.horizontal)
-            ConsultThread(coordinator: coordinator, item: current).id(current.id)
+            ConsultThread(coordinator: coordinator, item: current).id(current.node).id(current.id)
                 .onAppear { selection = current.id } // Keep the thread stable as polling reorders runs.
         } else {
             ContentUnavailableView("No missions yet", systemImage: "bubble.left",
@@ -295,7 +302,10 @@ struct ConsultThread: View {
     @FocusState private var editing: Bool
     private var input: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var online: Bool { coordinator.nodeStatuses[item.node.id]?.online == true }
-    private var canConsult: Bool { item.node.hasScope("chat") }
+    private var canConsult: Bool {
+        coordinator.currentNode(for: item.node)?.hasScope("chat") == true &&
+            coordinator.nodeStatuses[item.node.id]?.unauthorized != true
+    }
     private var canSend: Bool { canConsult && online && busy == nil && (1...4000).contains(input.unicodeScalars.count) }
 
     var body: some View {
@@ -334,7 +344,7 @@ struct ConsultThread: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
                 if !canConsult {
-                    Text("Pair with Chat access to consult.")
+                    Text("Ask the Mac owner for chat access to consult.")
                 } else if !online {
                     Text("Reconnect to your Mac to consult.")
                 } else if input.unicodeScalars.count > 4000 {

@@ -249,9 +249,13 @@ struct OfflineNotice: View {
 
     var body: some View {
         ForEach(coordinator.nodes) { node in
-            if let state = coordinator.nodeStatuses[node.id], !state.online {
+            if let state = coordinator.nodeStatuses[node.id], !state.online || state.errorMessage != nil {
                 HStack(spacing: 12) {
-                    if state.errorMessage == nil {
+                    if state.unauthorized {
+                        Label("\(node.displayName) locked. Pair this device again.", systemImage: "lock")
+                    } else if state.online, let message = state.errorMessage {
+                        Label(message, systemImage: "lock")
+                    } else if state.errorMessage == nil {
                         ProgressView()
                         Text("Connecting to \(node.displayName)…")
                     } else {

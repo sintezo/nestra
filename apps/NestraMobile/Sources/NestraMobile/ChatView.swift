@@ -11,7 +11,14 @@ enum Workspace: Hashable {
 @MainActor @Observable
 private final class AgentThread {
     let coordinator: NestraCoordinator
-    let node: PairedNodeConfig
+    let pairing: PairedNodeConfig
+    var node: PairedNodeConfig { coordinator.currentNode(for: pairing) ?? pairing }
+    var locked: Bool { coordinator.nodeStatuses[node.id]?.unauthorized == true }
+    private var invalidated = false
+    var canChat: Bool {
+        !invalidated && !locked && coordinator.currentNode(for: pairing) == pairing && pairing.hasScope("chat")
+    }
+    @ObservationIgnored private var turnTask: Task<Void, Never>?
     var projectID: String?
     var thread: ChatThread?
     var messages: [ChatMessage] = []
@@ -35,21 +42,49 @@ private final class AgentThread {
 
     init(_ coordinator: NestraCoordinator, node: PairedNodeConfig, projectID: String? = nil) {
         self.coordinator = coordinator
-        self.node = node
+        self.pairing = node
         self.projectID = projectID
     }
 
     var busy: Bool { loading || live != nil }
     var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var canSend: Bool { !busy && node.hasScope("chat") && !input.isEmpty && input.unicodeScalars.count <= 4000 }
+    var canSend: Bool { !busy && canChat && !input.isEmpty && input.unicodeScalars.count <= 4000 }
+
+    func invalidate() {
+        invalidated = true
+        clearThread()
+    }
+
+    private func clearThread() {
+        turnTask?.cancel()
+        turnTask = nil
+        live = nil
+        thread = nil
+        messages = []
+        pending = nil
+        context = nil
+        intent = nil
+        text = ""
+        projectID = nil
+    }
+
+    private func report(_ error: Error) {
+        switch error as? NestraError {
+        case .forbidden, .unauthorized, .permissionsChanged, .missingToken:
+            failure = mobileMessage(error)
+            clearThread()
+        default: failure = mobileMessage(error)
+        }
+    }
 
     func open(_ item: ChatThread) async {
-        guard !busy else { return }
+        guard canChat, !busy else { return }
         loading = true
         failure = nil
         defer { loading = false }
         do {
             let history = try await coordinator.listChatMessages(on: node, threadId: item.id)
+            guard pairing == node, canChat else { return }
             if thread?.id != item.id {
                 text = ""
                 context = nil
@@ -61,6 +96,7 @@ private final class AgentThread {
             messages = history
             if let last = history.last, let id = last.turnId, last.role == .user || pending != nil {
                 let snapshot = try await coordinator.fetchTurn(on: node, threadId: item.id, turnId: id)
+                guard pairing == node, canChat else { return }
                 if let pending, snapshot.turn.clientTurnId == pending.id {
                     self.pending = nil
                     if input == pending.request.content {
@@ -74,9 +110,9 @@ private final class AgentThread {
                 turn.id = id
                 if try await reconcile(snapshot, turn, item.id) { return }
                 live = turn
-                Task { await watch(turn, threadID: item.id, turnID: id) }
+                turnTask = Task { await watch(turn, threadID: item.id, turnID: id) }
             }
-        } catch { failure = mobileMessage(error) }
+        } catch { report(error) }
     }
 
     func send() {
@@ -91,12 +127,12 @@ private final class AgentThread {
         text = ""
         intent = nil
         failure = nil
-        Task {
+        turnTask = Task {
             do {
                 if thread == nil {
                     thread = try await coordinator.createChatThread(on: node, title: "", projectId: projectID)
                 }
-                guard let thread else { live = nil; return }
+                guard !Task.isCancelled, let thread else { live = nil; return }
                 let submission = Submission(threadID: thread.id, projectID: projectID, content: request.content,
                                             context: request.context, intent: requestedIntent)
                 let clientID = pending.flatMap { $0.request == submission ? $0.id : nil } ?? request.id
@@ -104,6 +140,7 @@ private final class AgentThread {
                 let response = try await coordinator.submitTurn(
                     on: node, threadId: thread.id, message: request.content, clientTurnId: clientID,
                     context: request.context, intent: requestedIntent, projectId: projectID)
+                try Task.checkCancellation()
                 pending = nil
                 turn.id = response.turn.id
                 if let saved = response.userMessage, let index = messages.firstIndex(where: { $0.id == request.id }) {
@@ -112,10 +149,11 @@ private final class AgentThread {
                 if turn.stopping { await cancel(turn, thread.id, response.turn.id) }
                 await watch(turn, threadID: thread.id, turnID: response.turn.id)
             } catch {
+                guard !Task.isCancelled else { return }
                 live = nil
                 messages.removeAll { $0.id == request.id }
                 if text.isEmpty { text = original; intent = requestedIntent }
-                failure = mobileMessage(error)
+                report(error)
             }
         }
     }
@@ -133,7 +171,7 @@ private final class AgentThread {
         } catch {
             guard live === turn else { return }
             turn.stopping = false
-            failure = mobileMessage(error)
+            report(error)
         }
     }
 
@@ -145,16 +183,22 @@ private final class AgentThread {
                     let stream = try coordinator.streamTurnEvents(on: node, threadId: threadID,
                                                                   turnId: turnID, afterSeq: turn.sequence)
                     for try await event in stream {
+                        guard !Task.isCancelled, canChat else { return }
                         if consume(event, turn) { return }
                     }
                 } catch is CancellationError { return }
-                catch { /* Reconcile a dropped connection just like an early EOF. */ }
+                catch let error as NestraError {
+                    switch error {
+                    case .permissionsChanged, .unauthorized, .forbidden, .missingToken: throw error
+                    default: break // Reconcile transport failures just like an early EOF.
+                    }
+                } catch { /* Reconcile a dropped connection like an early EOF. */ }
                 try Task.checkCancellation()
                 let snapshot = try await coordinator.fetchTurn(on: node, threadId: threadID, turnId: turnID)
                 if try await reconcile(snapshot, turn, threadID) { return }
                 try await Task.sleep(for: .seconds(1))
             }
-        } catch { failure = mobileMessage(error) }
+        } catch { report(error) }
     }
 
     private func reconcile(_ snapshot: TurnStatusResponse, _ turn: LiveTurn, _ threadID: String) async throws -> Bool {
@@ -237,13 +281,20 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             attention
-            transcript
+            if chat.canChat {
+                transcript
+            } else {
+                ContentUnavailableView(chat.locked ? "Mac access revoked" : "Chat access required",
+                    systemImage: "lock",
+                    description: Text(chat.locked ? "Pair this device with your Mac again."
+                                      : "Open Work to view missions, or ask the Mac owner for chat access."))
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if chat.canChat { composer } }
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Nestra").navigationBarTitleDisplayMode(.inline)
         .toolbar { navigation }
-        .sheet(isPresented: $showingThreads) { threadPicker }
+        .sheet(isPresented: $showingThreads, onDismiss: { threads = [] }) { threadPicker }
         .confirmationDialog("Draft for which project?", isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
                 Button(project.name) { draftPlan(project.id) }
@@ -260,10 +311,30 @@ struct ChatView: View {
             }
         }
         .onChange(of: coordinator.nodes) { _, nodes in
-            if !nodes.contains(chat.node), let node = nodes.first {
-                path = NavigationPath()
-                chat = AgentThread(coordinator, node: node)
+            guard !nodes.contains(chat.pairing) else { return }
+            let current = coordinator.currentNode(for: chat.pairing)
+            if current == nil { path = NavigationPath() }
+            if let current, current.hasScope("chat"), !chat.locked,
+               current.credentialGeneration == chat.pairing.credentialGeneration,
+               Set(chat.pairing.scopes).isSubset(of: current.scopes) {
+                // Keep unsent text across an upgrade. Reopen saved history under the new grant.
+                let previous = chat.thread
+                let text = chat.text
+                newChat(current, chat.projectID)
+                let session = chat
+                session.text = text
+                if let previous {
+                    session.thread = previous
+                    Task { await session.open(previous) }
+                }
+            } else if let node = current ?? nodes.first {
+                newChat(node, nil)
+            } else {
+                chat.invalidate()
             }
+        }
+        .onChange(of: chat.locked) { _, locked in
+            if locked { newChat(chat.node, nil) }
         }
         .task {
             guard !fixtureLoaded else { return }
@@ -281,7 +352,7 @@ struct ChatView: View {
     @ToolbarContentBuilder private var navigation: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarLeading) {
             Button { showingThreads = true } label: { Label("Threads", systemImage: "sidebar.left") }
-                .disabled(chat.busy)
+                .disabled(chat.busy || !chat.canChat)
             Menu {
                 ForEach(coordinator.nodes) { host in
                     Section(host.displayName) {
@@ -410,7 +481,7 @@ struct ChatView: View {
                 editing = true
             }.frame(maxWidth: .infinity, minHeight: 44)
         }
-        .nestraCard().disabled(chat.busy || preview != nil)
+        .nestraCard().disabled(chat.busy || !chat.canChat || preview != nil)
     }
 
     private func review(_ card: ChatPlanCard) {
@@ -436,9 +507,7 @@ struct ChatView: View {
         @Bindable var session = chat
         return VStack(spacing: 6) {
             if let failure = chat.failure { MessageFailureBanner(message: failure) }
-            if !chat.node.hasScope("chat") {
-                Text("Pair with Chat access to send messages.").font(.footnote)
-            } else if chat.input.unicodeScalars.count > 4000 {
+            if chat.input.unicodeScalars.count > 4000 {
                 Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
             }
             if let title = chat.context?.title {
@@ -463,14 +532,14 @@ struct ChatView: View {
                         else if projects.isEmpty { chat.failure = "Add a project on your Mac to draft a plan." }
                         else { choosingTarget = true }
                     }
-                    .disabled(!chat.node.hasScope("chat"))
+                    .disabled(!chat.canChat)
                     Button("New chat", systemImage: "square.and.pencil") { newChat(chat.node, chat.projectID) }
                 } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                .accessibilityLabel("Attachments and actions").disabled(chat.busy || preview != nil)
+                .accessibilityLabel("Attachments and actions").disabled(chat.busy || !chat.canChat || preview != nil)
                 TextField("What should Nestra do?", text: $session.text, axis: .vertical)
                     .lineLimit(1...5).focused($editing).padding(.vertical, 11)
                     .accessibilityIdentifier("agent-composer")
-                    .disabled(!chat.node.hasScope("chat") || chat.loading || preview != nil)
+                    .disabled(!chat.canChat || chat.loading || preview != nil)
                 if let live = chat.live {
                     Button { chat.stop() } label: {
                         Image(systemName: "stop.fill").frame(width: 44, height: 44)
@@ -517,13 +586,25 @@ struct ChatView: View {
                 guard preview == nil else { return }
                 threadFailure = nil
                 threads = []
-                do { threads = try await coordinator.listChatThreads(on: chat.node) }
-                catch { threadFailure = mobileMessage(error) }
+                let session = chat
+                do {
+                    let result = try await coordinator.listChatThreads(on: session.node)
+                    guard session === chat, session.canChat, !Task.isCancelled else { return }
+                    threads = result
+                } catch {
+                    guard session === chat else { return }
+                    if case NestraError.forbidden = error { newChat(session.node, nil) }
+                    threadFailure = mobileMessage(error)
+                }
             }
         }
     }
 
     private func newChat(_ node: PairedNodeConfig, _ projectID: String?) {
+        chat.invalidate()
+        threads = []
+        showingThreads = false
+        choosingTarget = false
         chat = AgentThread(coordinator, node: node, projectID: projectID)
     }
 

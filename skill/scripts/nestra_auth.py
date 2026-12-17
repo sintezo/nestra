@@ -40,7 +40,20 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 ALL_SCOPES = frozenset({"read", "code_read", "chat", "decide", "admin"})
+ROLE_PRESETS: dict[str, tuple[str, ...]] = {
+    "viewer": ("read",),
+    "advisor": ("read", "chat"),
+    "owner": ("read", "chat", "code_read", "decide"),
+}
 DEFAULT_PAIR_TTL_SECONDS = 300
+
+
+class PermissionConflictError(RuntimeError):
+    """Raised when an optimistic expected_revision check fails on device scope update."""
+
+
+class DeviceRevokedError(RuntimeError):
+    """Raised when attempting to modify permissions of a revoked device."""
 MIN_PAIR_TTL_SECONDS = 30
 MAX_PAIR_TTL_SECONDS = 900
 MAX_PAIR_FAILURES = 5
@@ -180,6 +193,21 @@ def _read_json_nofollow(path: Path) -> dict[str, Any] | None:
             os.close(fd)
 
 
+def scopes_for_role(role: str) -> list[str]:
+    key = (role or "").strip().lower()
+    if key not in ROLE_PRESETS:
+        raise ValueError(f"unsupported role: {role!r} (allowed: {', '.join(sorted(ROLE_PRESETS))})")
+    return sorted(ROLE_PRESETS[key])
+
+
+def infer_role(scopes: Iterable[str]) -> str:
+    norm = frozenset(s.strip().lower() for s in scopes if isinstance(s, str) and s.strip())
+    for name, preset in ROLE_PRESETS.items():
+        if norm == frozenset(preset):
+            return name
+    return "custom"
+
+
 @dataclass(frozen=True)
 class Principal:
     """Authenticated caller identity for every HTTP / SSE request."""
@@ -188,10 +216,18 @@ class Principal:
     device_id: str | None
     label: str
     scopes: frozenset[str]
+    permissions_revision: int = 0
+    credential_generation: int = 0
 
     @property
     def is_loopback_owner(self) -> bool:
         return self.kind == "loopback_owner"
+
+    @property
+    def role(self) -> str:
+        if self.is_loopback_owner:
+            return "owner"
+        return infer_role(self.scopes)
 
     def has_scope(self, scope: str) -> bool:
         if self.is_loopback_owner:
@@ -262,6 +298,11 @@ class DeviceStore(IdentityProvider):
         self.auth_dir = (auth_dir or default_auth_dir()).expanduser()
         self._mem_lock = threading.Lock()
         self._revocation_listeners: list[Callable[[str], None]] = []
+        self._permission_listeners: list[Callable[[str], None]] = []
+
+    def add_permission_listener(self, fn: Callable[[str], None]) -> None:
+        with self._mem_lock:
+            self._permission_listeners.append(fn)
 
     def _ensure_dir(self) -> None:
         reject_symlink_chain(self.auth_dir, label="auth_dir")
@@ -337,11 +378,17 @@ class DeviceStore(IdentityProvider):
     def create_pairing_challenge(
         self,
         *,
-        scopes: Iterable[str],
+        scopes: Iterable[str] | None = None,
+        role: str | None = None,
         label: str = "Paired device",
         ttl_seconds: int = DEFAULT_PAIR_TTL_SECONDS,
     ) -> dict[str, Any]:
-        norm_scopes = normalize_scopes(scopes)
+        if role is not None and scopes is not None:
+            raise ValueError("specify either role or scopes, not both")
+        if role is not None:
+            norm_scopes = scopes_for_role(role)
+        else:
+            norm_scopes = normalize_scopes(scopes or ["read"])
         clean_label = " ".join((label or "Paired device").split())[:64] or "Paired device"
         ttl = int(ttl_seconds)
         if ttl < MIN_PAIR_TTL_SECONDS or ttl > MAX_PAIR_TTL_SECONDS:
@@ -374,6 +421,7 @@ class DeviceStore(IdentityProvider):
             "challenge_id": challenge_id,
             "code": display_code,
             "scopes": norm_scopes,
+            "role": infer_role(norm_scopes),
             "label": clean_label,
             "ttl_seconds": ttl,
             "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -462,6 +510,8 @@ class DeviceStore(IdentityProvider):
                 "device_id": device_id,
                 "label": final_label,
                 "scopes": scopes,
+                "permissions_revision": 0,
+                "credential_generation": 0,
                 "salt": salt_hex,
                 "token_hash": token_hash,
                 "created_at": utc_now(),
@@ -477,6 +527,9 @@ class DeviceStore(IdentityProvider):
                 "device_id": device_id,
                 "label": final_label,
                 "scopes": scopes,
+                "role": infer_role(scopes),
+                "permissions_revision": 0,
+                "credential_generation": 0,
                 "token": raw_token,
             }
 
@@ -507,6 +560,8 @@ class DeviceStore(IdentityProvider):
                 device_id=device_id,
                 label=str(rec.get("label") or device_id),
                 scopes=scopes,
+                permissions_revision=int(rec.get("permissions_revision") or 0),
+                credential_generation=int(rec.get("credential_generation") or 0),
             )
 
     def is_principal_active(self, principal: Principal) -> bool:
@@ -519,6 +574,156 @@ class DeviceStore(IdentityProvider):
             rec = state.get("devices", {}).get(principal.device_id)
             return isinstance(rec, dict) and not rec.get("revoked_at")
 
+    def check_principal_access(
+        self,
+        principal: Principal | None,
+        *,
+        required_scopes: Iterable[str] = (),
+    ) -> tuple[bool, str]:
+        """Re-check live device revocation, revision, generation, and scopes (for SSE replay & mid-stream)."""
+        if principal is None or principal.is_loopback_owner:
+            return True, "ok"
+        if not principal.device_id:
+            return False, "device_revoked"
+        req = {s.strip().lower() for s in required_scopes if s and s.strip()}
+        with self._locked():
+            state = self._load_state_unlocked()
+            rec = state.get("devices", {}).get(principal.device_id)
+            if not isinstance(rec, dict) or rec.get("revoked_at"):
+                return False, "device_revoked"
+            cur_rev = int(rec.get("permissions_revision") or 0)
+            cur_gen = int(rec.get("credential_generation") or 0)
+            cur_scopes = frozenset(normalize_scopes(rec.get("scopes") or []))
+            if cur_gen != principal.credential_generation:
+                return False, "credential_rotated"
+            if not req.issubset(cur_scopes):
+                return False, "insufficient_scope"
+            if cur_rev != principal.permissions_revision:
+                return False, "permissions_changed"
+            return True, "ok"
+
+    def get_device(self, device_id: str) -> dict[str, Any]:
+        target = (device_id or "").strip()
+        if not _DEVICE_ID_RE.fullmatch(target):
+            raise ValueError("invalid device_id")
+        with self._locked():
+            state = self._load_state_unlocked()
+            dev = state.get("devices", {}).get(target)
+            if not isinstance(dev, dict):
+                raise FileNotFoundError(f"device not found: {target}")
+            scopes = list(dev.get("scopes") or [])
+            return {
+                "device_id": dev.get("device_id"),
+                "label": dev.get("label"),
+                "scopes": scopes,
+                "role": infer_role(scopes),
+                "permissions_revision": int(dev.get("permissions_revision") or 0),
+                "credential_generation": int(dev.get("credential_generation") or 0),
+                "created_at": dev.get("created_at"),
+                "revoked_at": dev.get("revoked_at"),
+                "active": not bool(dev.get("revoked_at")),
+            }
+
+    def update_device_scopes(
+        self,
+        device_id: str,
+        *,
+        scopes: Iterable[str] | None = None,
+        role: str | None = None,
+        grant: Iterable[str] = (),
+        remove: Iterable[str] = (),
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically update a paired device's materialized scopes in place (host-owner only)."""
+        target = (device_id or "").strip()
+        if not _DEVICE_ID_RE.fullmatch(target):
+            raise ValueError("invalid device_id")
+        grant_list = list(grant)
+        remove_list = list(remove)
+        if sum(bool(x) for x in (scopes is not None, role is not None, bool(grant_list) or bool(remove_list))) != 1:
+            raise ValueError("specify exactly one of scopes, role, or grant/remove")
+
+        listeners: list[Callable[[str], None]] = []
+        with self._locked():
+            state = self._load_state_unlocked()
+            dev = state.get("devices", {}).get(target)
+            if not isinstance(dev, dict):
+                raise FileNotFoundError(f"device not found: {target}")
+            if dev.get("revoked_at"):
+                raise DeviceRevokedError(f"device_revoked: {target}")
+
+            cur_rev = int(dev.get("permissions_revision") or 0)
+            cur_gen = int(dev.get("credential_generation") or 0)
+            if expected_revision is not None and int(expected_revision) != cur_rev:
+                raise PermissionConflictError(
+                    f"permissions_revision conflict: expected {expected_revision}, current {cur_rev}"
+                )
+
+            cur_scopes = normalize_scopes(dev.get("scopes") or ["read"])
+            if role is not None:
+                new_scopes = scopes_for_role(role)
+            elif scopes is not None:
+                new_scopes = normalize_scopes(scopes)
+            else:
+                updated = set(cur_scopes)
+                if grant_list:
+                    updated.update(normalize_scopes(grant_list))
+                if remove_list:
+                    for rem in normalize_scopes(remove_list):
+                        updated.discard(rem)
+                new_scopes = normalize_scopes(updated)
+
+            if "read" not in new_scopes:
+                raise ValueError("read scope is required for paired devices")
+
+            added = sorted(set(new_scopes) - set(cur_scopes))
+            removed = sorted(set(cur_scopes) - set(new_scopes))
+            changed = bool(added or removed)
+            new_rev = cur_rev + 1 if changed else cur_rev
+
+            if changed:
+                dev["scopes"] = new_scopes
+                dev["permissions_revision"] = new_rev
+                dev.setdefault("credential_generation", cur_gen)
+                dev["permissions_updated_at"] = utc_now()
+                history = dev.setdefault("permission_history", [])
+                if not isinstance(history, list):
+                    history = []
+                    dev["permission_history"] = history
+                history.append(
+                    {
+                        "ts": dev["permissions_updated_at"],
+                        "revision": new_rev,
+                        "role": infer_role(new_scopes),
+                        "added": added,
+                        "removed": removed,
+                    }
+                )
+                if len(history) > 20:
+                    del history[:-20]
+                self._save_state_unlocked(state)
+                listeners = list(self._permission_listeners)
+
+        for fn in listeners:
+            try:
+                fn(target)
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "device_id": target,
+            "label": dev.get("label"),
+            "scopes": new_scopes,
+            "role": infer_role(new_scopes),
+            "previous_scopes": cur_scopes,
+            "added": added,
+            "removed": removed,
+            "changed": changed,
+            "permissions_revision": new_rev,
+            "credential_generation": cur_gen,
+        }
+
     def list_devices(self) -> list[dict[str, Any]]:
         with self._locked():
             state = self._load_state_unlocked()
@@ -526,11 +731,15 @@ class DeviceStore(IdentityProvider):
             for dev in state.get("devices", {}).values():
                 if not isinstance(dev, dict):
                     continue
+                scopes = list(dev.get("scopes") or [])
                 out.append(
                     {
                         "device_id": dev.get("device_id"),
                         "label": dev.get("label"),
-                        "scopes": list(dev.get("scopes") or []),
+                        "scopes": scopes,
+                        "role": infer_role(scopes),
+                        "permissions_revision": int(dev.get("permissions_revision") or 0),
+                        "credential_generation": int(dev.get("credential_generation") or 0),
                         "created_at": dev.get("created_at"),
                         "revoked_at": dev.get("revoked_at"),
                         "active": not bool(dev.get("revoked_at")),

@@ -17,6 +17,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case missingToken(String)
     case unauthorized(String)
     case forbidden(String)
+    case permissionsChanged
     case httpError(Int, String)
     case redirectBlocked(String)
     case nodeMismatch(expected: String, actual: String)
@@ -34,6 +35,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .expiredPairingCode: return "Pairing code has expired. Generate a fresh code on your Nestra host."
         case .missingToken(let node): return "No Keychain credential found for node \(node)."
         case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
+        case .permissionsChanged: return "Your Mac updated this device’s permissions."
         case .forbidden(let msg): return "Permission denied: \(msg)"
         case .httpError(let code, let msg): return "Server returned HTTP \(code): \(msg)"
         case .redirectBlocked(let dest): return "Blocked unsafe redirect to \(dest)"
@@ -56,6 +58,9 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
     public let deviceId: String
     public let scopes: [String]
     public let pairedAt: Date
+    public let role: String?
+    public let permissionsRevision: Int
+    public let credentialGeneration: Int
 
     public init(
         nodeId: String,
@@ -63,7 +68,10 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
         displayName: String,
         deviceId: String,
         scopes: [String],
-        pairedAt: Date = Date()
+        pairedAt: Date = Date(),
+        role: String? = nil,
+        permissionsRevision: Int = 0,
+        credentialGeneration: Int = 0
     ) {
         self.nodeId = nodeId
         self.origin = origin
@@ -71,10 +79,75 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
         self.deviceId = deviceId
         self.scopes = scopes.sorted()
         self.pairedAt = pairedAt
+        self.role = role
+        self.permissionsRevision = permissionsRevision
+        self.credentialGeneration = credentialGeneration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            nodeId: c.decode(String.self, forKey: .nodeId),
+            origin: c.decode(String.self, forKey: .origin),
+            displayName: c.decode(String.self, forKey: .displayName),
+            deviceId: c.decode(String.self, forKey: .deviceId),
+            scopes: c.decode([String].self, forKey: .scopes),
+            pairedAt: c.decode(Date.self, forKey: .pairedAt),
+            role: c.decodeIfPresent(String.self, forKey: .role),
+            permissionsRevision: c.decodeIfPresent(Int.self, forKey: .permissionsRevision) ?? 0,
+            credentialGeneration: c.decodeIfPresent(Int.self, forKey: .credentialGeneration) ?? 0
+        )
+    }
+
+    public func withUpdatedPermissions(scopes: [String], role: String?, permissionsRevision: Int,
+                                       credentialGeneration: Int) -> PairedNodeConfig {
+        PairedNodeConfig(nodeId: nodeId, origin: origin, displayName: displayName, deviceId: deviceId,
+                         scopes: scopes, pairedAt: pairedAt, role: role,
+                         permissionsRevision: permissionsRevision, credentialGeneration: credentialGeneration)
+    }
+
+    func samePairing(as other: PairedNodeConfig) -> Bool {
+        id == other.id && origin == other.origin && deviceId == other.deviceId && pairedAt == other.pairedAt
     }
 
     public func hasScope(_ scope: String) -> Bool {
-        scopes.contains(scope)
+        ["read", "chat", "code_read", "decide", "admin"].contains(scope) && scopes.contains(scope)
+    }
+
+    public var canViewDrafts: Bool { hasScope("chat") || hasScope("decide") }
+
+    public var roleTitle: String {
+        switch role {
+        case "owner": return "Owner"
+        case "advisor": return "Advisor"
+        case "viewer": return "Viewer"
+        case nil:
+            switch scopes {
+            case ["chat", "code_read", "decide", "read"]: return "Owner"
+            case ["chat", "read"]: return "Advisor"
+            case ["read"]: return "Viewer"
+            default: return "Custom"
+            }
+        default: return "Custom"
+        }
+    }
+}
+
+public struct NodeInfo: Decodable, Sendable {
+    public let nodeId: String?
+    public let version: String?
+    public let deviceId: String?
+    public let role: String?
+    public let scopes: [String]?
+    public let permissionsRevision: Int?
+    public let credentialGeneration: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case version, role, scopes
+        case nodeId = "node_id"
+        case deviceId = "device_id"
+        case permissionsRevision = "permissions_revision"
+        case credentialGeneration = "credential_generation"
     }
 }
 
