@@ -532,9 +532,10 @@ class HostLLMAdapter:
         prompt: str,
         *,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
     ) -> tuple[str | None, str]:
-        if cancel_event is not None and cancel_event.is_set():
+        if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
             return None, "cancelled"
         if self._runner is not None:
             try:
@@ -611,6 +612,7 @@ class HostLLMAdapter:
         code_context: dict[str, Any] | None = None,
         context_meta: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
     ) -> tuple[str | None, str]:
         # Reserve space for each category, including repo evidence on busy nodes.
@@ -635,7 +637,9 @@ class HostLLMAdapter:
             f"RECENT TURNS: {history}\n"
             f"CURRENT USER: {_quoted_json(redactor.scrub_text(message))}\n"
         )
-        raw, status = self._invoke_prompt("chat", prompt, cancel_event=cancel_event, proc_holder=proc_holder)
+        raw, status = self._invoke_prompt(
+            "chat", prompt, cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder,
+        )
         if status == "cancelled":
             return None, "cancelled"
         if status != "llm" or not raw:
@@ -726,6 +730,7 @@ class HostLLMAdapter:
         redactor: ns.RedactionGuard,
         allow_outline: bool = False,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         repo_files = _bounded_repo_summary(repo_path, redactor)
@@ -740,9 +745,9 @@ class HostLLMAdapter:
             f"VISION:\n{redactor.scrub_text(vision)}\n"
         )
         raw, status = self._invoke_prompt(
-            "plan", prompt, cancel_event=cancel_event, proc_holder=proc_holder,
+            "plan", prompt, cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder,
         )
-        if status == "cancelled" or (cancel_event is not None and cancel_event.is_set()):
+        if status == "cancelled" or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
             return None, "cancelled"
         if status != "llm" or not raw:
             return None, "model_unavailable"
@@ -885,6 +890,7 @@ def build_plan_from_vision(
     redactor: ns.RedactionGuard | None = None,
     require_llm: bool = False,
     cancel_event: threading.Event | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     proc_holder: list[subprocess.Popen[str]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Build a valid canonical Autopilot plan draft from an owner's vision.
@@ -932,10 +938,11 @@ def build_plan_from_vision(
         secret_refs=validated_secrets,
         redactor=guard,
         cancel_event=cancel_event,
+        cancel_check=cancel_check,
         proc_holder=proc_holder,
         **({"allow_outline": True} if require_llm else {}),
     )
-    if planner_status == "cancelled" or (cancel_event is not None and cancel_event.is_set()):
+    if planner_status == "cancelled" or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
         raise InterruptedError("cancelled")
     if llm_plan is not None and planner_status == "llm":
         return llm_plan, "llm"
@@ -1124,44 +1131,55 @@ class ChatAndDraftStore:
         except (FileNotFoundError, ValueError):
             return True
 
+    def _reconcile_turn_from_events(self, thread_id: str, turn_id: str, raw: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """If turn.json still says 'running' after a terminal event was already persisted, reconcile from events.jsonl."""
+        if raw.get("status") != "running":
+            return raw, False
+        try:
+            prior_events = self.read_turn_events(thread_id, turn_id)
+        except (FileNotFoundError, ValueError, OSError):
+            return raw, False
+        terminal_ev = next(
+            (ev for ev in reversed(prior_events) if ev.get("event") in ("completed", "cancelled", "failed")),
+            None,
+        )
+        if terminal_ev is None:
+            return raw, False
+        reconciled = dict(raw)
+        ev_kind = str(terminal_ev["event"])
+        reconciled["status"] = ev_kind
+        if terminal_ev.get("ts"):
+            reconciled["updated_at"] = str(terminal_ev["ts"])
+        if ev_kind == "completed":
+            asst = terminal_ev.get("assistant_message")
+            if isinstance(asst, dict) and asst.get("message_id"):
+                reconciled["assistant_message_id"] = asst["message_id"]
+            if "plan_card" in terminal_ev:
+                reconciled["plan_card"] = terminal_ev.get("plan_card")
+        elif ev_kind == "failed":
+            reconciled["error"] = str(terminal_ev.get("error") or "turn_failed")
+        return reconciled, True
+
     def _find_active_durable_turn_unlocked(self, thread_id: str) -> dict[str, Any] | None:
         for t in self._list_thread_turns(thread_id):
-            if t.get("status") != "running":
-                continue
             tid = str(t.get("turn_id") or "")
             if not tid:
                 continue
             tdir = self._turn_dir(thread_id, tid)
+            # If disk turn.json still says 'running' while events.jsonl already holds a terminal event, persist reconciliation.
+            disk_raw = na._read_json_nofollow(tdir / "turn.json")
+            if isinstance(disk_raw, dict) and disk_raw.get("status") == "running" and t.get("status") != "running":
+                na._atomic_write_json_0600(tdir / "turn.json", t)
+                continue
+            if t.get("status") != "running":
+                continue
             if f"{thread_id}::{tid}" in self._turn_controls or self._is_turn_lock_held(tdir):
                 return t
-            # Crash recovery: reconcile from events.jsonl if a terminal event was already persisted.
-            prior_events: list[dict[str, Any]] = []
-            try:
-                prior_events = self.read_turn_events(thread_id, tid)
-            except (FileNotFoundError, ValueError, OSError):
-                prior_events = []
-            terminal_ev = next(
-                (ev for ev in reversed(prior_events) if ev.get("event") in ("completed", "cancelled", "failed")),
-                None,
-            )
+            t["status"] = "failed"
+            t["error"] = "host_restarted"
             t["updated_at"] = _thread_timestamp()
-            if terminal_ev is not None:
-                ev_kind = str(terminal_ev["event"])
-                t["status"] = ev_kind
-                if ev_kind == "completed":
-                    asst = terminal_ev.get("assistant_message")
-                    if isinstance(asst, dict) and asst.get("message_id"):
-                        t["assistant_message_id"] = asst["message_id"]
-                    if "plan_card" in terminal_ev:
-                        t["plan_card"] = terminal_ev.get("plan_card")
-                elif ev_kind == "failed":
-                    t["error"] = str(terminal_ev.get("error") or "turn_failed")
-                na._atomic_write_json_0600(tdir / "turn.json", t)
-            else:
-                t["status"] = "failed"
-                t["error"] = "host_restarted"
-                self._append_turn_event_unlocked(tdir, "failed", {"error": "host_restarted"})
-                na._atomic_write_json_0600(tdir / "turn.json", t)
+            self._append_turn_event_unlocked(tdir, "failed", {"error": "host_restarted"})
+            na._atomic_write_json_0600(tdir / "turn.json", t)
         return None
 
     @contextmanager
@@ -1192,7 +1210,8 @@ class ChatAndDraftStore:
         raw = na._read_json_nofollow(meta_path)
         if not isinstance(raw, dict):
             raise FileNotFoundError(f"turn not found: {turn_id}")
-        return raw
+        reconciled, _ = self._reconcile_turn_from_events(thread_id, turn_id, raw)
+        return reconciled
 
     def _list_thread_turns(self, thread_id: str) -> list[dict[str, Any]]:
         if not _THREAD_ID_RE.fullmatch(thread_id or ""):
@@ -1207,12 +1226,18 @@ class ChatAndDraftStore:
                 continue
             raw = na._read_json_nofollow(child / "turn.json")
             if isinstance(raw, dict):
-                out.append(raw)
+                reconciled, _ = self._reconcile_turn_from_events(thread_id, child.name, raw)
+                out.append(reconciled)
         return sorted(out, key=lambda t: str(t.get("created_at") or ""))
 
     def cancel_turn(self, thread_id: str, turn_id: str) -> dict[str, Any]:
         turn = self.get_turn(thread_id, turn_id)
         if turn.get("status") in ("completed", "failed", "cancelled"):
+            tdir = self._turn_dir(thread_id, turn_id)
+            with self._locked():
+                disk_raw = na._read_json_nofollow(tdir / "turn.json")
+                if isinstance(disk_raw, dict) and disk_raw.get("status") == "running":
+                    na._atomic_write_json_0600(tdir / "turn.json", turn)
             return turn
         key = f"{thread_id}::{turn_id}"
         ctrl = self._turn_controls.get(key)
@@ -1228,12 +1253,18 @@ class ChatAndDraftStore:
                 worker.join(timeout=3.0)
         tdir = self._turn_dir(thread_id, turn_id)
         with self._locked():
-            latest = self.get_turn(thread_id, turn_id)
-            if latest.get("status") not in ("completed", "failed", "cancelled"):
-                latest["status"] = "cancelled"
-                latest["updated_at"] = _thread_timestamp()
-                self._append_turn_event_unlocked(tdir, "cancelled", {"status": "cancelled"})
-                na._atomic_write_json_0600(tdir / "turn.json", latest)
+            disk_raw = na._read_json_nofollow(tdir / "turn.json")
+            if not isinstance(disk_raw, dict):
+                raise FileNotFoundError(f"turn not found: {turn_id}")
+            latest, was_reconciled = self._reconcile_turn_from_events(thread_id, turn_id, disk_raw)
+            if latest.get("status") in ("completed", "failed", "cancelled"):
+                if was_reconciled:
+                    na._atomic_write_json_0600(tdir / "turn.json", latest)
+                return latest
+            latest["status"] = "cancelled"
+            latest["updated_at"] = _thread_timestamp()
+            self._append_turn_event_unlocked(tdir, "cancelled", {"status": "cancelled"})
+            na._atomic_write_json_0600(tdir / "turn.json", latest)
             return latest
 
     def submit_turn(
@@ -1340,8 +1371,13 @@ class ChatAndDraftStore:
 
         def _finalize_terminal(status_val: str, event_name: str, event_payload: dict[str, Any], *, err: str | None = None) -> None:
             with self._locked():
-                cur = self.get_turn(thread_id, turn_id)
+                disk_raw = na._read_json_nofollow(tdir / "turn.json")
+                if not isinstance(disk_raw, dict):
+                    return
+                cur, was_reconciled = self._reconcile_turn_from_events(thread_id, turn_id, disk_raw)
                 if cur.get("status") in ("completed", "failed", "cancelled"):
+                    if was_reconciled:
+                        na._atomic_write_json_0600(tdir / "turn.json", cur)
                     return
                 cur["status"] = status_val
                 if err is not None:
@@ -1349,6 +1385,9 @@ class ChatAndDraftStore:
                 cur["updated_at"] = _thread_timestamp()
                 self._append_turn_event_unlocked(tdir, event_name, event_payload)
                 na._atomic_write_json_0600(tdir / "turn.json", cur)
+
+        def _stopped() -> bool:
+            return self._is_turn_stopped(thread_id, turn_id, cancel_ev)
 
         def _worker() -> None:
             try:
@@ -1378,6 +1417,7 @@ class ChatAndDraftStore:
                     code_context=code_ctx,
                     context_meta=norm_ctx,
                     cancel_event=cancel_ev,
+                    cancel_check=_stopped,
                     proc_holder=procs,
                 )
                 if self._is_turn_stopped(thread_id, turn_id, cancel_ev) or status == "cancelled":
@@ -1414,6 +1454,7 @@ class ChatAndDraftStore:
                             author=author,
                             redactor=guard,
                             cancel_event=cancel_ev,
+                            cancel_check=_stopped,
                             proc_holder=procs,
                             persist=False,
                         )
@@ -1642,9 +1683,12 @@ class ChatAndDraftStore:
         self, thread_id: str, project_id: str, *, project_uid: str, node_id: str, repo_path: Path,
         author: str = "owner", redactor: ns.RedactionGuard | None = None,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
+        if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
+            raise InterruptedError("cancelled")
         guard = redactor or ns.RedactionGuard()
         with self._locked():
             thread = self._read_thread(thread_id)
@@ -1661,7 +1705,7 @@ class ChatAndDraftStore:
         draft = self.create_plan_draft(
             node_id=node_id, repo_path=repo_path, project_id=project_id, vision=vision,
             author=guard.scrub_text(author), redactor=guard, require_llm=True,
-            cancel_event=cancel_event, proc_holder=proc_holder, persist=persist,
+            cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder, persist=persist,
         )
         if not persist:
             return draft
@@ -1781,10 +1825,13 @@ class ChatAndDraftStore:
         redactor: ns.RedactionGuard | None = None,
         require_llm: bool = False,
         cancel_event: threading.Event | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
         """Generate and persist an IMMUTABLE plan draft bound to node, repo, base_commit, and canonical plan_sha256."""
+        if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
+            raise InterruptedError("cancelled")
         na.reject_symlink_chain(repo_path, label="repo_path")
         resolved_repo = repo_path.expanduser().resolve()
         if not resolved_repo.is_dir():
@@ -1802,9 +1849,10 @@ class ChatAndDraftStore:
             redactor=guard,
             require_llm=require_llm,
             cancel_event=cancel_event,
+            cancel_check=cancel_check,
             proc_holder=proc_holder,
         )
-        if cancel_event is not None and cancel_event.is_set():
+        if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
             raise InterruptedError("cancelled")
         plan_sha = nr._canonical_hash(plan)
         draft_id = f"draft_{secrets.token_hex(8)}"

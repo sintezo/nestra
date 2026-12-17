@@ -581,6 +581,90 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             self.assertNotIn("failed", ev_names)
             self.assertEqual(ev_names[-1], "completed")
 
+    def test_p1_cancel_after_drafting_activity_skips_planner_and_reconciles_reads_cancel_write_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+            planner_calls: list[str] = []
+
+            def spy_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    planner_calls.append(prompt)
+                    return json.dumps({
+                        "goal": "Should not be called",
+                        "criteria": [{"id": "C1", "text": "Tests", "check": ["python3", "-m", "unittest"]}],
+                        "milestones": [{"id": "M1", "title": "No", "task": "No", "covers": ["C1"], "risk": []}],
+                    })
+                return "Drafting plan now."
+
+            store_a = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=spy_llm))
+            store_b = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=spy_llm))
+            th = store_a.create_thread(project_id="demo", project_uid="proj_0123456789ab")
+            tid = th["thread_id"]
+
+            # Intercept right after "Drafting plan…" activity is appended and cancel from Store B!
+            orig_append = store_a._append_turn_event_if_running
+            def hooked_append(tdir, thread_id, turn_id, event_type, payload=None):
+                ev = orig_append(tdir, thread_id, turn_id, event_type, payload)
+                if event_type == "activity" and "Drafting plan" in str((payload or {}).get("text") or ""):
+                    store_b.cancel_turn(thread_id, turn_id)
+                return ev
+            store_a._append_turn_event_if_running = hooked_append  # type: ignore[method-assign]
+
+            sub = store_a.submit_turn(
+                tid,
+                "Prepare a plan for blooms",
+                client_turn_id="ct-r3-cancel",
+                project_id="demo",
+                project_uid="proj_0123456789ab",
+                repo_path=repo,
+            )
+            turn_id = sub["turn"]["turn_id"]
+            time.sleep(0.3)
+            self.assertEqual(planner_calls, [])
+            self.assertEqual(store_a.get_turn(tid, turn_id)["status"], "cancelled")
+
+            # Part B: Simulate one-time write failure on turn.json AFTER `completed` is appended to events.jsonl.
+            store_c = nc.ChatAndDraftStore(tmp / "auth2", llm_adapter=nc.HostLLMAdapter(runner=lambda *_: "Done"))
+            tid2 = store_c.create_thread()["thread_id"]
+            orig_write = na._atomic_write_json_0600
+            injected = {"fired": False}
+            def flaky_write(path, data):
+                if (
+                    not injected["fired"]
+                    and Path(path).name == "turn.json"
+                    and isinstance(data, dict)
+                    and data.get("status") == "completed"
+                ):
+                    injected["fired"] = True
+                    raise OSError("simulated transient write failure")
+                return orig_write(path, data)
+            na._atomic_write_json_0600 = flaky_write
+            try:
+                sub2 = store_c.submit_turn(tid2, "Hi", client_turn_id="ct-r3-recover")
+                t2 = sub2["turn"]["turn_id"]
+                for _ in range(40):
+                    if injected["fired"]:
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.2)
+            finally:
+                na._atomic_write_json_0600 = orig_write
+
+            self.assertTrue(injected["fired"])
+            # GET, client_turn_id reuse, and cancel_turn MUST all see `completed` and NEVER emit `failed` or `cancelled`.
+            self.assertEqual(store_c.get_turn(tid2, t2)["status"], "completed")
+            reused = store_c.submit_turn(tid2, "Hi", client_turn_id="ct-r3-recover")
+            self.assertTrue(reused["reused"])
+            self.assertEqual(reused["turn"]["status"], "completed")
+            cancelled_after = store_c.cancel_turn(tid2, t2)
+            self.assertEqual(cancelled_after["status"], "completed")
+            ev_names = [e["event"] for e in store_c.read_turn_events(tid2, t2)]
+            self.assertEqual(ev_names[-1], "completed")
+            self.assertNotIn("failed", ev_names)
+            self.assertNotIn("cancelled", ev_names)
+
 
 if __name__ == "__main__":
     unittest.main()
