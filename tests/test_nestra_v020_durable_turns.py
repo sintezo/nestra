@@ -429,7 +429,7 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             guard = ns.RedactionGuard()
             msgs: list[dict] = []
             for i in range(1, 9):
-                entry: dict = {"role": "user", "content": f"REQ_MARKER_{i} " + ("a" * 1150)}
+                entry: dict = {"role": "user", "content": f"REQ_MARKER_{i} " + ("a" * 1120) + f" END_MARKER_{i}"}
                 if i == 1:
                     entry["context"] = {"title": "Only purple flowers", "idea_ids": ["idea_purple"]}
                 msgs.append(entry)
@@ -444,11 +444,12 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
                 if len(pair) == 2:
                     self.assertEqual(pair[1]["role"], "assistant")
 
-            # 2) preserve_all_owner_reqs=True MUST keep ALL 8 markers + attached idea title within _HISTORY_CHARS
+            # 2) preserve_all_owner_reqs=True MUST keep ALL 8 start AND end markers + attached idea within _HISTORY_CHARS
             plan_conv = nc._conversation(msgs, guard, preserve_all_owner_reqs=True)
             self.assertLessEqual(len(plan_conv), nc._HISTORY_CHARS)
             for i in range(1, 9):
                 self.assertIn(f"REQ_MARKER_{i}", plan_conv)
+                self.assertIn(f"END_MARKER_{i}", plan_conv)
             self.assertIn("Only purple flowers", plan_conv)
 
             # 3) End-to-end: attached idea context reaches the planner prompt via create_plan_from_thread
@@ -498,6 +499,87 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             completed = [e for e in events if e["event"] == "completed"]
             self.assertEqual(len(completed), 1)
             self.assertEqual(completed[0]["assistant_message"]["content"], reply_text)
+
+    def test_p1_cross_instance_cancel_stops_worker_before_delta_or_planner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            _init_repo(repo)
+            chat_entered = threading.Event()
+            release_chat = threading.Event()
+            planner_calls: list[str] = []
+
+            def controlled_llm(mode: str, prompt: str, timeout_s: float) -> str:
+                if mode == "plan":
+                    planner_calls.append(prompt)
+                    return json.dumps({
+                        "goal": "Should not run",
+                        "criteria": [{"id": "C1", "text": "Tests", "check": ["python3", "-m", "unittest"]}],
+                        "milestones": [{"id": "M1", "title": "No", "task": "No", "covers": ["C1"], "risk": []}],
+                    })
+                chat_entered.set()
+                release_chat.wait(timeout=5)
+                return "Late chat reply after cross-instance cancel"
+
+            store_a = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=controlled_llm))
+            store_b = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=controlled_llm))
+            th = store_a.create_thread(project_id="demo", project_uid="proj_0123456789ab")
+            tid = th["thread_id"]
+            sub = store_a.submit_turn(
+                tid,
+                "Prepare a plan for blooms",
+                project_id="demo",
+                project_uid="proj_0123456789ab",
+                repo_path=repo,
+            )
+            turn_id = sub["turn"]["turn_id"]
+            self.assertTrue(chat_entered.wait(timeout=5))
+            # Store B cancels the turn while Store A's worker is inside chat LLM call.
+            cancelled = store_b.cancel_turn(tid, turn_id)
+            self.assertEqual(cancelled["status"], "cancelled")
+            release_chat.set()
+            time.sleep(0.25)
+
+            events = store_a.read_turn_events(tid, turn_id)
+            ev_names = [e["event"] for e in events]
+            cancel_idx = ev_names.index("cancelled")
+            self.assertEqual(ev_names[cancel_idx:], ["cancelled"])
+            self.assertEqual(planner_calls, [])
+            self.assertEqual(store_a.get_turn(tid, turn_id)["status"], "cancelled")
+
+    def test_p1_crash_recovery_reconciles_existing_terminal_event_without_contradiction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=lambda *_: "OK"))
+            tid = store.create_thread()["thread_id"]
+            sub = store.submit_turn(tid, "Hello")
+            turn_id = sub["turn"]["turn_id"]
+            for _ in range(40):
+                if store.get_turn(tid, turn_id)["status"] == "completed":
+                    break
+                time.sleep(0.05)
+            # Simulate crash AFTER `completed` event was appended to events.jsonl, BEFORE turn.json flipped.
+            tdir = store._turn_dir(tid, turn_id)
+            meta = store.get_turn(tid, turn_id)
+            meta["status"] = "running"
+            meta["assistant_message_id"] = None
+            na._atomic_write_json_0600(tdir / "turn.json", meta)
+
+            # A fresh store instance submitting a new turn must reconcile the crashed turn cleanly to `completed`
+            # WITHOUT appending a contradictory `failed` event!
+            store2 = nc.ChatAndDraftStore(tmp / "auth", llm_adapter=nc.HostLLMAdapter(runner=lambda *_: "Next"))
+            sub2 = store2.submit_turn(tid, "Followup")
+            for _ in range(40):
+                if store2.get_turn(tid, sub2["turn"]["turn_id"])["status"] == "completed":
+                    break
+                time.sleep(0.05)
+
+            recovered = store2.get_turn(tid, turn_id)
+            self.assertEqual(recovered["status"], "completed")
+            self.assertIsNotNone(recovered["assistant_message_id"])
+            ev_names = [e["event"] for e in store2.read_turn_events(tid, turn_id)]
+            self.assertNotIn("failed", ev_names)
+            self.assertEqual(ev_names[-1], "completed")
 
 
 if __name__ == "__main__":

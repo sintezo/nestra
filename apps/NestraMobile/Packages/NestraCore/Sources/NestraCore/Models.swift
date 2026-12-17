@@ -1107,7 +1107,9 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
             secrets: secrets,
             createdAt: createdAt,
             approved: true,
-            approvedRunKey: runKey
+            approvedRunKey: runKey,
+            executionGate: executionGate,
+            executionGateReason: executionGateReason
         )
     }
 }

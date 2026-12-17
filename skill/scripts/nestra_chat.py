@@ -365,8 +365,11 @@ def _conversation(
         owner_turns = [t for t in all_turns if any(str(m.get("role") or "") == "user" for m in t)]
         if not owner_turns:
             owner_turns = all_turns[-_HISTORY_TURNS:]
-        # Start with generous caps and shrink proportionally until the full chronological set fits.
-        for user_cap, asst_cap in ((700, 260), (420, 140), (260, 0), (160, 0), (96, 0)):
+        # Keep full owner messages un-trimmed whenever they fit; only trim if even assistant-free exceeds _HISTORY_CHARS.
+        for user_cap, asst_cap in (
+            (None, 360), (None, 180), (None, 0),
+            (1400, 0), (900, 0), (600, 0), (360, 0), (200, 0), (96, 0),
+        ):
             built: list[list[dict[str, str]]] = []
             for idx, turn in enumerate(owner_turns):
                 is_latest = idx == len(owner_turns) - 1
@@ -374,8 +377,10 @@ def _conversation(
                 for m in turn:
                     role = str(m.get("role") or "user")
                     if role == "user":
-                        pair.append({"role": "user", "content": _trim_cleanly(_message_user_text(m, guard), user_cap)})
-                    elif asst_cap > 0 or is_latest:
+                        full_u = _message_user_text(m, guard)
+                        u_txt = full_u if user_cap is None else _trim_cleanly(full_u, user_cap)
+                        pair.append({"role": "user", "content": u_txt})
+                    elif asst_cap > 0 or (is_latest and user_cap is None and asst_cap > 0):
                         cap = max(asst_cap, 240) if is_latest else asst_cap
                         if cap > 0:
                             pair.append({"role": "assistant", "content": _trim_cleanly(guard.scrub_text(str(m.get("content") or "")), cap)})
@@ -1097,6 +1102,28 @@ class ChatAndDraftStore:
             os.close(fd)
             raise
 
+    def _append_turn_event_if_running(
+        self,
+        tdir: Path,
+        thread_id: str,
+        turn_id: str,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self._locked():
+            cur = self.get_turn(thread_id, turn_id)
+            if cur.get("status") != "running":
+                raise InterruptedError("cancelled")
+            return self._append_turn_event_unlocked(tdir, event_type, payload)
+
+    def _is_turn_stopped(self, thread_id: str, turn_id: str, cancel_ev: threading.Event) -> bool:
+        if cancel_ev.is_set():
+            return True
+        try:
+            return self.get_turn(thread_id, turn_id).get("status") != "running"
+        except (FileNotFoundError, ValueError):
+            return True
+
     def _find_active_durable_turn_unlocked(self, thread_id: str) -> dict[str, Any] | None:
         for t in self._list_thread_turns(thread_id):
             if t.get("status") != "running":
@@ -1107,11 +1134,34 @@ class ChatAndDraftStore:
             tdir = self._turn_dir(thread_id, tid)
             if f"{thread_id}::{tid}" in self._turn_controls or self._is_turn_lock_held(tdir):
                 return t
-            t["status"] = "failed"
-            t["error"] = "host_restarted"
+            # Crash recovery: reconcile from events.jsonl if a terminal event was already persisted.
+            prior_events: list[dict[str, Any]] = []
+            try:
+                prior_events = self.read_turn_events(thread_id, tid)
+            except (FileNotFoundError, ValueError, OSError):
+                prior_events = []
+            terminal_ev = next(
+                (ev for ev in reversed(prior_events) if ev.get("event") in ("completed", "cancelled", "failed")),
+                None,
+            )
             t["updated_at"] = _thread_timestamp()
-            self._append_turn_event_unlocked(tdir, "failed", {"error": "host_restarted"})
-            na._atomic_write_json_0600(tdir / "turn.json", t)
+            if terminal_ev is not None:
+                ev_kind = str(terminal_ev["event"])
+                t["status"] = ev_kind
+                if ev_kind == "completed":
+                    asst = terminal_ev.get("assistant_message")
+                    if isinstance(asst, dict) and asst.get("message_id"):
+                        t["assistant_message_id"] = asst["message_id"]
+                    if "plan_card" in terminal_ev:
+                        t["plan_card"] = terminal_ev.get("plan_card")
+                elif ev_kind == "failed":
+                    t["error"] = str(terminal_ev.get("error") or "turn_failed")
+                na._atomic_write_json_0600(tdir / "turn.json", t)
+            else:
+                t["status"] = "failed"
+                t["error"] = "host_restarted"
+                self._append_turn_event_unlocked(tdir, "failed", {"error": "host_restarted"})
+                na._atomic_write_json_0600(tdir / "turn.json", t)
         return None
 
     @contextmanager
@@ -1305,19 +1355,21 @@ class ChatAndDraftStore:
                 use_pl = _is_polish_text(content)
                 snap_obj = snapshot(thread_summary) if callable(snapshot) else (snapshot or {})
                 code_ctx: dict[str, Any] | None = None
-                if allow_code_read and repo_path is not None and not cancel_ev.is_set():
+                if allow_code_read and repo_path is not None and not self._is_turn_stopped(thread_id, turn_id, cancel_ev):
                     code_ctx = inspect_project_code(
                         repo_path,
                         content,
                         guard,
-                        emit_activity=lambda txt: self._append_turn_event(
-                            tdir, "activity", {"text": guard.scrub_text(txt)}
+                        emit_activity=lambda txt: self._append_turn_event_if_running(
+                            tdir, thread_id, turn_id, "activity", {"text": guard.scrub_text(txt)}
                         ),
                         polish=use_pl,
                     )
-                if cancel_ev.is_set():
+                if self._is_turn_stopped(thread_id, turn_id, cancel_ev):
                     raise InterruptedError("cancelled")
-                self._append_turn_event(tdir, "activity", {"text": "Analizuję…" if use_pl else "Thinking…"})
+                self._append_turn_event_if_running(
+                    tdir, thread_id, turn_id, "activity", {"text": "Analizuję…" if use_pl else "Thinking…"}
+                )
                 reply, status = self.llm_adapter.chat(
                     message=content,
                     history=history_snapshot,
@@ -1328,7 +1380,7 @@ class ChatAndDraftStore:
                     cancel_event=cancel_ev,
                     proc_holder=procs,
                 )
-                if cancel_ev.is_set() or status == "cancelled":
+                if self._is_turn_stopped(thread_id, turn_id, cancel_ev) or status == "cancelled":
                     _finalize_terminal("cancelled", "cancelled", {"status": "cancelled"})
                     return
                 if status != "llm" or not reply or not reply.strip():
@@ -1338,16 +1390,20 @@ class ChatAndDraftStore:
                 clean_reply = _trim_cleanly(guard.scrub_text(reply.strip()), _MAX_MESSAGE_CHARS)
                 chunk_size = 90
                 for start in range(0, len(clean_reply), chunk_size):
-                    if cancel_ev.is_set():
+                    if self._is_turn_stopped(thread_id, turn_id, cancel_ev):
                         raise InterruptedError("cancelled")
-                    self._append_turn_event(tdir, "answer.delta", {"delta": clean_reply[start : start + chunk_size]})
+                    self._append_turn_event_if_running(
+                        tdir, thread_id, turn_id, "answer.delta", {"delta": clean_reply[start : start + chunk_size]}
+                    )
 
                 staged_draft: dict[str, Any] | None = None
                 plan_card: dict[str, Any] | None = None
                 eff_pid = project_id or thread_summary.get("project_id")
                 eff_puid = project_uid or thread_summary.get("project_uid")
-                if _wants_plan_card(content, intent) and eff_pid and eff_puid and repo_path is not None and not cancel_ev.is_set():
-                    self._append_turn_event(tdir, "activity", {"text": "Tworzę kartę planu…" if use_pl else "Drafting plan…"})
+                if _wants_plan_card(content, intent) and eff_pid and eff_puid and repo_path is not None and not self._is_turn_stopped(thread_id, turn_id, cancel_ev):
+                    self._append_turn_event_if_running(
+                        tdir, thread_id, turn_id, "activity", {"text": "Tworzę kartę planu…" if use_pl else "Drafting plan…"}
+                    )
                     try:
                         staged_draft = self.create_plan_from_thread(
                             thread_id,
@@ -1366,7 +1422,7 @@ class ChatAndDraftStore:
                     except Exception:
                         staged_draft = None
 
-                if cancel_ev.is_set():
+                if self._is_turn_stopped(thread_id, turn_id, cancel_ev):
                     raise InterruptedError("cancelled")
 
                 done_at = _thread_timestamp()

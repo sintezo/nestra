@@ -2377,5 +2377,8 @@ extension NestraCoreTests {
         let draft = try decoder.decode(PlanDraft.self, from: Data(draftJSON.utf8))
         XCTAssertEqual(draft.executionGate, "manual_review_required")
         XCTAssertEqual(draft.milestones.first?.check, ["bash", "-c", "echo hi"])
+        let approvedDraft = draft.markingApproved(runKey: "run-1")
+        XCTAssertEqual(approvedDraft.executionGate, "manual_review_required")
+        XCTAssertEqual(approvedDraft.executionGateReason, draft.executionGateReason)
     }
 }
