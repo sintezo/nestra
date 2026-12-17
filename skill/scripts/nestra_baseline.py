@@ -349,7 +349,7 @@ def import_capture_from_dir(
         def _parse_flat_stem(stem: str) -> tuple[str, str, str]:
             token_matches = list(re.finditer(r"(?<=[_-])(light|dark)(?=$|[_-])", stem, re.I))
             chosen = None
-            for m in token_matches:
+            for m in reversed(token_matches):
                 tok = m.group(1).lower()
                 opp = "dark" if tok == "light" else "light"
                 counterpart = (stem[:m.start(1)] + opp + stem[m.end(1):]).lower()

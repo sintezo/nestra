@@ -2779,8 +2779,8 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
                             pfd = None
                             raw_pd = json.loads(pstream.read())
                             pd_verdict = raw_pd.get("verdict") if isinstance(raw_pd, dict) else None
-                            if isinstance(pd_verdict, str) and pd_verdict.strip() in ("LEAP", "TIE_NO_LEAP", "REGRESSION", "UNVERIFIED"):
-                                digest["product_delta"] = {**raw_pd, "verdict": pd_verdict.strip()}
+                            if isinstance(pd_verdict, str) and pd_verdict in ("LEAP", "TIE_NO_LEAP", "REGRESSION", "UNVERIFIED"):
+                                digest["product_delta"] = raw_pd
                             elif digest.get("product_upgrade"):
                                 digest["product_delta"] = {
                                     "verdict": "UNVERIFIED",
