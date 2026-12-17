@@ -17,6 +17,8 @@ BUILD_NUM=""
 KEY_PATH="${ASC_KEY_PATH:-}"
 KEY_ID="${ASC_KEY_ID:-}"
 ISSUER_ID="${ASC_ISSUER_ID:-}"
+INTERNAL_GROUP="${ASC_INTERNAL_GROUP:-}"
+ASC_CONFIG="${ASC_CONFIG_PATH-$HOME/.nestra/asc.json}"
 DO_UPLOAD=0
 PROJECT_DIR=""
 LOCAL_XCCONFIG=""
@@ -54,6 +56,10 @@ Authentication (choose ONE):
 Mode & safety options:
   --upload                Explicitly upload to Apple Internal TestFlight (destination = upload).
                           Without --upload, runs local export verification ONLY (destination = export).
+  --group <NAME>          Optional Internal TestFlight group name (e.g. PR) to auto-assign via ASC API
+                          after upload finishes processing (requires .p8 credentials or ~/.nestra/asc.json).
+  --asc-config <file>     Optional local JSON config with key_path, key_id, issuer_id, group
+                          (default: ~/.nestra/asc.json if present).
   --export-only           Alias for default local verification without uploading.
   --project-dir <dir>     Path to apps/NestraMobile directory to archive (default: this repo's apps/NestraMobile).
   --local-xcconfig <file> Optional path to gitignored Local.xcconfig to read DEVELOPMENT_TEAM / PRODUCT_BUNDLE_IDENTIFIER.
@@ -72,6 +78,8 @@ while [[ $# -gt 0 ]]; do
     --key-path) require_opt_arg "$@"; KEY_PATH="$2"; shift 2 ;;
     --key-id) require_opt_arg "$@"; KEY_ID="$2"; shift 2 ;;
     --issuer-id) require_opt_arg "$@"; ISSUER_ID="$2"; shift 2 ;;
+    --group) require_opt_arg "$@"; INTERNAL_GROUP="$2"; shift 2 ;;
+    --asc-config) require_opt_arg "$@"; ASC_CONFIG="$2"; shift 2 ;;
     --upload) DO_UPLOAD=1; shift ;;
     --export-only) DO_UPLOAD=0; shift ;;
     --project-dir) require_opt_arg "$@"; PROJECT_DIR="$2"; shift 2 ;;
@@ -152,6 +160,31 @@ if [[ -z "$BUILD_NUM" || ! "$BUILD_NUM" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
+# Load optional local ~/.nestra/asc.json defaults ONLY when user didn't supply partial .p8 credentials.
+if [[ -z "$KEY_PATH" && -z "$KEY_ID" && -z "$ISSUER_ID" && -n "$ASC_CONFIG" && -f "$ASC_CONFIG" ]]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      key_path) [[ -z "$KEY_PATH" ]] && KEY_PATH="$v" ;;
+      key_id) [[ -z "$KEY_ID" ]] && KEY_ID="$v" ;;
+      issuer_id) [[ -z "$ISSUER_ID" ]] && ISSUER_ID="$v" ;;
+      group) [[ -z "$INTERNAL_GROUP" ]] && INTERNAL_GROUP="$v" ;;
+    esac
+  done < <(python3 - "$ASC_CONFIG" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]).expanduser()
+if p.is_symlink():
+    raise SystemExit("ERROR: ASC config must not be a symlink")
+data = json.loads(p.read_text(encoding="utf-8"))
+if isinstance(data, dict):
+    for key in ("key_path", "key_id", "issuer_id", "group"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            out = str(pathlib.Path(val.strip()).expanduser()) if key == "key_path" else val.strip()
+            print(f"{key}={out}")
+PY
+  )
+fi
+
 # Validate authentication mode cleanly: either local Xcode account (0 key args) OR complete .p8 trio (all 3 args).
 AUTH_MODE="xcode-account"
 if [[ -n "$KEY_PATH" || -n "$KEY_ID" || -n "$ISSUER_ID" ]]; then
@@ -165,6 +198,11 @@ if [[ -n "$KEY_PATH" || -n "$KEY_ID" || -n "$ISSUER_ID" ]]; then
     exit 2
   fi
   AUTH_MODE="asc-api-key"
+fi
+if [[ "$DO_UPLOAD" -eq 1 && -n "$INTERNAL_GROUP" && "$AUTH_MODE" != "asc-api-key" ]]; then
+  echo "ERROR: --group '$INTERNAL_GROUP' auto-distribution requires App Store Connect API (.p8) credentials." >&2
+  echo "Configure ~/.nestra/asc.json or pass --key-path, --key-id, and --issuer-id." >&2
+  exit 2
 fi
 
 EXPORT_DESTINATION="export"
@@ -335,6 +373,18 @@ fi
 
 if [[ "$DO_UPLOAD" -eq 1 ]]; then
   echo "==> Upload complete! Build ${VERSION} (${BUILD_NUM}) for ${BUNDLE_ID} sent to Internal TestFlight."
+  if [[ -n "$INTERNAL_GROUP" && "$AUTH_MODE" == "asc-api-key" ]]; then
+    echo "==> Waiting for Apple processing and assigning build to Internal TestFlight group '${INTERNAL_GROUP}'..."
+    python3 "$SCRIPT_DIR/distribute_testflight.py" \
+      --bundle-id "$BUNDLE_ID" \
+      --version "$VERSION" \
+      --build "$BUILD_NUM" \
+      --group "$INTERNAL_GROUP" \
+      --key-path "$KEY_PATH" \
+      --key-id "$KEY_ID" \
+      --issuer-id "$ISSUER_ID" \
+      --asc-config ""
+  fi
 else
   if [[ -n "$KEEP_EXPORT_DIR" ]]; then
     mkdir -p "$KEEP_EXPORT_DIR"

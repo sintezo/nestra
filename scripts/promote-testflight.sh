@@ -38,6 +38,7 @@ Options:
   --key-path <file>       Optional .p8 API key (omit for local Xcode Apple Developer account signing)
   --key-id <ID>           Optional ASC API Key ID (required only with --key-path)
   --issuer-id <UUID>      Optional ASC Issuer ID (required only with --key-path)
+  --group <NAME>          Optional Internal TestFlight group (e.g. PR) to auto-assign via ASC API after upload
   --export-dir <dir>      Optional output directory to retain local IPA when not uploading
   -h, --help              Show this help message
 EOF
@@ -69,6 +70,7 @@ BUNDLE_ID="${APPLE_BUNDLE_ID:-}"
 KEY_PATH="${ASC_KEY_PATH:-}"
 KEY_ID="${ASC_KEY_ID:-}"
 ISSUER_ID="${ASC_ISSUER_ID:-}"
+INTERNAL_GROUP="${ASC_INTERNAL_GROUP:-}"
 EXPORT_DIR=""
 
 require_opt_arg() {
@@ -88,6 +90,7 @@ while [[ $# -gt 0 ]]; do
     --key-path) require_opt_arg "$@"; KEY_PATH="$2"; shift 2 ;;
     --key-id) require_opt_arg "$@"; KEY_ID="$2"; shift 2 ;;
     --issuer-id) require_opt_arg "$@"; ISSUER_ID="$2"; shift 2 ;;
+    --group) require_opt_arg "$@"; INTERNAL_GROUP="$2"; shift 2 ;;
     --export-dir) require_opt_arg "$@"; EXPORT_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -348,6 +351,9 @@ else
 fi
 if [[ -n "$KEY_PATH" ]]; then
   UPLOAD_ARGS+=(--key-path "$KEY_PATH" --key-id "$KEY_ID" --issuer-id "$ISSUER_ID")
+fi
+if [[ -n "$INTERNAL_GROUP" ]]; then
+  UPLOAD_ARGS+=(--group "$INTERNAL_GROUP")
 fi
 
 bash "$UPLOAD_SCRIPT" "${UPLOAD_ARGS[@]}"
