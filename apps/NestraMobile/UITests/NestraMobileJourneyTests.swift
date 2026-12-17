@@ -125,7 +125,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         let eyes = app.segmentedControls.buttons["Eyes"]
         try capture("return_mission", "Mission", "Close Consult", "Restore the mission", showing: eyes)
         eyes.tap()
-        let tile = button(containing: "living_eyes_garden.png")
+        let tile = button(containing: "Garden")
         try capture("eyes", "Living Eyes", "Select Eyes", "Load the evidence tile", showing: tile)
         tile.tap()
         try capture("viewer", "Image viewer", "Open evidence", "Show the full image", showing: app.buttons["Reset zoom"])

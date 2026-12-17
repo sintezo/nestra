@@ -225,7 +225,7 @@ private struct ConversationView: View {
                 Button {
                     showingThreads = false
                     newChat(nil)
-                } label: { Label("New cluster chat", systemImage: "square.and.pencil") }
+                } label: { Label("New general chat", systemImage: "square.and.pencil") }
                 ForEach(threads) { item in
                     Button {
                         showingThreads = false
@@ -237,12 +237,14 @@ private struct ConversationView: View {
                                 if item.id == thread?.id { Image(systemName: "checkmark") }
                             }
                             NestraMarkdownText(item.lastMessagePreview).lineLimit(2).foregroundStyle(NestraTheme.muted)
-                            Text("\(item.projectId ?? "Cluster") · \(item.messageCount) messages")
+                            Text("\(threadProjectLabel(item.projectId)) · \(item.messageCount) messages")
                                 .font(NestraTheme.Typography.label)
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Threads")
             .toolbar { Button("Done") { showingThreads = false } }
             .task {
@@ -252,6 +254,11 @@ private struct ConversationView: View {
                 catch { if !Task.isCancelled { threadFailure = mobileMessage(error) } }
             }
         }
+    }
+
+    private func threadProjectLabel(_ id: String?) -> String {
+        guard let id, !id.isEmpty else { return "General" }
+        return projects.first { $0.id == id }?.name ?? id
     }
 
     private func newChat(_ project: String?) {

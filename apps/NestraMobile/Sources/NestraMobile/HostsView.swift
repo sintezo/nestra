@@ -12,7 +12,7 @@ struct ClusterButton: View {
         Button { if preview == nil { presented = true } } label: {
             HStack(spacing: 7) {
                 Circle().fill(connected ? NestraTheme.emerald : NestraTheme.amber).frame(width: 8, height: 8)
-                Text("Cluster").font(.subheadline.weight(.semibold))
+                Text("Macs").font(.subheadline.weight(.semibold))
                 Text("\(online)/\(coordinator.nodes.count)").monospacedDigit().foregroundStyle(NestraTheme.muted)
             }
             .font(NestraTheme.Typography.label)
@@ -96,7 +96,7 @@ private struct HostsView: View {
         case .ready where status?.active == true:
             Label("Push Active", systemImage: "bell.badge.fill").foregroundStyle(NestraTheme.emerald)
         case _ where status?.apnsConfigured == false:
-            Label("Local only · Configure APNs on Mac", systemImage: "bell")
+            Label("On this device · Set up background push on Mac", systemImage: "bell")
         case .pending:
             Label("Connecting to Apple…", systemImage: "bell")
         default:
