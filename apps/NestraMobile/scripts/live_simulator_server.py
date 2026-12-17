@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 
-OWNER_SCOPES = ["read", "chat", "decide"]
+OWNER_SCOPES = ["read", "code_read", "chat", "decide"]
 
 
 def journey_reply(prompt: str) -> str:
@@ -28,7 +28,14 @@ def journey_reply(prompt: str) -> str:
                             "task": "Save a flower and its first bloom date in the garden journal.",
                             "risk": ["logic"]}],
         })
-    if "first bloom date" in prompt:
+    current = prompt.rpartition("CURRENT USER: ")[-1]
+    if "Prepare a plan for spring blooms" in current:
+        return "Review the bloom date field and its checks below. Nothing runs until you approve."
+    if "ATTACHED CONTEXT CHIP:" in prompt and "READ-ONLY REPO INSPECTION" in prompt:
+        # Keep the actual host activity visible long enough to inspect during the journey.
+        time.sleep(3)
+        return "Keep the earliest bloom date for each flower. Try logging a tulip twice to check that the first date stays put."
+    if "first bloom date" in current:
         return "Add a **first bloom** field to each flower. Keep the earliest date when a new bloom is logged."
     return "Start with **tulips and daffodils**. Record when each flower blooms."
 
@@ -193,6 +200,41 @@ PAIR = "/api/v1/pair/complete"
 REQUIRED = {PAIR, "/api/v1/runs", "/api/v1/projects", "/api/v1/projects/garden/ideas", "/api/v1/chat/threads"}
 
 
+def check_journey_turns(root: Path) -> None:
+    """Match captured chat journeys to actual authenticated HTTP and durable records."""
+    import nestra_chat
+
+    count = len(list((root / "raw").glob("*/chat_plan_review/steps.jsonl")))
+    if not count:
+        return
+    requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
+    submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
+    streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
+    if len(submissions) != 2 * count or len(set(submissions)) != count:
+        sys.exit("Expected a fresh thread with two accepted turns per chat journey.")
+    store = nestra_chat.ChatDraftStore(root / "auth")
+    for path in set(submissions):
+        thread_id = path.split("/")[-2]
+        messages = store.get_thread_messages(thread_id)
+        if [m["role"] for m in messages] != ["user", "assistant", "user", "assistant"]:
+            sys.exit("Expected two complete chat exchanges.")
+        if (messages[0]["content"] != "Explore this idea."
+                or not messages[0].get("context", {}).get("idea_ids")
+                or messages[2]["content"] != "Prepare a plan for spring blooms"):
+            sys.exit("Expected clean message content and a separate idea attachment.")
+        for message in messages[::2]:
+            turn_id = message["turn_id"]
+            turn = store.get_turn(thread_id, turn_id)
+            if (not turn["code_read_enabled"] or turn["status"] != "completed"
+                    or f"{path}/{turn_id}/stream" not in streams):
+                sys.exit("Expected a completed, streamed turn with code inspection enabled.")
+        if not messages[-1].get("plan_card") or messages[-1]["plan_card"]["approved"]:
+            sys.exit("Expected an unapproved inline plan card.")
+    if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
+        sys.exit("Review-only journeys must never take an approval action.")
+    print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")
+
+
 def synced(paths: list[str], screen: str) -> bool:
     if not REQUIRED.issubset(paths):
         return False
@@ -242,6 +284,8 @@ if __name__ == "__main__":
             sys.exit(serve(directory, journey=True))
         elif sys.argv[1] == "journey-reply":
             print(journey_reply(sys.stdin.read()))
+        elif sys.argv[1] == "journey-check":
+            check_journey_turns(directory)
         elif sys.argv[1] == "journey-config":
             journey_config(directory, sys.argv[3], *map(Path, sys.argv[4:]))
         elif sys.argv[1] == "run":

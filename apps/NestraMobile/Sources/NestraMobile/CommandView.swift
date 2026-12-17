@@ -19,8 +19,6 @@ private struct Studio: Hashable {
 struct CommandView: View {
     let coordinator: NestraCoordinator
     let onCreate: (IdeaVisionHandoff?) -> Void
-    let onMission: (FederatedRunItem) -> Void
-    let onSteer: (FederatedRunItem?) -> Void
     @Environment(\.demoPreview) private var preview
     @State private var filter: Studio?
     @State private var projectIDs: [String: String] = [:]
@@ -39,52 +37,48 @@ struct CommandView: View {
         return coordinator.runs.filter { $0.node == filter.node && projectIDs[$0.id] == filter.project.id }
     }
 
-    private var hero: FederatedRunItem? {
-        let runs = visibleRuns
-        return runs.first { mission in
-            coordinator.nodeStatuses[mission.node.id]?.online == true &&
-                coordinator.inboxItems.contains { $0.deliveryState == .open && $0.matches(mission) }
-        } ?? runs.first { coordinator.nodeStatuses[$0.node.id]?.online == true } ?? runs.first
+    private var drafts: [PlanDraft] {
+        studios.filter { filter == nil || $0 == filter }.flatMap { studio in
+            coordinator.drafts(for: studio.node.id, projectId: studio.project.id)
+        }
     }
 
     var body: some View {
-        let featured = hero
-        let question = featured.flatMap { mission in
-            coordinator.inboxItems.first { $0.deliveryState == .open && $0.matches(mission) }
-        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 OfflineNotice(coordinator: coordinator)
-                if let featured {
-                    DeliveryCanvas(coordinator: coordinator, item: featured, question: question,
-                                   refreshID: refreshID, open: { onMission(featured) })
-                        .id(featured.id)
-                        .modifier(RunArchiveMenu(coordinator: coordinator, item: featured))
-                } else if filtering {
-                    ProgressView("Finding missions…").frame(maxWidth: .infinity)
-                } else if !filterFailed && coordinator.nodeStatuses.values.contains(where: { $0.online }) {
-                    Text("What would you like to build?").font(.title2.bold())
-                    Button { onCreate(filter?.handoff) } label: { Label("New Plan", systemImage: "plus") }
-                        .buttonStyle(NestraPrimaryButtonStyle())
+                NavigationLink(value: Workspace.ideas(node: filter?.node, projectID: filter?.project.id)) {
+                    HStack {
+                        Label("Saved Ideas", systemImage: "lightbulb").font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.bold())
+                    }.nestraCard()
                 }
+                if filtering { ProgressView("Finding missions…") }
                 if filterFailed {
-                    Text("Some missions couldn’t be matched. Pull to retry or choose All Studios.")
+                    Text("Some missions couldn’t be matched. Pull to retry or choose All Projects.")
                         .font(.footnote).foregroundStyle(NestraTheme.amber)
                 }
-                ForEach(coordinator.inboxItems.filter { entry in
-                    entry.id != question?.id && (filter == nil || visibleRuns.contains(where: entry.matches))
-                }) { entry in
-                    NavigationLink(value: entry) {
-                        Label(entry.item.openQuestion.prompt,
-                              systemImage: entry.deliveryState == .queued ? "clock" : "hand.raised")
-                            .multilineTextAlignment(.leading).frame(minHeight: 44)
-                    }
+                runGroups
+                MissionHeading(title: "Plan Drafts", count: drafts.count)
+                if !coordinator.unavailableDraftNodes.isEmpty {
+                    Text("Some plans couldn’t be refreshed.").font(.footnote).foregroundStyle(NestraTheme.amber)
                 }
-                if coordinator.pendingDecisionCount > 0 {
-                    Label("Waiting for your Mac to confirm delivery.", systemImage: "clock")
-                        .font(.subheadline).foregroundStyle(NestraTheme.amber)
+                ForEach(drafts) { draft in
+                    NavigationLink(value: draft) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(draft.goal).font(.headline).multilineTextAlignment(.leading)
+                            HStack {
+                                StatusPill(status: coordinator.lifecyclePhase(for: draft)
+                                    .badgeStatus(online: coordinator.nodeStatuses[draft.nodeId]?.online == true))
+                                Text("\(draft.milestones.count) milestones").font(.footnote)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).nestraCard()
+                    }.buttonStyle(.plain)
                 }
-                remaining(visibleRuns.filter { $0.id != featured?.id })
+                Button { onCreate(filter?.handoff) } label: {
+                    Label("New Plan", systemImage: "plus").frame(maxWidth: .infinity)
+                }.buttonStyle(NestraSecondaryButtonStyle())
                 if filter == nil { DecisionHistory(coordinator: coordinator) }
             }
             .padding(.horizontal, 20).padding(.bottom, 24)
@@ -92,51 +86,19 @@ struct CommandView: View {
         }
         .background(NestraTheme.canvas.ignoresSafeArea())
         .foregroundStyle(NestraTheme.ink)
-        .navigationTitle("Today")
+        .navigationTitle("Work")
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("All Studios") { filter = nil }
+                    Button("All Projects") { filter = nil }
                     ForEach(studios, id: \.self) { studio in
                         Button("\(studio.project.name) · \(studio.node.displayName)") { filter = studio }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Text(filter?.project.name ?? "All Studios").lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption.bold())
-                    }
-                    .font(.subheadline.weight(.semibold))
+                    Label(filter?.project.name ?? "All Projects", systemImage: "line.3.horizontal.decrease")
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { onCreate(filter?.handoff) } label: { Label("New Plan", systemImage: "plus") }
-            }
-            ToolbarItem(placement: .topBarTrailing) { ClusterButton(coordinator: coordinator) }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button { onSteer(featured) } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "bubble.left")
-                    Text("What's next?").font(.headline)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.headline)
-                }
-                .foregroundStyle(NestraTheme.ink)
-                .padding(.horizontal, 22).frame(maxWidth: 420, minHeight: 56)
-                .studioThumbCapsule()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("What's next?")
-            .accessibilityIdentifier("steer-thumb-bar")
-            .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .background {
-                LinearGradient(
-                    colors: [NestraTheme.canvas.opacity(0), NestraTheme.canvas.opacity(0.94), NestraTheme.canvas],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea(edges: .bottom)
+                .accessibilityValue(filter?.project.name ?? "All Projects")
             }
         }
         .refreshable {
@@ -173,22 +135,42 @@ struct CommandView: View {
         filtering = false
     }
 
-    @ViewBuilder private func remaining(_ runs: [FederatedRunItem]) -> some View {
-        let wins = runs.filter { $0.run.status == "COMPLETED" }
-        let pending = runs.filter { $0.run.status != "COMPLETED" }
-        rows("Missions", pending.filter { $0.run.hasLiveActivity || $0.run.status == "READY" })
-        rows("Morning Digests", pending.filter { !$0.run.hasLiveActivity && $0.run.status != "READY" })
-        rows("Recent Wins", wins.sorted { ($0.run.approvedAt ?? "") > ($1.run.approvedAt ?? "") })
+    @ViewBuilder private var runGroups: some View {
+        let runs = visibleRuns
+        let questions = coordinator.inboxItems.filter { entry in
+            filter == nil || runs.contains(where: entry.matches)
+        }
+        let attention = runs.filter { $0.run.ownerPriority <= 1 }
+        let other = runs.filter { $0.run.ownerPriority > 1 && $0.run.status != "COMPLETED" }
+        MissionHeading(title: "Runs", count: runs.count)
+        if !questions.isEmpty || !attention.isEmpty {
+            Text("Needs Attention").font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(questions) { entry in
+                NavigationLink(value: entry) {
+                    Label(entry.item.openQuestion.prompt,
+                          systemImage: entry.deliveryState == .queued ? "clock" : "hand.raised")
+                        .multilineTextAlignment(.leading).frame(minHeight: 44)
+                }
+            }
+            ForEach(attention) { MissionLink(coordinator: coordinator, item: $0) }
+        }
+        if coordinator.pendingDecisionCount > 0 {
+            Label("Waiting for your Mac to confirm delivery.", systemImage: "clock")
+                .font(.subheadline).foregroundStyle(NestraTheme.amber)
+        }
+        rows("Active", other.filter { $0.run.hasLiveActivity || $0.run.status == "READY" })
+        rows("Morning Digests", other.filter { !$0.run.hasLiveActivity && $0.run.status != "READY" })
+        rows("Recent Wins", runs.filter { $0.run.status == "COMPLETED" }
+            .sorted { ($0.run.approvedAt ?? "") > ($1.run.approvedAt ?? "") })
+        if runs.isEmpty && !filtering {
+            Text("No runs yet.").foregroundStyle(NestraTheme.muted)
+        }
     }
 
     @ViewBuilder private func rows(_ title: String, _ runs: [FederatedRunItem]) -> some View {
         if !runs.isEmpty {
-            MissionHeading(title: title, count: runs.count)
-            ForEach(runs) { item in
-                Button { onMission(item) } label: { MissionRow(item: item) }
-                    .buttonStyle(.plain)
-                    .modifier(RunArchiveMenu(coordinator: coordinator, item: item))
-            }
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(runs) { MissionLink(coordinator: coordinator, item: $0) }
         }
     }
 }
@@ -200,117 +182,6 @@ private extension FederatedRunItem {
               let detail = try? await coordinator.client(for: node).fetchRunDetail(runKey: run.runKey),
               detail.runId == run.runId else { return nil }
         return detail
-    }
-}
-
-private struct DeliveryCanvas: View {
-    let coordinator: NestraCoordinator
-    let item: FederatedRunItem
-    let question: FederatedInboxItem?
-    let refreshID: UUID
-    let open: () -> Void
-    @Environment(\.demoPreview) private var preview
-    @State private var detail: RunDetail?
-    @State private var expanded = false
-
-    var body: some View {
-        let run = item.run
-        let online = coordinator.nodeStatuses[item.node.id]?.online == true
-        VStack(alignment: .leading, spacing: 14) {
-            Button(action: open) {
-                StudioEvidence(coordinator: coordinator, node: item.node, runKey: run.runKey,
-                               filename: online ? run.primaryImage : nil) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        StatusPill(status: online ? run.status : "OFFLINE")
-                        Text(question?.item.openQuestion.prompt ?? detail?.validMorningDigest?.nextDecision
-                             ?? detail?.milestones.first(where: { $0.status != "DONE" })?.title
-                             ?? run.reason.map(humanizeRunReason) ?? item.missionTitle)
-                            .font(.title3.weight(.medium)).lineLimit(4)
-                        MilestoneProgressBar(completed: run.milestonesDone, total: run.milestonesTotal)
-                    }.padding(24)
-                }
-                .id(refreshID)
-                .aspectRatio(1.5, contentMode: .fit)
-                .overlay(alignment: .top) { ConsensusLine(status: run.consensusStatus).frame(height: 3) }
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open mission, \(item.missionTitle)")
-            HStack {
-                ConsensusCaption(status: run.consensusStatus)
-                Spacer()
-                Text(item.node.displayName).foregroundStyle(NestraTheme.muted)
-            }
-            .font(.footnote.weight(.semibold))
-            Text(item.missionTitle)
-                .font(.system(.title, design: .serif, weight: .semibold)).lineLimit(3)
-            HStack {
-                if let question {
-                    NavigationLink(value: question) { action("Resolve decision") }
-                        .accessibilityLabel("Resolve decision")
-                } else {
-                    Button(action: open) { action("Open mission") }
-                }
-                Spacer()
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Text("Details")
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                    }
-                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
-                }
-                .accessibilityLabel("Details").accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            }
-            .buttonStyle(.plain)
-            if expanded {
-                VStack(spacing: 8) {
-                    LabeledContent("Branch", value: detail?.branch ?? "—")
-                    LabeledContent("Sessions", value: String(run.sessionsUsed))
-                    LabeledContent("Retries", value: detail.map {
-                        String($0.milestones.reduce(0) { $0 + (max(1, $1.attempt) - 1) })
-                    } ?? "—")
-                    if let seconds = run.wallUsedS, seconds.isFinite, (0..<1e10).contains(seconds) {
-                        LabeledContent("Wall time", value: Duration.seconds(seconds).formatted(.units(width: .abbreviated)))
-                    }
-                    LabeledContent("Milestones", value: "\(run.milestonesDone) of \(run.milestonesTotal)")
-                }
-                .font(.subheadline).nestraCard()
-            }
-        }
-        .task(id: Snapshot(item: item, online: online, refresh: refreshID)) {
-            let value = await item.snapshot(coordinator, preview)
-            if !Task.isCancelled { detail = value }
-        }
-    }
-
-    private struct Snapshot: Equatable {
-        let item: FederatedRunItem
-        let online: Bool
-        let refresh: UUID
-    }
-
-    private func action(_ title: String) -> some View {
-        HStack {
-            Text(title)
-            Image(systemName: "arrow.right")
-        }
-        .font(.subheadline.bold()).padding(.horizontal, 18).frame(minHeight: 46)
-        .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Capsule())
-    }
-}
-
-private struct ConsensusLine: View {
-    let status: ConsensusStatus
-    var body: some View {
-        switch status {
-        case .verifiedDual:
-            LinearGradient(colors: [NestraTheme.neon, NestraTheme.emerald, NestraTheme.astra],
-                           startPoint: .leading, endPoint: .trailing)
-        case .divergent:
-            HStack(spacing: 0) { NestraTheme.neon; NestraTheme.astra }
-        case .singleModel: NestraTheme.muted
-        case .unverified: NestraTheme.hairline
-        }
     }
 }
 
@@ -448,9 +319,7 @@ struct MissionLink: View {
     let item: FederatedRunItem
 
     var body: some View {
-        NavigationLink {
-            ProjectDetailView(coordinator: coordinator, item: item)
-        } label: { MissionRow(item: item) }
+        NavigationLink(value: item) { MissionRow(item: item) }
         .buttonStyle(.plain)
         .modifier(RunArchiveMenu(coordinator: coordinator, item: item))
     }

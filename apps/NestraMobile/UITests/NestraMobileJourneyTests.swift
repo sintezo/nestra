@@ -58,7 +58,7 @@ final class NestraMobileJourneyTests: XCTestCase {
     }
 
     private var resolve: XCUIElement { app.buttons["Resolve decision"] }
-    private var steer: XCUIElement { app.buttons["steer-thumb-bar"] }
+    private var work: XCUIElement { app.buttons["Work"] }
     private var mission: XCUIElement { button(containing: "Build a garden journal") }
 
     func testOnboardingPairing() throws {
@@ -78,19 +78,61 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("link", "Pair a Mac", "Enter synthetic link", "Enable link review", showing: review)
         review.tap()
         let confirm = app.buttons["Confirm pairing"]
-        try capture("review", "Confirm Pairing", "Review Link", "Show host and owner access",
-                    showing: app.staticTexts["Verify your Mac"])
+        try capture("review", "Confirm Pairing", "Review Link", "Show read-only code access",
+                    showing: app.staticTexts["Inspect project code (read-only)"])
         if !confirm.isHittable {
             app.swipeUp()
             try capture("confirm", "Confirm Pairing", "Scroll to confirm", "Expose confirmation", showing: confirm)
         }
         ready(confirm).tap()
-        try capture("paired", "Today", "Confirm pairing", "Show the synced decision", showing: resolve)
+        try capture("paired", "Nestra", "Confirm pairing", "Open chat with a pending decision", showing: resolve)
     }
 
     func testChatPlanReview() throws {
         try launch("chat_plan_review")
-        try capture("today", "Today", "Launch paired", "Show the synced decision", showing: resolve)
+        try capture("home", "Nestra", "Launch paired", "Start a fresh thread", showing: work)
+        XCTAssertFalse(button(containing: "Remove attachment").exists)
+        work.tap()
+        let ideas = app.buttons["Saved Ideas"]
+        try capture("work", "Work", "Open Work", "Find saved ideas and runs", showing: ideas)
+        ideas.tap()
+        let explore = app.buttons["Explore"]
+        try capture("ideas", "Saved Ideas", "Open Saved Ideas", "Offer Explore on a project idea", showing: explore)
+        explore.tap()
+        let chip = button(containing: "Remove attachment, Track the first bloom date.")
+        try capture("explore", "Nestra", "Explore the saved idea", "Show a live turn and Stop", showing: app.buttons["Stop"])
+        ready(chip)
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "Keep the earliest bloom date")).firstMatch
+        try capture("reply", "Nestra", "Wait for the host", "Render the project reply and context chip", showing: reply)
+        ready(button(containing: "Mac hosts"))
+        let composer = app.descendants(matching: .any)["agent-composer"].firstMatch
+        ready(composer).tap()
+        composer.typeText("Prepare a plan for spring blooms")
+        ready(app.buttons["Send message"]).tap()
+        let review = app.buttons["Review & Launch"]
+        try capture("card", "Nestra", "Ask for a plan", "Show the inline plan and execution gate", showing: review)
+        XCTAssertTrue(app.buttons["Revise in chat"].exists)
+        review.tap()
+        let back = app.navigationBars["Plan Review"].buttons.firstMatch
+        try capture("plan", "Plan Review", "Review & Launch", "Present milestones and limits", showing: back)
+        let approve = button(containing: "Approve & Launch")
+        if !approve.isHittable {
+            for index in 1...5 {
+                app.swipeUp()
+                try capture("checks_\(index)", "Plan Review", "Scroll through checks",
+                            "Show criteria and the approval action", showing: back)
+                if approve.isHittable { break }
+            }
+        }
+        try capture("approval", "Plan Review", "Inspect Face ID action", "Leave the draft unapproved", showing: approve)
+        back.tap()
+        try capture("return_chat", "Nestra", "Back to Nestra", "Restore the inline plan", showing: review)
+    }
+
+    func testMissionDetailHosts() throws {
+        try launch("mission_detail_hosts")
+        try capture("home", "Nestra", "Launch paired", "Show the pending decision", showing: resolve)
         resolve.tap()
         let center = app.buttons["50 / 50"]
         ready(center).tap()
@@ -107,47 +149,12 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("timeline", "Seam Resolve", "Inspect B · Astra", "Show timeline impact",
                     showing: button(containing: "Approve Timeline"))
         ready(app.navigationBars["Resolve"].buttons.firstMatch).tap()
-        ready(steer).tap()
-        let draft = app.buttons["Draft Plan"]
-        try capture("chat", "Steer", "Tap What’s next?", "Load the project conversation", showing: draft)
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Referring to:")).firstMatch.exists)
-        ready(app.buttons["Threads"]).tap()
-        let thread = button(containing: "Spring planting")
-        try capture("threads", "Threads", "Open Threads", "List saved conversations", showing: thread)
-        thread.tap()
-        try capture("thread", "Chat", "Select Spring planting", "Return to the thread", showing: draft)
-        ready(app.segmentedControls.buttons["Ideas"]).tap()
-        try capture("ideas", "Idea Hive", "Tap Ideas", "Show saved ideas",
-                    showing: app.navigationBars["Idea Hive"])
-        ready(app.segmentedControls.buttons["Chat"]).tap()
-        ready(draft).tap()
-        let back = app.navigationBars["Plan Review"].buttons.firstMatch
-        try capture("plan", "Plan Review", "Draft Plan", "Present milestones and limits", showing: back)
-        let approve = button(containing: "Approve & Launch")
-        if !approve.isHittable {
-            for index in 1...5 {
-                app.swipeUp()
-                try capture("checks_\(index)", "Plan Review", "Scroll through checks",
-                            "Show criteria and the approval action", showing: back)
-                if approve.isHittable { break }
-            }
-        }
-        try capture("approval", "Plan Review", "Inspect Face ID action", "Leave the draft unapproved", showing: approve)
-        back.tap()
-        try capture("return_chat", "Chat", "Back to Chat", "Restore the conversation", showing: draft)
-        ready(app.buttons["Close Steer"]).tap()
-        try capture("return_today", "Today", "Close Steer", "Decision remains open", showing: resolve)
-    }
-
-    func testMissionDetailHosts() throws {
-        try launch("mission_detail_hosts")
-        try capture("today", "Today", "Launch paired", "Show the synced decision", showing: resolve)
-        let details = app.buttons["Details"]
-        ready(details).tap()
-        try capture("details", "Today", "Expand Details", "Show mission telemetry", showing: app.staticTexts["Branch"])
-        details.tap()
+        try capture("return_home", "Nestra", "Back to Nestra", "Leave the decision open", showing: resolve)
+        ready(work).tap()
+        ready(app.navigationBars["Work"])
         if !mission.isHittable { app.swipeUp() }
-        ready(mission).tap()
+        try capture("work", "Work", "Open Work", "Find the garden journal run", showing: mission)
+        mission.tap()
         let consult = app.buttons["Consult"]
         try capture("mission", "Mission", "Open mission", "Show activity and controls", showing: consult)
         consult.tap()
@@ -163,13 +170,14 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("viewer", "Image viewer", "Open evidence", "Show the full image", showing: app.buttons["Reset zoom"])
         ready(app.navigationBars["Garden"].buttons["Done"]).tap()
         try capture("return_eyes", "Living Eyes", "Close viewer", "Restore evidence", showing: tile)
-        ready(app.navigationBars["Mission"].buttons["Done"]).tap()
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        ready(app.navigationBars["Work"].buttons.firstMatch).tap()
         let cluster = button(containing: "Mac hosts")
-        try capture("return_today", "Today", "Back to Today", "Restore the cluster toolbar", showing: cluster)
+        try capture("return_nestra", "Nestra", "Back to Nestra", "Restore the Macs toolbar", showing: cluster)
         cluster.tap()
         let done = app.navigationBars["Hosts & Pairing"].buttons["Done"]
         try capture("hosts", "Hosts & Pairing", "Tap Macs", "Present paired hosts", showing: done)
         done.tap()
-        try capture("close_hosts", "Today", "Close Hosts", "Restore the mission list", showing: mission)
+        try capture("close_hosts", "Nestra", "Close Hosts", "Restore the thread", showing: resolve)
     }
 }

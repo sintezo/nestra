@@ -269,7 +269,7 @@ struct LiveQA {
               let code = value("--qa-live-code"), !code.isEmpty,
               let name = value("--qa-screen"), let screen = Screen(rawValue: name) else { return nil }
         self.screen = screen
-        let scopes = arguments.contains("--qa-journey") ? ["read", "chat", "decide"] : ["read", "chat"]
+        let scopes = arguments.contains("--qa-journey") ? ["read", "code_read", "chat", "decide"] : ["read", "chat"]
         payload = PairingPayload(origin: origin, nodeId: "", code: code, scopes: scopes,
                                  expiresAt: nil, expiresAtRaw: "", label: "Simulator")
     }

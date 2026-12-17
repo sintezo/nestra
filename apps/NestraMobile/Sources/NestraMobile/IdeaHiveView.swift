@@ -4,7 +4,20 @@ import SwiftUI
 struct IdeaHiveView: View {
     @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
+    let attaching: Bool
+    let onSelect: (PairedNodeConfig, RegisteredProject, TurnContext) -> Void
     let onHandoffToVision: (IdeaVisionHandoff) -> Void
+
+    init(coordinator: NestraCoordinator, node: PairedNodeConfig, projectId: String?, attaching: Bool,
+         onSelect: @escaping (PairedNodeConfig, RegisteredProject, TurnContext) -> Void,
+         onHandoffToVision: @escaping (IdeaVisionHandoff) -> Void) {
+        self.coordinator = coordinator
+        self.attaching = attaching
+        self.onSelect = onSelect
+        self.onHandoffToVision = onHandoffToVision
+        _selectedNodeId = State(initialValue: node.id)
+        _selectedProjectId = State(initialValue: projectId)
+    }
 
     enum FilterTab: String, CaseIterable, Identifiable {
         case all = "All"
@@ -33,10 +46,6 @@ struct IdeaHiveView: View {
     @State private var captureError: String?
     @State private var isCapturing = false
 
-    // Explore / Project Consult state
-    @State private var activeExploreResult: (ideas: [ProjectIdea], exchange: ProjectConsultExchange)?
-    @State private var isExploring = false
-
     // Candidate sheet state
     @State private var candidateTarget: ProjectIdea?
     @State private var candidateVersion = ""
@@ -59,85 +68,74 @@ struct IdeaHiveView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if project != nil {
-                        if preview == nil, let node = selectedNode, let project, node.hasScope("read") {
-                            FrictionInsights(coordinator: coordinator, node: node, project: project)
-                                .id([node.id, project.id, project.projectUid ?? ""])
-                        }
-                        filters
-                        if let statusMessage {
-                            Text(statusMessage).font(.footnote).foregroundStyle(NestraTheme.muted)
-                        }
-                        if loadingID != nil && currentIdeas.isEmpty {
-                            ProgressView().frame(maxWidth: .infinity)
-                        } else if currentIdeas.isEmpty {
-                            ContentUnavailableView(activeFilter == .all ? "A place for loose thoughts" : "No matching ideas",
-                                systemImage: "lightbulb",
-                                description: Text(activeFilter == .all ? "Save a thought above. Your mission keeps running."
-                                                                        : "Try a different filter."))
-                        } else {
-                            ForEach(currentIdeas) { idea in ideaRow(idea) }
-                        }
-                    } else {
-                        ContentUnavailableView("Choose a project", systemImage: "folder",
-                                               description: Text("Add a project on your Mac to start collecting ideas."))
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if project != nil {
+                    if preview == nil, let node = selectedNode, let project, node.hasScope("read") {
+                        FrictionInsights(coordinator: coordinator, node: node, project: project)
+                            .id([node.id, project.id, project.projectUid ?? ""])
                     }
-                }
-                .padding(.horizontal, 18)
-                .padding(.bottom)
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if project != nil { composer }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if !selectedIdeaIds.isEmpty && focus == nil { selectionBar }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle("Idea Hive")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if focus != nil {
-                        Button("Done") { focus = nil }
-                    } else {
-                        options
+                    filters
+                    if let statusMessage {
+                        Text(statusMessage).font(.footnote).foregroundStyle(NestraTheme.muted)
                     }
+                    if loadingID != nil && currentIdeas.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else if currentIdeas.isEmpty {
+                        ContentUnavailableView(activeFilter == .all ? "A place for loose thoughts" : "No matching ideas",
+                            systemImage: "lightbulb",
+                            description: Text(activeFilter == .all ? "Save a thought above. Your mission keeps running."
+                                                                    : "Try a different filter."))
+                    } else {
+                        ForEach(currentIdeas) { idea in ideaRow(idea) }
+                    }
+                } else {
+                    ContentUnavailableView("Choose a project", systemImage: "folder",
+                                           description: Text("Add a project on your Mac to start collecting ideas."))
                 }
             }
-            .refreshable { await reloadIdeas() }
-            .onChange(of: query, initial: true) { old, new in
-                if let mac = new.mac, let project = new.project {
-                    selectedNodeId = mac
-                    selectedProjectId = project
-                }
-                guard old != new else { return }
-                selectionEpoch += 1
-                selectedIdeaIds.removeAll()
-                statusMessage = nil
-                if old.mac != new.mac || old.project != new.project || old.uid != new.uid {
-                    activeExploreResult = nil
-                    candidateTarget = nil
-                    captureError = nil
-                }
-            }
-            .onChange(of: currentIdeas.map(\.id)) { _, ids in
-                selectedIdeaIds.formIntersection(ids)
-            }
-            .task(id: query) { await reloadIdeas() }
-            .sheet(isPresented: Binding(
-                get: { activeExploreResult != nil },
-                set: { if !$0 { activeExploreResult = nil } }
-            )) {
-                if let result = activeExploreResult {
-                    exploreResultSheet(ideas: result.ideas, exchange: result.exchange)
+            .padding(.horizontal, 18)
+            .padding(.bottom)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if project != nil { composer }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !selectedIdeaIds.isEmpty && focus == nil { selectionBar }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(NestraTheme.canvas.ignoresSafeArea())
+        .navigationTitle(attaching ? "Attach Idea" : "Saved Ideas")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if focus != nil {
+                    Button("Done") { focus = nil }
+                } else {
+                    options
                 }
             }
-            .sheet(item: $candidateTarget) { idea in
-                candidateSheet(for: idea)
+        }
+        .refreshable { await reloadIdeas() }
+        .onChange(of: query, initial: true) { old, new in
+            if let mac = new.mac, let project = new.project {
+                selectedNodeId = mac
+                selectedProjectId = project
             }
+            guard old != new else { return }
+            selectionEpoch += 1
+            selectedIdeaIds.removeAll()
+            statusMessage = nil
+            if old.mac != new.mac || old.project != new.project || old.uid != new.uid {
+                candidateTarget = nil
+                captureError = nil
+            }
+        }
+        .onChange(of: currentIdeas.map(\.id)) { _, ids in
+            selectedIdeaIds.formIntersection(ids)
+        }
+        .task(id: query) { await reloadIdeas() }
+        .sheet(item: $candidateTarget) { idea in
+            candidateSheet(for: idea)
         }
     }
 
@@ -335,13 +333,13 @@ struct IdeaHiveView: View {
             Text("\(selectedIdeaIds.count)/5").font(NestraTheme.Typography.label).monospacedDigit()
             Button {
                 let chosen = currentIdeas.filter { selectedIdeaIds.contains($0.id) }
-                Task { await explore(ideas: chosen) }
+                select(chosen)
             } label: {
-                Label(isExploring ? "Exploring…" : "Explore together", systemImage: "sparkles")
+                Label(attaching ? "Attach ideas" : "Explore together", systemImage: "sparkles")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle())
-            .disabled(!canConsult || isExploring || selectedIdeaIds.count > 5)
+            .disabled(!canConsult || selectedIdeaIds.count > 5)
         }
         .padding(.horizontal).padding(.vertical, 10)
         .background(.regularMaterial)
@@ -413,10 +411,10 @@ struct IdeaHiveView: View {
                 .disabled(!canConsult || (!selected && selectedIdeaIds.count == 5))
                 .accessibilityLabel(selected ? "Deselect idea" : "Select idea")
                 .accessibilityValue(idea.text)
-                Button { Task { await explore(ideas: [idea]) } } label: {
-                    Label("Explore", systemImage: "sparkles").frame(minHeight: 44)
+                Button { select([idea]) } label: {
+                    Label(attaching ? "Attach" : "Explore", systemImage: attaching ? "paperclip" : "sparkles").frame(minHeight: 44)
                 }
-                .disabled(isExploring || !canConsult)
+                .disabled(!canConsult)
                 Spacer(minLength: 0)
                 Button { handoffToVision(ideas: [idea]) } label: {
                     Label("Vision → Plan", systemImage: "wand.and.stars").frame(minHeight: 44)
@@ -430,64 +428,6 @@ struct IdeaHiveView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 20)
                 .stroke(selected ? NestraTheme.cyan : NestraTheme.hairline, lineWidth: selected ? 1.5 : 0.5)
-        }
-    }
-
-    private func exploreResultSheet(ideas: [ProjectIdea], exchange: ProjectConsultExchange) -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if exchange.modelStatus == "model_unavailable" {
-                        Text("The model is unavailable. Showing your project snapshot.")
-                            .font(.caption)
-                            .foregroundStyle(NestraTheme.amber)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Ideas (\(ideas.count))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NestraTheme.muted)
-                        ForEach(ideas) { item in
-                            Text("• \(item.text)")
-                                .font(.footnote)
-                                .foregroundStyle(NestraTheme.ink)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .nestraCard()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("What fits together")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NestraTheme.muted)
-                        NestraMarkdownText(exchange.modelStatus == "model_unavailable"
-                            ? exchange.reply.replacingOccurrences(of: #"^Project HEAD [^.]+\. "#, with: "", options: .regularExpression)
-                            : exchange.reply)
-                            .textSelection(.enabled)
-                            .font(.subheadline)
-                            .foregroundStyle(NestraTheme.ink)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .nestraCard()
-
-                    Button {
-                        activeExploreResult = nil
-                        handoffToVision(ideas: ideas)
-                    } label: {
-                        Label("Continue to Vision → Plan", systemImage: "wand.and.stars")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(NestraPrimaryButtonStyle())
-                }
-                .padding()
-            }
-            .background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle("Explore")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { activeExploreResult = nil }
-                }
-            }
         }
     }
 
@@ -609,7 +549,7 @@ struct IdeaHiveView: View {
                 detailsVisible = false
                 focus = nil
             }
-            statusMessage = res.created ? "Saved to Idea Hive." : "Merged with existing idea (×\(res.idea.occurrences))."
+            statusMessage = res.created ? "Idea saved." : "Merged with existing idea (×\(res.idea.occurrences))."
         } catch {
             guard selectedNode?.id == node.id, activeProjectId == pid, projectUID == project?.projectUid else { return }
             NestraHaptics.warning()
@@ -617,29 +557,10 @@ struct IdeaHiveView: View {
         }
     }
 
-    private func explore(ideas: [ProjectIdea]) async {
-        guard let node = selectedNode, let pid = activeProjectId, !ideas.isEmpty else { return }
-        guard !isExploring, canConsult else { return }
-        let epoch = selectionEpoch
-        isExploring = true
-        statusMessage = nil
-        defer { isExploring = false }
-        do {
-            let exchange = try await coordinator.exploreIdeas(
-                on: node,
-                projectId: pid,
-                ideaIds: Array(ideas.prefix(5)).map(\.id),
-                question: ""
-            )
-            guard selectionEpoch == epoch, selectedNode?.nodeId == node.nodeId, activeProjectId == pid else {
-                return
-            }
-            activeExploreResult = (ideas: Array(ideas.prefix(5)), exchange: exchange)
-        } catch {
-            if !Task.isCancelled, selectionEpoch == epoch {
-                statusMessage = mobileMessage(error)
-            }
-        }
+    private func select(_ ideas: [ProjectIdea]) {
+        guard let node = selectedNode, let project, canConsult, !ideas.isEmpty else { return }
+        let title = ideas.map(\.text).joined(separator: " · ")
+        onSelect(node, project, TurnContext(title: String(title.prefix(120)), ideaIds: ideas.map(\.id)))
     }
 
     private func updateState(idea: ProjectIdea, state: String, version: String?, note: String?) async {

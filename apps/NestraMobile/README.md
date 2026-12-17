@@ -21,16 +21,16 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 ```
 
 ## Features
-- **Chat and Consult** show your message and a thinking card immediately. You can type a follow-up while you wait. A failed send restores the original draft if the composer is still empty.
-- **Archive** hides a stopped mission from Today and Morning Digests. Long-press the card or use the archive box in Mission. The Mac must be online and the device needs `decide` or `admin` access and biometric confirmation. Restore the mission on the Mac with `nestra archive --state-dir <dir> --undo`.
-- **Zero-Trust Multi-Node Pairing:** Camera QR scan, `nestra://pair` deep link (mandatory confirmation screen — never auto-redeems), or manual code entry. Bearer tokens live exclusively in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
-- **Today** prioritizes decisions across paired Macs. Filter by studio, open the featured image to inspect a mission, or expand Details for branch, sessions, retries, elapsed time and milestones. Offline summaries are read-only.
+- **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
+- **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
+- **Live replies** arrive over server-sent events. Expand **Details** for host activity or tap **Stop** to cancel. A dropped stream resumes from the last event after checking the saved turn. Pull down to reconnect after going offline.
+- **Plans** appear inline when you ask for a plan in a project thread. **+ → Draft Plan** also lets you choose a project from a general chat. **Revise in chat** requests changes. **Review & Launch** checks the draft fingerprint and opens Plan Review. Launch requires a separate biometric confirmation.
+- **Work** groups runs by attention, activity, morning digests and recent wins. Browse plan drafts, capture ideas or open a mission to see evidence. Long-press a stopped run to archive it with biometric confirmation and `decide` or `admin` access. Restore it on the Mac with `nestra archive --state-dir <dir> --undo`.
+- **Macs** manages paired hosts. Scan a QR, review a `nestra://pair` link or enter a code. Tokens stay in Keychain. Optional `code_read` access lets the host inspect project code for chat. It does not grant editing or approval access.
 - **Resolve** lets you drag the seam or tap either reviewer to compare evidence. Only the separate approval button requests biometric confirmation. Text questions support suggested and custom answers.
-- **Steer** opens from **What’s next?** with the featured mission pinned. Switch between Chat and Ideas or draft a plan from a conversation.
-- **Project Detail & Happening Now Live Pulse (`v0.15.0`):** Real-time humanized worker steps streamed over SSE from active runs (`Astra` / `Neon` / `Nestra`), milestones, authenticated Living Eyes gallery with pinch-to-zoom, colored What Changed diff viewer, and biometric-gated Start / Resume / Stop.
-- **First-Class Multi-Turn Chat (`v0.13.0`–`v0.14.0`):** Continuous cluster-wide and project-scoped conversations with rendered Markdown, automatic local host LLM discovery (no opt-in flag required), explicit unavailable-model feedback, and 1-tap `Draft Plan` → biometric `Approve & Start`.
-- **Idea Hive & User Intervention Insights (`v0.11.0` / `v0.15.0`):** Frictionless thought capture, agent observations, and recurring friction pattern insights separating genuine owner decisions from automatable busywork.
-- **Native APNs Push Notifications (`v0.13.0`):** Zero-secret time-sensitive APNs alerts via `NestraMobile.entitlements` + local `nestra push configure` on each Mac host (with zero-content local fallback).
+- **Mission** shows live worker activity, milestones, the Living Eyes gallery and a diff of the changes. Starting, resuming and stopping a run require biometric confirmation.
+- **Saved Ideas** includes owner notes, agent observations and recurring friction patterns.
+- **Notifications** use APNs when configured on the Mac and local alerts during foreground polling. Alerts omit project details.
 
 ## Install on Your Physical iPhone (2 Minutes)
 1. Copy the local signing template (gitignored):
@@ -41,9 +41,24 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 2. Open `apps/NestraMobile/NestraMobile.xcodeproj` in Xcode, connect your iPhone via USB/Wi-Fi, select it as the destination, and press **Run (`Cmd+R`)**.
 3. On your Mac host running `nestra ui --port 8787 --public-origin https://<host>.<tailnet>.ts.net` behind `tailscale serve`, generate a pairing QR:
    ```bash
-   nestra pair --scopes read,chat,decide --label "iPhone" --origin https://<host>.<tailnet>.ts.net
+   nestra pair --scopes read,code_read,chat,decide --label "iPhone" --origin https://<host>.<tailnet>.ts.net
    ```
 4. Scan the QR code from **Nestra Mobile**, verify origin / `node_id` / scopes, and confirm.
+
+## Agent journeys on the simulator
+
+Run all three XCUITest journeys on a disposable simulator from the repository root.
+
+```bash
+bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobile/.build/journeys --appearances light,dark
+```
+
+The test server uses a synthetic project and scripted model replies. Pairing,
+project reads, durable turn submission, event streams and plan drafts use the
+real host endpoints. Each appearance captures pairing, idea exploration through
+plan review, and Seam comparison through mission evidence and Mac management.
+The tests leave approvals untouched. Inspect the six storyboard PNGs,
+individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
 
@@ -109,14 +124,14 @@ A successful run replaces these nine files.
 | Living Eyes file | What to check |
 | --- | --- |
 | `living_eyes_01_onboarding_dark.png` | Twin orbits, headline and QR action |
-| `living_eyes_02_command_dark.png` | Today with the featured decision |
+| `living_eyes_02_command_dark.png` | Nestra with a pending decision |
 | `living_eyes_03_command_light.png` | Same content on Warm Archival Paper |
 | `living_eyes_04_projects_dark.png` | Both projects and their missions |
 | `living_eyes_05_ideas_dark.png` | Quick capture, filters and idea provenance |
 | `living_eyes_06_detail_dark.png` | Live milestone rail and activity |
 | `living_eyes_07_app_icon.png` | Original RGB asset, copied without resampling |
-| `living_eyes_08_chat_dark.png` | Sample conversation on Deep Archival Slate |
-| `living_eyes_09_chat_light.png` | Sample conversation on Warm Archival Paper |
+| `living_eyes_08_chat_dark.png` | Inline plan card on Deep Archival Slate |
+| `living_eyes_09_chat_light.png` | Inline plan card on Warm Archival Paper |
 
 For interactive inspection on a simulator, add the following arguments to the
 Xcode scheme under **Run → Arguments Passed On Launch**.
@@ -125,7 +140,7 @@ Xcode scheme under **Run → Arguments Passed On Launch**.
 --demo-preview --demo-screen detail --demo-appearance dark
 ```
 
-Choose `onboarding`, `command` (default), `chat`, `projects`, `ideas` or `detail` and
+Choose `onboarding`, `command` (default), `chat`, `projects`, `ideas`, `work` or `detail` and
 `dark` (default) or `light`. The environment variable `NESTRA_DEMO_PREVIEW=1`
 or the argument `NESTRA_DEMO_PREVIEW` also enables preview. Screen and appearance
 flags alone never enable it. Device builds exclude the fixtures.

@@ -140,7 +140,7 @@ struct PairingFlowSheet: View {
                     if isManualCode {
                         Text("Check the permissions for this code on your Mac.").font(.footnote)
                     } else {
-                        ForEach(["read", "chat", "decide", "admin"].filter(payload.scopes.contains), id: \.self) { scope in
+                        ForEach(["read", "code_read", "chat", "decide", "admin"].filter(payload.scopes.contains), id: \.self) { scope in
                             capability(scope)
                         }
                     }
@@ -196,6 +196,7 @@ struct PairingFlowSheet: View {
     private func capability(_ scope: String) -> some View {
         let item: (String, String, Color) = switch scope {
         case "read": ("View progress", "eye", NestraTheme.emerald)
+        case "code_read": ("Inspect project code (read-only)", "doc.text.magnifyingglass", NestraTheme.emerald)
         case "chat": ("Consult & plan", "bubble.left.and.bubble.right", NestraTheme.cyan)
         case "decide": ("Approve decisions", "checkmark.seal", NestraTheme.amber)
         default: ("Manage Mac access", "key", NestraTheme.rose)

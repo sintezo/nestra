@@ -49,7 +49,7 @@ struct SeamResolveView: View {
                     }
                 }
                 if !coordinator.inboxItems.contains(item) {
-                    Label("This decision has changed. Return to Today.", systemImage: "arrow.clockwise")
+                    Label("This decision has changed. Return to Nestra.", systemImage: "arrow.clockwise")
                 } else if item.deliveryState == .queued {
                     Label("Waiting for your Mac to confirm.", systemImage: "clock")
                 } else if coordinator.nodeStatuses[item.node.id]?.online != true {

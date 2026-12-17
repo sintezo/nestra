@@ -155,6 +155,10 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(parsed.code, "PAIR-123456")
         XCTAssertEqual(parsed.scopes, ["decide", "read"])
 
+        let inspection = uri.replacingOccurrences(of: "scopes=read", with: "scopes=read%2Ccode_read")
+        XCTAssertEqual(try PairingURIParser.parse(inspection).scopes, ["code_read", "decide", "read"])
+        XCTAssertThrowsError(try PairingURIParser.parse(inspection.replacingOccurrences(of: "code_read", with: "code_write")))
+
         // Expired code must fail closed
         let past = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
         let expiredURI = "nestra://pair?v=1&origin=https%3A%2F%2Fmini.tailnet.ts.net&node=node-abc123&code=PAIR-123456&scopes=read&exp=\(past)"
