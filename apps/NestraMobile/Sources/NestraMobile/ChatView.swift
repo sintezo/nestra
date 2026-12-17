@@ -31,11 +31,10 @@ private struct ConversationView: View {
     @State private var choosingTarget = false
     @State private var draft: PlanDraft?
     @State private var loaded = false
-    @State private var busy: Activity?
+    @State private var busy: ConversationActivity?
     @State private var failure: String?
     @FocusState private var editing: Bool
 
-    private enum Activity: Equatable { case loading, sending(String), drafting }
     private var projects: [RegisteredProject] { coordinator.projectsByNode[node.id] ?? [] }
     private var projectName: String {
         projects.first { $0.id == projectID }?.name ?? projectID ?? "Cluster"
@@ -53,11 +52,7 @@ private struct ConversationView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if let failure {
-                        Label(failure, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(NestraTheme.amber)
-                            .font(.footnote.weight(.medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 18).padding(.vertical, 8)
+                        MessageFailureBanner(message: failure).padding(.horizontal, 14)
                     }
                     composer
                 }
@@ -178,15 +173,7 @@ private struct ConversationView: View {
                     ForEach(messages) { message in
                         ChatBubble(content: message.content, user: message.role == .user)
                     }
-                    if case .sending(let pending) = busy { ChatBubble(content: pending, user: true) }
-                    if let busy {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text(busy == .loading ? "Loading chat…" : busy == .drafting ? "Drafting plan…" : "Nestra is thinking…")
-                                .font(.subheadline).foregroundStyle(NestraTheme.muted)
-                            Spacer()
-                        }
-                    }
+                    if let busy { ConversationProgress(activity: busy) }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 16).padding(.top, 12)
@@ -215,7 +202,7 @@ private struct ConversationView: View {
                           prompt: Text("Message Nestra").foregroundColor(NestraTheme.muted), axis: .vertical)
                     .lineLimit(1...5).focused($editing)
                     .padding(.leading, 10).padding(.vertical, 11)
-                    .disabled(!canWrite || busy != nil)
+                    .disabled(!canWrite || busy == .loading || busy == .drafting)
                 Button(action: send) {
                     Image(systemName: "arrow.up").font(.title3.bold())
                         .frame(width: 42, height: 42)
@@ -313,6 +300,7 @@ private struct ConversationView: View {
 
     private func send() {
         guard canSend else { return }
+        let originalDraft = text
         let message = input
         editing = false
         busy = .sending(message)
@@ -329,8 +317,8 @@ private struct ConversationView: View {
                 let turn = try await coordinator.sendChatMessage(on: node, threadId: thread.id, message: message)
                 messages.append(contentsOf: turn)
             } catch {
-                text = message
-                report(error)
+                if text.isEmpty { text = originalDraft }
+                failure = mobileMessage(error)
             }
         }
     }
@@ -344,20 +332,57 @@ private struct ConversationView: View {
             defer { busy = nil }
             do {
                 draft = try await coordinator.createPlanFromChatThread(on: node, threadId: thread.id, projectId: target)
-            } catch { report(error) }
-        }
-    }
-
-    private func report(_ error: Error) {
-        if case NestraError.httpError(503, "model_unavailable") = error {
-            failure = "The model on \(node.displayName) didn’t respond. Check that it’s available and try again."
-        } else {
-            failure = mobileMessage(error)
+            } catch { failure = mobileMessage(error) }
         }
     }
 }
 
-private struct ChatBubble: View {
+// The pending message belongs to the send, never to the saved transcript.
+enum ConversationActivity: Equatable {
+    case loading, sending(String), drafting
+}
+
+struct ConversationProgress: View {
+    let activity: ConversationActivity
+
+    var body: some View {
+        switch activity {
+        case .sending(let pendingMessage):
+            ChatBubble(content: pendingMessage, user: true)
+            HStack(spacing: 10) {
+                NestraBrandMark().frame(width: 26, height: 26).accessibilityHidden(true)
+                Text("Nestra is thinking…").font(.subheadline.weight(.medium))
+                    .foregroundStyle(NestraTheme.ink)
+                ProgressView().controlSize(.small).tint(NestraTheme.cyan).accessibilityHidden(true)
+            }
+            .nestraCard(padding: 14, radius: 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .loading, .drafting:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(activity == .loading ? "Loading chat…" : "Drafting plan…")
+                    .font(.subheadline).foregroundStyle(NestraTheme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct MessageFailureBanner: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(NestraTheme.amber)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(NestraTheme.amber.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.vertical, 4)
+    }
+}
+
+struct ChatBubble: View {
     let content: String
     let user: Bool
 

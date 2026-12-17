@@ -25,6 +25,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case biometricsFailed(String)
     case decodingFailed(String)
     case networkFailure(String)
+    case requestTimedOut
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +43,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .biometricsFailed(let msg): return "Biometric verification failed: \(msg)"
         case .decodingFailed(let msg): return "Invalid server response: \(msg)"
         case .networkFailure(let msg): return "Network error: \(msg)"
+        case .requestTimedOut: return "Request timed out. Check if your Mac is busy and try again."
         }
     }
 }

@@ -13,10 +13,21 @@ mkdir -p -- "$2"
 out=$(cd -- "$2" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/nestra-live.XXXXXXXX")
 bundle=dev.nestra.mobile.liveqa
+# This private device set never sees the developer's simulators. Cache only a
+# clean, shut-down OS image, before installing the app or creating any pairing.
+devices="$HOME/Library/Caches/$bundle/iOS-26-5"
+build="$mobile/.build/live-qa"
+mkdir -p "$devices"
+simulator() { xcrun simctl --set "$devices" "$@"; }
 udid=
 server=
 runner=
+boot=
+vision=
 cleanup() {
+    for pid in "$boot" "$vision"; do
+        if [[ -n $pid ]]; then wait "$pid" || true; fi
+    done
     if [[ -n $runner ]]; then
         touch "$work/finish"
         wait "$runner" || true
@@ -26,8 +37,8 @@ cleanup() {
         wait "$server" || true
     fi
     if [[ -n $udid ]]; then
-        xcrun simctl shutdown "$udid" 2>/dev/null || true
-        xcrun simctl delete "$udid" || echo "Could not remove temporary simulator" >&2
+        simulator shutdown "$udid" 2>/dev/null || true
+        simulator delete "$udid" || echo "Could not remove temporary simulator" >&2
     fi
     rm -rf -- "$work"
 }
@@ -37,18 +48,27 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 echo "Building NestraMobile for iPhone 17 Pro (iOS 26.5)"
-udid=$(xcrun simctl create "Nestra Live QA $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
-    com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+template=$(cat "$devices/template" 2>/dev/null || true)
+if [[ ! $template =~ ^[0-9A-F-]{36}$ || ! -d "$devices/$template" ]]; then
+    udid=$(simulator create "Clean iPhone 17 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+        com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+    simulator bootstatus "$udid" -b >/dev/null
+    simulator shutdown "$udid"
+    template=$udid
+    udid=
+    echo "$template" > "$devices/template"
+fi
+udid=$(simulator clone "$template" "Nestra Live QA $$")
+# Boot the fresh device while building, and compile the Vision check once for
+# all five screens. Both jobs must succeed before we install or capture.
+simulator bootstatus "$udid" -b >/dev/null &
+boot=$!
+xcrun swiftc "$mobile/scripts/verify_simulator_screenshots.swift" -o "$work/verify-screen" &
+vision=$!
 xcodebuild -quiet -project "$mobile/NestraMobile.xcodeproj" -scheme NestraMobile \
-    -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
-    -derivedDataPath "$work/BuildData" PRODUCT_BUNDLE_IDENTIFIER="$bundle" \
-    CODE_SIGNING_ALLOWED=NO build
-xcrun simctl bootstatus "$udid" -b >/dev/null
-xcrun simctl ui "$udid" appearance dark
-xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 \
-    --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4
-xcrun simctl install "$udid" "$work/BuildData/Build/Products/Debug-iphonesimulator/NestraMobile.app"
-
+    -configuration Debug -destination "generic/platform=iOS Simulator" ARCHS="$(uname -m)" \
+    -derivedDataPath "$build" PRODUCT_BUNDLE_IDENTIFIER="$bundle" \
+    COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build
 # No inherited auth, project roots, Git configuration or model commands.
 touch "$work/server.log"
 env -i HOME="$work" PATH="$PATH" python3 "$helper" serve "$work" >"$work/server.log" &
@@ -62,14 +82,23 @@ until origin=$(grep -Eo 'http://127\.0\.0\.1:[0-9]+' "$work/server.log"); do
     sleep 0.2
 done
 
+wait "$boot"
+boot=
+wait "$vision"
+vision=
+simulator ui "$udid" appearance dark
+simulator status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 \
+    --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4
+simulator install "$udid" "$build/Build/Products/Debug-iphonesimulator/NestraMobile.app"
+
 verify_screen() {
     local name=$1
     # A successful request can precede the SwiftUI navigation transition.
     local deadline=$((SECONDS + 15))
     while true; do
-        sleep 1
-        xcrun simctl io "$udid" screenshot --type=png "$work/living_eyes_$name.png"
-        if swift "$mobile/scripts/verify_simulator_screenshots.swift" "$work" --live "$name"; then
+        sleep 0.4
+        simulator io "$udid" screenshot --type=png "$work/living_eyes_$name.png"
+        if "$work/verify-screen" "$work" --live "$name"; then
             break
         fi
         if (( SECONDS >= deadline )); then exit 1; fi
@@ -79,7 +108,7 @@ capture() {
     local index=$1 screen=$2 code
     code=$(python3 "$helper" code "$work")
     echo "Syncing $screen"
-    xcrun simctl launch "$udid" "$bundle" --qa-live-origin "$origin" --qa-live-code "$code" \
+    simulator launch --terminate-running-process "$udid" "$bundle" --qa-live-origin "$origin" --qa-live-code "$code" \
         --qa-screen "$screen" -AppleLanguages '(en)' -AppleLocale en_US >/dev/null
     python3 "$helper" check "$work" "$index"
     verify_screen "live_0${index}_${screen}"
@@ -96,11 +125,11 @@ capture() {
         runner=
         verify_screen live_05_completed
     fi
-    xcrun simctl terminate "$udid" "$bundle"
 }
 capture 1 command
 capture 2 chat
 capture 3 detail
+simulator terminate "$udid" "$bundle"
 kill "$server"
 wait "$server"
 server=

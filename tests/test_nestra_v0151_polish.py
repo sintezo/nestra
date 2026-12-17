@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import stat
 import subprocess
 import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 if __package__:
@@ -156,16 +158,25 @@ class ArchiveTests(PairedServer):
         self.assertEqual((self.state / "approval.json").read_bytes(), approval)
 
     def test_cli_archive_and_restore(self):
-        cmd = [sys.executable, ui.__file__, "archive", "--state-dir", str(self.state), "--json"]
-        self.assertTrue(json.loads(subprocess.check_output(cmd))["archived"])
+        # Exercise the shipped wrapper and its installed dependencies in an isolated home.
+        home = self.root / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home))
+        installer = Path(__file__).resolve().parents[1] / "install.sh"
+        subprocess.check_output(["bash", str(installer), "--target", "codex"], env=env)
+        cli = str(home / ".local" / "bin" / "nestra")
+        cmd = [cli, "archive", "--state-dir", str(self.state), "--json"]
+        self.assertTrue(json.loads(subprocess.check_output(cmd, env=env))["archived"])
+        self.assertEqual(self.request(200, get="/api/v1/runs")["runs"], [])
         self.assertEqual(ui.discover_runs(self.runs), [])
         self.assertTrue(ui.discover_runs(self.runs, include_archived=True)[0]["archived"])
-        watch = [sys.executable, ui.__file__, "watch", "--runs-root", str(self.runs), "--json"]
-        listed = json.loads(subprocess.check_output(watch + ["--include-archived"]))
+        watch = [cli, "watch", "--runs-root", str(self.runs), "--json"]
+        listed = json.loads(subprocess.check_output(watch + ["--include-archived"], env=env))
         self.assertEqual(listed["version"], "0.15.1")
         self.assertEqual(listed["runs"][0]["state_dir"], str(self.state))
         self.assertTrue(listed["runs"][0]["archived"])
-        self.assertFalse(json.loads(subprocess.check_output(cmd + ["--undo"]))["archived"])
+        self.assertFalse(json.loads(subprocess.check_output(cmd + ["--undo"], env=env))["archived"])
+        self.assertEqual(self.request(200, get="/api/v1/runs")["runs"][0]["run_key"], self.key)
         self.assertFalse(self.marker.exists())
         self.assertEqual(ui.discover_runs(self.runs)[0]["run_key"], self.key)
 

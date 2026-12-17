@@ -722,6 +722,7 @@ public final class NestraAPIClient: Sendable {
             if let blocked = delegate.consumeBlockedDestination() {
                 throw NestraError.redirectBlocked(blocked)
             }
+            if (error as? URLError)?.code == .timedOut { throw NestraError.requestTimedOut }
             throw NestraError.networkFailure(error.localizedDescription)
         }
         if let blocked = delegate.consumeBlockedDestination() {

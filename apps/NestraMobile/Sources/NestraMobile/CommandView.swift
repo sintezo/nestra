@@ -167,9 +167,45 @@ struct OfflineNotice: View {
 }
 
 extension FederatedRunItem {
+    var canArchive: Bool {
+        !run.isRunning && (node.hasScope("decide") || node.hasScope("admin"))
+    }
+
     var missionTitle: String {
         let goal = run.goal.trimmingCharacters(in: .whitespacesAndNewlines)
         return goal.isEmpty ? "Untitled mission" : goal
+    }
+}
+
+private struct RunArchiveMenu: ViewModifier {
+    @Environment(\.demoPreview) private var preview
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    @State private var archiving = false
+    @State private var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if preview == nil, item.canArchive, coordinator.nodeStatuses[item.node.id]?.online == true {
+                    Button("Archive", systemImage: "archivebox") {
+                        guard !archiving else { return }
+                        archiving = true
+                        Task {
+                            defer { archiving = false }
+                            do {
+                                try await coordinator.archiveRun(node: item.node, runKey: item.run.runKey)
+                            } catch { failure = mobileMessage(error) }
+                        }
+                    }
+                    .disabled(archiving)
+                }
+            }
+            .alert("Couldn’t archive mission", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK") { failure = nil }
+            } message: { Text(failure ?? "") }
     }
 }
 
@@ -208,6 +244,7 @@ struct MissionLink: View {
             .nestraCard()
         }
         .buttonStyle(.plain)
+        .modifier(RunArchiveMenu(coordinator: coordinator, item: item))
     }
 }
 
@@ -281,6 +318,7 @@ private struct DigestLink: View {
             .nestraCard()
         }
         .buttonStyle(.plain)
+        .modifier(RunArchiveMenu(coordinator: coordinator, item: item))
         .task(id: Snapshot(item: item, online: online, refresh: refreshID)) {
             if let preview {
                 digest = preview.details[item.run.runKey]?.validMorningDigest

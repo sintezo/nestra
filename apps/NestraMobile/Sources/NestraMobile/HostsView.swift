@@ -183,6 +183,9 @@ func mobileMessage(_ error: Error) -> String {
     case .nodeMismatch, .redirectBlocked: "Couldn’t verify this Mac. Check the pairing details."
     case .decodingFailed: "Your Mac sent an incomplete or unexpected response. Refresh to check the latest state."
     case .networkFailure: "Couldn’t reach your Mac. Check the connection and refresh."
+    case .requestTimedOut, .httpError(408, _), .httpError(504, _): NestraError.requestTimedOut.localizedDescription
+    case .httpError(503, "model_unavailable"): "The model on your Mac didn’t respond. Check that it’s available and try again."
+    case .httpError(409, "run_is_running"): "This mission is running. Stop it before archiving."
     case .httpError(409, "runner_pid_unknown"): "This mission is running in a terminal. Stop it on your Mac."
     case .httpError(409, "already_running"): "This mission is already running. Refresh to see its progress."
     case .httpError(400, "no_open_question"): "This question has closed. Refresh to see the latest decision."

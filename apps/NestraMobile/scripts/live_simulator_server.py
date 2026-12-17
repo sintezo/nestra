@@ -66,7 +66,8 @@ def worker(root: Path) -> None:
         "type": "file_change", "changes": [{"kind": "add", "path": "plants.txt"}],
     }}), flush=True)
     Path("plants.txt").write_text("Tulips\nDaffodils\n")
-    time.sleep(2)
+    # Keep the test step visible until Vision confirms it. The preceding
+    # file change needs no fixed delay between its write and this event.
     print(json.dumps({"type": "item.started", "item": {
         "type": "command_execution", "command": "QA_ENV=hidden-value swift test",
     }}), flush=True)
