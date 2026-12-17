@@ -99,6 +99,23 @@ Optional overrides (for example, promoting a pre-release tag or using an optiona
   --upload
 ```
 
+### Recover an uploaded build
+
+If Xcode reported a successful upload, keep the same build number. With local
+App Store Connect credentials and an internal group configured, run the
+distribution step alone from the repository root. Replace the example version
+and number with the uploaded pair.
+
+```bash
+python3 apps/NestraMobile/scripts/distribute_testflight.py --version 0.21.1 --build 23
+```
+
+A newly valid build can take longer to appear at the group assignment endpoint.
+The script retries a 404 that specifically identifies the missing build within
+the original timeout. It checks the exact build ID against the internal group
+before reporting success, including after a conflict. An unconfirmed assignment
+is a distribution error. Retrying this command never re-uploads an archive.
+
 ---
 
 ## Troubleshooting
