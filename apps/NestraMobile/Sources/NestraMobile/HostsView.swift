@@ -198,6 +198,7 @@ func mobileMessage(_ error: Error) -> String? {
     case .biometricsFailed: "Verification didn’t finish. Try again when ready."
     case .unauthorized, .missingToken: "Pair this device with your Mac again."
     case .permissionsChanged: "Your Mac updated this device’s permissions."
+    case .manualReviewRequired: error.localizedDescription
     case .forbidden: "Your Mac hasn’t granted this device permission for that action."
     case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
     case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."

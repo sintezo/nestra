@@ -106,17 +106,18 @@ final class NestraMobileJourneyTests: XCTestCase {
             format: "label CONTAINS %@", "Keep the earliest bloom date")).firstMatch
         try capture("reply", "Nestra", "Wait for the host", "Render the project reply and context chip", showing: reply)
         ready(button(containing: "Mac hosts"))
-        let composer = app.descendants(matching: .any)["agent-composer"].firstMatch
-        ready(composer).tap()
-        composer.typeText("Prepare a plan for spring blooms")
-        ready(app.buttons["Send message"]).tap()
+        let prepare = app.buttons["Prepare plan"]
+        ready(app.buttons["Negotiate (Neon × Astra)"])
+        try capture("actions", "Nestra", "Inspect suggestions", "Offer planning and negotiation", showing: prepare)
+        prepare.tap()
         let review = app.buttons["Review & Launch"]
-        try capture("card", "Nestra", "Ask for a plan", "Show the inline plan and execution gate", showing: review)
+        try capture("card", "Nestra", "Tap Prepare plan", "Show the inline plan and execution gate", showing: review)
         XCTAssertTrue(app.buttons["Revise in chat"].exists)
+        XCTAssertTrue(app.staticTexts["Ready"].exists)
         review.tap()
-        let back = app.navigationBars["Plan Review"].buttons.firstMatch
+        let back = app.navigationBars["Plan Review"].buttons["Done"]
         try capture("plan", "Plan Review", "Review & Launch", "Present milestones and limits", showing: back)
-        let approve = button(containing: "Approve & Launch")
+        let approve = app.buttons["Approve & Launch with Face ID"]
         if !approve.isHittable {
             for index in 1...5 {
                 app.swipeUp()
@@ -125,9 +126,12 @@ final class NestraMobileJourneyTests: XCTestCase {
                 if approve.isHittable { break }
             }
         }
+        XCTAssertTrue(app.staticTexts["Acceptance checks"].exists)
+        XCTAssertTrue(app.staticTexts["Save a flower and its first bloom date in the garden journal."].exists)
         try capture("approval", "Plan Review", "Inspect Face ID action", "Leave the draft unapproved", showing: approve)
         back.tap()
-        try capture("return_chat", "Nestra", "Back to Nestra", "Restore the inline plan", showing: review)
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        try capture("return_chat", "Nestra", "Dismiss Plan Review", "Restore the inline plan", showing: review)
     }
 
     func testMissionDetailHosts() throws {

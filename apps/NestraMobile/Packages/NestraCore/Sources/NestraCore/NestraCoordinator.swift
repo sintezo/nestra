@@ -944,7 +944,8 @@ public final class NestraCoordinator {
         clientTurnId: String,
         context: TurnContext? = nil,
         intent: String? = nil,
-        projectId: String? = nil
+        projectId: String? = nil,
+        actionId: String? = nil
     ) async throws -> TurnSubmitResponse {
         try await client(for: node).submitTurn(
             threadId: threadId,
@@ -952,7 +953,8 @@ public final class NestraCoordinator {
             clientTurnId: clientTurnId,
             context: context,
             intent: intent,
-            projectId: projectId
+            projectId: projectId,
+            actionId: actionId
         )
     }
 

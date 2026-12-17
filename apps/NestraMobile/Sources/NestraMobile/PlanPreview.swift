@@ -24,6 +24,10 @@ struct PlanPreview: View {
         current.executionGate == "manual_review_required"
     }
 
+    private var retryBlockedByManualReview: Bool {
+        needsManualCheckReview && !current.reviewedOnMac
+    }
+
     // Keep the reviewed snapshot available through transient failures listing plans.
     private var current: PlanDraft {
         coordinator.drafts(for: draft.nodeId, projectId: draft.projectId)
@@ -123,6 +127,8 @@ struct PlanPreview: View {
                     Label("Manual Review Required", systemImage: "exclamationmark.shield.fill")
                         .font(.subheadline.bold())
                         .foregroundStyle(NestraTheme.amber)
+                    Text("Review and approve custom verification checks on your Mac before launching this mission.")
+                        .font(.footnote)
                     if let reason = current.executionGateReason, !reason.isEmpty {
                         Text(reason)
                             .font(.footnote)
@@ -208,13 +214,13 @@ struct PlanPreview: View {
                 Label("Approve & Launch with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle())
-            .disabled(!online || !allowed)
+            .disabled(!online || !allowed || needsManualCheckReview)
         case .approvedReady:
             Button { Task { await retry(node) } } label: {
                 Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-            .disabled(!online || !allowed)
+            .disabled(!online || !allowed || retryBlockedByManualReview)
         case .approvedUnlinked:
             Text("Approved. Refresh to find the mission on your Mac.").font(.footnote)
             Button { Task { await coordinator.refreshNode(node) } } label: {
@@ -234,7 +240,7 @@ struct PlanPreview: View {
 
     private func approve(_ node: PairedNodeConfig) async {
         let plan = current
-        guard !busy, case .draft = coordinator.lifecyclePhase(for: plan) else { return }
+        guard !busy, !needsManualCheckReview, case .draft = coordinator.lifecyclePhase(for: plan) else { return }
         busy = true
         message = nil
         defer { busy = false }
@@ -256,7 +262,7 @@ struct PlanPreview: View {
 
     private func retry(_ node: PairedNodeConfig) async {
         let plan = current
-        guard !busy, case .approvedReady(let key) = coordinator.lifecyclePhase(for: plan) else { return }
+        guard !busy, !retryBlockedByManualReview, case .approvedReady(let key) = coordinator.lifecyclePhase(for: plan) else { return }
         busy = true
         message = nil
         defer { busy = false }

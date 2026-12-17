@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.20.1"
+VERSION = "0.21.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1431,6 +1431,7 @@ def approve_via_cockpit(
     run_id: str,
     expected_plan_sha256: str | None = None,
     expected_base_sha: str | None = None,
+    reviewed_on_mac: bool = True,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
     resolved_root = _validate_runs_root(runs_root)
@@ -1452,6 +1453,11 @@ def approve_via_cockpit(
         run_id=run_id,
         state_dir=state_dir,
     )
+    if reviewed_on_mac:
+        na._atomic_write_json_0600(
+            state_dir / "mac_reviewed.json",
+            {"reviewed_on_mac": True, "plan_sha256": approval["plan_sha256"], "ts": na.utc_now()},
+        )
     key = _run_key_for(resolved_root, state_dir)
     return {"approved": True, "run_key": key, "run_id": approval["run_id"], "state_dir": str(state_dir), "branch": approval["branch"]}
 
@@ -4016,6 +4022,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
+                "agent_tools", "pending_actions", "mobile_negotiate",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
@@ -4841,6 +4848,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     client_turn_id=body.get("client_turn_id"),
                     context=body.get("context"),
                     intent=body.get("intent"),
+                    action_id=body.get("action_id"),
                     project_id=project["project_id"] if project else None,
                     project_uid=project["project_uid"] if project else None,
                     node_id=node_id,
@@ -4865,10 +4873,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             draft = store.create_plan_from_thread(
                 thread_id, project["project_id"], project_uid=project["project_uid"],
                 node_id=node_id, repo_path=Path(project["repo_path"]), author=principal.label,
+                allow_code_read=allow_code_read,
             )
             self._send_json(201, store.public_draft_view(draft, include_paths=principal.is_loopback_owner), ctx=ctx)
         except PermissionError:
             self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+        except nc.ActionConsumedError as exc:
+            self._send_json(409, {"error": "action_already_consumed", "detail": str(exc)}, ctx=ctx)
         except nc.TurnConflictError as exc:
             self._send_json(409, {"error": "active_turn_in_progress", "detail": str(exc)}, ctx=ctx)
         except nc.ModelUnavailable:
@@ -5094,6 +5105,9 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             raise FileNotFoundError(f"project_not_found: {project_id}")
                         linked_proj_uid = proj["project_uid"]
                         self.server.idea_store.get_ideas_by_ids(project_uid=linked_proj_uid, idea_ids=source_idea_ids)
+                allow_code_read_draft = bool(
+                    ctx.principal and (ctx.principal.is_loopback_owner or "code_read" in ctx.principal.scopes)
+                )
                 draft = self.server.chat_store.create_plan_draft(
                     node_id=self.server.node_id,
                     repo_path=Path(repo_str),
@@ -5103,6 +5117,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     limits=body.get("limits") if isinstance(body.get("limits"), dict) else None,
                     secret_refs=body.get("secrets") if isinstance(body.get("secrets"), list) else None,
                     author=(ctx.principal.label if ctx.principal else "owner"),
+                    allow_code_read=allow_code_read_draft,
                 )
                 if linked_proj_uid and source_idea_ids:
                     for iid in source_idea_ids:
@@ -5267,6 +5282,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if not run_id:
                     raise ValueError("run_id is required")
 
+                is_loopback = bool(ctx.principal and ctx.principal.is_loopback_owner)
+
                 def _do_approve(draft: dict[str, Any]) -> dict[str, Any]:
                     if req_node != self.server.node_id or draft.get("node_id") != self.server.node_id:
                         raise ValueError("draft_node_mismatch")
@@ -5274,6 +5291,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("draft_plan_sha256_mismatch")
                     if req_base != draft.get("base_commit"):
                         raise ValueError("draft_base_commit_mismatch")
+                    if not is_loopback:
+                        gate = nc.evaluate_plan_execution_gate(draft["plan"])
+                        if gate["execution_gate"] != "ready":
+                            raise PermissionError(f"manual_review_required_on_mac:{gate['reason']}")
                     repo_path = Path(str(draft["repo_path"]))
                     # Materialize canonical plan cleanly outside the repo, passing verified `expected_base_sha`
                     # all the way into `approve_plan()` so worktree creation pins that exact SHA (zero TOCTOU!).
@@ -5294,6 +5315,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             run_id=run_id,
                             expected_plan_sha256=draft["plan_sha256"],
                             expected_base_sha=draft["base_commit"],
+                            reviewed_on_mac=is_loopback,
                         )
                     finally:
                         if tmp_fd >= 0:
@@ -5305,14 +5327,26 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
                 try:
                     res = self.server.chat_store.approve_draft_atomically(
-                        parts[3], run_id=run_id, approve_fn=_do_approve
+                        parts[3], run_id=run_id, approve_fn=_do_approve, reviewed_on_mac=is_loopback,
                     )
+                except PermissionError as exc:
+                    msg = str(exc)
+                    if msg.startswith("manual_review_required_on_mac:"):
+                        self._send_json(
+                            403,
+                            {"error": "manual_review_required_on_mac", "reason": msg.split(":", 1)[1]},
+                            ctx=ctx,
+                        )
+                        return
+                    raise
                 except FileExistsError as exc:
                     msg = str(exc)
                     if msg.startswith("draft_already_approved:"):
                         self._send_json(409, {"error": "draft_already_approved", "run_key": msg.split(":", 1)[1]}, ctx=ctx)
                         return
                     raise
+                if res.get("run_key"):
+                    self.server.chat_store.link_draft_run(parts[3], str(res["run_key"]), self.server.node_id)
                 if ctx.principal and not ctx.principal.is_loopback_owner:
                     res.pop("state_dir", None)
                 self._send_json(201, res, ctx=ctx)
@@ -5399,6 +5433,28 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 run_key, action = parts[2], parts[3]
 
             if run_key and action in ("start", "run", "resume"):
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    st_dir_check = resolve_run_dir(self.server.runs_root, run_key)
+                    app_obj = na._read_json_nofollow(st_dir_check / "approval.json")
+                    plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
+                    if isinstance(plan_obj, dict):
+                        gate = nc.evaluate_plan_execution_gate(plan_obj)
+                        if gate["execution_gate"] != "ready":
+                            mac_rev = na._read_json_nofollow(st_dir_check / "mac_reviewed.json")
+                            app_sha = app_obj.get("plan_sha256") if isinstance(app_obj, dict) else None
+                            reviewed_ok = (
+                                isinstance(mac_rev, dict)
+                                and mac_rev.get("reviewed_on_mac") is True
+                                and app_sha
+                                and mac_rev.get("plan_sha256") == app_sha
+                            )
+                            if not reviewed_ok:
+                                self._send_json(
+                                    403,
+                                    {"error": "manual_review_required_on_mac", "reason": gate["reason"]},
+                                    ctx=ctx,
+                                )
+                                return
                 code, payload = launch_detached_run(
                     self.server.runs_root,
                     run_key,

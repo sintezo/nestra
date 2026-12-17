@@ -251,10 +251,12 @@ public final class NestraAPIClient: Sendable {
         clientTurnId: String,
         context: TurnContext? = nil,
         intent: String? = nil,
-        projectId: String? = nil
+        projectId: String? = nil,
+        actionId: String? = nil
     ) async throws -> TurnSubmitResponse {
         let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns"
         var payload: [String: Any] = ["message": message, "client_turn_id": clientTurnId]
+        if let actionId, !actionId.isEmpty { payload["action_id"] = actionId }
         if let intent, !intent.isEmpty { payload["intent"] = intent }
         if let projectId, !projectId.isEmpty { payload["project_id"] = projectId }
         if let context {
@@ -919,6 +921,9 @@ public final class NestraAPIClient: Sendable {
         var errMsg = HTTPURLResponse.localizedString(forStatusCode: status)
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let code = obj["error"] as? String {
+            if status == 403, code == "manual_review_required_on_mac" {
+                return .manualReviewRequired(obj["reason"] as? String ?? "")
+            }
             errMsg = code
         }
         if status == 401 { return .unauthorized(errMsg) }

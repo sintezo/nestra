@@ -348,13 +348,50 @@ struct NestraLiveTests {
         try await body(payload)
     }
 
+    // The live maps fixture checks exact file contents with a custom command.
+    // Verify the mobile refusal, then exercise the separate Mac owner review
+    // on this disposable loopback host before the paired client starts the run.
+    private static func approveFixture(_ api: NestraAPIClient, _ draft: PlanDraft,
+                                       runId: String) async throws -> DraftApprovalResult {
+        if draft.executionGate == "ready" {
+            return try await api.approveDraft(draft, runId: runId)
+        }
+        try #require(draft.executionGate == "manual_review_required")
+        do {
+            _ = try await api.approveDraft(draft, runId: runId)
+            Issue.record("Mobile approval must reject custom verification checks")
+            throw CancellationError()
+        } catch NestraError.manualReviewRequired(let reason) {
+            #expect(reason == draft.executionGateReason)
+        }
+        let origin = api.approvedOrigin
+        try #require(URL(string: origin)?.host == "127.0.0.1")
+        let (data, _) = try await URLSession.shared.data(from: URL(string: origin + "/api/csrf")!)
+        struct Session: Decodable { let csrf_token: String }
+        let csrf = try JSONDecoder().decode(Session.self, from: data).csrf_token
+        var request = URLRequest(url: URL(string: origin + "/api/v1/drafts/\(draft.id)/approve")!)
+        request.httpMethod = "POST"
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "X-Nestra-CSRF")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode([
+            "node_id": draft.nodeId, "plan_sha256": draft.planSha256,
+            "base_commit": draft.baseCommit, "run_id": runId
+        ])
+        let (result, response) = try await URLSession.shared.data(for: request)
+        try #require((response as? HTTPURLResponse)?.statusCode == 201)
+        let approval = try JSONDecoder().decode(DraftApprovalResult.self, from: result)
+        try #require(approval.approved && approval.runId == runId && !approval.runKey.isEmpty)
+        return approval
+    }
+
     @Test func testSlowLLMRequestsSurviveHostThinkingWhilePollsStayFast() async throws {
         try await withLiveServer { payload in
             let tokens = InMemoryTokenStore()
             let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
             let api = try NestraAPIClient(nodeId: node.id, origin: node.origin, tokenStore: tokens)
             let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
-            let run = try await api.approveDraft(draft, runId: "slow-test")
+            let run = try await Self.approveFixture(api, draft, runId: "slow-test")
             let idea = try await api.createIdea(projectId: "maps", text: "Store tiles offline")
             let thread = try await api.createChatThread(title: "Routes", projectId: "maps")
             let planThread = try await api.createChatThread(title: "Plan", projectId: "maps")
@@ -452,7 +489,7 @@ struct NestraLiveTests {
         #expect(try tokens.loadToken(for: owner.id) == credential)
 
         let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
-        let run = try await api.approveDraft(draft, runId: "permission-sync")
+        let run = try await Self.approveFixture(api, draft, runId: "permission-sync")
         _ = try await api.startRun(runKey: run.runKey)
         let deadline = ContinuousClock.now + .seconds(15)
         while try await api.fetchRunDetail(runKey: run.runKey).status != "WAITING_FOR_OWNER" {
@@ -549,7 +586,7 @@ struct NestraLiveTests {
         let node = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
         let api = try coordinator.client(for: node)
         let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
-        let run = try await api.approveDraft(draft, runId: "queued-archive")
+        let run = try await Self.approveFixture(api, draft, runId: "queued-archive")
         _ = try await api.startRun(runKey: run.runKey)
         let deadline = ContinuousClock.now + .seconds(15)
         while try await api.fetchRunDetail(runKey: run.runKey).status != "WAITING_FOR_OWNER" {
@@ -676,7 +713,7 @@ struct NestraLiveTests {
             }
         }
 
-        let approval = try await api.approveDraft(draft, runId: "offline")
+        let approval = try await Self.approveFixture(api, draft, runId: "offline")
         let key = approval.runKey
         let runs = try await api.fetchRuns()
         #expect(runs.map(\.runKey) == [key])
@@ -738,7 +775,7 @@ struct NestraLiveTests {
         #expect(event?.data.contains(key) == true)
 
         // A separate run stays active until stopped, exercising the real SIGINT path.
-        let second = try await api.approveDraft(vision, runId: "stop-test")
+        let second = try await Self.approveFixture(api, vision, runId: "stop-test")
         let launch = try await api.startRun(runKey: second.runKey)
         #expect(launch.started == true)
         let active = try await waitForRun(second.runKey, status: "RUNNING", image: "map.png")
@@ -2514,6 +2551,131 @@ extension NestraCoreTests {
             ]
         )
         XCTAssertFalse(agreeingSeam.hasDualOptions)
+    }
+
+    @MainActor
+    private func withStudioHost(_ test: (NestraCoordinator, PairedNodeConfig) async throws -> Void) async throws {
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", #"""
+        import http.server, json
+        class Host(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def reply(self, status, **fields):
+                body = json.dumps(dict(node_id="studio", **fields)).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_GET(self):
+                runs = [dict(node_id="studio", run_key=k, run_id=k, goal=k, status="RUNNING", is_running=True)
+                        for k in ("alpha", "beta")]
+                self.reply(200, runs=runs, projects=[], items=[], drafts=[])
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/actions/start"):
+                    return self.reply(403, error="manual_review_required_on_mac", reason="Custom check")
+                if self.path != "/api/v1/chat/threads/t/turns" or body != {
+                    "message":"Prepare plan", "client_turn_id":"client", "action_id":"act_1",
+                    "intent":"draft_plan", "project_id":"maps"
+                }:
+                    return self.reply(400, error="wrong_action")
+                self.reply(202, turn=dict(turn_id="turn", thread_id="t", status="completed",
+                    created_at="now", updated_at="now", routed_action=body["intent"],
+                    plan_card=dict(draft_id="d", project_id="maps", plan_sha256="sha", goal="Map",
+                                   node_id="studio", approved_run_key="beta", approved=True)),
+                    thread=dict(thread_id="t", title="Map", created_at="now", updated_at="now",
+                                message_count=2, last_message_preview="Map", linked_draft_ids=["d"], language="en",
+                                linked_runs=[dict(draft_id="d", node_id="studio", run_key="beta", linked_at="now")]))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+        print(server.server_port, flush=True)
+        server.serve_forever()
+        """#]
+        let output = Pipe()
+        server.standardOutput = output
+        try server.run()
+        defer { server.terminate() }
+        let port = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let node = PairedNodeConfig(nodeId: "studio", origin: "http://127.0.0.1:\(port)",
+                                    displayName: "Studio", deviceId: "phone", scopes: ["read", "chat", "decide"])
+        let tokens = InMemoryTokenStore(), metadata = InMemoryMetadataStore()
+        metadata.saveNodes([node])
+        try tokens.saveToken("test", for: node.id)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = NestraCoordinator(tokenStore: tokens, metadataStore: metadata,
+                                            cache: OfflineSummaryCache(directory: directory))
+        try await test(coordinator, node)
+    }
+
+    @MainActor
+    func testSubmitSuggestedActionAndLinkedMission() async throws {
+        try await withStudioHost { coordinator, node in
+            let response = try await coordinator.submitTurn(on: node, threadId: "t", message: "Prepare plan",
+                clientTurnId: "client", intent: "draft_plan", projectId: "maps", actionId: "act_1")
+            XCTAssertEqual(response.turn.routedAction, "draft_plan")
+            XCTAssertEqual(response.turn.planCard?.nodeId, node.id)
+            XCTAssertEqual(response.turn.planCard?.approvedRunKey, "beta")
+            XCTAssertEqual(response.thread?.language, "en")
+            XCTAssertEqual(response.thread?.linkedRuns?.first?.runKey, "beta")
+        }
+    }
+
+    func testAgentEventsAndPersistedAssistantDetails() throws {
+        let data = Data(#"""
+        [
+          {"seq":1,"event":"negotiate.summary","consensus":"veto","neon_verdict":"VETO",
+           "astra_verdict":"APPROVE","vetoes":["Missing test"],"calls_used":7,"plan_sha256":null},
+          {"seq":2,"event":"draft.failed","error":"plan_draft_failed","message":"Please retry."},
+          {"seq":3,"event":"completed","assistant_message":{
+            "message_id":"m","role":"assistant","content":"Review","created_at":"now","model_status":"llm",
+            "suggested_actions":[{"id":"act_1","kind":"draft_plan","label":"Prepare plan"}],
+            "negotiate_summary":{"consensus":"veto","neon_verdict":"VETO","astra_verdict":"APPROVE",
+                                 "vetoes":["Missing test"],"calls_used":7},
+            "draft_failed":{"error":"plan_draft_failed","message":"Please retry."},
+            "plan_card":{"draft_id":"d","project_id":"maps","goal":"Map","plan_sha256":"sha",
+                         "node_id":"studio","approved_run_key":"beta"}
+          }}
+        ]
+        """#.utf8)
+        let events = try JSONDecoder().decode([TurnEvent].self, from: data)
+        XCTAssertEqual(try JSONDecoder().decode([TurnEvent].self, from: JSONEncoder().encode(events)), events)
+        let reply = try XCTUnwrap(events.last?.assistantMessage)
+        XCTAssertEqual(reply.suggestedActions?.first?.id, "act_1")
+        XCTAssertEqual(events[0].negotiateSummary?.vetoes, ["Missing test"])
+        XCTAssertEqual(events[0].negotiateSummary, reply.negotiateSummary)
+        XCTAssertEqual(events[1].message, "Please retry.")
+        XCTAssertEqual(events[1].draftFailed?.error, "plan_draft_failed")
+        XCTAssertEqual(events[1].draftFailed, reply.draftFailed)
+        XCTAssertEqual(reply.planCard?.nodeId, "studio")
+        XCTAssertEqual(reply.planCard?.approvedRunKey, "beta")
+    }
+
+    @MainActor
+    func testManualReviewDoesNotInvalidatePairingOrRuns() async throws {
+        try await withStudioHost { coordinator, node in
+            await coordinator.refreshNode(node)
+            do {
+                _ = try await coordinator.client(for: node).startRun(runKey: "beta")
+                XCTFail("Expected Mac review requirement")
+            } catch let error as NestraError {
+                XCTAssertEqual(error, .manualReviewRequired("Custom check"))
+            }
+            XCTAssertNil(coordinator.nodeStatuses[node.id]?.errorMessage)
+            XCTAssertEqual(coordinator.runs.count, 2)
+        }
+    }
+
+    @MainActor
+    func testConcurrentMissionsRequireExactNodeAndRunKey() async throws {
+        try await withStudioHost { coordinator, node in
+            await coordinator.refreshNode(node)
+            XCTAssertEqual(coordinator.federatedRun(nodeId: node.id, runKey: "beta")?.run.goal, "beta")
+            XCTAssertEqual(coordinator.federatedRun(nodeId: node.id, runKey: "alpha")?.run.goal, "alpha")
+            XCTAssertNil(coordinator.federatedRun(nodeId: "other", runKey: "beta"))
+            XCTAssertNil(coordinator.federatedRun(nodeId: node.id, runKey: "missing"))
+        }
     }
 
     func testDurableTurnAndPlanCardDecoding() throws {

@@ -37,6 +37,7 @@ private final class AgentThread {
         let content: String
         let context: TurnContext?
         let intent: String?
+        let actionID: String?
     }
     private var pending: (request: Submission, id: String)?
 
@@ -99,7 +100,7 @@ private final class AgentThread {
                 guard pairing == node, canChat else { return }
                 if let pending, snapshot.turn.clientTurnId == pending.id {
                     self.pending = nil
-                    if input == pending.request.content {
+                    if pending.request.actionID == nil, input == pending.request.content {
                         text = ""
                         intent = nil
                     }
@@ -115,17 +116,22 @@ private final class AgentThread {
         } catch { report(error) }
     }
 
-    func send() {
-        guard canSend else { return }
+    func send(action: SuggestedAction? = nil) {
+        if let action {
+            guard !busy, canChat, let last = messages.last, last.role == .assistant,
+                  last.planCard == nil, last.suggestedActions?.contains(action) == true else { return }
+        } else if !canSend { return }
         let original = text
-        let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: input,
+        let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: action?.label ?? input,
                                   createdAt: "", context: context)
-        let requestedIntent = intent
+        let requestedIntent = action?.kind ?? intent
         let turn = LiveTurn()
         live = turn
         messages.append(request)
-        text = ""
-        intent = nil
+        if action == nil {
+            text = ""
+            intent = nil
+        }
         failure = nil
         turnTask = Task {
             do {
@@ -134,14 +140,15 @@ private final class AgentThread {
                 }
                 guard !Task.isCancelled, let thread else { live = nil; return }
                 let submission = Submission(threadID: thread.id, projectID: projectID, content: request.content,
-                                            context: request.context, intent: requestedIntent)
+                                            context: request.context, intent: requestedIntent, actionID: action?.id)
                 let clientID = pending.flatMap { $0.request == submission ? $0.id : nil } ?? request.id
                 pending = (submission, clientID)
                 let response = try await coordinator.submitTurn(
                     on: node, threadId: thread.id, message: request.content, clientTurnId: clientID,
-                    context: request.context, intent: requestedIntent, projectId: projectID)
+                    context: request.context, intent: requestedIntent, projectId: projectID, actionId: action?.id)
                 try Task.checkCancellation()
                 pending = nil
+                if let updated = response.thread, updated.id == thread.id { self.thread = updated }
                 turn.id = response.turn.id
                 if let saved = response.userMessage, let index = messages.firstIndex(where: { $0.id == request.id }) {
                     messages[index] = saved
@@ -152,7 +159,7 @@ private final class AgentThread {
                 guard !Task.isCancelled else { return }
                 live = nil
                 messages.removeAll { $0.id == request.id }
-                if text.isEmpty { text = original; intent = requestedIntent }
+                if action == nil, text.isEmpty { text = original; intent = requestedIntent }
                 report(error)
             }
         }
@@ -221,6 +228,8 @@ private final class AgentThread {
         case "activity":
             if let text = event.text, !text.isEmpty { turn.activities.append(text) }
         case "answer.delta": turn.answer += event.delta ?? ""
+        case "negotiate.summary": turn.summary = event.negotiateSummary
+        case "draft.failed": turn.draftFailure = event.draftFailed
         case "completed":
             guard let reply = event.assistantMessage else { return false }
             messages.append(reply)
@@ -248,6 +257,8 @@ private final class LiveTurn {
     var activities: [String] = []
     var sequence = 0
     var answer = ""
+    var summary: NegotiateSummary?
+    var draftFailure: DraftFailureInfo?
 }
 
 struct ChatView: View {
@@ -260,6 +271,7 @@ struct ChatView: View {
     @State private var showingThreads = false
     @State private var threads: [ChatThread] = []
     @State private var threadFailure: String?
+    @State private var reviewing: PlanDraft?
     @State private var choosingTarget = false
     @State private var fixtureLoaded = false
     @FocusState private var editing: Bool
@@ -295,6 +307,16 @@ struct ChatView: View {
         .navigationTitle("Nestra").navigationBarTitleDisplayMode(.inline)
         .toolbar { navigation }
         .sheet(isPresented: $showingThreads, onDismiss: { threads = [] }) { threadPicker }
+        .sheet(item: $reviewing, onDismiss: refreshAfterReview) { draft in
+            NavigationStack {
+                PlanPreview(coordinator: coordinator, draft: draft)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { reviewing = nil }
+                        }
+                    }
+            }
+        }
         .confirmationDialog("Draft for which project?", isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
                 Button(project.name) { draftPlan(project.id) }
@@ -429,11 +451,23 @@ struct ChatView: View {
                         }.padding(.horizontal, 24).padding(.top, 72)
                     }
                     ForEach(chat.messages) { message in
-                        ChatBubble(content: message.content, user: message.role == .user, tag: message.context?.title)
-                        if let card = message.planCard { planCard(card) }
+                        if message.role == .user || message.content != message.draftFailed?.message {
+                            ChatBubble(content: message.content, user: message.role == .user, tag: message.context?.title)
+                        }
+                        if message.role == .assistant {
+                            turnDetails(message.negotiateSummary, message.draftFailed)
+                            if let card = message.planCard {
+                                planCard(card)
+                            } else if message.id == chat.messages.last?.id, !chat.busy, chat.canChat, preview == nil {
+                                suggestions(message.suggestedActions ?? [])
+                            }
+                        }
                     }
                     if let live = chat.live {
-                        if !live.answer.isEmpty { ChatBubble(content: live.answer, user: false) }
+                        if !live.answer.isEmpty, live.answer != live.draftFailure?.message {
+                            ChatBubble(content: live.answer, user: false)
+                        }
+                        turnDetails(live.summary, live.draftFailure)
                         TurnProgress(live: live)
                     }
                     if chat.loading { ProgressView() }
@@ -446,17 +480,150 @@ struct ChatView: View {
             .refreshable {
                 guard preview == nil, !chat.busy else { return }
                 if let thread = chat.thread { await chat.open(thread) }
-                else { await coordinator.refreshAndNotify() }
+                await coordinator.refreshAndNotify()
             }
             .onChange(of: editing) { _, focused in
                 if focused { reader.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: chat.messages.last?.id) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+            .onChange(of: chat.live?.summary) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+            .onChange(of: chat.live?.draftFailure) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             .onChange(of: chat.live?.answer) { _, _ in reader.scrollTo("end", anchor: .bottom) }
         }
     }
 
-    private func planCard(_ card: ChatPlanCard) -> some View {
+    private static let allowedDraftSuggestionLabels: Set<String> = [
+        "Przygotuj plan",
+        "Prepare plan",
+        "Przygotuj plan (SOLO)",
+        "Prepare plan (SOLO)",
+        "Spróbuj ponownie przygotować plan",
+        "Retry drafting plan",
+    ]
+    private static let allowedNegotiateSuggestionLabels: Set<String> = [
+        "Rozkmiń z Nestrą (Neon × Astra)",
+        "Negotiate (Neon × Astra)",
+    ]
+
+    @ViewBuilder private func suggestions(_ actions: [SuggestedAction]) -> some View {
+        let polish = chat.thread?.language == "pl"
+        ForEach(actions) { action in
+            if action.kind == "draft_plan" || action.kind == "negotiate_and_plan" {
+                let dual = action.kind == "negotiate_and_plan"
+                let defaultTitle = dual ? (polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)")
+                    : (polish ? "Przygotuj plan" : "Prepare plan")
+                let allowed = dual ? Self.allowedNegotiateSuggestionLabels : Self.allowedDraftSuggestionLabels
+                let title = allowed.contains(action.label) ? action.label : defaultTitle
+                Button {
+                    editing = false
+                    chat.send(action: action)
+                } label: {
+                    Label(title, systemImage: dual ? "bubble.left.and.bubble.right" : "doc.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+            }
+        }
+    }
+
+    @ViewBuilder private func turnDetails(_ summary: NegotiateSummary?, _ failure: DraftFailureInfo?) -> some View {
+        if let summary {
+            let tint = summary.consensus == "approved" ? NestraTheme.emerald
+                : summary.consensus == "veto" ? NestraTheme.amber : NestraTheme.muted
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Neon × Astra · \(summary.consensus.replacingOccurrences(of: "_", with: " ").capitalized)",
+                      systemImage: "bubble.left.and.bubble.right.fill")
+                    .font(.footnote.bold()).foregroundStyle(tint)
+                HStack {
+                    if !summary.neonVerdict.isEmpty { Text("Neon · \(summary.neonVerdict)") }
+                    if !summary.astraVerdict.isEmpty { Text("Astra · \(summary.astraVerdict)") }
+                }.font(.caption).foregroundStyle(NestraTheme.muted)
+                ForEach(Array(summary.vetoes.enumerated()), id: \.offset) { _, reason in
+                    Text(reason).font(.footnote).lineLimit(3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12).background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        }
+        if let failure {
+            MessageFailureBanner(message: failure.message.isEmpty ? "Couldn’t prepare the plan." : failure.message)
+        }
+    }
+
+    private func matchingDraft(_ card: ChatPlanCard) -> PlanDraft? {
+        guard (card.nodeId ?? chat.node.id) == chat.node.id else { return nil }
+        return coordinator.drafts(for: chat.node.id, projectId: card.projectId)
+            .first { $0.draftId == card.draftId && $0.planSha256 == card.planSha256 }
+    }
+
+    @ViewBuilder private func planCard(_ card: ChatPlanCard) -> some View {
+        let draft = matchingDraft(card)
+        let phase = draft.map { coordinator.lifecyclePhase(for: $0) }
+        let explicitKey = card.approvedRunKey.flatMap { $0.isEmpty ? nil : $0 }
+        if let key = explicitKey ?? phase?.runKey {
+            let nodeID = card.nodeId ?? chat.node.id
+            if let item = coordinator.federatedRun(nodeId: nodeID, runKey: key) {
+                missionCard(item, draft: draft, phase: phase)
+            } else {
+                Label("Approved. Refresh to find this mission on your Mac.", systemImage: "arrow.clockwise")
+                    .font(.footnote).nestraCard()
+            }
+        } else {
+            draftCard(card)
+        }
+    }
+
+    private func missionCard(_ item: FederatedRunItem, draft: PlanDraft?, phase: DraftLifecyclePhase?) -> some View {
+        let run = item.run
+        let online = coordinator.nodeStatuses[item.node.id]?.online == true
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                StatusPill(status: online ? run.status : "OFFLINE")
+                Spacer()
+                Text(item.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
+            }
+            Text(run.goal).font(.title3.bold())
+            ProgressView(value: run.progressFraction) {
+                Text("\(run.milestonesDone) / \(run.milestonesTotal) milestones").font(.footnote)
+            }
+            if run.status == "WAITING_FOR_OWNER" {
+                Label("Seam · Decision needed", systemImage: "person.crop.circle.badge.questionmark")
+                    .font(.footnote.bold()).foregroundStyle(NestraTheme.amber)
+            }
+            if let draft, case .approvedReady(let key) = phase, key == run.runKey {
+                let retryBlocked = draft.executionGate == "manual_review_required" && !draft.reviewedOnMac
+                if retryBlocked {
+                    MessageFailureBanner(message: "Review and approve custom verification checks on your Mac first.")
+                }
+                Button { retryStart(draft, item: item) } label: {
+                    Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
+                .disabled(!online || !item.node.hasScope("decide") || retryBlocked)
+            }
+            NavigationLink(value: item) {
+                Label("Open Mission", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
+            }.buttonStyle(NestraSecondaryButtonStyle())
+        }.nestraCard().disabled(chat.busy || !chat.canChat || preview != nil)
+    }
+
+    private func retryStart(_ draft: PlanDraft, item: FederatedRunItem) {
+        let session = chat
+        let retryBlocked = draft.executionGate == "manual_review_required" && !draft.reviewedOnMac
+        guard !session.busy, session.canChat, !retryBlocked,
+              case .approvedReady(let key) = coordinator.lifecyclePhase(for: draft), key == item.run.runKey,
+              draft.nodeId == item.node.id else { return }
+        session.loading = true
+        session.failure = nil
+        Task {
+            defer { session.loading = false }
+            do {
+                _ = try await coordinator.retryStartApprovedDraft(node: item.node, draft: draft)
+            } catch { session.failure = mobileMessage(error) }
+        }
+    }
+
+    private func draftCard(_ card: ChatPlanCard) -> some View {
         let gate = card.executionGate ?? "manual_review_required"
         return VStack(alignment: .leading, spacing: 12) {
             Label("Plan draft", systemImage: "doc.text").font(.subheadline.bold()).foregroundStyle(NestraTheme.muted)
@@ -494,12 +661,20 @@ struct ChatView: View {
             await coordinator.refreshDrafts(for: session.node)
             guard chat === session, path.isEmpty else { return }
             guard !coordinator.unavailableDraftNodes.contains(session.node.id),
-                  let draft = coordinator.drafts(for: session.node.id, projectId: card.projectId)
-                    .first(where: { $0.draftId == card.draftId && $0.planSha256 == card.planSha256 }) else {
+                  let draft = matchingDraft(card) else {
                 session.failure = "This plan couldn’t be verified. Check Plan Drafts in Work."
                 return
             }
-            path.append(draft)
+            reviewing = draft
+        }
+    }
+
+    private func refreshAfterReview() {
+        let session = chat
+        guard let thread = session.thread, session.canChat else { return }
+        Task {
+            await session.open(thread)
+            await coordinator.refreshNode(session.node)
         }
     }
 
@@ -602,6 +777,7 @@ struct ChatView: View {
 
     private func newChat(_ node: PairedNodeConfig, _ projectID: String?) {
         chat.invalidate()
+        reviewing = nil
         threads = []
         showingThreads = false
         choosingTarget = false

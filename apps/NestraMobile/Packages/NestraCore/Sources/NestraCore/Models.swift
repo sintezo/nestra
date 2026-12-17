@@ -17,6 +17,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case missingToken(String)
     case unauthorized(String)
     case forbidden(String)
+    case manualReviewRequired(String)
     case permissionsChanged
     case httpError(Int, String)
     case redirectBlocked(String)
@@ -37,6 +38,9 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
         case .permissionsChanged: return "Your Mac updated this device’s permissions."
         case .forbidden(let msg): return "Permission denied: \(msg)"
+        case .manualReviewRequired(let reason):
+            let notice = "Review and approve custom verification checks on your Mac first."
+            return reason.isEmpty ? notice : "\(notice) \(reason)"
         case .httpError(let code, let msg): return "Server returned HTTP \(code): \(msg)"
         case .redirectBlocked(let dest): return "Blocked unsafe redirect to \(dest)"
         case .nodeMismatch(let expected, let actual): return "Node ID mismatch (expected \(expected), got \(actual))"
@@ -1072,6 +1076,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
     public let createdAt: String?
     public let approved: Bool
     public let approvedRunKey: String?
+    public let reviewedOnMac: Bool
     public let executionGate: String?
     public let executionGateReason: String?
 
@@ -1086,6 +1091,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         case plannerStatus = "planner_status"
         case createdAt = "created_at"
         case approvedRunKey = "approved_run_key"
+        case reviewedOnMac = "reviewed_on_mac"
         case executionGate = "execution_gate"
         case executionGateReason = "execution_gate_reason"
     }
@@ -1110,6 +1116,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         approved = try c.decode(Bool.self, forKey: .approved)
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+        reviewedOnMac = try c.decodeIfPresent(Bool.self, forKey: .reviewedOnMac) ?? false
         executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
         executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
         if approved && (approvedRunKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1136,6 +1143,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         createdAt: String?,
         approved: Bool,
         approvedRunKey: String?,
+        reviewedOnMac: Bool = false,
         executionGate: String? = nil,
         executionGateReason: String? = nil
     ) {
@@ -1157,6 +1165,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.approved = approved
         self.approvedRunKey = approvedRunKey
+        self.reviewedOnMac = reviewedOnMac
         self.executionGate = executionGate
         self.executionGateReason = executionGateReason
     }
@@ -1181,6 +1190,7 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
             createdAt: createdAt,
             approved: true,
             approvedRunKey: runKey,
+            reviewedOnMac: reviewedOnMac,
             executionGate: executionGate,
             executionGateReason: executionGateReason
         )
@@ -1558,6 +1568,42 @@ public struct IdeaVisionHandoff: Equatable, Sendable {
 
 // MARK: - Host chat and per-device push
 
+public struct SuggestedAction: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let kind: String
+    public let label: String
+}
+
+public struct NegotiateSummary: Codable, Hashable, Sendable {
+    public let consensus: String
+    public let neonVerdict: String
+    public let astraVerdict: String
+    public let vetoes: [String]
+    public let callsUsed: Int
+    public let planSha256: String?
+
+    enum CodingKeys: String, CodingKey {
+        case consensus, neonVerdict = "neon_verdict", astraVerdict = "astra_verdict"
+        case vetoes, callsUsed = "calls_used", planSha256 = "plan_sha256"
+    }
+}
+
+public struct DraftFailureInfo: Codable, Hashable, Sendable {
+    public let error: String
+    public let message: String
+}
+
+public struct LinkedThreadRun: Codable, Hashable, Sendable {
+    public let draftId: String
+    public let runKey: String
+    public let nodeId: String
+    public let linkedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case draftId = "draft_id", runKey = "run_key", nodeId = "node_id", linkedAt = "linked_at"
+    }
+}
+
 public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
     public var id: String { threadId }
     public let threadId: String
@@ -1569,11 +1615,15 @@ public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
     public let messageCount: Int
     public let lastMessagePreview: String
     public let linkedDraftIds: [String]
+    public let language: String?
+    public let linkedRuns: [LinkedThreadRun]?
 
     enum CodingKeys: String, CodingKey {
         case threadId = "thread_id", title, projectId = "project_id", projectUid = "project_uid"
         case createdAt = "created_at", updatedAt = "updated_at", messageCount = "message_count"
         case lastMessagePreview = "last_message_preview", linkedDraftIds = "linked_draft_ids"
+        case language
+        case linkedRuns = "linked_runs"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1587,6 +1637,8 @@ public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
         messageCount = try c.decode(Int.self, forKey: .messageCount)
         lastMessagePreview = try c.decode(String.self, forKey: .lastMessagePreview)
         linkedDraftIds = try c.decode([String].self, forKey: .linkedDraftIds)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        linkedRuns = try c.decodeIfPresent([LinkedThreadRun].self, forKey: .linkedRuns)
     }
 }
 
@@ -1617,12 +1669,16 @@ public struct ChatPlanCard: Codable, Hashable, Sendable {
     public let executionGate: String?
     public let executionGateReason: String?
     public let approved: Bool
+    public let nodeId: String?
+    public let approvedRunKey: String?
 
     enum CodingKeys: String, CodingKey {
         case draftId = "draft_id", projectId = "project_id", goal
         case milestoneCount = "milestone_count", planSha256 = "plan_sha256"
         case executionGate = "execution_gate", executionGateReason = "execution_gate_reason"
         case approved
+        case nodeId = "node_id"
+        case approvedRunKey = "approved_run_key"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1635,6 +1691,8 @@ public struct ChatPlanCard: Codable, Hashable, Sendable {
         executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
         executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
         approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
     }
 }
 
@@ -1649,10 +1707,16 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let turnId: String?
     public let context: TurnContext?
     public let planCard: ChatPlanCard?
+    public let suggestedActions: [SuggestedAction]?
+    public let negotiateSummary: NegotiateSummary?
+    public let draftFailed: DraftFailureInfo?
 
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
         case turnId = "turn_id", context, planCard = "plan_card"
+        case suggestedActions = "suggested_actions"
+        case negotiateSummary = "negotiate_summary"
+        case draftFailed = "draft_failed"
     }
 
     public init(
@@ -1663,7 +1727,10 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         modelStatus: String? = nil,
         turnId: String? = nil,
         context: TurnContext? = nil,
-        planCard: ChatPlanCard? = nil
+        planCard: ChatPlanCard? = nil,
+        suggestedActions: [SuggestedAction]? = nil,
+        negotiateSummary: NegotiateSummary? = nil,
+        draftFailed: DraftFailureInfo? = nil
     ) {
         self.messageId = messageId
         self.role = role
@@ -1673,6 +1740,9 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         self.turnId = turnId
         self.context = context
         self.planCard = planCard
+        self.suggestedActions = suggestedActions
+        self.negotiateSummary = negotiateSummary
+        self.draftFailed = draftFailed
     }
 
     public init(from decoder: Decoder) throws {
@@ -1685,6 +1755,9 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
         context = try? c.decodeIfPresent(TurnContext.self, forKey: .context)
         planCard = try? c.decodeIfPresent(ChatPlanCard.self, forKey: .planCard)
+        suggestedActions = try c.decodeIfPresent([SuggestedAction].self, forKey: .suggestedActions)
+        negotiateSummary = try c.decodeIfPresent(NegotiateSummary.self, forKey: .negotiateSummary)
+        draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
     }
 }
 
@@ -1702,12 +1775,20 @@ public struct DurableTurn: Codable, Identifiable, Hashable, Sendable {
     public let error: String?
     public let createdAt: String
     public let updatedAt: String
+    public let routedAction: String?
+    public let message: String?
+    public let negotiateSummary: NegotiateSummary?
+    public let draftFailed: DraftFailureInfo?
 
     enum CodingKeys: String, CodingKey {
         case turnId = "turn_id", threadId = "thread_id", clientTurnId = "client_turn_id"
         case status, userMessageId = "user_message_id", assistantMessageId = "assistant_message_id"
         case context, codeReadEnabled = "code_read_enabled", planCard = "plan_card"
         case error, createdAt = "created_at", updatedAt = "updated_at"
+        case routedAction = "routed_action"
+        case message
+        case negotiateSummary = "negotiate_summary"
+        case draftFailed = "draft_failed"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1724,6 +1805,10 @@ public struct DurableTurn: Codable, Identifiable, Hashable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         createdAt = try c.requiredText(.createdAt)
         updatedAt = try c.requiredText(.updatedAt)
+        routedAction = try c.decodeIfPresent(String.self, forKey: .routedAction)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        negotiateSummary = try c.decodeIfPresent(NegotiateSummary.self, forKey: .negotiateSummary)
+        draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
     }
 
     public var isTerminal: Bool {
@@ -1742,11 +1827,39 @@ public struct TurnEvent: Codable, Identifiable, Hashable, Sendable {
     public let status: String?
     public let planCard: ChatPlanCard?
     public let assistantMessage: ChatMessage?
+    public let routedAction: String?
+    public let message: String?
+    public let negotiateSummary: NegotiateSummary?
+    public let draftFailed: DraftFailureInfo?
 
     enum CodingKeys: String, CodingKey {
         case seq, ts, event, text, delta, error, status
         case planCard = "plan_card"
         case assistantMessage = "assistant_message"
+        case routedAction = "routed_action"
+        case message
+        case negotiateSummary = "negotiate_summary"
+        case draftFailed = "draft_failed"
+    }
+
+    // Standalone events carry the payload at the top level. Completed events nest it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decode(Int.self, forKey: .seq)
+        event = try c.decode(String.self, forKey: .event)
+        ts = try c.decodeIfPresent(String.self, forKey: .ts)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        delta = try c.decodeIfPresent(String.self, forKey: .delta)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        planCard = try c.decodeIfPresent(ChatPlanCard.self, forKey: .planCard)
+        assistantMessage = try c.decodeIfPresent(ChatMessage.self, forKey: .assistantMessage)
+        routedAction = try c.decodeIfPresent(String.self, forKey: .routedAction)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        negotiateSummary = try c.decodeIfPresent(NegotiateSummary.self, forKey: .negotiateSummary)
+            ?? (event == "negotiate.summary" ? NegotiateSummary(from: decoder) : nil)
+        draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
+            ?? (event == "draft.failed" ? DraftFailureInfo(from: decoder) : nil)
     }
 }
 
