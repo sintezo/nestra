@@ -140,7 +140,9 @@ struct CommandView: View {
         let questions = coordinator.inboxItems.filter { entry in
             filter == nil || runs.contains(where: entry.matches)
         }
-        let attention = runs.filter { $0.run.ownerPriority <= 1 }
+        let attention = runs.filter { run in
+            run.run.ownerPriority <= 1 && !questions.contains(where: { $0.matches(run) })
+        }
         let other = runs.filter { $0.run.ownerPriority > 1 && $0.run.status != "COMPLETED" }
         MissionHeading(title: "Runs", count: runs.count)
         if !questions.isEmpty || !attention.isEmpty {

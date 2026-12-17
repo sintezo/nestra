@@ -56,13 +56,21 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
         long_prefix = "Referring to: " + ("x" * 780) + " [old-run]\n\n"
         msgs.append({"role": "user", "content": long_prefix + "FIRST_BUG_EXPLORE_BROKEN"})
         msgs.append({"role": "assistant", "content": "Long reply " + ("y" * 2400)})
-        for i in range(1, 10):
+        for i in range(1, 6):
             msgs.append({"role": "user", "content": long_prefix + f"Followup requirement {i}"})
-            msgs.append({"role": "assistant", "content": f"Reply {i} " + ("z" * 2200)})
+            msgs.append({"role": "assistant", "content": f"Reply {i} " + ("z" * 2400)})
         conv = nc._conversation(msgs, guard)
         self.assertIn("FIRST_BUG_EXPLORE_BROKEN", conv)
         self.assertNotIn("Referring to:", conv)
         self.assertLessEqual(len(conv), nc._HISTORY_CHARS)
+
+        # Even past _HISTORY_TURNS (10 turns), plan-drafting preserves earlier owner requirements.
+        for i in range(6, 11):
+            msgs.append({"role": "user", "content": long_prefix + f"Later requirement {i}"})
+            msgs.append({"role": "assistant", "content": f"Later reply {i} " + ("z" * 2200)})
+        plan_conv = nc._conversation(msgs, guard, preserve_all_owner_reqs=True)
+        self.assertIn("FIRST_BUG_EXPLORE_BROKEN", plan_conv)
+        self.assertLessEqual(len(plan_conv), nc._HISTORY_CHARS)
 
     def test_execution_gate_approves_safe_profiles_and_flags_custom_shell(self) -> None:
         safe_plan = {"criteria": [{"id": "C1", "text": "Tests pass", "check": ["python3", "-m", "unittest"]}]}
@@ -85,6 +93,16 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             self.assertTrue(res["enabled"])
             self.assertTrue(any(h["file"] == "IdeaHiveView.swift" for h in res["search_hits"]))
             self.assertTrue(any("IdeaHiveView.swift" in a for a in activities))
+            self.assertTrue(any(a.startswith("Sprawdzam") for a in activities))
+
+            en_activities: list[str] = []
+            nc.inspect_project_code(
+                repo,
+                "Why is exploreIdea in IdeaHiveView broken?",
+                ns.RedactionGuard(),
+                emit_activity=en_activities.append,
+            )
+            self.assertTrue(any(a.startswith("Checking project layout") for a in en_activities))
 
     def test_durable_turn_http_sse_idempotency_plan_card_and_code_read_scope(self) -> None:
         with tempfile.TemporaryDirectory() as td:

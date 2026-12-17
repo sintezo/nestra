@@ -401,7 +401,7 @@ struct ChatView: View {
                 Text(reason).font(.footnote).foregroundStyle(NestraTheme.muted)
             }
             Button { review(card) } label: {
-                Label("Review & Launch", systemImage: "faceid").frame(maxWidth: .infinity)
+                Label("Review & Launch", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity)
             }.buttonStyle(NestraPrimaryButtonStyle())
             Button("Revise in chat") {
                 chat.intent = "revise_plan"
@@ -570,7 +570,7 @@ private struct TurnProgress: View {
             HStack {
                 TimelineView(.periodic(from: live.started, by: 1)) { tick in
                     let seconds = max(0, Int(tick.date.timeIntervalSince(live.started)))
-                    Text("\(live.activities.last ?? "Analizuję…") · \(seconds) s")
+                    Text("\(live.activities.last ?? "Thinking…") · \(seconds) s")
                         .font(.subheadline.weight(.medium)).foregroundStyle(NestraTheme.ink).lineLimit(2)
                 }
                 Spacer()
