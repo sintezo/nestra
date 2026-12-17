@@ -113,7 +113,7 @@ struct CommandView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { ClusterButton(coordinator: coordinator) }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { onSteer(featured) } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "bubble.left")
@@ -128,7 +128,16 @@ struct CommandView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("What's next?")
             .accessibilityIdentifier("steer-thumb-bar")
-            .padding(.horizontal, 24).padding(.vertical, 8)
+            .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 8)
+            .frame(maxWidth: .infinity)
+            .background {
+                LinearGradient(
+                    colors: [NestraTheme.canvas.opacity(0), NestraTheme.canvas.opacity(0.94), NestraTheme.canvas],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+            }
         }
         .refreshable {
             if preview == nil { await coordinator.refreshAndNotify() }
