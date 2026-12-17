@@ -199,6 +199,7 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Separate repeat blockers and owner judgment", showing: recent)
         let save = app.buttons["Save as candidate"]
         XCTAssertEqual(app.buttons.matching(identifier: "Save as candidate").count, 1)
+        XCTAssertEqual(save.value as? String, "The garden import needs a local calendar.")
         recent.tap()
         let decision = app.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@", "Choose planting dates")).firstMatch
@@ -213,6 +214,10 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("saved", "Friction Insights", "Save one candidate",
                     "Show outcome without starting a mission", showing: result)
         if !insights.isHittable { app.swipeDown() }
+        ready(insights).tap()
+        ready(insights).tap()
+        ready(recent)
+        XCTAssertFalse(result.exists)
         ready(insights).tap()
         ready(app.buttons["Candidates"]).tap()
         let candidate = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "local calendar")).firstMatch

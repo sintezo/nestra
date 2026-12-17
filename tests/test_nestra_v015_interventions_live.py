@@ -146,6 +146,18 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
             self.assertEqual(code, nr.EXIT_BLOCKED)
             hook.assert_called_once()
 
+    def test_preflight_block_is_not_a_worker_session(self):
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        state = self.root / "state"
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, _base_plan()), run_id="spring", state_dir=state)
+        with mock.patch.object(nr, "_git_current_branch", return_value="unexpected"):
+            code, result = nr.execute_run(state_dir=state, is_resume=False)
+        self.assertEqual(code, nr.EXIT_BLOCKED, result)
+        row, = self.store.list_entries()
+        self.assertEqual(row["status"], "blocked")
+        self.assertIsNone(row["session"])
+
     def test_inbox_completion_folds_one_private_incident_per_stop(self):
         repo = self.root / "repo"
         _init_git_repo(repo)

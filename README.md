@@ -421,7 +421,7 @@ question format for choices that require the owner’s judgment.
 | --- | --- |
 | `{"manual_step":"auth_login"}` | Sign in on the Mac |
 | `{"manual_step":"env_setup"}` | Finish local setup |
-| `{"manual_step":"manual_click"}` | Complete a manual interface action |
+| `{"manual_step":"manual_click"}` | Complete the manual step |
 
 The runner pauses, sends the existing zero-content notification and waits for
 the owner. Keep credentials on the device where they are needed. Never paste

@@ -686,6 +686,7 @@ private struct FrictionInsights: View {
         }
         .transaction { $0.animation = nil }
         .task(id: expanded) {
+            saveMessage = nil
             report = nil
             errorMessage = nil
             guard expanded else { return }
@@ -702,8 +703,11 @@ private struct FrictionInsights: View {
     }
 
     private func incidentRow(_ item: InterventionPatternSummary.Incident) -> some View {
-        let context = [item.runId, item.milestone, item.session.map { "Session \($0)" }]
-            .compactMap { $0 }.joined(separator: " · ")
+        let session = item.session?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionLabel = session.flatMap { $0.isEmpty || $0 == "0" ? nil : "Session \($0)" }
+        let context = [item.runId, item.milestone, sessionLabel]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
         let state: (String, String) = switch item.status {
         case "waiting": ("Waiting for you", "clock")
         case "blocked": ("Blocked", "pause.circle")
@@ -738,6 +742,7 @@ private struct FrictionInsights: View {
 
     private func save(_ pattern: InterventionPatternSummary.Pattern, uid: String) async {
         guard saving == nil else { return }
+        saveMessage = nil
         saving = pattern.id
         defer { saving = nil }
         do {
@@ -768,6 +773,7 @@ private struct FrictionInsights: View {
                                 Task { await save(pattern, uid: uid) }
                             }
                             .buttonStyle(NestraSecondaryButtonStyle())
+                            .accessibilityValue(pattern.whyNeeded)
                             .disabled(saving != nil)
                         }
                     }

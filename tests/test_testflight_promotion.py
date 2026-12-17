@@ -375,13 +375,17 @@ raise SystemExit(0)
         from unittest.mock import Mock
         sys.path.insert(0, str(DISTRIBUTE_SCRIPT.parent))
         import distribute_testflight as dt
-        for code, verified in [(404, False), (409, False), (409, True)]:
+        missing = {"errors": [{"code": "NOT_FOUND", "detail": "No such group"}]}
+        for code, body, verified in [
+            (404, missing, False), (404, {"errors": None}, False), (404, None, False),
+            (404, {"errors": 42}, False), (409, {}, False), (409, {}, True),
+        ]:
             client = Mock()
             client.request.side_effect = [
                 (200, {"data": [{"id": "app", "attributes": {"bundleId": "example"}}]}),
                 (200, {"data": [{"id": "g", "attributes": {"name": "team", "isInternalGroup": True}}]}),
                 (200, {"data": [{"id": "b", "attributes": {"processingState": "VALID"}}]}),
-                (code, {"errors": [{"code": "NOT_FOUND", "detail": "No such group"}]}),
+                (code, body),
                 (200, {"data": [{"id": "b" if verified else "another-build"}]}),
             ]
             kwargs = dict(client=client, bundle_id="example", version="1", build="2", group_name="team")

@@ -2998,7 +2998,7 @@ def execute_run(
                 if event in ("QUESTION_OPENED", "BLOCKED"):
                     _record_intervention(
                         "WAITING_FOR_OWNER" if event == "QUESTION_OPENED" else "BLOCKED",
-                        run_id=run_id, milestone=milestone, session=sessions_used,
+                        run_id=run_id, milestone=milestone, session=sessions_used or None,
                         repo_root=approval.get("repo_root"), reason=note, redactor=redactor,
                         event_key=intervention_key(seq), manual_step=(evidence or {}).get("manual_step"),
                     )
