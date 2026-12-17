@@ -39,6 +39,9 @@ private struct HostsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if let failure = coordinator.lastError {
+                        Text(failure).font(.footnote).foregroundStyle(NestraTheme.rose)
+                    }
                     ForEach(coordinator.nodes) { node in
                         hostCard(node)
                     }
@@ -69,6 +72,7 @@ private struct HostsView: View {
                 get: { removing != nil }, set: { if !$0 { removing = nil } }
             ), presenting: removing) { node in
                 Button("Unpair", role: .destructive) {
+                    coordinator.lastError = nil
                     Task { await coordinator.removeNode(node) }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -87,6 +91,8 @@ private struct HostsView: View {
             }
         case .failed:
             Label("Local only · Pull to retry push", systemImage: "bell.slash")
+        case _ where coordinator.nodeStatuses[node.id]?.online != true:
+            Label("Reconnect to check push notifications", systemImage: "wifi.slash")
         case .ready where status?.active == true:
             Label("Push Active", systemImage: "bell.badge.fill").foregroundStyle(NestraTheme.emerald)
         case _ where status?.apnsConfigured == false:
@@ -175,6 +181,11 @@ func mobileMessage(_ error: Error) -> String {
     case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
     case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."
     case .nodeMismatch, .redirectBlocked: "Couldn’t verify this Mac. Check the pairing details."
+    case .decodingFailed: "Your Mac sent an incomplete or unexpected response. Refresh to check the latest state."
+    case .networkFailure: "Couldn’t reach your Mac. Check the connection and refresh."
+    case .httpError(409, "runner_pid_unknown"): "This mission is running in a terminal. Stop it on your Mac."
+    case .httpError(409, "already_running"): "This mission is already running. Refresh to see its progress."
+    case .httpError(400, "no_open_question"): "This question has closed. Refresh to see the latest decision."
     case .httpError(409, _): "The project changed. Refresh and review it before trying again."
     case .httpError(400, _): "Check your entry and try again."
     default: "Couldn’t confirm the result. Check your Mac and refresh."

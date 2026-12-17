@@ -19,6 +19,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "skill" / "scripts"
@@ -79,6 +80,9 @@ def _raw_http(
 
 class TestNestraV090(unittest.TestCase):
     def setUp(self) -> None:
+        offline = mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1")
+        offline.start()
+        self.addCleanup(offline.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)

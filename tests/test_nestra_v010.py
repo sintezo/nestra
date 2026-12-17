@@ -14,6 +14,7 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skill" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -61,6 +62,9 @@ def _raw_http(
 
 class TestNestraV010Backend(unittest.TestCase):
     def setUp(self) -> None:
+        offline = mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1")
+        offline.start()
+        self.addCleanup(offline.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="nestra-v010-"))
         self.repo = self.tmp / "demo_repo"
         self.base_sha = _init_repo(self.repo)
@@ -151,26 +155,18 @@ class TestNestraV010Backend(unittest.TestCase):
         self.assertIn("█", nqr.render_qr_terminal(ch["pairing_uri"]))
 
     def test_host_llm_adapter_status_and_no_tautological_vision_checks(self) -> None:
-        # Without LLM configured -> explicit `model_unavailable`, AND non-tautological behavioral checks!
-        old_en = os.environ.pop("NESTRA_CHAT_LLM_ENABLE", None)
-        old_av = os.environ.pop("NESTRA_CHAT_LLM_ARGV", None)
-        try:
-            plan, status = nc.build_plan_from_vision(
-                vision="Add dark theme toggle. Verify theme persistence.",
-                repo_path=self.repo,
-            )
-            self.assertEqual(status, "model_unavailable")
-            for crit in plan["criteria"]:
-                self.assertTrue(crit["behavioral"])
-                self.assertFalse(nr.is_tautological_check(crit["check"]), crit["check"])
-                # Verify check is genuinely RED on the clean base commit!
-                proc = subprocess.run(crit["check"], cwd=str(self.repo), capture_output=True, check=False)
-                self.assertNotEqual(proc.returncode, 0, "Generated behavioral check must be RED on base!")
-        finally:
-            if old_en is not None:
-                os.environ["NESTRA_CHAT_LLM_ENABLE"] = old_en
-            if old_av is not None:
-                os.environ["NESTRA_CHAT_LLM_ARGV"] = old_av
+        # Offline plans must still enforce behavioral checks.
+        plan, status = nc.build_plan_from_vision(
+            vision="Add dark theme toggle. Verify theme persistence.",
+            repo_path=self.repo,
+        )
+        self.assertEqual(status, "model_unavailable")
+        for crit in plan["criteria"]:
+            self.assertTrue(crit["behavioral"])
+            self.assertFalse(nr.is_tautological_check(crit["check"]), crit["check"])
+            # Verify check is genuinely RED on the clean base commit!
+            proc = subprocess.run(crit["check"], cwd=str(self.repo), capture_output=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, "Generated behavioral check must be RED on base!")
 
         # With injected LLM returning valid non-tautological plan -> `llm` status
         fake_llm = nc.HostLLMAdapter(

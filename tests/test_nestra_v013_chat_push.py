@@ -33,8 +33,9 @@ class ChatAdapter(unittest.TestCase):
     def test_builtin_launchers_accept_stdin_and_only_return_the_answer(self):
         for binary, launcher, label in (("agy", run_neon, "NEON"), ("codex", run_astra, "ASTRA")):
             output = f"diagnostics\n=== {label} RESPONSE ===\nmodel text\n=== END {label} RESPONSE ===\n"
-            with self.subTest(binary=binary), mock.patch.dict(os.environ, {"NESTRA_CHAT_LLM_ENABLE": "1"}, clear=True), \
-                    mock.patch("shutil.which", side_effect=lambda name: name == binary), \
+            with self.subTest(binary=binary), mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(run_neon, "find_agy_binary", return_value=binary == "agy"), \
+                    mock.patch.object(run_astra, "find_codex_binary", return_value=binary == "codex"), \
                     mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=output)) as run:
                 self.assertEqual(nc.HostLLMAdapter()._invoke_prompt("chat", "test input"), ("model text", "llm"))
                 argv = run.call_args.args[0]
@@ -44,6 +45,36 @@ class ChatAdapter(unittest.TestCase):
                 self.assertEqual(args.task_file, "-")
                 self.assertEqual(run.call_args.kwargs["input"], "test input")
 
+    def test_offline_consult_reports_complete_plain_status_and_never_launches(self):
+        snapshot = {"status": "RUNNING", "milestones_done": 0, "milestones_total": 1,
+                    "goal": "extraordinary" * 50, "milestones": [{"title": "**Check** the `plan`"}]}
+        with mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1", NESTRA_CHAT_LLM_ARGV='["custom"]'), \
+                mock.patch("subprocess.run") as launch:
+            adapter = nc.HostLLMAdapter()
+            self.assertIsNone(adapter._resolve_default_argv())
+            reply, status = adapter.consult(question="What is the plan?", run_snapshot=snapshot,
+                                            changes=None, redactor=nc.ns.RedactionGuard())
+            launch.assert_not_called()
+        self.assertEqual(status, "model_unavailable")
+        self.assertIn("did not respond", reply)
+        self.assertIn("0 of 1", reply)
+        self.assertIn("Check the plan", reply)
+        for marker in ("**", "`", "extraordinary", "RUNNING"):
+            self.assertNotIn(marker, reply)
+
+    def test_no_installed_model_or_explicit_failure_cannot_fake_success(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(run_neon, "find_agy_binary", return_value=None), \
+                mock.patch.object(run_astra, "find_codex_binary", return_value=None), \
+                mock.patch("subprocess.run") as launch:
+            self.assertEqual(nc.HostLLMAdapter()._invoke_prompt("consult", "test"), (None, "model_unavailable"))
+            launch.assert_not_called()
+        adapter = nc.HostLLMAdapter(runner=lambda *_: '{"error":"model_unavailable"}')
+        reply, status = adapter.consult(question="Status?", run_snapshot={}, changes=None,
+                                       redactor=nc.ns.RedactionGuard())
+        self.assertEqual(status, "model_unavailable")
+        self.assertIn("did not respond", reply)
+
     def test_custom_command_reads_prompt_from_stdin(self):
         argv = [sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"]
         with mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="", NESTRA_CHAT_LLM_ARGV=json.dumps(argv)):
@@ -52,6 +83,9 @@ class ChatAdapter(unittest.TestCase):
 
 class PairedServer(unittest.TestCase):
     def setUp(self):
+        offline = mock.patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1")
+        offline.start()
+        self.addCleanup(offline.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()

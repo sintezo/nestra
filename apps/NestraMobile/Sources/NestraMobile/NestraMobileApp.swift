@@ -76,7 +76,22 @@ struct NestraMobileApp: App {
 
     private static let refreshTaskId = "dev.nestra.mobile.refresh"
 
+    #if DEBUG && targetEnvironment(simulator)
+    private let qa = LiveQA(arguments: CommandLine.arguments)
+    #endif
+
     init() {
+        #if DEBUG && targetEnvironment(simulator)
+        if qa != nil {
+            preview = nil
+            _coordinator = State(initialValue: NestraCoordinator(
+                tokenStore: InMemoryTokenStore(), metadataStore: LiveQA.EmptyStore(),
+                cache: OfflineSummaryCache(directory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString))
+            ))
+            return
+        }
+        #endif
         let demo = DemoPreviewState(process: .processInfo)
         preview = demo
         _coordinator = State(initialValue: demo?.coordinator ?? NestraCoordinator())
@@ -103,18 +118,30 @@ struct NestraMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if let preview {
-                RootTabView(coordinator: coordinator, pendingDeepLinkPayload: .constant(nil), preview: preview)
-                    .environment(\.demoPreview, preview)
-                    .preferredColorScheme(preview.appearance)
-                    #if targetEnvironment(simulator)
-                    .task(id: phase) {
-                        if phase == .active { await preview.signalReady() }
-                    }
-                    #endif
+            #if DEBUG && targetEnvironment(simulator)
+            if let qa {
+                LiveQARoot(qa: qa, coordinator: coordinator).environmentObject(appDelegate)
             } else {
-                liveRoot
+                standardRoot
             }
+            #else
+            standardRoot
+            #endif
+        }
+    }
+
+    @ViewBuilder private var standardRoot: some View {
+        if let preview {
+            RootTabView(coordinator: coordinator, pendingDeepLinkPayload: .constant(nil), preview: preview)
+                .environment(\.demoPreview, preview)
+                .preferredColorScheme(preview.appearance)
+                #if targetEnvironment(simulator)
+                .task(id: phase) {
+                    if phase == .active { await preview.signalReady() }
+                }
+                #endif
+        } else {
+            liveRoot
         }
     }
 
@@ -135,7 +162,7 @@ struct NestraMobileApp: App {
                 do {
                     pendingDeepLinkPayload = try PairingURIParser.parse(url.absoluteString)
                 } catch {
-                    deepLinkError = error.localizedDescription
+                    deepLinkError = mobileMessage(error)
                 }
             }
             .alert("Invalid Pairing Link", isPresented: Binding(
@@ -157,3 +184,65 @@ struct NestraMobileApp: App {
         try? BGTaskScheduler.shared.submit(req)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+struct LiveQA {
+    enum Screen: String { case command, chat, detail }
+
+    struct EmptyStore: PairedNodeMetadataStore {
+        func loadNodes() -> [PairedNodeConfig] { [] }
+        func saveNodes(_ nodes: [PairedNodeConfig]) {}
+    }
+
+    let payload: PairingPayload
+    let screen: Screen
+
+    init?(arguments: [String]) {
+        func value(_ flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        guard let origin = value("--qa-live-origin"),
+              let port = URLComponents(string: origin)?.port,
+              origin == "http://127.0.0.1:\(port)",
+              (try? OriginGuard.normalize(origin)) != nil,
+              let code = value("--qa-live-code"), !code.isEmpty,
+              let name = value("--qa-screen"), let screen = Screen(rawValue: name) else { return nil }
+        self.screen = screen
+        payload = PairingPayload(origin: origin, nodeId: "", code: code, scopes: ["read", "chat"],
+                                 expiresAt: nil, expiresAtRaw: "", label: "Simulator")
+    }
+}
+
+private struct LiveQARoot: View {
+    let qa: LiveQA
+    let coordinator: NestraCoordinator
+    @State private var ready = false
+    @State private var failed = false
+
+    var body: some View {
+        if ready {
+            RootTabView(coordinator: coordinator, qaScreen: qa.screen)
+        } else if failed {
+            Text("Live QA could not sync with the local server.")
+        } else {
+            ProgressView("Syncing…").task {
+                do {
+                    // Pairing also refreshes the node's runs, inbox, projects and drafts.
+                    let node = try await coordinator.confirmAndCompletePairing(payload: qa.payload, deviceLabel: "Simulator")
+                    guard coordinator.nodeStatuses[node.id]?.online == true,
+                          !coordinator.runs.isEmpty, let project = coordinator.projectsByNode[node.id]?.first,
+                          try await !coordinator.refreshIdeas(for: node, projectId: project.id).isEmpty,
+                          try await !coordinator.listChatThreads(on: node).isEmpty else {
+                        failed = true
+                        return
+                    }
+                    ready = true
+                } catch {
+                    failed = true
+                }
+            }
+        }
+    }
+}
+#endif

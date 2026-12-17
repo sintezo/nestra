@@ -42,7 +42,7 @@ struct IdeaHiveView: View {
     @State private var candidateVersion = ""
     @State private var candidateNote = ""
 
-    @State private var isLoading = false
+    @State private var loadingID: UUID?
     @State private var statusMessage: String?
 
     private struct Query: Equatable {
@@ -67,7 +67,7 @@ struct IdeaHiveView: View {
                         if let statusMessage {
                             Text(statusMessage).font(.footnote).foregroundStyle(NestraTheme.muted)
                         }
-                        if isLoading && currentIdeas.isEmpty {
+                        if loadingID != nil && currentIdeas.isEmpty {
                             ProgressView().frame(maxWidth: .infinity)
                         } else if currentIdeas.isEmpty {
                             ContentUnavailableView(activeFilter == .all ? "A place for loose thoughts" : "No matching ideas",
@@ -217,8 +217,15 @@ struct IdeaHiveView: View {
         }
     }
 
+    // Match the Mac’s limits before it truncates the text on save.
+    private var captureTooLong: Bool {
+        [draftIdeaText, draftIdeaWhy].contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 1024
+        }
+    }
+
     private var composer: some View {
-        let empty = draftIdeaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSave = canConsult && !captureTooLong && !draftIdeaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: "lightbulb.fill").foregroundStyle(NestraTheme.amber).font(.title3)
@@ -228,17 +235,17 @@ struct IdeaHiveView: View {
                     .accessibilityLabel("New idea")
                 Button { Task { await saveQuickCapture() } } label: {
                     ZStack {
-                        Circle().fill(empty || !canConsult ? NestraTheme.secondarySurface : NestraTheme.actionFill)
+                        Circle().fill(!canSave ? NestraTheme.secondarySurface : NestraTheme.actionFill)
                         if isCapturing {
-                            ProgressView().tint(NestraTheme.onAction)
+                            ProgressView().tint(!canSave ? NestraTheme.muted : NestraTheme.onAction)
                         } else {
                             Image(systemName: "arrow.up").font(.headline.bold())
-                                .foregroundStyle(empty || !canConsult ? NestraTheme.muted : NestraTheme.onAction)
+                                .foregroundStyle(!canSave ? NestraTheme.muted : NestraTheme.onAction)
                         }
                     }
                     .frame(width: 44, height: 44)
                 }
-                .disabled(empty || isCapturing || !canConsult)
+                .disabled(!canSave || isCapturing)
                 .accessibilityLabel("Save idea")
             }
             if detailsVisible {
@@ -278,7 +285,10 @@ struct IdeaHiveView: View {
             if !canConsult {
                 Text("Ask for Consult access to save and explore ideas.").font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-            if let captureError { Text(captureError).font(.footnote).foregroundStyle(NestraTheme.rose) }
+            if captureTooLong {
+                Text("Keep the idea and its context to 1,024 characters each.")
+                    .font(.footnote).foregroundStyle(NestraTheme.amber)
+            } else if let captureError { Text(captureError).font(.footnote).foregroundStyle(NestraTheme.rose) }
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
         .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 22))
@@ -445,7 +455,10 @@ struct IdeaHiveView: View {
                         Text("What fits together")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(NestraTheme.muted)
-                        Text(exchange.reply)
+                        NestraMarkdownText(exchange.modelStatus == "model_unavailable"
+                            ? exchange.reply.replacingOccurrences(of: #"^Project HEAD [^.]+\. "#, with: "", options: .regularExpression)
+                            : exchange.reply)
+                            .textSelection(.enabled)
                             .font(.subheadline)
                             .foregroundStyle(NestraTheme.ink)
                     }
@@ -475,7 +488,9 @@ struct IdeaHiveView: View {
     }
 
     private func candidateSheet(for idea: ProjectIdea) -> some View {
-        NavigationStack {
+        let tooLong = candidateVersion.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 32
+            || candidateNote.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 512
+        return NavigationStack {
             Form {
                 Section("Flag for a future plan") {
                     Text(idea.text)
@@ -483,7 +498,11 @@ struct IdeaHiveView: View {
                         .foregroundStyle(NestraTheme.ink)
                     TextField("Target version (optional, e.g. v0.12)", text: $candidateVersion)
                         .textInputAutocapitalization(.never)
-                    TextField("Rationale (optional)", text: $candidateNote)
+                    TextField("Rationale (optional)", text: $candidateNote, axis: .vertical)
+                    if tooLong {
+                        Text("Use up to 32 characters for the version and 512 for the rationale.")
+                            .font(.footnote).foregroundStyle(NestraTheme.amber)
+                    }
                 }
             }
             .navigationTitle("Mark Candidate")
@@ -507,6 +526,7 @@ struct IdeaHiveView: View {
                             )
                         }
                     }
+                    .disabled(tooLong)
                 }
             }
         }
@@ -516,8 +536,9 @@ struct IdeaHiveView: View {
         guard preview == nil else { return }
         guard let node = selectedNode, let pid = activeProjectId else { return }
         let epoch = selectionEpoch
-        isLoading = true
-        defer { if !Task.isCancelled { isLoading = false } }
+        let request = UUID()
+        loadingID = request
+        defer { if loadingID == request { loadingID = nil } }
         let sourceParam: String
         let stateParam: String
         let recurringParam: Bool
@@ -542,11 +563,11 @@ struct IdeaHiveView: View {
                 recurringOnly: recurringParam,
                 includeStale: includeStale
             )
-            if !Task.isCancelled, selectionEpoch == epoch {
+            if !Task.isCancelled, loadingID == request, selectionEpoch == epoch {
                 statusMessage = nil
             }
         } catch {
-            if !Task.isCancelled, selectionEpoch == epoch {
+            if !Task.isCancelled, loadingID == request, selectionEpoch == epoch {
                 statusMessage = mobileMessage(error)
             }
         }
@@ -554,7 +575,7 @@ struct IdeaHiveView: View {
 
     private func saveQuickCapture() async {
         guard let node = selectedNode, let pid = activeProjectId else { return }
-        guard !isCapturing, canConsult else { return }
+        guard !isCapturing, canConsult, !captureTooLong else { return }
         let projectUID = project?.projectUid
         let submittedKind = draftIdeaKind
         let submittedRawText = draftIdeaText

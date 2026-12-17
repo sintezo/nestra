@@ -66,8 +66,10 @@ struct CommandView: View {
     }
 
     @ViewBuilder private var missions: some View {
-        let active = coordinator.runs.filter { $0.run.isRunning || $0.run.status == "RUNNING" }
-        let inactive = coordinator.runs.filter { !$0.run.isRunning && $0.run.status != "RUNNING" }
+        let online = coordinator.runs.filter { coordinator.nodeStatuses[$0.node.id]?.online == true }
+        let offline = coordinator.runs.filter { coordinator.nodeStatuses[$0.node.id]?.online != true }
+        let active = online.filter { $0.run.hasLiveActivity }
+        let inactive = online.filter { !$0.run.hasLiveActivity }
             .sorted { ($0.run.approvedAt ?? "") > ($1.run.approvedAt ?? "") }
         let waiting = inactive.filter { $0.run.status != "COMPLETED" && $0.run.status != "READY" }
         let ready = inactive.filter { $0.run.status == "READY" }
@@ -103,6 +105,12 @@ struct CommandView: View {
             MissionHeading(title: "Morning Digests", count: waiting.count)
             ForEach(waiting) { item in
                 DigestLink(coordinator: coordinator, item: item, refreshID: refreshID)
+            }
+        }
+        if !offline.isEmpty {
+            MissionHeading(title: "Saved missions · Offline", count: offline.count)
+            ForEach(offline) { item in
+                MissionLink(coordinator: coordinator, item: item)
             }
         }
         if !wins.isEmpty {
@@ -179,7 +187,11 @@ struct MissionLink: View {
                 MissionHeader(item: item, online: online)
                 MilestoneProgressBar(completed: run.milestonesDone, total: run.milestonesTotal)
                 HStack {
-                    Text("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                    if run.milestonesTotal == 1 {
+                        Text("\(run.milestonesDone) of 1 milestone")
+                    } else {
+                        Text("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                    }
                     Spacer()
                     if let seconds = run.wallUsedS, seconds.isFinite, seconds >= 0, seconds < 1e10 {
                         Label(Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds],
@@ -206,7 +218,7 @@ private struct MissionHeader: View {
     var body: some View {
         HStack {
             if online {
-                StatusPill(status: item.run.status)
+                StatusPill(status: item.run.status == "RUNNING" && !item.run.isRunning ? "PAUSED" : item.run.status)
             } else {
                 Label("Offline", systemImage: "wifi.slash").font(.caption).foregroundStyle(NestraTheme.amber)
             }
@@ -230,6 +242,7 @@ private struct DigestLink: View {
     let item: FederatedRunItem
     let refreshID: UUID
     @State private var digest: MorningDigest?
+    @State private var loadFailed = false
 
     var body: some View {
         let online = coordinator.nodeStatuses[item.node.id]?.online == true
@@ -243,17 +256,22 @@ private struct DigestLink: View {
                         .foregroundStyle(NestraTheme.muted)
                         .font(NestraTheme.Typography.label)
                     if let blocker = digest.blockers.first, !blocker.isEmpty {
-                        Label(missionNote(blocker),
+                        Label(humanizeRunReason(blocker),
                               systemImage: "exclamationmark.circle.fill")
                             .foregroundStyle(NestraTheme.amber)
                             .lineLimit(3)
                     }
                     if let next = digest.nextDecision {
-                        Label(missionNote(next),
+                        Label(humanizeRunReason(next),
                               systemImage: "arrow.forward.circle.fill")
                             .foregroundStyle(NestraTheme.cyan)
                             .lineLimit(3)
                     }
+                } else if online, loadFailed {
+                    Label("Couldn’t load the summary. Pull to retry.", systemImage: "arrow.clockwise")
+                        .foregroundStyle(NestraTheme.amber)
+                } else if online, let reason = item.run.reason, !reason.isEmpty {
+                    Text(humanizeRunReason(reason)).foregroundStyle(NestraTheme.muted).lineLimit(3)
                 } else {
                     Text(item.run.status == "COMPLETED" ? "Review the finished work" : "Review mission details")
                         .foregroundStyle(NestraTheme.muted)
@@ -269,11 +287,16 @@ private struct DigestLink: View {
                 return
             }
             digest = nil
-            guard online, let api = try? coordinator.client(for: item.node),
-                  let detail = try? await api.fetchRunDetail(runKey: item.run.runKey),
-                  !Task.isCancelled, detail.runKey == item.run.runKey,
-                  detail.runId == item.run.runId, detail.status == item.run.status else { return }
-            digest = detail.validMorningDigest
+            loadFailed = false
+            guard online else { return }
+            do {
+                let api = try coordinator.client(for: item.node)
+                let detail = try await api.fetchRunDetail(runKey: item.run.runKey)
+                guard !Task.isCancelled, detail.runId == item.run.runId, detail.status == item.run.status else { return }
+                digest = detail.validMorningDigest
+            } catch {
+                if !Task.isCancelled { loadFailed = true }
+            }
         }
     }
 
@@ -282,20 +305,4 @@ private struct DigestLink: View {
         let online: Bool
         let refresh: UUID
     }
-}
-
-
-// Translate the Mac’s stock notices without rewriting owner prompts or answers.
-func missionNote(_ note: String) -> String {
-    if note.hasPrefix("Waiting for owner decision") { return "Waiting for your answer" }
-    if note.hasPrefix("Answer the open question in the Decision Inbox") {
-        return "Choose an answer in Command to resume work."
-    }
-    if note.hasPrefix("Inspect the preserved worktree and use nestra resume") {
-        return "Review the saved work and resume when ready."
-    }
-    if note.hasPrefix("Inspect the failed checks or reviews and decide whether") {
-        return "Review the failed checks and decide whether to revise the plan."
-    }
-    return note
 }

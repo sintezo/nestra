@@ -44,7 +44,8 @@ struct ProjectsView: View {
                             MissionLink(coordinator: coordinator, item: item)
                         }
                     }
-                    if runs.isEmpty && !coordinator.nodes.contains(where: { node in
+                    if runs.isEmpty && coordinator.nodeStatuses.values.contains(where: { $0.online }) &&
+                        !coordinator.nodes.contains(where: { node in
                         (coordinator.projectsByNode[node.id] ?? []).contains { matches($0.name, node: node) }
                     }) {
                         if search.isEmpty {

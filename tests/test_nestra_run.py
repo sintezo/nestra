@@ -392,6 +392,74 @@ class TestAbsoluteDeadline(unittest.TestCase):
         self.assertEqual(status["sessions_used"], sessions)
         self.assertEqual(status["wall_used_s"], result["wall_used_s"])
 
+    def test_precheck_timeout_blocks_without_spending_a_session_or_claiming_exhaustion(self) -> None:
+        self.plan["limits"]["wall_s"] = 600
+        self.plan["criteria"][0].update(behavioral=True, check=[sys.executable, "-c", "import time; time.sleep(3)"])
+        self._approve(self.deadline)
+        with mock.patch.object(nr, "_CHECK_TIMEOUT_S", 0.15):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker)
+        self.assertEqual((rc, result["status"], result["reason"]),
+                         (nr.EXIT_BLOCKED, "BLOCKED", "base_red_check_timeout"))
+        status = nr.get_status(self.state)
+        self.assertEqual(status["sessions_used"], 0)
+        self.assertIn("timed out", status["reason"])
+        self.assertNotIn("wall_s", status["reason"])
+        events, _ = nr._read_journal(self.state / "journal.jsonl")
+        self.assertEqual([e["event"] for e in events], ["APPROVED", "BLOCKED"])
+        self.assertTrue(events[-1]["evidence"]["results"][0]["timed_out"])
+        self.assertGreater(status["wall_used_s"], 0)
+        self.assertEqual(status["wall_used_s"], events[-1]["elapsed_s"])
+
+    def test_precheck_spending_remaining_wall_time_exhausts_run(self) -> None:
+        self.plan["limits"]["wall_s"] = 0.25
+        self.plan["criteria"][0].update(behavioral=True, check=[sys.executable, "-c", "import time; time.sleep(3)"])
+        self._approve(self.deadline)
+        rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker)
+        self.assertEqual((rc, result["reason"]), (nr.EXIT_BUDGET, "wall_s_exhausted"))
+        self.assertEqual(result["sessions_used"], 0)
+
+    def test_precheck_spending_remaining_deadline_exhausts_run(self) -> None:
+        self.plan["criteria"][0]["behavioral"] = True
+        self._approve(self.deadline)
+        with mock.patch.object(nr.time, "time", return_value=self.cutoff - 3) as clock:
+            def expire(argv, **kwargs):
+                clock.return_value = self.cutoff
+                return nr.BoundedResult(124, "", "", 3.0, "wall", False, None)
+
+            with mock.patch.object(nr, "_run_bounded_argv", side_effect=expire):
+                self._assert_stopped(nr.execute_run(state_dir=self.state, is_resume=False,
+                                                    worker_argv=self.worker), 0)
+
+    def test_final_check_timeout_is_not_run_exhaustion(self) -> None:
+        self._approve(self.deadline)
+        verify = nr._run_verification_checks
+
+        def timeout_final(**kwargs):
+            if kwargs["include_all_criteria"]:
+                return {"ok": False, "timed_out": True, "elapsed_s": 1.0,
+                        "results": [{"key": "criterion:C1", "ok": False, "timed_out": True}]}
+            return verify(**kwargs)
+
+        with mock.patch.object(nr, "_run_verification_checks", side_effect=timeout_final):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker)
+        self.assertEqual((rc, result["reason"]), (nr.EXIT_BLOCKED, "final_check_timeout"))
+
+    def test_living_eyes_timeout_is_not_run_exhaustion(self) -> None:
+        self.plan["criteria"][0]["living_eyes_url"] = "http://localhost/"
+        self._approve(self.deadline)
+        run = nr._run_bounded_argv
+
+        def timeout_eyes(argv, **kwargs):
+            if "eyes" in argv:
+                self.assertEqual(kwargs["timeout_seconds"], 30.0)
+                return nr.BoundedResult(124, "", "", 30.0, "wall", False, None)
+            return run(argv, **kwargs)
+
+        with mock.patch.object(nr, "_run_bounded_argv", side_effect=timeout_eyes):
+            rc, result = nr.execute_run(state_dir=self.state, is_resume=False, worker_argv=self.worker)
+        self.assertEqual((rc, result["status"]), (nr.EXIT_BLOCKED, "BLOCKED"))
+        self.assertIn("Living Eyes timed out", nr.get_status(self.state)["reason"])
+
     def test_deadline_validation_and_legacy_limits(self) -> None:
         self.assertEqual(nr.normalize_and_validate_plan(self.plan)["limits"], self.plan["limits"])
         for value in (None, True, 0, "", "2030-01-01", "2030-02-29T00:00:00Z",

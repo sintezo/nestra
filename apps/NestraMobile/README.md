@@ -40,7 +40,40 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
    ```
 4. Scan the QR code from **Nestra Mobile**, verify origin / `node_id` / scopes, and confirm.
 
-## Living Eyes simulator captures
+## Live-server Simulator QA
+
+Run this from the repository root on macOS with Git, Python 3, Xcode, the
+iPhone 17 Pro device type and the iOS 26.5 Simulator runtime installed.
+
+```bash
+apps/NestraMobile/scripts/verify_live_simulator_qa.sh --output-dir apps/NestraMobile/.build/evidence
+```
+
+The harness builds the Debug app on a disposable simulator and starts
+`nestra ui --port 0` on loopback. It creates a temporary Git repository,
+approves a garden journal mission and saves a project idea and chat turn.
+Only the model reply is scripted via `NESTRA_CHAT_LLM_ARGV`. A temporary
+host name keeps your Mac's name out of the screenshots.
+
+Each launch redeems a fresh single-use code and syncs runs, projects, ideas
+and chat threads. The harness also checks the chat messages and mission
+detail requests. Apple Vision reads the captured pixels locally to confirm
+that the mission goal, assistant reply and milestone title reached the UI.
+A failed check exits nonzero. The server, simulator and working files are
+removed on exit. The output directory receives these files on success.
+
+| File | Evidence |
+| --- | --- |
+| `live_http_trace.json` | HTTP paths in request order, excluding query strings, headers and bodies |
+| `living_eyes_live_01_command.png` | Approved garden journal mission |
+| `living_eyes_live_02_chat.png` | Saved conversation about spring flowers |
+| `living_eyes_live_03_detail.png` | Mission details and first milestone |
+
+The launch arguments `--qa-live-origin`, `--qa-live-code` and `--qa-screen`
+are compiled only for Debug Simulator builds. They require a numeric
+`http://127.0.0.1:PORT` origin and use isolated in-memory pairing storage.
+
+## Preview-only Living Eyes captures
 
 On macOS with Xcode, Python 3 and the iOS 26.5 Simulator runtime installed, run
 the following from the repository root. For a Nestra run, use its `evidence`
@@ -61,7 +94,7 @@ brightness and uses Apple Vision locally to find a distinctive label on each
 screen. Update the expected labels alongside intentional copy changes.
 A failed launch, timeout, missing image or failed check exits nonzero. On exit,
 the harness terminates the app and removes its temporary device and build files.
-A successful run replaces these seven files.
+A successful run replaces these nine files.
 
 | Living Eyes file | What to check |
 | --- | --- |
@@ -72,6 +105,8 @@ A successful run replaces these seven files.
 | `living_eyes_05_ideas_dark.png` | Quick capture, filters and idea provenance |
 | `living_eyes_06_detail_dark.png` | Live milestone rail and activity |
 | `living_eyes_07_app_icon.png` | Original RGB asset, copied without resampling |
+| `living_eyes_08_chat_dark.png` | Sample conversation in Obsidian |
+| `living_eyes_09_chat_light.png` | Sample conversation in Porcelain |
 
 For interactive inspection on a simulator, add the following arguments to the
 Xcode scheme under **Run → Arguments Passed On Launch**.
@@ -119,7 +154,10 @@ nestra push configure \
 nestra push status
 ```
 
-Live multi-turn mobile **Chat** connects to `/api/v1/chat/threads` on paired Mac hosts (ensure `NESTRA_CHAT_LLM_ENABLE=1` or an installed local `run_neon.py`/`run_astra.py` adapter is available on the host).
+Live multi-turn mobile **Chat** connects to `/api/v1/chat/threads` on paired Mac hosts.
+The host automatically uses an available local `run_neon.py` or `run_astra.py`
+adapter with its installed CLI. Set `NESTRA_CHAT_LLM_DISABLED=1` on the host
+to disable model calls.
 
 ## Internal TestFlight Promotion (Single Command)
 

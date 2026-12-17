@@ -3,13 +3,13 @@ import SwiftUI
 
 struct ProjectDetailView: View {
     private enum Studio: String, CaseIterable {
-        case live = "Live", diff = "Diff", eyes = "Eyes", digest = "Digest"
+        case activity = "Activity", diff = "Diff", eyes = "Eyes", digest = "Digest"
     }
 
     @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
-    @State private var studio: Studio = .live
+    @State private var studio: Studio = .activity
     @State private var detail: RunDetail?
     @State private var consulting = false
     @State private var expanded = false
@@ -22,6 +22,10 @@ struct ProjectDetailView: View {
     @State private var requestID = UUID()
 
     private var online: Bool { coordinator.nodeStatuses[item.node.id]?.online == true }
+
+    private var summary: RunSummary? {
+        coordinator.federatedRun(nodeId: item.node.id, runKey: item.run.runKey)?.run
+    }
 
     var body: some View {
         ScrollView {
@@ -54,6 +58,17 @@ struct ProjectDetailView: View {
             await reload()
             if preview == nil { await listenSSE() }
         }
+        // The last journal event can precede release of the runner lock. Reconcile
+        // with foreground polling even when the stream has gone quiet.
+        .task(id: coordinator.nodeStatuses[item.node.id]?.lastUpdated) {
+            guard preview == nil, online, let summary else { return }
+            if let detail {
+                guard detail.status != summary.status || detail.isRunning != summary.isRunning || loadError != nil else { return }
+            } else if loadError == nil {
+                return // Initial load is already in progress.
+            }
+            await reload()
+        }
         .refreshable {
             await reload()
             refreshID = UUID()
@@ -72,17 +87,22 @@ struct ProjectDetailView: View {
     }
 
     private var hero: some View {
-        let run = item.run
+        let run = summary ?? item.run
         let status = detail?.status ?? run.status
         let goal = detail?.goal ?? item.missionTitle
         let done = detail?.milestonesDone ?? run.milestonesDone
         let total = detail?.milestonesTotal ?? run.milestonesTotal
-        let running = detail?.isRunning ?? run.isRunning
-        let resume = (detail?.sessionsUsed ?? 0) > 0
+        let running = detail?.hasLiveActivity ?? run.hasLiveActivity
+        let resume = (detail?.sessionsUsed ?? 0) > 0 || ["BLOCKED", "INTERRUPTED", "STALLED"].contains(status)
         let canControl = running || resume || detail?.isExplicitlyReadyForInitialStart == true
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                StatusPill(status: status)
+                if !online || loadError != nil {
+                    Label(online ? "Status unavailable" : "Offline", systemImage: "exclamationmark.circle")
+                        .font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
+                } else {
+                    StatusPill(status: status == "RUNNING" && !running ? "PAUSED" : status)
+                }
                 Spacer()
                 Label(item.node.displayName, systemImage: "desktopcomputer")
                     .font(NestraTheme.Typography.label).lineLimit(1).foregroundStyle(NestraTheme.muted)
@@ -108,8 +128,8 @@ struct ProjectDetailView: View {
             } else {
                 MilestoneProgressBar(completed: done, total: total)
             }
-            if let reason = detail?.reason, !reason.isEmpty {
-                Text(missionNote(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
+            if !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
+                Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
             HStack(spacing: 10) {
                 Button { consulting = true } label: {
@@ -145,13 +165,16 @@ struct ProjectDetailView: View {
 
     @ViewBuilder private func panel(_ detail: RunDetail) -> some View {
         switch studio {
-        case .live:
+        case .activity:
             HStack {
                 Text("Activity").font(NestraTheme.Typography.title)
                 Spacer()
-                if online && connected {
+                if online, connected, loadError == nil, detail.hasLiveActivity,
+                   summary?.hasLiveActivity == true {
                     LivePulseDot(color: NestraTheme.emerald)
                     Text("Live").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.emerald)
+                } else {
+                    Text(activityStatus(detail)).font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
                 }
             }
             if detail.journal.isEmpty {
@@ -190,10 +213,26 @@ struct ProjectDetailView: View {
         }
     }
 
+    private func activityStatus(_ detail: RunDetail) -> String {
+        if !online { return "Offline" }
+        if loadError != nil { return "Updates unavailable" }
+        switch detail.status {
+        case "COMPLETED": return "Completed"
+        case "READY": return "Ready"
+        case "WAITING_FOR_OWNER": return "Awaiting your answer"
+        case "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": return "Limit reached"
+        case "BLOCKED", "STALLED": return "Blocked"
+        case "INTERRUPTED", "STOPPED": return "Stopped"
+        case "RUNNING" where detail.isRunning: return connected ? "Updating…" : "Reconnecting…"
+        default: return "Paused"
+        }
+    }
+
     private func reload() async {
         if let preview {
             detail = preview.details[item.run.runKey]
             connected = item.run.isRunning
+            if detail == nil { loadError = "Mission details unavailable." }
             return
         }
         let request = UUID()
@@ -215,21 +254,33 @@ struct ProjectDetailView: View {
     }
 
     private func listenSSE() async {
-        guard let api = try? coordinator.client(for: item.node) else { return }
+        let api: NestraAPIClient
+        do { api = try coordinator.client(for: item.node) }
+        catch { loadError = mobileMessage(error); return }
         var cursor: String?
         defer { connected = false }
         while !Task.isCancelled {
             do {
                 for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
                     guard !Task.isCancelled else { return }
+                    if event.event == "revoked" {
+                        loadError = "Pair this device with your Mac again."
+                        return
+                    }
                     connected = true
                     if let id = event.id { cursor = id }
                     if event.shouldTriggerDetailRefresh { await reload() }
                 }
-            } catch NestraError.unauthorized {
+            } catch NestraError.unauthorized, NestraError.missingToken {
                 loadError = "Pair this device with your Mac again."
                 return
-            } catch { /* Reconnect below using the last acknowledged event. */ }
+            } catch NestraError.forbidden {
+                loadError = "Your Mac hasn’t granted access to mission updates."
+                return
+            } catch {
+                connected = false
+                if !Task.isCancelled { await reload() }
+            }
             connected = false
             try? await Task.sleep(for: .seconds(2))
         }
@@ -311,7 +362,7 @@ private struct MilestoneRail: View {
                         .foregroundStyle(NestraTheme.muted).accessibilityLabel("\(done) milestones complete")
                 }
                 if selected.status != "DONE", !selected.lastError.isEmpty {
-                    Text(missionNote(selected.lastError)).font(.footnote).foregroundStyle(NestraTheme.rose)
+                    Text(humanizeRunReason(selected.lastError)).font(.footnote).foregroundStyle(NestraTheme.rose)
                 }
             }
         }
@@ -325,7 +376,8 @@ private struct ActivityRow: View {
     private var role: (name: String, icon: String, tint: Color) {
         switch entry.event {
         case "CHALLENGE_PASS", "CHALLENGE_FAIL": ("Reviewer", "eye", NestraTheme.amber)
-        case "VERIFY_PASS", "VERIFY_FAIL", "FINAL_VERIFY_PASS", "LIVING_EYES_PASS":
+        case "VERIFY_FAIL", "BASE_RED_FAIL": ("Checks", "exclamationmark.circle", NestraTheme.rose)
+        case "VERIFY_PASS", "FINAL_VERIFY_PASS", "LIVING_EYES_PASS":
             ("Checks", "checkmark.seal", NestraTheme.emerald)
         case "ANSWER", "QUESTION_ANSWERED", "DECISION_COMMITTED": ("Owner", "person.fill", NestraTheme.amber)
         case "START", "DONE", "WORKER_QUOTA", "QUESTION_OPENED": ("Agent", "sparkles", NestraTheme.cyan)
@@ -335,6 +387,24 @@ private struct ActivityRow: View {
 
     private var title: String {
         switch entry.event {
+        case "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": "Mission limit reached"
+        case "BASE_RED_VERIFIED": "Original issue confirmed"
+        case "BASE_RED_FAIL": "Initial check needs attention"
+        case "WORKER_FAIL": "Agent stopped"
+        case "TIMEOUT": "Attempt timed out"
+        case "PUSH_NOTIFIED": "Notification requested"
+        case "CHALLENGE_IDLE_TIMEOUT": "Review paused after inactivity"
+        case "CHALLENGE_RETRY_REQUEST": "Reviewer requested more time"
+        case "CHALLENGE_RETRY_APPROVED": "Review extended"
+        case "CHALLENGE_RETRY_REJECTED": "Review extension declined"
+        case "STALE_WORKER_KILLED": "Previous attempt stopped"
+        case "JOURNAL_TAIL_RECOVERED": "Activity history recovered"
+        case "REPLAN", "REPLAN_APPLIED": "Plan updated"
+        case "REPLAN_REJECTED": "Plan update declined"
+        case "WORKER_DONE", "WORKER_PASS", "WORKER_EXIT": "Agent finished"
+        case "QUOTA_BACKOFF": "Waiting for capacity"
+        case "RECONCILED_DONE": "Milestone recovered"
+        case "QUESTION_ANSWERED", "DECISION_CONSUMED": "Answer received"
         case "START": "Work started"
         case "DONE": "Milestone complete"
         case "VERIFY_PASS": "Checks passed"
@@ -368,7 +438,7 @@ private struct ActivityRow: View {
             .font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.muted)
             Text(title).font(.headline)
             if let note = entry.note, !note.isEmpty, note != title {
-                Text(missionNote(note)).font(.subheadline).foregroundStyle(NestraTheme.muted)
+                Text(entry.event == "QUESTION_OPENED" ? note : humanizeRunReason(note)).font(.subheadline).foregroundStyle(NestraTheme.muted)
             }
         }
     }
@@ -387,12 +457,12 @@ private struct MorningReport: View {
             }
             if let next = digest.nextDecision {
                 Text("Next decision").font(NestraTheme.Typography.label).foregroundStyle(NestraTheme.cyan)
-                Text(missionNote(next)).font(.headline)
+                Text(humanizeRunReason(next)).font(.headline)
             }
             if !digest.blockers.isEmpty {
                 Divider()
                 ForEach(Array(digest.blockers.enumerated()), id: \.offset) { _, blocker in
-                    Label(missionNote(blocker), systemImage: "exclamationmark.circle")
+                    Label(humanizeRunReason(blocker), systemImage: "exclamationmark.circle")
                         .font(.subheadline).foregroundStyle(NestraTheme.amber)
                 }
             }
@@ -472,6 +542,7 @@ private struct MissionDiff: View {
         .task(id: Revision(event: lastEvent, refresh: refreshID)) {
             if let preview {
                 changes = preview.changes[item.run.runKey]
+                if changes == nil { errorText = "Changes unavailable." }
                 return
             }
             do {

@@ -159,6 +159,8 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "response
 
             env = os.environ.copy()
             env.pop("NESTRA_DEPTH", None)
+            # This exercises standalone CLI output even when Autopilot runs the suite.
+            env.pop("NESTRA_RUNTIME_RELAY", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
 

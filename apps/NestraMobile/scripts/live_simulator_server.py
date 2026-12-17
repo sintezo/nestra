@@ -1,0 +1,130 @@
+"""Disposable Mission Control process and HTTP evidence for verify_live_simulator_qa.sh."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+
+def seed(root: Path) -> None:
+    import nestra_chat
+    import nestra_gateway
+    import nestra_ideas
+    import nestra_ui
+
+    repo = root / "garden"
+    repo.mkdir()
+    for args in (["init", "-q", "-b", "main"],
+                 ["-c", "user.name=Simulator", "-c", "user.email=qa@example.invalid",
+                  "commit", "-q", "--allow-empty", "-m", "Start garden journal"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+
+    plan = root / "garden.json"
+    plan.write_text(json.dumps({
+        "schema_version": "0.6",
+        "goal": "Build a garden journal",
+        "criteria": [{"id": "C1", "text": "Plant list saved", "check": ["test", "-s", "plants.txt"]}],
+        "limits": {"wall_s": 120, "sessions": 2, "retries": 1, "session_s": 60},
+        "permissions": {"allowed_scope": ["worktree"]},
+        "milestones": [{"id": "M1", "title": "List spring flowers", "task": "Save a list of spring flowers",
+                        "covers": ["C1"], "risk": []}],
+    }))
+    nestra_ui.approve_via_cockpit(runs_root=root / "runs", repo_path=str(repo),
+                                  plan_path=str(plan), run_id="spring")
+    auth = root / "auth"
+    project = nestra_gateway.ProjectRegistry(auth).register(
+        project_id="garden", repo_path=repo, plan_path=str(plan), label="Garden Journal")
+    uid = project["project_uid"]
+    nestra_ideas.IdeaStore(auth).add_idea(project_uid=uid, text="Track the first bloom date.")
+    chat = nestra_chat.ChatDraftStore(auth)
+    thread = chat.create_thread(title="Spring planting", project_id="garden", project_uid=uid)
+    chat.send_thread_message(thread["thread_id"], "Which flowers should we add first?",
+                             snapshot={"project": project["label"]})
+
+
+def serve(root: Path) -> int:
+    import nestra_ui
+
+    os.environ["NESTRA_AUTH_DIR"] = str(root / "auth")
+    os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
+        sys.executable, "-c", "print('Start with **tulips and daffodils**. Record when each flower blooms.')"
+    ])
+    seed(root)
+    lock = threading.Lock()
+
+    def record(handler, code, size="-"):
+        # Seed directly through the stores. Only the simulator makes HTTP requests.
+        path = urlsplit(handler.path).path
+        with lock, (root / "requests").open("a") as log:
+            print(json.dumps([int(code), path]), file=log)
+
+    # Keep the workstation name off screen. Use the actual CLI, ephemeral bind,
+    # request handlers, authentication and shutdown path without changing production.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with patch.object(nestra_ui._MissionControlHandler, "log_request", record):
+        return nestra_ui.main(["ui", "--port", "0", "--runs-root", str(root / "runs"),
+                               "--auth-dir", str(root / "auth")])
+
+
+PAIR = "/api/v1/pair/complete"
+REQUIRED = {PAIR, "/api/v1/runs", "/api/v1/projects", "/api/v1/projects/garden/ideas", "/api/v1/chat/threads"}
+
+
+def synced(paths: list[str], screen: str) -> bool:
+    if not REQUIRED.issubset(paths):
+        return False
+    if screen == "chat":
+        return any(p.startswith("/api/v1/chat/threads/") and p.endswith("/messages") for p in paths)
+    if screen == "detail":
+        return any(p.startswith("/api/v1/runs/") and p.count("/") == 4 for p in paths)
+    return screen == "command"
+
+
+def check(root: Path, count: int) -> None:
+    # Each launch must have its own successful pairing and sync. No probe requests.
+    deadline = time.monotonic() + 40
+    screens = ["command", "chat", "detail"]
+    log = root / "requests"
+    while True:
+        lines = log.read_text().splitlines(keepends=True) if log.exists() else []
+        requests = [json.loads(line) for line in lines if line.endswith("\n")]
+        paths = []
+        starts = []
+        for status, path in requests:
+            if status != 200:
+                sys.exit(f"Live QA: HTTP {status} on {path}")
+            if path == PAIR:
+                starts.append(len(paths))
+            paths.append(path)
+        ends = starts[1:] + [len(paths)]
+        if len(starts) == count and all(synced(paths[a:b], screen)
+                                        for a, b, screen in zip(starts, ends, screens)):
+            if count == 3:
+                (root / "live_http_trace.json").write_text(json.dumps({"paths": paths}, indent=2) + "\n")
+            return
+        if time.monotonic() >= deadline:
+            sys.exit(f"Live QA: missing sync for {screens[count - 1]}. Observed paths: {paths}")
+        time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "skill" / "scripts"))
+    directory = Path(sys.argv[2]).resolve()
+    # The host name contributes to node identity, including on first pairing.
+    with patch("socket.gethostname", return_value="Garden Mac"):
+        if sys.argv[1] == "serve":
+            sys.exit(serve(directory))
+        elif sys.argv[1] == "code":
+            import nestra_auth
+            store = nestra_auth.DeviceStore(directory / "auth")
+            print(store.create_pairing_challenge(scopes=["read", "chat"], ttl_seconds=60)["code"])
+        else:
+            check(directory, int(sys.argv[3]))

@@ -130,6 +130,9 @@ struct DecisionDeck: View {
                 .font(.subheadline.weight(.medium))
                 .frame(minHeight: 44)
             }
+            if text.unicodeScalars.count > 2000 {
+                Text("Shorten your answer to 2,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
+            }
             if failure?.id == id {
                 Text(failure?.message ?? "").font(.footnote).foregroundStyle(NestraTheme.rose)
             }
@@ -145,7 +148,7 @@ struct DecisionDeck: View {
                 }
             }
             .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-            .disabled(text.isEmpty)
+            .disabled(text.isEmpty || text.unicodeScalars.count > 2000)
         }
         .disabled(submitting != nil)
         .sensoryFeedback(.selection, trigger: custom.contains(id) ? "" : options.first(where: { $0 == text }) ?? "")

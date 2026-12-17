@@ -193,7 +193,9 @@ struct StatusPill: View {
         case "READY", "APPROVED_READY": ("Ready to launch", NestraTheme.cyan, "play.fill")
         case "APPROVED_UNLINKED": ("Approved", NestraTheme.emerald, "checkmark")
         case "IN_PROGRESS", "INTERRUPTED", "PAUSED": ("Paused", NestraTheme.amber, "pause.fill")
-        case "BUDGET_EXHAUSTED": ("Limit reached", NestraTheme.rose, "hourglass")
+        case "OFFLINE": ("Offline", NestraTheme.muted, "wifi.slash")
+        case "STOPPED": ("Stopped", NestraTheme.muted, "stop.fill")
+        case "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": ("Limit reached", NestraTheme.rose, "hourglass")
         case "BLOCKED", "STALLED": ("Blocked", NestraTheme.rose, "exclamationmark.circle.fill")
         case "ERROR", "FAILED", "CORRUPT": ("Needs attention", NestraTheme.rose, "exclamationmark.triangle.fill")
         case "PENDING": ("Up next", NestraTheme.muted, "clock")
@@ -232,5 +234,25 @@ enum NestraHaptics {
 
     static func warning() {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+}
+
+/// Inline formatting only. Model responses must never turn into interactive links.
+struct NestraMarkdownText: View {
+    private let content: AttributedString
+
+    init(_ source: String) {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var parsed = try? AttributedString(markdown: source, options: options),
+              parsed.characters.contains(where: { !$0.isWhitespace }) else {
+            content = AttributedString(source)
+            return
+        }
+        parsed.link = nil
+        content = parsed
+    }
+
+    var body: some View {
+        Text(content)
     }
 }

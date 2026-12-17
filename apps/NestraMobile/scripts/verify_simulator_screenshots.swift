@@ -8,9 +8,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-guard CommandLine.arguments.count == 2 else { fail("Expected the capture directory") }
+let live = CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "--live"
+guard CommandLine.arguments.count == 2 || live else { fail("Expected the capture directory") }
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let screens = [
+let screens = live ? [
+    ("live_01_command", "Build a garden journal"),
+    ("live_02_chat", "tulips and daffodils"),
+    ("live_03_detail", "List spring flowers")
+].filter { $0.0 == CommandLine.arguments[3] } : [
     ("01_onboarding_dark", "Scan Mac"),
     ("02_command_dark", "Decision needed"),
     ("03_command_light", "Decision needed"),
@@ -21,6 +26,7 @@ let screens = [
     ("09_chat_light", "Draft Plan")
 ]
 
+guard !screens.isEmpty else { fail("Unknown live screen") }
 for (screen, landmark) in screens {
     let url = directory.appendingPathComponent("living_eyes_\(screen).png")
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -45,7 +51,7 @@ for (screen, landmark) in screens {
     }
 
     let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .fast
+    request.recognitionLevel = live ? .accurate : .fast
     request.usesLanguageCorrection = false
     do {
         try VNImageRequestHandler(cgImage: image).perform([request])
@@ -55,6 +61,17 @@ for (screen, landmark) in screens {
     let text = request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
     guard text.localizedCaseInsensitiveContains(landmark) else {
         fail("Expected ‘\(landmark)’ on \(screen)")
+    }
+    if live {
+        guard text.contains("Garden Mac"), !text.contains("**") else {
+            fail("Missing QA host or unrendered Markdown on \(screen)")
+        }
+        if screen == "live_01_command" && (!text.contains("of 1 milestone") || text.contains("1 milestones")) {
+            fail("Incorrect Command progress count")
+        }
+        if screen == "live_03_detail" && (!text.contains("saved the approved plan") || text.contains("Live")) {
+            fail("Expected the approved plan without a Live badge")
+        }
     }
     print("Verified \(screen) (\(image.width) × \(image.height))")
 }

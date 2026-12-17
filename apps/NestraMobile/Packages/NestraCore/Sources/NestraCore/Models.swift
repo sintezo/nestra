@@ -1,5 +1,15 @@
 import Foundation
 
+private extension KeyedDecodingContainer {
+    func requiredText(_ key: Key) throws -> String {
+        let value = try decode(String.self, forKey: key)
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Expected nonempty text")
+        }
+        return value
+    }
+}
+
 public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case invalidOrigin(String)
     case invalidPairingURI(String)
@@ -153,7 +163,7 @@ public struct RegisteredProject: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        projectId = try c.decode(String.self, forKey: .projectId)
+        projectId = try c.requiredText(.projectId)
         projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? projectId
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? label
@@ -176,6 +186,16 @@ public struct OpenQuestion: Codable, Equatable, Hashable, Sendable {
         case questionId = "question_id"
         case prompt, milestone, seq, options
         case openedAt = "opened_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try c.requiredText(.questionId)
+        prompt = try c.requiredText(.prompt)
+        milestone = try c.decodeIfPresent(String.self, forKey: .milestone)
+        seq = try c.decode(Int.self, forKey: .seq)
+        openedAt = try c.decodeIfPresent(String.self, forKey: .openedAt)
+        options = try c.decodeIfPresent([String].self, forKey: .options)
     }
 }
 
@@ -237,15 +257,15 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
-        runKey = try c.decode(String.self, forKey: .runKey)
+        runKey = try c.requiredText(.runKey)
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
-        runId = try c.decode(String.self, forKey: .runId)
-        status = try c.decode(String.self, forKey: .status)
+        runId = try c.requiredText(.runId)
+        status = try c.requiredText(.status)
         persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
         let decodedRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning)
         rawIsRunning = decodedRunning
         isRunning = decodedRunning ?? false
-        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? "Untitled mission"
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
         milestonesTotal = try c.decodeIfPresent(Int.self, forKey: .milestonesTotal) ?? 0
@@ -290,11 +310,13 @@ public struct RunSummary: Codable, Identifiable, Hashable, Sendable {
         return true
     }
 
+    public var hasLiveActivity: Bool { isRunning && status == "RUNNING" }
+
     public var ownerPriority: Int {
         if openQuestion != nil || status == "WAITING_FOR_OWNER" { return 0 }
         if status == "BLOCKED" || status == "STALLED" { return 1 }
-        if isRunning || status == "RUNNING" { return 2 }
-        if status == "APPROVED" || status == "INTERRUPTED" || status == "BUDGET_EXCEEDED" { return 3 }
+        if hasLiveActivity { return 2 }
+        if ["APPROVED", "INTERRUPTED", "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED"].contains(status) { return 3 }
         if status == "COMPLETED" { return 4 }
         return 5
     }
@@ -324,7 +346,7 @@ public struct MilestoneView: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
+        id = try c.requiredText(.id)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
         task = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
         covers = try c.decodeIfPresent([String].self, forKey: .covers) ?? []
@@ -341,6 +363,14 @@ public struct CriterionView: Codable, Identifiable, Hashable, Sendable {
     public let text: String
     public let check: [String]?
     public let behavioral: Bool?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.requiredText(.id)
+        text = try c.requiredText(.text)
+        check = try c.decodeIfPresent([String].self, forKey: .check)
+        behavioral = try c.decodeIfPresent(Bool.self, forKey: .behavioral)
+    }
 }
 
 public struct EvidenceSummary: Codable, Hashable, Sendable {
@@ -378,10 +408,10 @@ public struct JournalEntryView: Codable, Identifiable, Hashable, Sendable {
 }
 
 public struct AnsweredQuestionRecord: Codable, Equatable, Hashable, Sendable {
-    public let questionId: String?
-    public let answer: String?
-    public let idempotencyKey: String?
-    public let expectedStateSeq: Int?
+    public let questionId: String
+    public let answer: String
+    public let idempotencyKey: String
+    public let expectedStateSeq: Int
     public let answeredAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -390,6 +420,15 @@ public struct AnsweredQuestionRecord: Codable, Equatable, Hashable, Sendable {
         case idempotencyKey = "idempotency_key"
         case expectedStateSeq = "expected_state_seq"
         case answeredAt = "answered_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try c.requiredText(.questionId)
+        answer = try c.requiredText(.answer)
+        idempotencyKey = try c.requiredText(.idempotencyKey)
+        expectedStateSeq = try c.decode(Int.self, forKey: .expectedStateSeq)
+        answeredAt = try c.decodeIfPresent(String.self, forKey: .answeredAt)
     }
 }
 
@@ -491,16 +530,16 @@ public struct RunDetail: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
-        runKey = try c.decode(String.self, forKey: .runKey)
+        runKey = try c.requiredText(.runKey)
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
-        runId = try c.decode(String.self, forKey: .runId)
-        status = try c.decode(String.self, forKey: .status)
+        runId = try c.requiredText(.runId)
+        status = try c.requiredText(.status)
         persistedStatus = try c.decodeIfPresent(String.self, forKey: .persistedStatus)
         let decodedRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning)
         rawIsRunning = decodedRunning
         isRunning = decodedRunning ?? false
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
-        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        goal = try c.requiredText(.goal)
         branch = try c.decodeIfPresent(String.self, forKey: .branch)
         milestones = try c.decodeIfPresent([MilestoneView].self, forKey: .milestones) ?? []
         milestonesDone = try c.decodeIfPresent(Int.self, forKey: .milestonesDone) ?? 0
@@ -567,6 +606,9 @@ public struct RunDetail: Codable, Sendable {
         return true
     }
 
+    /// A connected event stream can also be replaying a stopped mission.
+    public var hasLiveActivity: Bool { isRunning && status == "RUNNING" }
+
     /// Mirrors Web UI `morningDigest()` stale-evidence guard:
     /// hidden while running, if `nextDecision` is missing, or if `status`/`runId` disagree with live detail.
     public var validMorningDigest: MorningDigest? {
@@ -624,7 +666,7 @@ public struct RunChanges: Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        available = try c.decode(Bool.self, forKey: .available)
         baseSha = try c.decodeIfPresent(String.self, forKey: .baseSha)
         headSha = try c.decodeIfPresent(String.self, forKey: .headSha)
         commits = try c.decodeIfPresent([DiffCommit].self, forKey: .commits) ?? []
@@ -632,7 +674,7 @@ public struct RunChanges: Codable, Sendable {
         totalInsertions = try c.decodeIfPresent(Int.self, forKey: .totalInsertions) ?? 0
         totalDeletions = try c.decodeIfPresent(Int.self, forKey: .totalDeletions) ?? 0
         dirtyFiles = try c.decodeIfPresent([String].self, forKey: .dirtyFiles) ?? []
-        diffPreview = try c.decodeIfPresent(String.self, forKey: .diffPreview) ?? ""
+        diffPreview = try c.decode(String.self, forKey: .diffPreview)
         diffTruncated = try c.decodeIfPresent(Bool.self, forKey: .diffTruncated) ?? false
     }
 }
@@ -661,9 +703,9 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        nodeId = try c.decode(String.self, forKey: .nodeId)
-        runKey = try c.decode(String.self, forKey: .runKey)
-        runId = try c.decode(String.self, forKey: .runId)
+        nodeId = try c.requiredText(.nodeId)
+        runKey = try c.requiredText(.runKey)
+        runId = try c.requiredText(.runId)
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "WAITING_FOR_OWNER"
         openQuestion = try c.decode(OpenQuestion.self, forKey: .openQuestion)
@@ -681,6 +723,7 @@ public enum DecisionDeliveryState: String, Sendable, Equatable {
 public struct DecisionAnswerResponse: Codable, Sendable {
     public let ok: Bool
     public let runKey: String
+    public let questionId: String
     public let queued: Bool?
     public let alreadyCommitted: Bool?
     public let idempotencyKey: String?
@@ -688,6 +731,7 @@ public struct DecisionAnswerResponse: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ok
         case runKey = "run_key"
+        case questionId = "question_id"
         case queued
         case alreadyCommitted = "already_committed"
         case idempotencyKey = "idempotency_key"
@@ -699,8 +743,14 @@ public struct DecisionAnswerResponse: Codable, Sendable {
     }
 }
 
+struct ConsultResponse: Decodable {
+    let node_id: String
+    let run_key: String
+    let entry: ConsultMessage
+}
+
 public struct ConsultMessage: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { "\(ts)-\(question.prefix(24))" }
+    public var id: String { "\(ts)-\(question)" }
     public let mode: String
     public let ts: String
     public let author: String
@@ -717,13 +767,16 @@ public struct ConsultMessage: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "consult"
-        ts = try c.decodeIfPresent(String.self, forKey: .ts) ?? ""
-        author = try c.decodeIfPresent(String.self, forKey: .author) ?? "owner"
-        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
-        reply = try c.decodeIfPresent(String.self, forKey: .reply) ?? ""
-        modelStatus = try c.decodeIfPresent(String.self, forKey: .modelStatus) ?? "model_unavailable"
-        authorizedExecution = try c.decodeIfPresent(Bool.self, forKey: .authorizedExecution) ?? false
+        mode = try c.requiredText(.mode)
+        ts = try c.requiredText(.ts)
+        author = try c.requiredText(.author)
+        question = try c.requiredText(.question)
+        reply = try c.requiredText(.reply)
+        modelStatus = try c.requiredText(.modelStatus)
+        authorizedExecution = try c.decode(Bool.self, forKey: .authorizedExecution)
+        guard mode == "consult", !authorizedExecution else {
+            throw DecodingError.dataCorruptedError(forKey: .mode, in: c, debugDescription: "Expected a read-only exchange")
+        }
     }
 }
 
@@ -784,24 +837,27 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        draftId = try c.decode(String.self, forKey: .draftId)
+        draftId = try c.requiredText(.draftId)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        immutable = try c.decodeIfPresent(Bool.self, forKey: .immutable) ?? true
-        nodeId = try c.decode(String.self, forKey: .nodeId)
+        immutable = try c.decode(Bool.self, forKey: .immutable)
+        nodeId = try c.requiredText(.nodeId)
         projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
-        baseCommit = try c.decode(String.self, forKey: .baseCommit)
-        planSha256 = try c.decode(String.self, forKey: .planSha256)
+        baseCommit = try c.requiredText(.baseCommit)
+        planSha256 = try c.requiredText(.planSha256)
         suggestedRunId = try c.decodeIfPresent(String.self, forKey: .suggestedRunId)
         plannerStatus = try c.decodeIfPresent(String.self, forKey: .plannerStatus) ?? "model_unavailable"
-        goal = try c.decode(String.self, forKey: .goal)
-        milestones = try c.decodeIfPresent([MilestoneView].self, forKey: .milestones) ?? []
-        criteria = try c.decodeIfPresent([CriterionView].self, forKey: .criteria) ?? []
+        goal = try c.requiredText(.goal)
+        milestones = try c.decode([MilestoneView].self, forKey: .milestones)
+        criteria = try c.decode([CriterionView].self, forKey: .criteria)
         permissions = try c.decodeIfPresent(DraftPermissions.self, forKey: .permissions)
         limits = try c.decodeIfPresent(DraftLimits.self, forKey: .limits)
         secrets = try c.decodeIfPresent([String].self, forKey: .secrets) ?? []
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
-        approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
+        approved = try c.decode(Bool.self, forKey: .approved)
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+        if approved && (approvedRunKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw DecodingError.dataCorruptedError(forKey: .approvedRunKey, in: c, debugDescription: "Missing approved mission")
+        }
     }
 
     public init(
@@ -919,6 +975,12 @@ public struct DraftApproveAndStartResult: Equatable, Sendable {
 }
 
 public struct RunActionResult: Codable, Sendable {
+    public let runKey: String?
+    enum CodingKeys: String, CodingKey {
+        case ok, started, stopped, noop, status, message, error
+        case runKey = "run_key"
+    }
+
     public let ok: Bool
     public let started: Bool?
     public let stopped: Bool?
@@ -1083,17 +1145,17 @@ public struct ProjectIdea: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid) ?? ""
+        id = try c.requiredText(.id)
+        projectUid = try c.requiredText(.projectUid)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "idea"
-        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        text = try c.requiredText(.text)
         why = try c.decodeIfPresent(String.self, forKey: .why) ?? ""
-        source = (try? c.decodeIfPresent(IdeaSource.self, forKey: .source)) ?? IdeaSource()
-        sources = (try? c.decodeIfPresent([IdeaSource].self, forKey: .sources)) ?? []
+        source = try c.decodeIfPresent(IdeaSource.self, forKey: .source) ?? IdeaSource()
+        sources = try c.decodeIfPresent([IdeaSource].self, forKey: .sources) ?? []
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "captured"
         candidateVersion = try c.decodeIfPresent(String.self, forKey: .candidateVersion)
         candidateNote = try c.decodeIfPresent(String.self, forKey: .candidateNote) ?? ""
-        linkedDraftIds = (try? c.decodeIfPresent([String].self, forKey: .linkedDraftIds)) ?? []
+        linkedDraftIds = try c.decodeIfPresent([String].self, forKey: .linkedDraftIds) ?? []
         occurrences = max(1, try c.decodeIfPresent(Int.self, forKey: .occurrences) ?? 1)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
@@ -1122,11 +1184,11 @@ public struct IdeaListResponse: Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        nodeId = try c.decode(String.self, forKey: .nodeId)
-        projectId = try c.decode(String.self, forKey: .projectId)
-        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid) ?? ""
+        nodeId = try c.requiredText(.nodeId)
+        projectId = try c.requiredText(.projectId)
+        projectUid = try c.requiredText(.projectUid)
         ideaCaptureMuted = try c.decodeIfPresent(Bool.self, forKey: .ideaCaptureMuted) ?? false
-        ideas = try c.decodeIfPresent([ProjectIdea].self, forKey: .ideas) ?? []
+        ideas = try c.decode([ProjectIdea].self, forKey: .ideas)
     }
 }
 
@@ -1161,14 +1223,17 @@ public struct ProjectConsultExchange: Codable, Identifiable, Hashable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "idea_explore"
-        ts = try c.decodeIfPresent(String.self, forKey: .ts) ?? ""
-        author = try c.decodeIfPresent(String.self, forKey: .author) ?? "owner"
-        ideaIds = try c.decodeIfPresent([String].self, forKey: .ideaIds) ?? []
-        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
-        reply = try c.decodeIfPresent(String.self, forKey: .reply) ?? ""
-        modelStatus = try c.decodeIfPresent(String.self, forKey: .modelStatus) ?? "model_unavailable"
-        authorizedExecution = try c.decodeIfPresent(Bool.self, forKey: .authorizedExecution) ?? false
+        mode = try c.requiredText(.mode)
+        ts = try c.requiredText(.ts)
+        author = try c.requiredText(.author)
+        ideaIds = try c.decode([String].self, forKey: .ideaIds)
+        question = try c.decode(String.self, forKey: .question) // Optional prompt, included even when empty.
+        reply = try c.requiredText(.reply)
+        modelStatus = try c.requiredText(.modelStatus)
+        authorizedExecution = try c.decode(Bool.self, forKey: .authorizedExecution)
+        guard mode == "idea_explore", !authorizedExecution else {
+            throw DecodingError.dataCorruptedError(forKey: .mode, in: c, debugDescription: "Expected a read-only exchange")
+        }
     }
 }
 
@@ -1233,6 +1298,19 @@ public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at", updatedAt = "updated_at", messageCount = "message_count"
         case lastMessagePreview = "last_message_preview", linkedDraftIds = "linked_draft_ids"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try c.requiredText(.threadId)
+        title = try c.requiredText(.title)
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
+        projectUid = try c.decodeIfPresent(String.self, forKey: .projectUid)
+        createdAt = try c.requiredText(.createdAt)
+        updatedAt = try c.requiredText(.updatedAt)
+        messageCount = try c.decode(Int.self, forKey: .messageCount)
+        lastMessagePreview = try c.decode(String.self, forKey: .lastMessagePreview)
+        linkedDraftIds = try c.decode([String].self, forKey: .linkedDraftIds)
+    }
 }
 
 public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
@@ -1247,6 +1325,15 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        messageId = try c.requiredText(.messageId)
+        role = try c.decode(Role.self, forKey: .role)
+        content = try c.requiredText(.content)
+        createdAt = try c.requiredText(.createdAt)
+        modelStatus = role == .assistant ? try c.requiredText(.modelStatus) : nil
+    }
 }
 
 public struct PushStatus: Codable, Equatable, Sendable {
@@ -1257,5 +1344,135 @@ public struct PushStatus: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case registered, apnsConfigured = "apns_configured", environment
+    }
+}
+
+// Only apply to host-generated notices. Owner questions, answers and code stay verbatim.
+public func humanizeRunReason(_ reason: String) -> String {
+    let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = note.lowercased().replacingOccurrences(of: "_", with: " ")
+    switch key {
+    case let s where s.hasPrefix("approved plan ") && s.contains(" on branch "):
+        return "Your Mac saved the approved plan."
+    case let s where s.hasPrefix("waiting for owner decision"):
+        return "Waiting for your answer."
+    case let s where s.hasPrefix("answer the open question in the decision inbox"):
+        return "Choose an answer in Command to resume work."
+    case let s where s.hasPrefix("inspect the preserved worktree"):
+        return "Review the saved work and resume when ready."
+    case let s where s.hasPrefix("inspect the failed checks or reviews"):
+        return "Review the failed checks and decide whether to revise the plan."
+    case let s where s.hasPrefix("review the verified commits"):
+        return "Review the changes and decide whether to merge them."
+    case "base red check":
+        return "Check on the original code"
+    case let s where s == "final check timeout" || s.hasPrefix("the final check timed out"):
+        return "The final check timed out. Review it on your Mac."
+    case let s where s.contains("base red check timeout") || s.contains("base red check timed out")
+        || s.hasPrefix("the pre-check on the original code timed out"):
+        return "The check on the original code timed out. Review that check on your Mac."
+    case let s where s.contains("wall s exhausted") || s.contains("wall budget exhausted") || s.contains("wall s limit reached"):
+        return s.contains("base red")
+            ? "The mission reached its time limit while checking the original code."
+            : "The mission reached its time limit. Review the remaining work before starting another run."
+    case let s where s.hasPrefix("deadline utc"):
+        return "The mission reached its scheduled deadline."
+    case let s where s.hasPrefix("sessions exhausted") || s.hasPrefix("sessions limit reached"):
+        return "The mission used all approved sessions."
+    case let s where s.hasPrefix("budget exhausted") || s.hasPrefix("budget exceeded"):
+        return "The mission reached a limit. Review the remaining work and adjust the limits if needed."
+    case let s where s.contains("quota retries exhausted") || s.contains("quota exhausted"):
+        return "The agent reached its usage limit. Try again when capacity is available."
+    case let s where s.hasPrefix("worker quota retry"):
+        return "The agent waited for capacity before trying again."
+    case let s where s.hasPrefix("retries exhausted") || s.hasPrefix("retries limit reached"):
+        return "All attempts were used. Review the failed checks on your Mac."
+    case let s where s == "stagnation" || s.hasPrefix("stagnation on "):
+        return "Repeated attempts made no progress. Review the plan before trying again."
+    case let s where s.hasPrefix("failed checks"):
+        return "Some checks failed. Open the results on your Mac to see what needs fixing."
+    case let s where s.hasPrefix("empty milestone commit forbidden"):
+        return "This step produced no changes. Review its goal and checks on your Mac."
+    case let s where s.hasPrefix("commit missing gitignored artifact"):
+        return "The saved changes failed checks without local files. Review which files are needed."
+    case let s where s.hasPrefix("unreviewed head commits"):
+        return "The project changed after the last review. Check the new changes on your Mac."
+    case let s where s.hasPrefix("secret unavailable"):
+        return "A required credential is unavailable. Check your Mac before resuming."
+    case let s where s.hasPrefix("scope violation"):
+        return "Changes were found outside the approved files. Review them on your Mac."
+    case let s where s.hasPrefix("plan tamper"):
+        return "The plan changed after approval. Review the plan on your Mac."
+    case let s where s.hasPrefix("branch mismatch"):
+        return "The project switched branches. Check the current branch on your Mac."
+    case let s where s.hasPrefix("custom launcher unstructured output"):
+        return "Nestra couldn’t track the agent’s progress. Check the agent settings on your Mac."
+    case let s where s.contains("tautological behavioral check"):
+        return "A check already passed before work began. Revise it so it can confirm the change."
+    case let s where s.contains("base red check unexecutable"):
+        return "A check couldn’t run on the original code. Review it on your Mac."
+    case let s where s.hasPrefix("base red check"):
+        return "Review the check on the original code before resuming."
+    case let s where s.hasPrefix("verified base red"):
+        return "The check caught the original problem as expected."
+    case let s where s.contains("challenge fix required"):
+        return s.contains("rc 124") ? "The review timed out. Try again on your Mac."
+                                   : "The reviewer requested changes before work can continue."
+    case let s where s.contains("challenge unavailable"):
+        return "The reviewer is unavailable. Check your Mac before resuming."
+    case "independent challenge approved", "reconcile challenge approved", "recovery challenge approved":
+        return "The reviewer approved the changes."
+    case let s where s.contains("verified and committed at") || s.contains("clean committed snapshot verified"):
+        return "The changes passed verification and were saved."
+    case let s where s.hasPrefix("all ") && s.contains("criteria verified at"):
+        return "All milestones and acceptance checks passed."
+    case let s where s.hasPrefix("final committed tree"):
+        return "The saved changes passed all acceptance checks."
+    case let s where s.hasPrefix("reconciled commit") || s.hasPrefix("recovered dirty work passed"):
+        return "Nestra recovered the saved work and verified it."
+    case let s where s.hasPrefix("trailer commit failed"):
+        return "The recovered changes failed verification."
+    case let s where s.hasPrefix("trailer commit ") && s.hasSuffix("verified cleanly"):
+        return "The recovered changes passed verification."
+    case let s where s.hasPrefix("terminated orphaned worker"):
+        return "Nestra stopped a previous attempt that was still running."
+    case let s where s.hasPrefix("stripped truncated trailing journal"):
+        return "Nestra repaired the activity history after an interruption."
+    case let s where s.contains("sigint"):
+        return "Work was interrupted. Review the saved progress before resuming."
+    case let s where s.hasPrefix("committed owner decision"):
+        return "Your Mac saved the answer."
+    case let s where s.hasPrefix("worker completed after consuming"):
+        return "The agent used your answer."
+    case let s where s.hasPrefix("previous attempt timed out") || s.hasPrefix("worker timed out"):
+        return "The agent ran out of time on this attempt."
+    case "codex binary unavailable":
+        return "Your Mac couldn’t find Codex. Check the installation and try again."
+    case let s where s.hasPrefix("worker finished rc=0"):
+        return "The agent finished this attempt."
+    case let s where s.hasPrefix("worker exited rc="):
+        return "The agent stopped before finishing. Check the details on your Mac."
+    case let s where s.hasPrefix("starting worker attempt"):
+        return "The agent started a new attempt."
+    case let s where s.hasPrefix("applied bounded replan"):
+        return "Nestra updated the remaining steps."
+    case let s where s.hasPrefix("replan forbidden"):
+        return "The proposed update went beyond the approved plan. Review the plan on your Mac."
+    case let s where s.hasPrefix("invalid replan"):
+        return "Nestra couldn’t read the proposed plan update. The original plan is unchanged."
+    case let s where s.hasPrefix("zero-content push"):
+        return "Nestra tried to notify your device."
+    default:
+        let cleaned = note
+            .replacingOccurrences(of: #"(?i)\b(?:commit )?[0-9a-f]{12,64}\b"#,
+                                  with: "the saved version", options: .regularExpression)
+            .replacingOccurrences(of: "base RED check", with: "check on the original code", options: .caseInsensitive)
+            .replacingOccurrences(of: "wall_s", with: "time limit", options: .caseInsensitive)
+            .replacingOccurrences(of: "CHALLENGE", with: "Review")
+        return cleaned.replacing(/\S+_\S*/) { match in
+            let word = String(match.output)
+            if word.contains("/") || word.contains(".") { return word }
+            return word.replacingOccurrences(of: "_", with: " ")
+        }
     }
 }
