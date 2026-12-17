@@ -78,6 +78,7 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "out
 
             out_dir = tmp_path / "arena_run"
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
             env["NESTRA_CODEX_BIN"] = str(fake_codex)
 
@@ -149,6 +150,7 @@ sys.exit(1)
 
             out_dir = tmp_path / "quota_run"
             env = os.environ.copy()
+            env.pop("NESTRA_DEPTH", None)
             env["NESTRA_AGY_BIN"] = str(fake_agy)
             env["NESTRA_CODEX_BIN"] = str(fake_codex)
 

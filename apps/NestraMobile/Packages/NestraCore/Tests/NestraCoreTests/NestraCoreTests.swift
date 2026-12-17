@@ -279,6 +279,179 @@ final class NestraCoreTests: XCTestCase {
         }
     }
 
+    func testFullAPIClientContractAgainstRealLiveNestraServer() async throws {
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = [repoRoot().appendingPathComponent("tests/nestra_live_contract.py").path, "serve"]
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "NESTRA_CHAT_LLM_DISABLED")
+        server.environment = environment
+        let input = Pipe(), output = Pipe()
+        server.standardInput = input
+        server.standardOutput = output
+        try server.run()
+        defer {
+            try? input.fileHandleForWriting.close()
+            server.waitUntilExit()
+            XCTAssertEqual(server.terminationStatus, 0)
+        }
+
+        var uri = Data()
+        while let byte = output.fileHandleForReading.readData(ofLength: 1).first, byte != 10 {
+            uri.append(byte)
+        }
+        let payload = try PairingURIParser.parse(String(decoding: uri, as: UTF8.self))
+        let tokens = InMemoryTokenStore()
+        let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
+        let api = try NestraAPIClient(nodeId: node.nodeId, origin: node.origin, tokenStore: tokens)
+        let health = try await api.fetchHealth()
+        XCTAssertTrue(health.ok)
+        XCTAssertEqual(health.nodeId, payload.nodeId)
+        let projects = try await api.fetchProjects()
+        XCTAssertEqual(projects.map(\.projectId), ["maps"])
+        let project = try XCTUnwrap(projects.first)
+        XCTAssertEqual(project.name, "Route Maps")
+        let projectUID = try XCTUnwrap(project.projectUid)
+
+        let registration = try await api.registerPushToken(String(repeating: "ab", count: 32), environment: "sandbox")
+        XCTAssertTrue(registration.registered)
+        XCTAssertEqual(registration.environment, "sandbox")
+        let push = try await api.fetchPushStatus()
+        XCTAssertEqual(push, registration)
+        let removed = try await api.unregisterPushToken()
+        XCTAssertFalse(removed.registered)
+        let unregistered = try await api.fetchPushStatus()
+        XCTAssertEqual(unregistered, removed)
+
+        let captured = try await api.createIdea(projectId: project.id, text: "Store tiles offline")
+        XCTAssertTrue(captured.created)
+        let ideas = try await api.fetchIdeas(projectId: project.id)
+        XCTAssertEqual(ideas.projectUid, projectUID)
+        XCTAssertEqual(ideas.ideas.map(\.id), [captured.idea.id])
+        XCTAssertEqual(ideas.ideas.first?.text, "Store tiles offline")
+        let exploration = try await api.exploreIdeas(projectId: project.id, ideaIds: [captured.idea.id])
+        XCTAssertEqual(exploration.exchange.reply, "Try a local tile pack.")
+        XCTAssertFalse(exploration.exchange.authorizedExecution)
+        let candidate = try await api.updateIdeaState(projectId: project.id, ideaId: captured.idea.id,
+                                                     state: "candidate", candidateVersion: "v1")
+        XCTAssertEqual(candidate.candidateVersion, "v1")
+        let settings = try await api.setIdeaCaptureMuted(projectId: project.id, muted: true)
+        XCTAssertTrue(settings.ideaCaptureMuted)
+        let vision = try await api.createPlanDraft(projectId: project.id, vision: "Save offline maps",
+                                                   sourceIdeaIds: [candidate.id])
+        XCTAssertEqual(vision.plannerStatus, "llm")
+        let candidates = try await api.fetchIdeas(projectId: project.id, state: "candidate")
+        XCTAssertTrue(candidates.ideaCaptureMuted)
+        XCTAssertEqual(candidates.ideas.first?.linkedDraftIds, [vision.id])
+
+        let thread = try await api.createChatThread(title: "Routes", projectId: project.id)
+        XCTAssertEqual(thread.projectUid, projectUID)
+        let messages = try await api.sendChatMessage(threadId: thread.id, message: "Cache the route")
+        XCTAssertEqual(messages.map(\.role), [.user, .assistant])
+        XCTAssertEqual(messages.map(\.content), ["Cache the route", "Choose a map format."])
+        let stored = try await api.listChatMessages(threadId: thread.id)
+        XCTAssertEqual(stored, messages)
+        let draft = try await api.createPlanFromChatThread(threadId: thread.id, projectId: project.id)
+        XCTAssertEqual(draft.goal, "Save offline maps")
+        XCTAssertEqual(draft.plannerStatus, "llm")
+        XCTAssertEqual(draft.baseCommit, project.headSha)
+        XCTAssertFalse(draft.approved)
+        let threads = try await api.listChatThreads()
+        XCTAssertEqual(threads.map(\.id), [thread.id])
+        XCTAssertEqual(threads.first?.linkedDraftIds, [draft.id])
+        let drafts = try await api.listDrafts()
+        XCTAssertEqual(Set(drafts.map(\.id)), [vision.id, draft.id])
+        let beforeApproval = try await api.fetchRuns()
+        XCTAssertTrue(beforeApproval.isEmpty)
+
+        // Wait for observed runner transitions, including process exit before resuming.
+        func waitForRun(_ key: String, status: String, image: String? = nil) async throws -> RunDetail {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while true {
+                let detail = try await api.fetchRunDetail(runKey: key)
+                if detail.status == status, image.map({ detail.evidence.images.contains($0) }) ?? true {
+                    return detail
+                }
+                if ContinuousClock.now >= deadline {
+                    XCTFail("Expected \(status), saw \(detail.status) for \(key): \(detail.reason ?? "")")
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+
+        let approval = try await api.approveDraft(draft, runId: "offline")
+        let key = approval.runKey
+        let runs = try await api.fetchRuns()
+        XCTAssertEqual(runs.map(\.runKey), [key])
+        XCTAssertEqual(runs.first?.status, "READY")
+        let started = try await api.startRun(runKey: key)
+        XCTAssertEqual(started.started, true)
+        let waiting = try await waitForRun(key, status: "WAITING_FOR_OWNER")
+        XCTAssertFalse(waiting.isRunning)
+        let inbox = try await api.fetchInbox()
+        XCTAssertEqual(inbox.map(\.runKey), [key])
+        let question = try XCTUnwrap(inbox.first?.openQuestion)
+        XCTAssertEqual(question.prompt, "Which map format?")
+
+        // The model reads the open question from the live snapshot. Both entry fields
+        // must survive the POST envelope and the independent history read.
+        let consult = try await api.sendConsult(runKey: key, message: "What do I need to decide?")
+        XCTAssertEqual(consult.question, "What do I need to decide?")
+        XCTAssertEqual(consult.reply, "Which map format?")
+        XCTAssertEqual(consult.modelStatus, "llm")
+        XCTAssertFalse(consult.authorizedExecution)
+        let history = try await api.fetchChatHistory(runKey: key)
+        XCTAssertEqual(history, [consult])
+
+        let answer = try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
+                                                        answer: "MBTiles", expectedStateSeq: question.seq, resume: false)
+        XCTAssertEqual(answer.deliveryState, .queued)
+        let resumed = try await api.resumeRun(runKey: key)
+        XCTAssertEqual(resumed.started, true)
+        let completed = try await waitForRun(key, status: "COMPLETED")
+        XCTAssertEqual(completed.milestonesDone, 1)
+        XCTAssertFalse(completed.hasLiveActivity)
+        let emptyInbox = try await api.fetchInbox()
+        XCTAssertTrue(emptyInbox.isEmpty)
+        let changes = try await api.fetchRunChanges(runKey: key)
+        XCTAssertTrue(changes.available)
+        XCTAssertEqual(changes.baseSha, draft.baseCommit)
+        XCTAssertEqual(changes.files.map(\.path), ["format.txt"])
+        XCTAssertTrue(changes.diffPreview.contains("+MBTiles"))
+
+        let snapshot = Task {
+            try await api.streamEvents(runKey: key).first { $0.event == "snapshot" }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            snapshot.cancel()
+        }
+        defer { timeout.cancel() }
+        let event = try await snapshot.value
+        XCTAssertNotNil(event?.id)
+        XCTAssertTrue(event?.data.contains(key) == true)
+
+        // A separate run stays active until stopped, exercising the real SIGINT path.
+        let second = try await api.approveDraft(vision, runId: "stop-test")
+        let launch = try await api.startRun(runKey: second.runKey)
+        XCTAssertEqual(launch.started, true)
+        let active = try await waitForRun(second.runKey, status: "RUNNING", image: "map.png")
+        XCTAssertTrue(active.hasLiveActivity)
+        let fallback = try await api.sendConsult(runKey: second.runKey, message: "How is it going?")
+        XCTAssertEqual(fallback.modelStatus, "model_unavailable")
+        XCTAssertTrue(fallback.reply.contains("0 of 1"))
+        for marker in ["**", "`", "RUNNING"] {
+            XCTAssertFalse(fallback.reply.contains(marker), fallback.reply)
+        }
+        let png = try await api.fetchEvidencePNG(runKey: second.runKey, filename: "map.png")
+        XCTAssertGreaterThan(png.count, 32)
+        let stopped = try await api.stopRun(runKey: second.runKey)
+        XCTAssertEqual(stopped.stopped, true)
+        let interrupted = try await waitForRun(second.runKey, status: "INTERRUPTED")
+        XCTAssertFalse(interrupted.isRunning)
+    }
+
     @MainActor
     func testLiveEndToEndAgainstRealNestraUIServer() async throws {
         let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
@@ -310,6 +483,7 @@ final class NestraCoreTests: XCTestCase {
 
         runs_root = tmp / "runs"
         auth_dir = tmp / "auth"
+        os.environ["NESTRA_AUTH_DIR"] = str(auth_dir)
         app = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(plan_file), run_id="mobile-e2e")
         st_dir = Path(app["state_dir"])
         (st_dir / "evidence").mkdir(parents=True, exist_ok=True)
