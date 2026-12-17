@@ -439,8 +439,12 @@ nestra/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
-│       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode and Morning Digest generation
-│       ├── nestra_ui.py          # Mission Control loopback Web UI, Morning Digest and terminal watch
+│       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks
+│       ├── nestra_ui.py          # Mission Control loopback Web UI, SSE live worker pulse, Chat, APNs & interventions API
+│       ├── nestra_interventions.py # v0.15.0 zero-secret User Intervention Registry & owner-vs-friction pattern analyzer
+│       ├── nestra_push.py        # v0.9/v0.13.0 zero-dependency WebPush & native APNs ES256 push delivery
+│       ├── nestra_ideas.py       # v0.11.0 Idea Hive project memory & observation intake
+│       ├── nestra_chat.py        # v0.13/v0.14.0 default-on multi-turn Chat & Vision -> Plan drafts
 │       ├── run_neon.py           # Partner Neon via agy (--input-format stream-json)
 │       ├── run_astra.py          # Partner Astra via codex exec (stdin + --image)
 │       └── calibrate.py          # Calibration v2 (Wilson 95% CI + SOLO shadow audits)
