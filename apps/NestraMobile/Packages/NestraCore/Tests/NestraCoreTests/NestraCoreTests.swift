@@ -2575,13 +2575,31 @@ extension NestraCoreTests {
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path.endswith("/actions/start"):
                     return self.reply(403, error="manual_review_required_on_mac", reason="Custom check")
-                if self.path != "/api/v1/chat/threads/t/turns" or body != {
-                    "message":"Prepare plan", "client_turn_id":"client", "action_id":"act_1",
-                    "intent":"draft_plan", "project_id":"maps"
-                }:
+                if self.path != "/api/v1/chat/threads/t/turns" or body not in (
+                    {
+                        "message":"Prepare plan", "client_turn_id":"client", "action_id":"act_1",
+                        "intent":"draft_plan", "project_id":"maps"
+                    },
+                    {
+                        "message":"Resume negotiation", "client_turn_id":"client-resume", "action_id":"act_resume",
+                        "intent":"resume_negotiate", "project_id":"maps"
+                    },
+                ):
                     return self.reply(400, error="wrong_action")
+                neg_summary = None
+                if body["intent"] == "resume_negotiate":
+                    neg_summary = dict(
+                        consensus="approved", neon_verdict="APPROVE", astra_verdict="APPROVE",
+                        vetoes=[], calls_used=6, plan_sha256="sha",
+                        stage="r2", resumable=False, resumed=True,
+                        diagnostics=[
+                            dict(partner="astra", stage="r1", reason="timeout", attempt=1, elapsed_s=60.0, limit_s=60.0),
+                            dict(partner="astra", stage="r1", reason="timeout", attempt=2, elapsed_s=60.0, limit_s=60.0),
+                        ],
+                    )
                 self.reply(202, turn=dict(turn_id="turn", thread_id="t", status="completed",
                     created_at="now", updated_at="now", routed_action=body["intent"],
+                    negotiate_summary=neg_summary,
                     plan_card=dict(draft_id="d", project_id="maps", plan_sha256="sha", goal="Map",
                                    node_id="studio", approved_run_key="beta", approved=True)),
                     thread=dict(thread_id="t", title="Map", created_at="now", updated_at="now",
@@ -2756,5 +2774,287 @@ extension NestraCoreTests {
         let approvedDraft = draft.markingApproved(runKey: "run-1")
         XCTAssertEqual(approvedDraft.executionGate, "manual_review_required")
         XCTAssertEqual(approvedDraft.executionGateReason, draft.executionGateReason)
+    }
+
+    @MainActor
+    func testSubmitResumeNegotiateActionSendsActionIdAndIntent() async throws {
+        try await withStudioHost { coordinator, node in
+            let response = try await coordinator.submitTurn(
+                on: node,
+                threadId: "t",
+                message: "Resume negotiation",
+                clientTurnId: "client-resume",
+                intent: "resume_negotiate",
+                projectId: "maps",
+                actionId: "act_resume"
+            )
+            XCTAssertEqual(response.turn.routedAction, "resume_negotiate")
+            XCTAssertEqual(response.turn.negotiateSummary?.consensus, "approved")
+            XCTAssertEqual(response.turn.negotiateSummary?.stage, "r2")
+            XCTAssertEqual(response.turn.negotiateSummary?.resumable, false)
+            XCTAssertEqual(response.turn.negotiateSummary?.wasResumed, true)
+            XCTAssertEqual(response.turn.negotiateSummary?.diagnosticEntries.count, 2)
+            XCTAssertEqual(response.turn.negotiateSummary?.diagnosticEntries.first?.partner, "astra")
+            XCTAssertEqual(response.turn.negotiateSummary?.diagnosticEntries.first?.reason, "timeout")
+        }
+    }
+
+    func testNegotiateRecoveryEventsAndDiagnosticsOnSuccess() throws {
+        let pausedJSON = Data(#"""
+        [
+          {
+            "seq": 1,
+            "event": "negotiate.summary",
+            "consensus": "single_model",
+            "neon_verdict": "ok",
+            "astra_verdict": "timeout",
+            "vetoes": [],
+            "calls_used": 4,
+            "plan_sha256": null,
+            "stage": "r1",
+            "resumable": true,
+            "resumed": false,
+            "diagnostics": [
+              {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 1, "elapsed_s": 60.0, "limit_s": 60.0},
+              {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 2, "elapsed_s": 60.0, "limit_s": 60.0}
+            ]
+          },
+          {
+            "seq": 2,
+            "event": "completed",
+            "assistant_message": {
+              "message_id": "msg_pause",
+              "role": "assistant",
+              "content": "Astra timed out twice in Round 1. Your checkpoint is saved.",
+              "created_at": "2026-12-18T00:00:00Z",
+              "model_status": "llm",
+              "negotiate_summary": {
+                "consensus": "single_model",
+                "neon_verdict": "ok",
+                "astra_verdict": "timeout",
+                "vetoes": [],
+                "calls_used": 4,
+                "plan_sha256": null,
+                "stage": "r1",
+                "resumable": true,
+                "resumed": false,
+                "diagnostics": [
+                  {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 1, "elapsed_s": 60.0, "limit_s": 60.0},
+                  {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 2, "elapsed_s": 60.0, "limit_s": 60.0}
+                ]
+              },
+              "suggested_actions": [
+                {"id": "act_resume_1", "kind": "resume_negotiate", "label": "raw_untrusted_label"},
+                {"id": "act_solo_1", "kind": "draft_plan", "label": "Prepare plan (SOLO)"}
+              ]
+            }
+          },
+          {
+            "seq": 3,
+            "event": "completed",
+            "assistant_message": {
+              "message_id": "msg_done",
+              "role": "assistant",
+              "content": "Neon × Astra consensus reached.",
+              "created_at": "2026-12-18T00:01:00Z",
+              "model_status": "llm",
+              "negotiate_summary": {
+                "consensus": "approved",
+                "neon_verdict": "APPROVE",
+                "astra_verdict": "APPROVE",
+                "vetoes": [],
+                "calls_used": 7,
+                "plan_sha256": "abc123def456",
+                "stage": "r2",
+                "resumable": false,
+                "resumed": true,
+                "diagnostics": [
+                  {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 1, "elapsed_s": 60.0, "limit_s": 60.0},
+                  {"partner": "astra", "stage": "r1", "reason": "timeout", "attempt": 2, "elapsed_s": 60.0, "limit_s": 60.0}
+                ]
+              },
+              "plan_card": {
+                "draft_id": "draft_0123456789abcdef",
+                "project_id": "garden",
+                "goal": "Add frost alerts for spring seedlings",
+                "milestone_count": 1,
+                "plan_sha256": "abc123def456",
+                "execution_gate": "ready",
+                "approved": false
+              }
+            }
+          }
+        ]
+        """#.utf8)
+
+        let events = try JSONDecoder().decode([TurnEvent].self, from: pausedJSON)
+        XCTAssertEqual(try JSONDecoder().decode([TurnEvent].self, from: JSONEncoder().encode(events)), events)
+
+        let pausedSummary = try XCTUnwrap(events[0].negotiateSummary)
+        XCTAssertEqual(pausedSummary, events[1].assistantMessage?.negotiateSummary)
+        XCTAssertEqual(pausedSummary.stage, "r1")
+        XCTAssertTrue(pausedSummary.isResumable)
+        XCTAssertFalse(pausedSummary.wasResumed)
+        XCTAssertEqual(pausedSummary.diagnosticEntries.count, 2)
+        XCTAssertEqual(pausedSummary.diagnosticEntries[1].attempt, 2)
+
+        let actions = try XCTUnwrap(events[1].assistantMessage?.suggestedActions)
+        XCTAssertEqual(actions.map(\.kind), ["resume_negotiate", "draft_plan"])
+        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[0], polish: false), "Resume negotiation")
+        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[0], polish: true), "Wznów negocjacje")
+        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[1], polish: false), "Prepare plan (SOLO)")
+
+        let resumedSummary = try XCTUnwrap(events[2].assistantMessage?.negotiateSummary)
+        XCTAssertEqual(resumedSummary.consensus, "approved")
+        XCTAssertTrue(resumedSummary.wasResumed)
+        XCTAssertFalse(resumedSummary.isResumable)
+        XCTAssertEqual(resumedSummary.diagnosticEntries.count, 2)
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: resumedSummary, polish: false), "Neon × Astra · Approved after resume")
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: resumedSummary, polish: true), "Neon × Astra · Uzgodniono po wznowieniu")
+        XCTAssertEqual(NegotiatePresentation.diagnosticsToggleTitle(for: resumedSummary, polish: false), "Prior attempts (2)")
+        XCTAssertEqual(NegotiatePresentation.diagnosticsToggleTitle(for: resumedSummary, polish: true), "Wcześniejsze próby (2)")
+    }
+
+    func testNegotiateRecoveryBackwardCompatibilityWithOldMessages() throws {
+        let oldMessageJSON = Data(#"""
+        {
+          "message_id": "msg_old",
+          "role": "assistant",
+          "content": "Legacy summary",
+          "created_at": "2026-12-01T10:00:00Z",
+          "model_status": "llm",
+          "negotiate_summary": {
+            "consensus": "single_model",
+            "neon_verdict": "ok",
+            "astra_verdict": "unavailable",
+            "vetoes": [],
+            "calls_used": 2
+          },
+          "suggested_actions": [
+            {"id": "act_legacy", "kind": "draft_plan", "label": "Prepare plan (SOLO)"}
+          ]
+        }
+        """#.utf8)
+
+        let msg = try JSONDecoder().decode(ChatMessage.self, from: oldMessageJSON)
+        let summary = try XCTUnwrap(msg.negotiateSummary)
+        XCTAssertNil(summary.stage)
+        XCTAssertNil(summary.resumable)
+        XCTAssertNil(summary.resumed)
+        XCTAssertFalse(summary.isResumable)
+        XCTAssertFalse(summary.wasResumed)
+        XCTAssertTrue(summary.diagnosticEntries.isEmpty)
+        XCTAssertNil(NegotiatePresentation.diagnosticsToggleTitle(for: summary, polish: false))
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: false), "Neon × Astra · Incomplete consensus")
+        XCTAssertEqual(NegotiatePresentation.verdictLabel(summary.neonVerdict, polish: false), "Ready")
+        XCTAssertEqual(NegotiatePresentation.verdictLabel(summary.astraVerdict, polish: false), "Unavailable")
+        XCTAssertEqual(msg.suggestedActions?.first?.isConsumed, false)
+
+        // Malformed diagnostics or unknown future fields must never break message decoding.
+        let futureMessageJSON = Data(#"""
+        {
+          "message_id": "msg_future",
+          "role": "assistant",
+          "content": "Future summary",
+          "created_at": "2026-12-18T10:00:00Z",
+          "model_status": "llm",
+          "negotiate_summary": {
+            "consensus": "future_state",
+            "neon_verdict": "brand_new_code",
+            "astra_verdict": "",
+            "vetoes": ["brand_new_veto_code"],
+            "calls_used": 1,
+            "stage": "r9",
+            "diagnostics": "unexpected_shape"
+          },
+          "suggested_actions": [
+            {"id": "act_done", "kind": "resume_negotiate", "label": "Resume", "consumed_at": "2026-12-18T10:01:00Z"},
+            {"id": "act_unknown", "kind": "future_action", "label": "Do magic"}
+          ]
+        }
+        """#.utf8)
+        let futureMsg = try JSONDecoder().decode(ChatMessage.self, from: futureMessageJSON)
+        let futureSummary = try XCTUnwrap(futureMsg.negotiateSummary)
+        XCTAssertTrue(futureSummary.diagnosticEntries.isEmpty)
+        XCTAssertFalse(NegotiatePresentation.headerTitle(for: futureSummary, polish: false).contains("future_state"))
+        XCTAssertEqual(NegotiatePresentation.verdictLabel(futureSummary.neonVerdict, polish: false), "Interrupted")
+        XCTAssertEqual(NegotiatePresentation.humanizeVeto("brand_new_veto_code", polish: false), "This step was interrupted.")
+        XCTAssertNil(NegotiatePresentation.safeActionLabel(for: try XCTUnwrap(futureMsg.suggestedActions?.first), polish: false))
+        XCTAssertNil(NegotiatePresentation.safeActionLabel(for: try XCTUnwrap(futureMsg.suggestedActions?.last), polish: false))
+    }
+
+    func testNegotiatePresentationNoDuplicativeBannerAndNoRawTechnicalCodes() {
+        let summary = NegotiateSummary(
+            consensus: "single_model",
+            neonVerdict: "ok",
+            astraVerdict: "timeout",
+            vetoes: ["budget_exhausted", "Astra: partner_unavailable", "Neon: Missing rollback test"],
+            callsUsed: 4,
+            stage: "r1",
+            resumable: true,
+            resumed: false,
+            diagnostics: []
+        )
+        let draftFailed = DraftFailureInfo(
+            error: "partners_unavailable",
+            message: "Astra timed out in Round 1."
+        )
+
+        // Negotiation turns suppress duplicative draft.failed banner and keep server reply visible.
+        XCTAssertFalse(NegotiatePresentation.shouldShowDraftFailureBanner(summary: summary, draftFailed: draftFailed))
+        XCTAssertTrue(NegotiatePresentation.shouldShowAssistantBubble(
+            content: "Astra timed out in Round 1.",
+            summary: summary,
+            draftFailed: draftFailed
+        ))
+
+        // Non-negotiation SOLO draft failures still show the banner without duplicating identical bubble text.
+        XCTAssertTrue(NegotiatePresentation.shouldShowDraftFailureBanner(summary: nil, draftFailed: draftFailed))
+        XCTAssertFalse(NegotiatePresentation.shouldShowAssistantBubble(
+            content: "Astra timed out in Round 1.",
+            summary: nil,
+            draftFailed: draftFailed
+        ))
+        XCTAssertEqual(
+            NegotiatePresentation.safeDraftFailureMessage(DraftFailureInfo(error: "plan_draft_failed", message: "plan_draft_failed"), polish: false),
+            "Couldn’t prepare the plan."
+        )
+        XCTAssertEqual(
+            NegotiatePresentation.safeDraftFailureMessage(DraftFailureInfo(error: "model_unavailable", message: "model_unavailable"), polish: true),
+            "Model na Macu był chwilowo niedostępny — nie udało się przygotować planu."
+        )
+
+        // Every contract reason + partner + stage renders cleanly in EN and PL without raw snake_case codes.
+        let reasons = [
+            "timeout", "quota", "empty_response", "process_error", "budget_exhausted",
+            "unavailable", "invalid_response", "disabled", "recursion_guard",
+            "missing_binary", "stale_context",
+        ]
+        let partners = ["astra", "neon", "planner"]
+        let stages = ["r0", "r1", "plan", "r2"]
+
+        for (idx, reason) in reasons.enumerated() {
+            let diag = NegotiateDiagnostic(
+                partner: partners[idx % partners.count],
+                stage: stages[idx % stages.count],
+                reason: reason,
+                attempt: idx + 1,
+                elapsedS: idx == 0 ? 0.2 : 15.0,
+                limitS: 60.0
+            )
+            for polish in [false, true] {
+                let line = NegotiatePresentation.diagnosticLine(diag, polish: polish)
+                XCTAssertFalse(line.contains("_"), "Raw code leaked in diagnostic line: \(line)")
+                XCTAssertFalse(line.lowercased().contains("r0"), "Raw stage leaked: \(line)")
+                XCTAssertFalse(line.lowercased().contains("r1"), "Raw stage leaked: \(line)")
+                XCTAssertFalse(line.lowercased().contains("r2"), "Raw stage leaked: \(line)")
+            }
+        }
+
+        XCTAssertEqual(NegotiatePresentation.humanizeVeto("budget_exhausted", polish: false), "Negotiation reached its time limit.")
+        XCTAssertEqual(NegotiatePresentation.humanizeVeto("Astra: partner_unavailable", polish: false), "Astra: Partner was temporarily unavailable.")
+        XCTAssertEqual(NegotiatePresentation.humanizeVeto("Neon: Missing rollback test", polish: false), "Neon: Missing rollback test")
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: false), "Neon × Astra · Paused (Round 1)")
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: true), "Neon × Astra · Wstrzymano (Runda 1)")
     }
 }
