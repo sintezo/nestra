@@ -3144,7 +3144,7 @@ async function renderNodesModal() {
           <small>${esc(role)} · rev ${rev} · ${esc(scopes.join(", "))} · ${d.active ? "Active" : "Revoked"}</small>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${canUpgradeOwner ? `<button type="button" data-upgrade-owner="${esc(d.device_id)}" data-rev="${rev}" data-label="${esc(d.label)}">Enable code analysis</button>` : ""}
+          ${canUpgradeOwner ? `<button type="button" data-upgrade-owner="${esc(d.device_id)}" data-rev="${rev}" data-label="${esc(d.label)}" data-scopes="${esc(scopes.join(","))}">Enable code analysis</button>` : ""}
           ${d.active ? `<button type="button" data-revoke="${esc(d.device_id)}">Revoke</button>` : ""}
         </div>
       </div>`;
@@ -3197,11 +3197,13 @@ nodesModal.onclick = async ev => {
     const devId = upgBtn.dataset.upgradeOwner;
     const rev = Number(upgBtn.dataset.rev || 0);
     const label = upgBtn.dataset.label || devId;
-    if (!window.confirm(`Grant read-only code analysis (+code_read) to ${label} (${devId})? Existing bearer token stays active without QR re-pairing.`)) {
+    const curScopes = String(upgBtn.dataset.scopes || "").split(",").map(s => s.trim()).filter(Boolean);
+    const nextScopes = Array.from(new Set([...curScopes, "code_read"])).sort();
+    if (!window.confirm(`Grant read-only code analysis (+code_read) to ${label} (${devId})? Existing scopes stay intact without QR re-pairing.`)) {
       return;
     }
     try {
-      await apiPost(`/api/v1/devices/${encodeURIComponent(devId)}/scopes`, { role: "owner", expected_revision: rev });
+      await apiPost(`/api/v1/devices/${encodeURIComponent(devId)}/scopes`, { scopes: nextScopes, expected_revision: rev });
       showToast("Updated device permissions in place (no QR needed).");
       renderNodesModal();
     } catch (e) { byId("nodes-error").textContent = e.message; }
@@ -6162,7 +6164,7 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 srv.server_close()
             return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, na.PermissionConflictError, na.DeviceRevokedError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

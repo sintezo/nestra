@@ -302,6 +302,45 @@ class TestV0201PermissionMigration(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_p2_enable_code_analysis_preserves_admin_and_cli_handles_conflicts_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            auth = Path(td) / "auth"
+            store = na.DeviceStore(auth)
+            ch = store.create_pairing_challenge(scopes=["read", "chat", "decide", "admin"], label="AdminPhone")
+            _, r = store.redeem_pairing_challenge(code=ch["code"], device_label="AdminPhone")
+            dev_id = r["device_id"]
+
+            # Adding code_read via materialized scopes preserves `admin` (matches UI "Enable code analysis").
+            res = store.update_device_scopes(dev_id, scopes=["read", "chat", "decide", "admin", "code_read"], expected_revision=0)
+            self.assertEqual(res["added"], ["code_read"])
+            self.assertEqual(res["removed"], [])
+            self.assertIn("admin", res["scopes"])
+            self.assertIn("code_read", res["scopes"])
+            self.assertEqual(res["permissions_revision"], 1)
+
+            # Verify Mac UI HTML/JS sends `scopes: nextScopes` (preserving existing scopes), NOT `role: "owner"`.
+            html = (SCRIPTS / "nestra_ui.py").read_text(encoding="utf-8")
+            self.assertIn('data-scopes="${esc(scopes.join(","))}"', html)
+            self.assertIn("scopes: nextScopes, expected_revision: rev", html)
+
+            # P3: CLI stale expected_revision and revoked-device grant exit cleanly with code 2 and no traceback.
+            stale = subprocess.run(
+                [sys.executable, str(SCRIPTS / "nestra_ui.py"), "devices", "set-role", dev_id, "owner", "--expected-revision", "0", "--auth-dir", str(auth)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(stale.returncode, 2)
+            self.assertNotIn("Traceback", stale.stderr)
+            self.assertIn("ERROR:", stale.stderr)
+
+            store.revoke_device(dev_id)
+            revoked = subprocess.run(
+                [sys.executable, str(SCRIPTS / "nestra_ui.py"), "devices", "grant", dev_id, "code_read", "--auth-dir", str(auth)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(revoked.returncode, 2)
+            self.assertNotIn("Traceback", revoked.stderr)
+            self.assertIn("ERROR:", revoked.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
