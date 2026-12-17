@@ -561,7 +561,20 @@ def _extract_seam_comparison(
         candidates = [c for c in raw["comparisons"] if isinstance(c, dict)]
     elif "question_id" in raw:
         candidates = [raw]
-    match = next((c for c in candidates if str(c.get("question_id") or "").strip() == qid), None)
+    raw_qseq = open_question.get("seq")
+    if isinstance(raw_qseq, bool) or not isinstance(raw_qseq, int) or raw_qseq <= 0:
+        return None
+    qseq = raw_qseq
+
+    def _matches_question(entry: dict[str, Any]) -> bool:
+        if str(entry.get("question_id") or "").strip() != qid:
+            return False
+        eseq = entry.get("question_seq") if "question_seq" in entry else entry.get("seq")
+        if isinstance(eseq, bool) or not isinstance(eseq, int):
+            return False
+        return eseq == qseq
+
+    match = next((c for c in candidates if _matches_question(c)), None)
     if not isinstance(match, dict):
         return None
     raw_opts = match.get("options")
@@ -606,10 +619,16 @@ def _extract_seam_comparison(
             entry["evidence_ref"] = ev_ref
         clean_opts.append(entry)
 
-    if len(clean_opts) < 2 or len(reviewers) < 2:
+    has_divergent_pair = any(
+        a["reviewer"] != b["reviewer"] and a["option"] != b["option"]
+        for i, a in enumerate(clean_opts)
+        for b in clean_opts[i + 1 :]
+    )
+    if not has_divergent_pair:
         return None
     return {
         "question_id": qid,
+        "question_seq": qseq,
         "consensus_status": "divergent",
         "options": clean_opts,
     }
@@ -623,26 +642,88 @@ def _derive_consensus_status(
 ) -> str:
     """Compute honest consensus state strictly from persisted run evidence.
 
-    NEVER claims `verified_dual` without a recorded partner CHALLENGE APPROVE
-    and zero unresolved divergent comparisons.
+    NEVER claims `verified_dual` on blocked/failed/ready runs, or when work
+    advanced to a newer milestone/attempt after an earlier `CHALLENGE_PASS`.
     """
     if seam_comparison is not None:
         return "divergent"
-    # Check recorded partner challenge verdicts in journal and digest.
-    last_challenge_verdict: str | None = None
+
+    status_up = str(status or "").strip().upper()
+    if status_up in (
+        "BLOCKED",
+        "STALLED",
+        "ERROR",
+        "FAILED",
+        "CORRUPT",
+        "BUDGET_EXHAUSTED",
+        "BUDGET_EXCEEDED",
+        "READY",
+        "STOPPED",
+    ):
+        return "unverified"
+
+    # Track challenge verification scoped to the latest milestone & attempt.
+    verified_ms: str | None = None
+    verified_attempt: int | None = None
+    verified_for_latest = False
+    saw_challenge_event = False
+    has_work = False
+
     for ev in entries:
         if not isinstance(ev, dict):
             continue
         kind = str(ev.get("event") or "").strip().upper()
-        if kind in ("CHALLENGE_PASS", "CHALLENGE_APPROVE"):
-            last_challenge_verdict = "APPROVE"
-        elif kind in ("CHALLENGE_FAIL", "CHALLENGE_FIX_REQUIRED"):
-            last_challenge_verdict = "FIX_REQUIRED"
+        ms = str(ev.get("milestone") or "").strip() or None
+        raw_att = ev.get("attempt")
+        att = raw_att if (isinstance(raw_att, int) and not isinstance(raw_att, bool)) else None
+
+        if kind in ("START", "VERIFY_PASS"):
+            has_work = True
+            verified_for_latest = False
+            verified_ms = None
+            verified_attempt = None
+        elif kind in ("DONE", "RECONCILED_DONE"):
+            has_work = True
+            # Keep verified_for_latest ONLY if CHALLENGE_PASS already approved this exact milestone & attempt.
+            same_ms = ms is not None and ms == verified_ms
+            same_att = (att is None or verified_attempt is None or att == verified_attempt)
+            if not (verified_for_latest and same_ms and same_att):
+                verified_for_latest = False
+                verified_ms = None
+                verified_attempt = None
+        elif kind in (
+            "CHALLENGE_FAIL",
+            "CHALLENGE_FIX_REQUIRED",
+            "VERIFY_FAIL",
+            "WORKER_FAIL",
+            "TIMEOUT",
+            "BLOCKED",
+            "QUESTION_OPENED",
+            "REPLAN",
+        ):
+            saw_challenge_event = saw_challenge_event or kind in ("CHALLENGE_FAIL", "CHALLENGE_FIX_REQUIRED")
+            verified_for_latest = False
+            verified_ms = None
+            verified_attempt = None
+        elif kind in ("CHALLENGE_PASS", "CHALLENGE_APPROVE"):
+            saw_challenge_event = True
+            verified_for_latest = True
+            verified_ms = ms
+            verified_attempt = att
         elif kind == "CHALLENGE":
             v = str(ev.get("verdict") or "").strip().upper()
-            if v in ("APPROVE", "FIX_REQUIRED", "UNVERIFIED"):
-                last_challenge_verdict = v
-    if last_challenge_verdict is None and isinstance(digest, dict):
+            if v == "APPROVE":
+                saw_challenge_event = True
+                verified_for_latest = True
+                verified_ms = ms
+                verified_attempt = att
+            elif v in ("FIX_REQUIRED", "UNVERIFIED"):
+                saw_challenge_event = True
+                verified_for_latest = False
+                verified_ms = None
+                verified_attempt = None
+
+    if not saw_challenge_event and not has_work and isinstance(digest, dict) and status_up == "COMPLETED":
         ch_list = digest.get("challenge")
         if isinstance(ch_list, list) and ch_list:
             verdicts = [
@@ -650,15 +731,12 @@ def _derive_consensus_status(
                 for c in ch_list
                 if isinstance(c, dict) and str(c.get("verdict") or "").strip()
             ]
-            if verdicts:
-                last_challenge_verdict = verdicts[-1]
-    if last_challenge_verdict == "APPROVE":
+            if verdicts and verdicts[-1] == "APPROVE":
+                verified_for_latest = True
+
+    if verified_for_latest and status_up in ("COMPLETED", "IN_PROGRESS", "RUNNING", "PAUSED", "INTERRUPTED"):
         return "verified_dual"
-    has_work = any(
-        isinstance(ev, dict) and str(ev.get("event") or "").strip().upper() in ("DONE", "VERIFY_PASS", "START")
-        for ev in entries
-    )
-    if has_work and status.upper() in ("COMPLETED", "RUNNING", "IN_PROGRESS", "WAITING_FOR_OWNER", "PAUSED", "INTERRUPTED"):
+    if has_work and status_up in ("COMPLETED", "RUNNING", "IN_PROGRESS", "WAITING_FOR_OWNER", "PAUSED", "INTERRUPTED"):
         return "single_model"
     return "unverified"
 

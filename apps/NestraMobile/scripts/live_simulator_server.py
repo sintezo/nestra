@@ -124,6 +124,7 @@ def seed(root: Path, journey: bool = False) -> None:
             (evidence / name).write_bytes((root / name).read_bytes())
         (evidence / "seam_comparisons.json").write_text(json.dumps({
             "question_id": question["question_id"],
+            "question_seq": 2,
             "options": [
                 {"option": "Gallery", "reviewer": "neon", "summary": "A grid of illustrated flowers",
                  "consequence": "Larger flowers make identification easier, with fewer dates visible at once.",

@@ -114,6 +114,7 @@ class TestV019SeamEvidenceContract(unittest.TestCase):
                 json.dumps(
                     {
                         "question_id": "q-checkout",
+                        "question_seq": 1,
                         "options": [
                             {
                                 "option": "One-screen checkout",
@@ -182,6 +183,7 @@ class TestV019SeamEvidenceContract(unittest.TestCase):
                 json.dumps(
                     {
                         "question_id": "q-checkout",
+                        "question_seq": 1,
                         "options": [
                             {
                                 "option": "One-screen checkout",
@@ -206,6 +208,103 @@ class TestV019SeamEvidenceContract(unittest.TestCase):
             self.assertIsNotNone(detail_clean["seam_comparison"])
             self.assertNotIn("evidence_ref", detail_clean["seam_comparison"]["options"][0])
             self.assertNotIn("evidence_ref", detail_clean["seam_comparison"]["options"][1])
+
+            # Agreeing reviewers (Neon -> A, Astra -> A) must NOT report divergent
+            (ev_dir / "seam_comparisons.json").write_text(
+                json.dumps(
+                    {
+                        "question_id": "q-checkout",
+                        "question_seq": 1,
+                        "options": [
+                            {
+                                "option": "One-screen checkout",
+                                "reviewer": "neon",
+                                "summary": "Fast",
+                                "consequence": "Fewer taps",
+                            },
+                            {
+                                "option": "One-screen checkout",
+                                "reviewer": "astra",
+                                "summary": "Fast",
+                                "consequence": "Same pick",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_agree = ui.get_run_detail(runs_root, run_key)
+            self.assertIsNone(detail_agree["seam_comparison"])
+            self.assertNotEqual(detail_agree["consensus_status"], "divergent")
+
+    def test_stale_milestone_challenge_pass_invalidated_by_later_work_or_block(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runs_root, st_dir, run_key = _seed_run(Path(td))
+            _append_journal(st_dir, {"seq": 1, "event": "START", "milestone": "M1", "attempt": 1})
+            _append_journal(st_dir, {"seq": 2, "event": "CHALLENGE_PASS", "milestone": "M1", "attempt": 1})
+            _append_journal(st_dir, {"seq": 3, "event": "DONE", "milestone": "M1", "attempt": 1, "commit_sha": "aaa1111"})
+            self.assertEqual(ui.get_run_detail(runs_root, run_key)["consensus_status"], "verified_dual")
+
+            # M2 starts and gets blocked -> must NOT show stale verified_dual from M1!
+            _append_journal(st_dir, {"seq": 4, "event": "START", "milestone": "M2", "attempt": 1})
+            _append_journal(st_dir, {"seq": 5, "event": "VERIFY_PASS", "milestone": "M2", "attempt": 1})
+            _append_journal(st_dir, {"seq": 6, "event": "BLOCKED", "milestone": "M2", "attempt": 1, "note": "unavailable"})
+            detail_blocked = ui.get_run_detail(runs_root, run_key)
+            self.assertEqual(detail_blocked["status"], "BLOCKED")
+            self.assertEqual(detail_blocked["consensus_status"], "unverified")
+            self.assertEqual(ui.discover_runs(runs_root)[0]["consensus_status"], "unverified")
+
+    def test_reused_question_id_at_new_seq_rejects_stale_seam_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            runs_root, st_dir, run_key = _seed_run(Path(td))
+            ev_dir = st_dir / "evidence"
+            ev_dir.mkdir(exist_ok=True)
+            _append_journal(
+                st_dir,
+                {
+                    "seq": 1,
+                    "event": "QUESTION_OPENED",
+                    "milestone": "M1",
+                    "evidence": {"question_id": "layout", "prompt": "Delivery?", "options": ["A", "B"]},
+                },
+            )
+            (ev_dir / "seam_comparisons.json").write_text(
+                json.dumps(
+                    {
+                        "question_id": "layout",
+                        "question_seq": 1,
+                        "options": [
+                            {"option": "A", "reviewer": "neon", "summary": "Delivery A", "consequence": "Delivery A impact"},
+                            {"option": "B", "reviewer": "astra", "summary": "Delivery B", "consequence": "Delivery B impact"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertIsNotNone(ui.get_run_detail(runs_root, run_key)["seam_comparison"])
+
+            # Answer seq=1 and reopen same question_id "layout" at seq=3 with different prompt
+            _append_journal(
+                st_dir,
+                {
+                    "seq": 2,
+                    "event": "QUESTION_ANSWERED",
+                    "milestone": "M1",
+                    "evidence": {"question_id": "layout", "answer": "A", "expected_state_seq": 1, "idempotency_key": "k1"},
+                },
+            )
+            _append_journal(
+                st_dir,
+                {
+                    "seq": 3,
+                    "event": "QUESTION_OPENED",
+                    "milestone": "M1",
+                    "evidence": {"question_id": "layout", "prompt": "Payment?", "options": ["A", "B"]},
+                },
+            )
+            detail_reused = ui.get_run_detail(runs_root, run_key)
+            self.assertIsNone(detail_reused["seam_comparison"])
+            self.assertNotEqual(detail_reused["consensus_status"], "divergent")
 
 
 if __name__ == "__main__":

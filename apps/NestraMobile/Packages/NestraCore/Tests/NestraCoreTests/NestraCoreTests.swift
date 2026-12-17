@@ -2286,5 +2286,15 @@ extension NestraCoreTests {
             ]
         )
         XCTAssertFalse(singleSeam.hasDualOptions)
+
+        // Agreeing reviewers (both recommending option A) must NOT claim hasDualOptions
+        let agreeingSeam = SeamComparison(
+            questionId: "q-1",
+            options: [
+                SeamOptionEvidence(option: "A", reviewer: "neon", summary: "A", consequence: "C1"),
+                SeamOptionEvidence(option: "A", reviewer: "astra", summary: "A", consequence: "C2"),
+            ]
+        )
+        XCTAssertFalse(agreeingSeam.hasDualOptions)
     }
 }

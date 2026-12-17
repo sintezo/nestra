@@ -249,8 +249,14 @@ public struct SeamComparison: Codable, Hashable, Sendable {
     }
 
     public var hasDualOptions: Bool {
-        let distinctReviewers = Set(options.map(\.reviewer))
-        return options.count >= 2 && distinctReviewers.count >= 2
+        for i in options.indices {
+            for j in options.indices where j > i {
+                if options[i].reviewer != options[j].reviewer && options[i].option != options[j].option {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 
