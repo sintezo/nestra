@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.18.1"
+VERSION = "0.19.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -534,6 +534,251 @@ def _decode_run_key(run_key: str) -> list[str]:
     return parts
 
 
+_REVIEWER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+
+
+def _extract_seam_comparison(
+    folder: int | None,
+    open_question: dict[str, Any] | None,
+    available_images: set[str],
+) -> dict[str, Any] | None:
+    """Read authentic multi-model comparison options from `evidence/seam_comparisons.json`.
+
+    Never fabricates a dual-model split: requires an active `open_question`,
+    matching `question_id`, at least 2 valid options from >= 2 distinct reviewers,
+    and verifies any `evidence_ref` exists as a regular PNG in `available_images`.
+    """
+    if folder is None or not isinstance(open_question, dict):
+        return None
+    qid = str(open_question.get("question_id") or "").strip()
+    if not qid:
+        return None
+    raw = _evidence_object(folder, "seam_comparisons.json")
+    if not isinstance(raw, dict):
+        return None
+    candidates: list[dict[str, Any]] = []
+    if isinstance(raw.get("comparisons"), list):
+        candidates = [c for c in raw["comparisons"] if isinstance(c, dict)]
+    elif "question_id" in raw:
+        candidates = [raw]
+    raw_qseq = open_question.get("seq")
+    if isinstance(raw_qseq, bool) or not isinstance(raw_qseq, int) or raw_qseq <= 0:
+        return None
+    qseq = raw_qseq
+
+    def _matches_question(entry: dict[str, Any]) -> bool:
+        if str(entry.get("question_id") or "").strip() != qid:
+            return False
+        eseq = entry.get("question_seq") if "question_seq" in entry else entry.get("seq")
+        if isinstance(eseq, bool) or not isinstance(eseq, int):
+            return False
+        return eseq == qseq
+
+    match = next((c for c in candidates if _matches_question(c)), None)
+    if not isinstance(match, dict):
+        return None
+    raw_opts = match.get("options")
+    if not isinstance(raw_opts, list) or len(raw_opts) < 2:
+        return None
+    allowed_options = [
+        str(opt).strip() for opt in (open_question.get("options") or [])
+        if isinstance(opt, str) and opt.strip()
+    ]
+    allowed_set = set(allowed_options) if allowed_options else None
+
+    clean_opts: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    reviewers: set[str] = set()
+    for item in raw_opts:
+        if not isinstance(item, dict):
+            continue
+        opt_text = str(item.get("option") or "").strip()
+        reviewer = str(item.get("reviewer") or "").strip().lower()
+        summary = str(item.get("summary") or "").strip()[:160]
+        consequence = str(item.get("consequence") or "").strip()[:280]
+        if not opt_text or not summary or not consequence or not _REVIEWER_RE.fullmatch(reviewer):
+            continue
+        if allowed_set is not None and opt_text not in allowed_set:
+            continue
+        pair = (reviewer, opt_text)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        reviewers.add(reviewer)
+        entry: dict[str, Any] = {
+            "option": opt_text,
+            "reviewer": reviewer,
+            "summary": summary,
+            "consequence": consequence,
+        }
+        verdict = str(item.get("verdict") or "").strip().upper()
+        if verdict:
+            entry["verdict"] = verdict[:32]
+        ev_ref = str(item.get("evidence_ref") or "").strip()
+        if ev_ref and _SAFE_FILENAME_RE.fullmatch(ev_ref) and ev_ref in available_images:
+            entry["evidence_ref"] = ev_ref
+        clean_opts.append(entry)
+
+    has_divergent_pair = any(
+        a["reviewer"] != b["reviewer"] and a["option"] != b["option"]
+        for i, a in enumerate(clean_opts)
+        for b in clean_opts[i + 1 :]
+    )
+    if not has_divergent_pair:
+        return None
+    return {
+        "question_id": qid,
+        "question_seq": qseq,
+        "consensus_status": "divergent",
+        "options": clean_opts,
+    }
+
+
+def _derive_consensus_status(
+    status: str,
+    entries: list[dict[str, Any]],
+    digest: dict[str, Any] | None,
+    seam_comparison: dict[str, Any] | None,
+) -> str:
+    """Compute honest consensus state strictly from persisted run evidence.
+
+    NEVER claims `verified_dual` on blocked/failed/ready runs, or when work
+    advanced to a newer milestone/attempt after an earlier `CHALLENGE_PASS`.
+    """
+    if seam_comparison is not None:
+        return "divergent"
+
+    status_up = str(status or "").strip().upper()
+    if status_up in (
+        "BLOCKED",
+        "STALLED",
+        "ERROR",
+        "FAILED",
+        "CORRUPT",
+        "BUDGET_EXHAUSTED",
+        "BUDGET_EXCEEDED",
+        "READY",
+        "STOPPED",
+    ):
+        return "unverified"
+
+    # Track challenge verification scoped to the latest milestone & attempt.
+    verified_ms: str | None = None
+    verified_attempt: int | None = None
+    verified_for_latest = False
+    saw_challenge_event = False
+    has_work = False
+
+    for ev in entries:
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("event") or "").strip().upper()
+        ms = str(ev.get("milestone") or "").strip() or None
+        raw_att = ev.get("attempt")
+        att = raw_att if (isinstance(raw_att, int) and not isinstance(raw_att, bool)) else None
+
+        if kind in ("START", "VERIFY_PASS"):
+            has_work = True
+            verified_for_latest = False
+            verified_ms = None
+            verified_attempt = None
+        elif kind in ("DONE", "RECONCILED_DONE"):
+            has_work = True
+            # Keep verified_for_latest ONLY if CHALLENGE_PASS already approved this exact milestone & attempt.
+            same_ms = ms is not None and ms == verified_ms
+            same_att = (att is None or verified_attempt is None or att == verified_attempt)
+            if not (verified_for_latest and same_ms and same_att):
+                verified_for_latest = False
+                verified_ms = None
+                verified_attempt = None
+        elif kind in (
+            "CHALLENGE_FAIL",
+            "CHALLENGE_FIX_REQUIRED",
+            "VERIFY_FAIL",
+            "WORKER_FAIL",
+            "TIMEOUT",
+            "BLOCKED",
+            "QUESTION_OPENED",
+            "REPLAN",
+        ):
+            saw_challenge_event = saw_challenge_event or kind in ("CHALLENGE_FAIL", "CHALLENGE_FIX_REQUIRED")
+            verified_for_latest = False
+            verified_ms = None
+            verified_attempt = None
+        elif kind in ("CHALLENGE_PASS", "CHALLENGE_APPROVE"):
+            saw_challenge_event = True
+            verified_for_latest = True
+            verified_ms = ms
+            verified_attempt = att
+        elif kind == "CHALLENGE":
+            v = str(ev.get("verdict") or "").strip().upper()
+            if v == "APPROVE":
+                saw_challenge_event = True
+                verified_for_latest = True
+                verified_ms = ms
+                verified_attempt = att
+            elif v in ("FIX_REQUIRED", "UNVERIFIED"):
+                saw_challenge_event = True
+                verified_for_latest = False
+                verified_ms = None
+                verified_attempt = None
+
+    if not saw_challenge_event and not has_work and isinstance(digest, dict) and status_up == "COMPLETED":
+        ch_list = digest.get("challenge")
+        if isinstance(ch_list, list) and ch_list:
+            verdicts = [
+                str(c.get("verdict") or "").strip().upper()
+                for c in ch_list
+                if isinstance(c, dict) and str(c.get("verdict") or "").strip()
+            ]
+            if verdicts and verdicts[-1] == "APPROVE":
+                verified_for_latest = True
+
+    if verified_for_latest and status_up in ("COMPLETED", "IN_PROGRESS", "RUNNING", "PAUSED", "INTERRUPTED"):
+        return "verified_dual"
+    if has_work and status_up in ("COMPLETED", "RUNNING", "IN_PROGRESS", "WAITING_FOR_OWNER", "PAUSED", "INTERRUPTED"):
+        return "single_model"
+    return "unverified"
+
+
+def _scan_run_evidence_summary(
+    st_dir: Path,
+    status: str,
+    open_question: dict[str, Any] | None,
+) -> tuple[str | None, str, dict[str, Any] | None]:
+    """Read primary image, authentic consensus_status, and seam_comparison without locks."""
+    images: list[str] = []
+    image_times: dict[str, int] = {}
+    digest: dict[str, Any] | None = None
+    seam_comparison: dict[str, Any] | None = None
+    try:
+        with _open_folder(st_dir / "evidence") as folder:
+            for name in sorted(os.listdir(folder)):
+                if not _SAFE_FILENAME_RE.fullmatch(name):
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if name.lower().endswith(".png"):
+                    image_times[name] = info.st_mtime_ns
+                    images.append(name)
+                elif name == "digest.json":
+                    digest = _evidence_object(folder, name)
+            seam_comparison = _extract_seam_comparison(folder, open_question, set(images))
+    except OSError:
+        pass
+    images.sort(key=lambda name: (not name.lower().startswith("living_eyes_"), -image_times[name]))
+    try:
+        entries, _ = nr._read_journal(st_dir / "journal.jsonl")
+    except Exception:
+        entries = []
+    consensus = _derive_consensus_status(status, entries, digest, seam_comparison)
+    return (images[0] if images else None), consensus, seam_comparison
+
+
 def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[dict[str, Any]]:
     """Read approved runs without taking runner locks. Invalid markers never hide a run."""
     resolved_root = _validate_runs_root(runs_root)
@@ -578,6 +823,10 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
             app_raw = json.loads((st_dir / "approval.json").read_text(encoding="utf-8"))
             goal = str((app_raw.get("plan_snapshot") or {}).get("goal") or "")
             approved_at = str(app_raw.get("approved_at") or "")
+            live_status = "RUNNING" if is_running else st["status"]
+            primary_image, consensus_status, seam_comparison = _scan_run_evidence_summary(
+                st_dir, live_status, st.get("open_question")
+            )
             runs.append(
                 {
                     "run_key": key,
@@ -585,7 +834,7 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
                     "run_id": st["run_id"],
                     "archived": archived,
                     "state_dir": str(st_dir),
-                    "status": "RUNNING" if is_running else st["status"],
+                    "status": live_status,
                     "persisted_status": st["status"],
                     "is_running": is_running,
                     "reason": st["reason"],
@@ -605,6 +854,9 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
                     "journal_entries": st["journal_entries"],
                     "has_open_question": bool(st.get("open_question")),
                     "open_question": st.get("open_question"),
+                    "primary_image": primary_image,
+                    "consensus_status": consensus_status,
+                    "seam_comparison": seam_comparison,
                 }
             )
         except Exception as exc:
@@ -900,6 +1152,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     other_files: list[str] = []
     final_report: dict[str, Any] | None = None
     digest: dict[str, Any] | None = None
+    seam_comparison: dict[str, Any] | None = None
     try:
         with _open_folder(ev_dir) as folder:
             for name in sorted(os.listdir(folder)):
@@ -923,13 +1176,16 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
                     final_report = _evidence_object(folder, name)
                 elif name == "digest.json":
                     digest = _evidence_object(folder, name)
-                elif low != "runner_pid.json":
+                elif low not in ("runner_pid.json", "seam_comparisons.json"):
                     other_files.append(name)
+            seam_comparison = _extract_seam_comparison(folder, st.get("open_question"), set(images))
     except OSError:
         pass  # An unavailable evidence directory must not hide the run.
 
     # Prefer the newest Living Eyes capture even if other PNGs sort later by name.
     images.sort(key=lambda name: (not name.lower().startswith("living_eyes_"), -image_times[name]))
+    live_status = "RUNNING" if is_running else st["status"]
+    consensus_status = _derive_consensus_status(live_status, entries, digest, seam_comparison)
     done_map = derived["done_milestones"]
     milestones_view = []
     for m in derived["milestones"]:
@@ -996,6 +1252,9 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "answered_questions": st.get("answered_questions", {}),
         "committed_answers_by_idem": st.get("committed_answers_by_idem", {}),
         "pending_answers": _pending_inbox_summary(st_dir, st.get("open_question")),
+        "consensus_status": consensus_status,
+        "primary_image": images[0] if images else None,
+        "seam_comparison": seam_comparison,
         "secrets": list(plan.get("secrets") or []),
     }
 
@@ -4153,6 +4412,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                                 "host_name": r["host_name"],
                                 "status": r["status"],
                                 "open_question": r["open_question"],
+                                "seam_comparison": r.get("seam_comparison"),
+                                "consensus_status": r.get("consensus_status", "unverified"),
                                 "decision_state": "queued" if pending else "open",
                                 "pending_answers": pending,
                             }

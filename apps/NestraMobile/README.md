@@ -4,12 +4,13 @@ Native SwiftUI companion app (Swift 6, iOS 17+, zero third-party dependencies) p
 
 ## Design system
 
-`Sources/NestraMobile/Theme.swift` defines Obsidian Dark and Porcelain Light. Use
+`Sources/NestraMobile/Theme.swift` defines Deep Archival Slate and Warm Archival Paper. Use
 `NestraTheme.canvas`, `surface` and `secondarySurface` for depth, `ink` and `muted` for
 text, and `NestraTheme.Typography` for Dynamic Type. Use `.nestraCard()` and
 `NestraPrimaryButtonStyle` or `NestraSecondaryButtonStyle` for controls.
-`StatusPill` pairs human-readable states with signal colors and symbols. Cyan marks
-live work, amber calls for attention, emerald marks success and rose marks errors.
+`StatusPill` pairs human-readable states with signal colors and symbols. Blue and burnt orange
+identify Neon and Astra. Emerald signals agreement, amber calls for attention and rose marks errors.
+Use `.studioThumbCapsule()` for floating controls over the solid canvas.
 
 `NestraBrandMark` and the app icon share the twin-orbit artwork in
 `scripts/render_app_icon.swift`. Run the following from the repository root on macOS
@@ -21,10 +22,11 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 
 ## Features
 - **Chat and Consult** show your message and a thinking card immediately. You can type a follow-up while you wait. A failed send restores the original draft if the composer is still empty.
-- **Archive** hides a stopped mission from Command and Morning Digests. Long-press the card or use the archive box in Mission. The Mac must be online and the device needs `decide` or `admin` access and biometric confirmation. Restore the mission on the Mac with `nestra archive --state-dir <dir> --undo`.
+- **Archive** hides a stopped mission from Today and Morning Digests. Long-press the card or use the archive box in Mission. The Mac must be online and the device needs `decide` or `admin` access and biometric confirmation. Restore the mission on the Mac with `nestra archive --state-dir <dir> --undo`.
 - **Zero-Trust Multi-Node Pairing:** Camera QR scan, `nestra://pair` deep link (mandatory confirmation screen — never auto-redeems), or manual code entry. Bearer tokens live exclusively in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
-- **Command** — Parallel federated polling across paired Nestra nodes, owner-priority sorting, protected read-only offline summary cache (`NSFileProtectionComplete`), and live authenticated SSE streaming (`Last-Event-ID`).
-- **Decision Deck** — Review options, send an answer and track confirmation from your Mac. Mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
+- **Today** prioritizes decisions across paired Macs. Filter by studio, open the featured image to inspect a mission, or expand Details for branch, sessions, retries, elapsed time and milestones. Offline summaries are read-only.
+- **Resolve** lets you drag the seam or tap either reviewer to compare evidence. Only the separate approval button requests biometric confirmation. Text questions support suggested and custom answers.
+- **Steer** opens from **What’s next?** with the featured mission pinned. Switch between Chat and Ideas or draft a plan from a conversation.
 - **Project Detail & Happening Now Live Pulse (`v0.15.0`):** Real-time humanized worker steps streamed over SSE from active runs (`Astra` / `Neon` / `Nestra`), milestones, authenticated Living Eyes gallery with pinch-to-zoom, colored What Changed diff viewer, and biometric-gated Start / Resume / Stop.
 - **First-Class Multi-Turn Chat (`v0.13.0`–`v0.14.0`):** Continuous cluster-wide and project-scoped conversations with rendered Markdown, automatic local host LLM discovery (no opt-in flag required), explicit unavailable-model feedback, and 1-tap `Draft Plan` → biometric `Approve & Start`.
 - **Idea Hive & User Intervention Insights (`v0.11.0` / `v0.15.0`):** Frictionless thought capture, agent observations, and recurring friction pattern insights separating genuine owner decisions from automatable busywork.
@@ -107,14 +109,14 @@ A successful run replaces these nine files.
 | Living Eyes file | What to check |
 | --- | --- |
 | `living_eyes_01_onboarding_dark.png` | Twin orbits, headline and QR action |
-| `living_eyes_02_command_dark.png` | Decision options and active mission |
-| `living_eyes_03_command_light.png` | Same content with the Porcelain palette |
-| `living_eyes_04_projects_dark.png` | Both projects and mission progress |
+| `living_eyes_02_command_dark.png` | Today with the featured decision |
+| `living_eyes_03_command_light.png` | Same content on Warm Archival Paper |
+| `living_eyes_04_projects_dark.png` | Both projects and their missions |
 | `living_eyes_05_ideas_dark.png` | Quick capture, filters and idea provenance |
 | `living_eyes_06_detail_dark.png` | Live milestone rail and activity |
 | `living_eyes_07_app_icon.png` | Original RGB asset, copied without resampling |
-| `living_eyes_08_chat_dark.png` | Sample conversation in Obsidian |
-| `living_eyes_09_chat_light.png` | Sample conversation in Porcelain |
+| `living_eyes_08_chat_dark.png` | Sample conversation on Deep Archival Slate |
+| `living_eyes_09_chat_light.png` | Sample conversation on Warm Archival Paper |
 
 For interactive inspection on a simulator, add the following arguments to the
 Xcode scheme under **Run → Arguments Passed On Launch**.

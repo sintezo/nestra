@@ -2212,4 +2212,89 @@ extension NestraCoreTests {
             }
         }
     }
+
+    func testSeamComparisonAndLegacyRunSummaryDecoding() throws {
+        let decoder = JSONDecoder()
+
+        // Legacy v0.18 JSON (without consensus_status / seam_comparison / primary_image) must decode cleanly
+        let legacyJSON = """
+        {
+          "run_key": "k1",
+          "run_id": "legacy-1",
+          "status": "COMPLETED",
+          "goal": "Ship v0.18"
+        }
+        """
+        let legacy = try decoder.decode(RunSummary.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacy.consensusStatus, .unverified)
+        XCTAssertNil(legacy.primaryImage)
+        XCTAssertNil(legacy.seamComparison)
+
+        // v0.19 JSON with authentic dual-model Seam comparison
+        let seamJSON = """
+        {
+          "node_id": "node-1",
+          "run_key": "k2",
+          "run_id": "checkout-1",
+          "status": "WAITING_FOR_OWNER",
+          "open_question": {
+            "question_id": "q-1",
+            "prompt": "Choose checkout layout",
+            "seq": 3,
+            "options": ["One screen", "Two steps"]
+          },
+          "consensus_status": "divergent",
+          "seam_comparison": {
+            "question_id": "q-1",
+            "consensus_status": "divergent",
+            "options": [
+              {
+                "option": "One screen",
+                "reviewer": "neon",
+                "verdict": "PROPOSE",
+                "summary": "1 screen · Address + Card",
+                "consequence": "2 fewer taps for returning buyers",
+                "evidence_ref": "seam_a.png"
+              },
+              {
+                "option": "Two steps",
+                "reviewer": "astra",
+                "verdict": "PROPOSE",
+                "summary": "2 steps · Delivery then Pay",
+                "consequence": "Shipping cost clear before payment",
+                "evidence_ref": "seam_b.png"
+              }
+            ]
+          }
+        }
+        """
+        let inbox = try decoder.decode(InboxItem.self, from: Data(seamJSON.utf8))
+        XCTAssertEqual(inbox.consensusStatus, .divergent)
+        let seam = try XCTUnwrap(inbox.seamComparison)
+        XCTAssertTrue(seam.hasDualOptions)
+        XCTAssertEqual(seam.options.count, 2)
+        XCTAssertEqual(seam.options[0].reviewer, "neon")
+        XCTAssertEqual(seam.options[0].evidenceRef, "seam_a.png")
+        XCTAssertEqual(seam.options[1].reviewer, "astra")
+
+        // Single-reviewer comparison must NOT claim hasDualOptions
+        let singleSeam = SeamComparison(
+            questionId: "q-1",
+            options: [
+                SeamOptionEvidence(option: "A", reviewer: "neon", summary: "A", consequence: "C1"),
+                SeamOptionEvidence(option: "B", reviewer: "neon", summary: "B", consequence: "C2"),
+            ]
+        )
+        XCTAssertFalse(singleSeam.hasDualOptions)
+
+        // Agreeing reviewers (both recommending option A) must NOT claim hasDualOptions
+        let agreeingSeam = SeamComparison(
+            questionId: "q-1",
+            options: [
+                SeamOptionEvidence(option: "A", reviewer: "neon", summary: "A", consequence: "C1"),
+                SeamOptionEvidence(option: "A", reviewer: "astra", summary: "A", consequence: "C2"),
+            ]
+        )
+        XCTAssertFalse(agreeingSeam.hasDualOptions)
+    }
 }

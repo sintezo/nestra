@@ -65,6 +65,8 @@ struct PlanPreview: View {
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Plan Review")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(NestraTheme.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .navigationDestination(item: $openedRun) { item in
             ProjectDetailView(coordinator: coordinator, item: item)
         }

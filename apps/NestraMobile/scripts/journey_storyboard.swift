@@ -85,33 +85,71 @@ func drawText(_ text: String, in rect: CGRect, font: NSFont, color: NSColor, ali
 let args = CommandLine.arguments
 if args.count == 3 && args[1] == "--make-synthetic-png" {
     let outURL = URL(fileURLWithPath: args[2])
-    let w = 900, h = 600
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-        isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-    )!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.18, alpha: 1).setFill()
-    NSBezierPath(rect: CGRect(x: 0, y: 0, width: w, height: h)).fill()
-    NSColor(calibratedRed: 0.14, green: 0.28, blue: 0.34, alpha: 1).setFill()
-    NSBezierPath(roundedRect: CGRect(x: 48, y: 48, width: w - 96, height: h - 96), xRadius: 28, yRadius: 28).fill()
-    drawText(
-        "Garden Journal — Synthetic Living Eyes",
-        in: CGRect(x: 84, y: 390, width: w - 168, height: 60),
-        font: NSFont.boldSystemFont(ofSize: 34),
-        color: NSColor(calibratedRed: 0.33, green: 0.89, blue: 1.0, alpha: 1)
-    )
-    drawText(
-        "Tulips, daffodils, and spring bloom timeline rendered cleanly.",
-        in: CGRect(x: 84, y: 310, width: w - 168, height: 60),
-        font: NSFont.systemFont(ofSize: 22),
-        color: NSColor.white
-    )
-    NSGraphicsContext.restoreGraphicsState()
-    guard let png = rep.representation(using: .png, properties: [:]) else { fail("PNG encode failed") }
-    try png.write(to: outURL, options: .atomic)
+    let paper = NSColor(red: 0.96, green: 0.94, blue: 0.88, alpha: 1)
+    let ink = NSColor(red: 0.12, green: 0.25, blue: 0.19, alpha: 1)
+    let leaf = NSColor(red: 0.28, green: 0.46, blue: 0.28, alpha: 1)
+    let flowers: [(String, String, NSColor)] = [
+        ("Tulip", "12 April", NSColor(red: 0.91, green: 0.37, blue: 0.26, alpha: 1)),
+        ("Daffodil", "18 April", NSColor(red: 0.96, green: 0.68, blue: 0.14, alpha: 1)),
+        ("Iris", "06 May", NSColor(red: 0.46, green: 0.44, blue: 0.76, alpha: 1))
+    ]
+    func flower(at point: CGPoint, scale: CGFloat, index: Int) {
+        NSGraphicsContext.saveGraphicsState()
+        let ctx = NSGraphicsContext.current!.cgContext
+        ctx.translateBy(x: point.x, y: point.y)
+        ctx.scaleBy(x: scale, y: scale)
+        leaf.setFill()
+        NSBezierPath(rect: CGRect(x: -3, y: -118, width: 6, height: 118)).fill()
+        for side in [-1.0, 1.0] {
+            ctx.saveGState()
+            ctx.rotate(by: side * 0.62)
+            NSBezierPath(ovalIn: CGRect(x: -16 + side * -60, y: -93, width: 32, height: 85)).fill()
+            ctx.restoreGState()
+        }
+        let count = [5, 6, 3][index]
+        for _ in 0..<count {
+            ctx.rotate(by: 2 * .pi / CGFloat(count))
+            flowers[index].2.withAlphaComponent(0.9).setFill()
+            NSBezierPath(ovalIn: CGRect(x: -29, y: -14, width: 58, height: 90)).fill()
+        }
+        ink.setFill()
+        NSBezierPath(ovalIn: CGRect(x: -17, y: -17, width: 34, height: 34)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    for variant in ["garden", "seam_a", "seam_b"] {
+        let grid = variant == "seam_a"
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 600,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        paper.setFill()
+        NSBezierPath(rect: CGRect(x: 0, y: 0, width: 900, height: 600)).fill()
+        drawText("G A R D E N   /   J O U R N A L", in: CGRect(x: 46, y: 518, width: 600, height: 42),
+                 font: .boldSystemFont(ofSize: 21), color: leaf)
+        drawText("Spring blooms", in: CGRect(x: 44, y: 428, width: 650, height: 94),
+                 font: NSFont(name: "Georgia", size: 68) ?? .systemFont(ofSize: 68), color: ink)
+        drawText(variant == "garden" ? "3 entries" : grid ? "Gallery" : "Timeline",
+                 in: CGRect(x: 615, y: 450, width: 235, height: 50),
+                 font: .systemFont(ofSize: 31, weight: .medium), color: ink, alignment: .right)
+        for (index, entry) in flowers.enumerated() {
+            let x = grid ? 44 + 276 * index : 44
+            let y = grid ? 44 : 302 - 129 * index
+            let card = CGRect(x: x, y: y, width: grid ? 260 : 812, height: grid ? 370 : 112)
+            NSColor.white.withAlphaComponent(0.76).setFill()
+            NSBezierPath(roundedRect: card, xRadius: 22, yRadius: 22).fill()
+            flower(at: CGPoint(x: x + (grid ? 130 : 70), y: y + (grid ? 264 : 66)),
+                   scale: grid ? 1 : 0.46, index: index)
+            drawText(entry.0, in: CGRect(x: x + (grid ? 26 : 150), y: y + (grid ? 65 : 28), width: 220, height: 54),
+                     font: .systemFont(ofSize: 37, weight: .semibold), color: ink)
+            drawText(entry.1, in: CGRect(x: x + (grid ? 26 : 565), y: y + (grid ? 18 : 32), width: 210, height: 44),
+                     font: .systemFont(ofSize: 30), color: leaf, alignment: grid ? .left : .right)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = rep.representation(using: .png, properties: [:]) else { fail("PNG encode failed") }
+        let target = variant == "garden" ? outURL : outURL.deletingLastPathComponent().appendingPathComponent("\(variant).png")
+        try png.write(to: target, options: .atomic)
+    }
     exit(0)
 }
 

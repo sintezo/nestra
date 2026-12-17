@@ -1,4 +1,4 @@
-// Local macOS check for missing captures, launch screens, wrong tabs and appearance.
+// Local macOS check for missing captures, launch screens, wrong screens and appearance.
 // Uses Apple Vision on the original PNGs. Never modifies the captured pixels.
 import Foundation
 import Vision
@@ -19,8 +19,8 @@ let screens = live ? [
     ("live_05_completed", "Completed")
 ].filter { $0.0 == CommandLine.arguments[3] } : [
     ("01_onboarding_dark", "Scan Mac"),
-    ("02_command_dark", "Decision needed"),
-    ("03_command_light", "Decision needed"),
+    ("02_command_dark", "Resolve decision"),
+    ("03_command_light", "Resolve decision"),
     ("04_projects_dark", "Field Notes"),
     ("05_ideas_dark", "Idea Hive"),
     ("06_detail_dark", "Activity"),
@@ -68,8 +68,8 @@ for (screen, landmark) in screens {
         guard text.contains("Garden Mac"), !text.contains("**") else {
             fail("Missing QA host or unrendered Markdown on \(screen)")
         }
-        if screen == "live_01_command" && (!text.contains("of 1 milestone") || text.contains("1 milestones")) {
-            fail("Incorrect Command progress count")
+        if screen == "live_01_command" && (!text.contains("Open mission") || !text.contains("Details")) {
+            fail("Missing Today mission action or collapsed details")
         }
         if screen == "live_03_detail" && (!text.contains("saved the approved plan") || text.contains("Live")) {
             fail("Expected the approved plan without a Live badge")

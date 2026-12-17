@@ -92,9 +92,48 @@ def seed(root: Path, journey: bool = False) -> None:
         chat.send_thread_message(thread["thread_id"], "Can we save the first bloom date for each flower?",
                                  snapshot={"project": project["label"]})
         run, = nestra_ui.discover_runs(root / "runs")
+
+        def journal(state_dir: str, *events: dict) -> None:
+            with (Path(state_dir) / "journal.jsonl").open("a") as log:
+                for seq, event in enumerate(events, 1):
+                    print(json.dumps({"seq": seq, "milestone": "M1", "attempt": 1, **event}), file=log)
+
+        journal(run["state_dir"],
+                {"event": "START", "note": "Catalog spring flowers."},
+                {"event": "DONE", "elapsed_s": 32, "note": "Saved the spring collection."},
+                {"event": "CHALLENGE_PASS", "note": "Independent review approved the journal."},
+                {"event": "COMPLETED", "note": "The spring collection is ready."})
         evidence = Path(run["state_dir"]) / "evidence"
         evidence.mkdir(exist_ok=True)
         (evidence / "living_eyes_garden.png").write_bytes((root / "garden.png").read_bytes())
+
+        layout = root / "layout.json"
+        spec = json.loads(plan.read_text())
+        spec["goal"] = "Choose a layout for the garden journal"
+        spec["milestones"][0].update(title="Garden layout", task="Compare gallery and timeline layouts.")
+        layout.write_text(json.dumps(spec))
+        choice = nestra_ui.approve_via_cockpit(runs_root=root / "runs", repo_path=str(repo),
+                                               plan_path=str(layout), run_id="bloom_choice")
+        prompt = "How should the journal show spring blooms?"
+        question = {"question_id": "bloom-layout", "prompt": prompt, "options": ["Gallery", "Timeline"]}
+        journal(choice["state_dir"], {"event": "START", "note": "Compare layouts."},
+                {"event": "QUESTION_OPENED", "elapsed_s": 24, "evidence": question, "note": prompt})
+        evidence = Path(choice["state_dir"]) / "evidence"
+        evidence.mkdir(exist_ok=True)
+        for name in ("seam_a.png", "seam_b.png"):
+            (evidence / name).write_bytes((root / name).read_bytes())
+        (evidence / "seam_comparisons.json").write_text(json.dumps({
+            "question_id": question["question_id"],
+            "question_seq": 2,
+            "options": [
+                {"option": "Gallery", "reviewer": "neon", "summary": "A grid of illustrated flowers",
+                 "consequence": "Larger flowers make identification easier, with fewer dates visible at once.",
+                 "evidence_ref": "seam_a.png"},
+                {"option": "Timeline", "reviewer": "astra", "summary": "A compact list by bloom date",
+                 "consequence": "Readers can compare bloom dates at a glance, with smaller illustrations.",
+                 "evidence_ref": "seam_b.png"},
+            ],
+        }))
 
 
 def run_fixture(root: Path) -> None:

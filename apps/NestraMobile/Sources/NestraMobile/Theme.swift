@@ -8,21 +8,21 @@ enum NestraTheme {
         })
     }
 
-    static let canvas = adaptive(dark: 0x090B10, light: 0xF6F7F9)
-    static let surface = adaptive(dark: 0x121620, light: 0xFFFFFF)
-    static let secondarySurface = adaptive(dark: 0x181E2B, light: 0xEAEFF5)
-    static let hairline = adaptive(dark: 0x384051, light: 0xCFD6E0)
-    static let ink = adaptive(dark: 0xF5F8FF, light: 0x151C29)
-    static let muted = adaptive(dark: 0xABB6CA, light: 0x515E73)
-
-    // Signal inks also have to read as small text on tinted backgrounds.
-    static let cyan = adaptive(dark: 0x54E4FF, light: 0x006176)
-    static let amber = adaptive(dark: 0xFFCA65, light: 0x894600)
-    static let emerald = adaptive(dark: 0x5DE5B1, light: 0x006448)
-    static let rose = adaptive(dark: 0xFF8997, light: 0xB01D42)
-    static let actionFill = adaptive(dark: 0x54E4FF, light: 0x00A2C0)
-    static let onAction = Color(uiColor: UIColor(cgColor: NestraNexus.rgb(0x06121B)))
-    static let onSignal = adaptive(dark: 0x06121B, light: 0xFFFFFF)
+    static let canvas = adaptive(dark: 0x0F1012, light: 0xF6F4EF)
+    static let surface = adaptive(dark: 0x181A1E, light: 0xFFFFFF)
+    static let secondarySurface = adaptive(dark: 0x22252B, light: 0xEDEAE2)
+    static let hairline = adaptive(dark: 0x2B2E36, light: 0xDCD8CE)
+    static let ink = adaptive(dark: 0xF3F1EC, light: 0x161513)
+    static let muted = adaptive(dark: 0xA3A098, light: 0x5A5750)
+    static let neon = adaptive(dark: 0x6EA8FF, light: 0x155EEF)
+    static let astra = adaptive(dark: 0xF2935C, light: 0xB94A12)
+    static let cyan = neon
+    static let amber = adaptive(dark: 0xF5B74F, light: 0x9A5300)
+    static let emerald = adaptive(dark: 0x55C595, light: 0x1F6F54)
+    static let rose = adaptive(dark: 0xFF8594, light: 0xB4233C)
+    static let actionFill = ink
+    static let onAction = adaptive(dark: 0x0F1012, light: 0xFAF9F6)
+    static let onSignal = adaptive(dark: 0x0F1012, light: 0xFFFFFF)
 
     enum Typography {
         static let display = Font.system(.largeTitle, design: .rounded, weight: .bold)
@@ -68,6 +68,12 @@ struct NestraCard: ViewModifier {
 }
 
 extension View {
+    func studioThumbCapsule() -> some View {
+        background(.ultraThinMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(NestraTheme.hairline.opacity(0.85), lineWidth: 0.8) }
+            .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+    }
+
     func nestraCard(padding: CGFloat = 16, radius: CGFloat = 20) -> some View {
         modifier(NestraCard(padding: padding, radius: radius))
     }
@@ -186,7 +192,8 @@ struct StatusPill: View {
         switch status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
         case "WAITING_FOR_OWNER": ("Needs You", NestraTheme.amber, "hand.raised.fill")
         case "RUNNING", "STARTED": ("Running", NestraTheme.cyan, nil)
-        case "COMPLETED", "DONE", "VERIFIED": ("Verified", NestraTheme.emerald, "checkmark.seal.fill")
+        case "COMPLETED", "DONE": ("Complete", NestraTheme.emerald, "checkmark")
+        case "VERIFIED": ("Verified", NestraTheme.emerald, "checkmark.seal.fill")
         case "QUEUED", "SENDING": ("Sending…", NestraTheme.cyan, "paperplane.fill")
         case "COMMITTED", "CAPTURED", "SAVED": ("Saved", NestraTheme.emerald, "checkmark")
         case "SUPERSEDED": ("Replaced", NestraTheme.amber, "arrow.triangle.2.circlepath")

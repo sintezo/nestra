@@ -1,15 +1,73 @@
 import NestraCore
 import SwiftUI
 
+enum SteerSegment: String, CaseIterable {
+    case chat = "Chat", ideas = "Ideas"
+}
+
 struct ChatView: View {
     let coordinator: NestraCoordinator
+    let pinnedMission: FederatedRunItem?
     let onPlan: (IdeaVisionHandoff?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var segment: SteerSegment
     @State private var hostID: String?
+    @State private var openedIdeas: Bool
+    @State private var referring = true
+
+    init(coordinator: NestraCoordinator, pinnedMission: FederatedRunItem? = nil,
+         initialSegment: SteerSegment = .chat, onPlan: @escaping (IdeaVisionHandoff?) -> Void) {
+        self.coordinator = coordinator
+        self.pinnedMission = pinnedMission
+        self.onPlan = onPlan
+        _hostID = State(initialValue: pinnedMission?.node.id)
+        _segment = State(initialValue: initialSegment)
+        _openedIdeas = State(initialValue: initialSegment == .ideas)
+    }
 
     var body: some View {
-        if let node = coordinator.nodes.first(where: { $0.id == hostID }) ?? coordinator.nodes.first {
-            ConversationView(coordinator: coordinator, node: node, hostID: $hostID, onPlan: onPlan)
-                .id(node) // Never carry a thread, composer or draft across pairings.
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                Text("Steer").font(.headline)
+                Picker("Steer", selection: $segment) {
+                    ForEach(SteerSegment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Close Steer")
+            }
+            .padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
+            if let pinnedMission, referring, hostID == pinnedMission.node.id, segment == .chat {
+                Label("Referring to: \(pinnedMission.missionTitle)", systemImage: "pin.fill")
+                    .font(.footnote.weight(.medium)).foregroundStyle(NestraTheme.muted)
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.vertical, 8)
+            }
+            // Keep each composer and thread alive while switching sections.
+            ZStack {
+                if let node = coordinator.nodes.first(where: { $0.id == hostID }) ?? coordinator.nodes.first {
+                    ConversationView(coordinator: coordinator, node: node, hostID: $hostID, onPlan: onPlan,
+                                     pinnedMission: pinnedMission?.node == node ? pinnedMission : nil,
+                                     referring: $referring)
+                        .id(node)
+                        .opacity(segment == .chat ? 1 : 0)
+                        .accessibilityHidden(segment != .chat)
+                        .allowsHitTesting(segment == .chat)
+                }
+                if openedIdeas {
+                    IdeaHiveView(coordinator: coordinator, onHandoffToVision: onPlan)
+                        .opacity(segment == .ideas ? 1 : 0)
+                        .accessibilityHidden(segment != .ideas)
+                        .allowsHitTesting(segment == .ideas)
+                }
+            }
+        }
+        .background(NestraTheme.canvas.ignoresSafeArea())
+        .onChange(of: segment) { _, value in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            if value == .ideas { openedIdeas = true }
         }
     }
 }
@@ -19,6 +77,8 @@ private struct ConversationView: View {
     let node: PairedNodeConfig
     @Binding var hostID: String?
     let onPlan: (IdeaVisionHandoff?) -> Void
+    let pinnedMission: FederatedRunItem?
+    @Binding var referring: Bool
     @Environment(\.demoPreview) private var preview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var thread: ChatThread?
@@ -78,6 +138,10 @@ private struct ConversationView: View {
                     projectID = thread?.projectId
                     messages = preview.chatMessages
                 } else if !loaded {
+                    if let pinnedMission {
+                        let detail = try? await coordinator.client(for: node).fetchRunDetail(runKey: pinnedMission.run.runKey)
+                        if detail?.runId == pinnedMission.run.runId { projectID = detail?.projectId }
+                    }
                     await reload()
                 }
             }
@@ -264,6 +328,7 @@ private struct ConversationView: View {
     private func newChat(_ project: String?) {
         guard busy == nil, preview == nil else { return }
         loaded = true
+        referring = false
         projectID = project
         if thread != nil { text = "" }
         thread = nil
@@ -278,7 +343,8 @@ private struct ConversationView: View {
         defer { busy = nil }
         do {
             threads = try await coordinator.listChatThreads(on: node)
-            if let target = thread ?? (loaded || !text.isEmpty ? nil : threads.first) {
+            let initial = pinnedMission == nil ? threads.first : threads.first { projectID != nil && $0.projectId == projectID }
+            if let target = thread ?? (loaded || !text.isEmpty ? nil : initial) {
                 try await loadMessages(target)
             }
             failure = nil
@@ -291,7 +357,9 @@ private struct ConversationView: View {
         busy = .loading
         defer { busy = nil }
         do {
+            let previous = projectID
             try await loadMessages(item)
+            if item.projectId != previous { referring = false }
             failure = nil
         } catch { failure = mobileMessage(error) }
     }
@@ -308,7 +376,16 @@ private struct ConversationView: View {
     private func send() {
         guard canSend else { return }
         let originalDraft = text
-        let message = input
+        let message: String
+        if let pinnedMission, referring {
+            message = "Referring to: \(pinnedMission.missionTitle) [\(pinnedMission.run.runId)]\n\n" + input
+        } else {
+            message = input
+        }
+        guard message.unicodeScalars.count <= 4000 else {
+            failure = "Shorten your message to fit the mission context."
+            return
+        }
         editing = false
         busy = .sending(message)
         text = ""

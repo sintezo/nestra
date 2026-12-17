@@ -112,7 +112,7 @@ final class DemoPreviewState {
 
     private static let trails = """
     {
-      "node_id":"studio","run_key":"summit","run_id":"trail-guide","goal":"Bring trail maps offline",
+      "node_id":"studio","run_key":"summit","project_id":"summit","primary_image":"North Ridge.png","run_id":"trail-guide","goal":"Bring trail maps offline",
       "status":"RUNNING","is_running":true,"milestones_done":2,"milestones_total":5,
       "wall_used_s":1122,"sessions_used":3,
       "milestones":[
@@ -133,12 +133,19 @@ final class DemoPreviewState {
 
     private static let notes = """
     {
-      "node_id":"studio","run_key":"field","run_id":"field-notes","goal":"Share a field journal",
+      "node_id":"studio","run_key":"field","project_id":"field","run_id":"field-notes","goal":"Share a field journal",
       "status":"WAITING_FOR_OWNER","is_running":false,"milestones_done":3,"milestones_total":4,
       "wall_used_s":2054,"sessions_used":4,
       "open_question":{"question_id":"location","milestone":"M4","seq":4,
         "prompt":"Who can see the exact trail location?",
         "options":["Only the author","Everyone invited"]},
+      "consensus_status":"divergent","branch":"journal/sharing",
+      "seam_comparison":{"question_id":"location","consensus_status":"divergent","options":[
+        {"option":"Only the author","reviewer":"neon","summary":"Private trail coordinates",
+         "consequence":"Guests see the journal without the exact trail location."},
+        {"option":"Everyone invited","reviewer":"astra","summary":"A shared trail map",
+         "consequence":"All invited readers can navigate to the exact location."}
+      ]},
       "evidence":{"has_digest":true},
       "digest":{"run_id":"field-notes","status":"WAITING_FOR_OWNER","milestone":"M4",
         "blockers":["Location sharing needs your approval."],
