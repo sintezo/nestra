@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-ALL_SCOPES = frozenset({"read", "chat", "decide", "admin"})
+ALL_SCOPES = frozenset({"read", "code_read", "chat", "decide", "admin"})
 DEFAULT_PAIR_TTL_SECONDS = 300
 MIN_PAIR_TTL_SECONDS = 30
 MAX_PAIR_TTL_SECONDS = 900

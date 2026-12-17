@@ -2297,4 +2297,58 @@ extension NestraCoreTests {
         )
         XCTAssertFalse(agreeingSeam.hasDualOptions)
     }
+
+    func testDurableTurnAndPlanCardDecoding() throws {
+        let decoder = JSONDecoder()
+        let json = """
+        {
+          "node_id": "node-1",
+          "turn": {
+            "turn_id": "turn_0123456789abcdef",
+            "thread_id": "thread_0123456789abcdef",
+            "client_turn_id": "ct-1",
+            "status": "running",
+            "user_message_id": "msg_1",
+            "code_read_enabled": true,
+            "created_at": "2026-12-17T14:00:00Z",
+            "updated_at": "2026-12-17T14:00:00Z"
+          },
+          "user_message": {
+            "message_id": "msg_1",
+            "role": "user",
+            "content": "Sprawdź Explore",
+            "created_at": "2026-12-17T14:00:00Z",
+            "context": {"run_id": "r1", "title": "Explore bug", "idea_ids": ["idea_1"]}
+          },
+          "reused": false
+        }
+        """
+        let submit = try decoder.decode(TurnSubmitResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(submit.turn.turnId, "turn_0123456789abcdef")
+        XCTAssertTrue(submit.turn.codeReadEnabled)
+        XCTAssertFalse(submit.turn.isTerminal)
+        XCTAssertEqual(submit.userMessage?.context?.title, "Explore bug")
+        XCTAssertEqual(submit.userMessage?.context?.ideaIds, ["idea_1"])
+
+        let evJSON = """
+        {
+          "seq": 5,
+          "event": "completed",
+          "plan_card": {
+            "draft_id": "draft_0123456789abcdef",
+            "project_id": "demo",
+            "goal": "Fix Explore",
+            "milestone_count": 3,
+            "plan_sha256": "\(String(repeating: "a", count: 64))",
+            "execution_gate": "ready",
+            "execution_gate_reason": "Approved verification profile",
+            "approved": false
+          }
+        }
+        """
+        let ev = try decoder.decode(TurnEvent.self, from: Data(evJSON.utf8))
+        XCTAssertEqual(ev.seq, 5)
+        XCTAssertEqual(ev.planCard?.milestoneCount, 3)
+        XCTAssertEqual(ev.planCard?.executionGate, "ready")
+    }
 }

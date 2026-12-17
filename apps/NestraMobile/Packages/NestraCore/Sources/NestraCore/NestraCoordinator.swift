@@ -930,6 +930,42 @@ public final class NestraCoordinator {
         try await client(for: node).sendChatMessage(threadId: threadId, message: message)
     }
 
+    public func submitTurn(
+        on node: PairedNodeConfig,
+        threadId: String,
+        message: String,
+        clientTurnId: String,
+        context: TurnContext? = nil,
+        intent: String? = nil,
+        projectId: String? = nil
+    ) async throws -> TurnSubmitResponse {
+        try await client(for: node).submitTurn(
+            threadId: threadId,
+            message: message,
+            clientTurnId: clientTurnId,
+            context: context,
+            intent: intent,
+            projectId: projectId
+        )
+    }
+
+    public func fetchTurn(on node: PairedNodeConfig, threadId: String, turnId: String) async throws -> TurnStatusResponse {
+        try await client(for: node).fetchTurn(threadId: threadId, turnId: turnId)
+    }
+
+    public func cancelTurn(on node: PairedNodeConfig, threadId: String, turnId: String) async throws -> DurableTurn {
+        try await client(for: node).cancelTurn(threadId: threadId, turnId: turnId)
+    }
+
+    public func streamTurnEvents(
+        on node: PairedNodeConfig,
+        threadId: String,
+        turnId: String,
+        afterSeq: Int = 0
+    ) throws -> AsyncThrowingStream<TurnEvent, Error> {
+        try client(for: node).streamTurnEvents(threadId: threadId, turnId: turnId, afterSeq: afterSeq)
+    }
+
     public func createPlanFromChatThread(on node: PairedNodeConfig, threadId: String,
                                          projectId: String) async throws -> PlanDraft {
         let draft = try await client(for: node).createPlanFromChatThread(threadId: threadId, projectId: projectId)

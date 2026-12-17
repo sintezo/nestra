@@ -1503,6 +1503,54 @@ public struct ChatThread: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct TurnContext: Codable, Hashable, Sendable {
+    public let runKey: String?
+    public let runId: String?
+    public let title: String?
+    public let ideaIds: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case runKey = "run_key", runId = "run_id", title, ideaIds = "idea_ids"
+    }
+
+    public init(runKey: String? = nil, runId: String? = nil, title: String? = nil, ideaIds: [String]? = nil) {
+        self.runKey = runKey
+        self.runId = runId
+        self.title = title
+        self.ideaIds = ideaIds
+    }
+}
+
+public struct ChatPlanCard: Codable, Hashable, Sendable {
+    public let draftId: String
+    public let projectId: String
+    public let goal: String
+    public let milestoneCount: Int
+    public let planSha256: String
+    public let executionGate: String?
+    public let executionGateReason: String?
+    public let approved: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case draftId = "draft_id", projectId = "project_id", goal
+        case milestoneCount = "milestone_count", planSha256 = "plan_sha256"
+        case executionGate = "execution_gate", executionGateReason = "execution_gate_reason"
+        case approved
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        draftId = try c.requiredText(.draftId)
+        projectId = try c.requiredText(.projectId)
+        goal = try c.requiredText(.goal)
+        milestoneCount = try c.decodeIfPresent(Int.self, forKey: .milestoneCount) ?? 0
+        planSha256 = try c.requiredText(.planSha256)
+        executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
+        executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
+        approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
+    }
+}
+
 public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public enum Role: String, Codable, Sendable { case user, assistant }
     public var id: String { messageId }
@@ -1511,9 +1559,33 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let content: String
     public let createdAt: String
     public let modelStatus: String?
+    public let turnId: String?
+    public let context: TurnContext?
+    public let planCard: ChatPlanCard?
 
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
+        case turnId = "turn_id", context, planCard = "plan_card"
+    }
+
+    public init(
+        messageId: String,
+        role: Role,
+        content: String,
+        createdAt: String,
+        modelStatus: String? = nil,
+        turnId: String? = nil,
+        context: TurnContext? = nil,
+        planCard: ChatPlanCard? = nil
+    ) {
+        self.messageId = messageId
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+        self.modelStatus = modelStatus
+        self.turnId = turnId
+        self.context = context
+        self.planCard = planCard
     }
 
     public init(from decoder: Decoder) throws {
@@ -1523,6 +1595,102 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         content = try c.requiredText(.content)
         createdAt = try c.requiredText(.createdAt)
         modelStatus = role == .assistant ? try c.requiredText(.modelStatus) : nil
+        turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
+        context = try? c.decodeIfPresent(TurnContext.self, forKey: .context)
+        planCard = try? c.decodeIfPresent(ChatPlanCard.self, forKey: .planCard)
+    }
+}
+
+public struct DurableTurn: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { turnId }
+    public let turnId: String
+    public let threadId: String
+    public let clientTurnId: String?
+    public let status: String
+    public let userMessageId: String?
+    public let assistantMessageId: String?
+    public let context: TurnContext?
+    public let codeReadEnabled: Bool
+    public let planCard: ChatPlanCard?
+    public let error: String?
+    public let createdAt: String
+    public let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case turnId = "turn_id", threadId = "thread_id", clientTurnId = "client_turn_id"
+        case status, userMessageId = "user_message_id", assistantMessageId = "assistant_message_id"
+        case context, codeReadEnabled = "code_read_enabled", planCard = "plan_card"
+        case error, createdAt = "created_at", updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        turnId = try c.requiredText(.turnId)
+        threadId = try c.requiredText(.threadId)
+        clientTurnId = try c.decodeIfPresent(String.self, forKey: .clientTurnId)
+        status = try c.requiredText(.status)
+        userMessageId = try c.decodeIfPresent(String.self, forKey: .userMessageId)
+        assistantMessageId = try c.decodeIfPresent(String.self, forKey: .assistantMessageId)
+        context = try? c.decodeIfPresent(TurnContext.self, forKey: .context)
+        codeReadEnabled = try c.decodeIfPresent(Bool.self, forKey: .codeReadEnabled) ?? false
+        planCard = try? c.decodeIfPresent(ChatPlanCard.self, forKey: .planCard)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        createdAt = try c.requiredText(.createdAt)
+        updatedAt = try c.requiredText(.updatedAt)
+    }
+
+    public var isTerminal: Bool {
+        status == "completed" || status == "failed" || status == "cancelled"
+    }
+}
+
+public struct TurnEvent: Codable, Identifiable, Hashable, Sendable {
+    public var id: Int { seq }
+    public let seq: Int
+    public let ts: String?
+    public let event: String
+    public let text: String?
+    public let delta: String?
+    public let error: String?
+    public let status: String?
+    public let planCard: ChatPlanCard?
+    public let assistantMessage: ChatMessage?
+
+    enum CodingKeys: String, CodingKey {
+        case seq, ts, event, text, delta, error, status
+        case planCard = "plan_card"
+        case assistantMessage = "assistant_message"
+    }
+}
+
+public struct TurnSubmitResponse: Codable, Sendable {
+    public let nodeId: String
+    public let turn: DurableTurn
+    public let userMessage: ChatMessage?
+    public let thread: ChatThread?
+    public let reused: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id", turn, userMessage = "user_message", thread, reused
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        turn = try c.decode(DurableTurn.self, forKey: .turn)
+        userMessage = try? c.decodeIfPresent(ChatMessage.self, forKey: .userMessage)
+        thread = try? c.decodeIfPresent(ChatThread.self, forKey: .thread)
+        reused = try c.decodeIfPresent(Bool.self, forKey: .reused) ?? false
+    }
+}
+
+public struct TurnStatusResponse: Codable, Sendable {
+    public let nodeId: String
+    public let turn: DurableTurn
+    public let events: [TurnEvent]
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id", turn, events
     }
 }
 
