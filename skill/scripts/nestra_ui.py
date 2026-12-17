@@ -61,6 +61,7 @@ import nestra_auth as na  # noqa: E402
 import nestra_chat as nc  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
 import nestra_ideas as ni  # noqa: E402
+import nestra_interventions as interventions  # noqa: E402
 import nestra_push as np  # noqa: E402
 import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
@@ -3371,6 +3372,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
         self.chat_store = nc.ChatDraftStore(self.device_store.auth_dir)
         self.idea_store = ni.IdeaStore(self.device_store.auth_dir)
+        self.intervention_store = interventions.InterventionStore(self.device_store.auth_dir)
         self.push_manager = np.PushManager(self.device_store.auth_dir)
         self.push_store = np.PushStore(self.device_store.auth_dir)
         self.public_origins = tuple(
@@ -3808,6 +3810,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"node_id": self.server.node_id, "run_key": parts[3], "messages": hist}, ctx=ctx)
                 return
 
+            if path in ("/api/v1/interventions", "/api/v1/interventions/patterns"):
+                self._handle_interventions(path, query)
+                return
+
             # All other read endpoints require `read` scope (or loopback owner).
             ctx = self._authorize(method="GET", path=path, required_scope="read")
             if ctx is None:
@@ -4052,22 +4058,71 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             raise ValueError("thread_project_mismatch")
         return project
 
-    def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
+    def _authorize_private(self, path: str) -> ng.GatewayContext | None:
+        """Require credentials even on loopback and pin writes to this exact Origin."""
         mutate = self.command == "POST"
-        # Unlike the public loopback shell, transcripts always require credentials.
+        # Unlike the public loopback shell, private records always require credentials.
         # Report absent credentials consistently before the gateway's POST CSRF check.
         if not self.headers.get("Authorization") and not self.headers.get("X-Nestra-CSRF"):
             self._send_json(401, {"error": "authentication_required"})
-            return
+            return None
         ctx = self._authorize(method=self.command, path=path, required_scope="chat" if mutate else "read")
         if ctx is None:
-            return
+            return None
         principal = ctx.principal
         if principal is None or (principal.is_loopback_owner and not hmac.compare_digest(
             self.headers.get("X-Nestra-CSRF", ""), self.server.csrf_token
         )):
             self._send_json(401, {"error": "authentication_required"}, ctx=ctx)
+            return None
+        if not mutate:
+            return ctx
+        host = ctx.canonical_host
+        host = f"[{host}]" if ":" in host else host
+        scheme = "https" if ctx.is_public_host else "http"
+        explicit = f"{scheme}://{host}:{ctx.effective_host_port}"
+        expected = ng.normalize_origin(explicit, allow_http_loopback=True)
+        origin = self.headers.get("Origin", "").strip().lower()
+        if origin not in (expected, explicit):
+            self._send_json(403, {"error": "forbidden_origin"}, ctx=ctx)
+            return None
+        return ctx
+
+    def _handle_interventions(self, path: str, query: dict[str, list[str]]) -> None:
+        ctx = self._authorize_private(path)
+        if ctx is None:
             return
+        store = self.server.intervention_store
+        payload = {"node_id": self.server.node_id}
+        if self.command == "POST":
+            body = self._read_json_body(ctx)
+            if body is None:
+                return
+            project = self._thread_project(body.get("project_id"))
+            if not project:
+                raise ValueError("project_id is required")
+            ideas = store.propose_automation_ideas(
+                self.server.idea_store, project_id=project["project_id"], project_uid=project["project_uid"],
+                min_occurrences=body.get("min_occurrences", 2),
+            )
+            payload.update(project_id=project["project_id"], ideas=ideas, created=len(ideas))
+        else:
+            project_id = query.get("project_id", [None])[0]
+            if path.endswith("/patterns"):
+                payload.update(store.analyze_patterns(project_id))
+            else:
+                limit = int(query.get("limit", ["100"])[0])
+                if not 1 <= limit <= 1000:
+                    raise ValueError("limit must be between 1 and 1000")
+                payload["interventions"] = store.list_entries(limit, project_id, query.get("category", [None])[0])
+        self._send_json(200, payload, ctx=ctx)
+
+    def _handle_chat_threads(self, path: str, tail: list[str]) -> None:
+        mutate = self.command == "POST"
+        ctx = self._authorize_private(path)
+        if ctx is None:
+            return
+        principal = ctx.principal
         store = self.server.chat_store
         node_id = self.server.node_id
         if not mutate:
@@ -4080,17 +4135,6 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "not_found"}, ctx=ctx)
             return
 
-        # Native chat clients also pin Origin. A missing or different allowlisted
-        # origin cannot authorize a mutation on this node.
-        host = ctx.canonical_host
-        host = f"[{host}]" if ":" in host else host
-        scheme = "https" if ctx.is_public_host else "http"
-        explicit = f"{scheme}://{host}:{ctx.effective_host_port}"
-        expected = ng.normalize_origin(explicit, allow_http_loopback=True)
-        origin = self.headers.get("Origin", "").strip().lower()
-        if origin not in (expected, explicit):
-            self._send_json(403, {"error": "forbidden_origin"}, ctx=ctx)
-            return
         body = self._read_json_body(ctx)
         if body is None:
             return
@@ -4333,6 +4377,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         )
                 is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
                 self._send_json(201, nc.ChatAndDraftStore.public_draft_view(draft, include_paths=is_owner), ctx=ctx)
+                return
+
+            if path == "/api/v1/interventions/propose-ideas":
+                self._handle_interventions(path, {})
                 return
 
             # Idea Hive capture & read-only Explore (`chat` scope — NEVER executes or approves!).
@@ -4876,6 +4924,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_push.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_push.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    p_int = sub.add_parser("interventions", help="Record manual steps and analyze recurring friction.")
+    actions = p_int.add_subparsers(dest="action", required=True)
+    for action in ("list", "analyze", "record"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--auth-dir", default="", help="Auth store directory.")
+        cmd.add_argument("--project", "--project-id", dest="project", help="Project ID.")
+        cmd.add_argument("--json", action="store_true", help="Emit JSON output.")
+        if action != "analyze":
+            cmd.add_argument("--category", choices=interventions.CATEGORIES, required=action == "record")
+        if action == "list":
+            cmd.add_argument("--limit", type=int, default=100)
+        if action == "record":
+            cmd.add_argument("--what", "--what-user-did", required=True)
+            cmd.add_argument("--why", "--why-needed", required=True)
+            cmd.add_argument("--task-summary", default="")
+            cmd.add_argument("--run-id")
+            cmd.add_argument("--milestone")
+            cmd.add_argument("--session", type=int)
+            cmd.add_argument("--automatable", action=argparse.BooleanOptionalAction, default=None)
+
     p_idea = sub.add_parser("idea", help="Manage project-scoped Idea Hive notes (pre-decision memory; never auto-runs).")
     p_idea.add_argument(
         "action",
@@ -5035,6 +5103,40 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"ok": True, "ref": args.ref, "provider": provider.name}))
             else:
                 print(f"Stored secret reference '{args.ref}' in {provider.name}.")
+            return 0
+
+        if args.command == "interventions":
+            ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
+            store = interventions.InterventionStore(ad)
+            if args.action == "analyze":
+                report = store.analyze_patterns(args.project)
+                if args.json:
+                    print(json.dumps(report, indent=2, ensure_ascii=False))
+                else:
+                    for group, patterns in report.items():
+                        print(group.replace("_", " ").capitalize())
+                        for pattern in patterns:
+                            print(f"  {pattern['count']}× [{pattern['category']}] {pattern['why_needed']}")
+                            if pattern.get("suggested_automation"):
+                                print(f"    {pattern['suggested_automation']}")
+                return 0
+            if args.action == "record":
+                project = ng.ProjectRegistry(ad).get(args.project) if args.project else None
+                entry = store.record(
+                    args.category, args.what, args.why, source="cli", task_summary=args.task_summary,
+                    run_id=args.run_id, milestone=args.milestone, session=args.session,
+                    project_id=args.project, project_uid=project["project_uid"] if project else None,
+                    automatable=args.automatable,
+                )
+                rows = [entry]
+            else:
+                rows = store.list_entries(args.limit, args.project, args.category)
+            if args.json:
+                result = {"intervention": rows[0]} if args.action == "record" else {"interventions": rows}
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            else:
+                for row in rows:
+                    print(f"{row['ts']} [{row['category']}] {row['what_user_did']} — {row['why_needed']}")
             return 0
 
         if args.command == "idea":

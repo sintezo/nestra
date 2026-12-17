@@ -117,7 +117,7 @@ class IdeaStore:
     def add_idea(
         self, *, project_uid: str, text: str, kind: str = "idea", why: str = "",
         source: dict[str, Any] | None = None, event_id: str | None = None,
-        redactor: ns.RedactionGuard | None = None,
+        redactor: ns.RedactionGuard | None = None, as_candidate: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         guard = redactor or ns.RedactionGuard()
         with self._locked(project_uid) as (path, data):
@@ -153,7 +153,7 @@ class IdeaStore:
                 key = "idea_" + secrets.token_hex(4)
             idea = {
                 "id": key, "project_uid": project_uid, "kind": kind, "text": text, "why": why,
-                "source": origin, "sources": [occurrence], "state": "captured",
+                "source": origin, "sources": [occurrence], "state": "candidate" if as_candidate else "captured",
                 "candidate_version": None, "candidate_note": "", "linked_draft_ids": [],
                 "occurrences": 1, "created_at": now, "updated_at": now, "revision": 1,
             }
