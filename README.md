@@ -418,9 +418,11 @@ python3 benchmarks/profile_eval.py --json
 - **Four versioned SHA-256 artifacts (`capture.json → baseline.json → target.json → roadmap.json`) + `delta.json`:** project-agnostic manifest importer across Light/Dark/viewport/states, 6 anchored behavioral dimensions (`BROKEN | FUNCTIONAL_GENERIC | COHESIVE | CRAFT`, zero vanity global 1–10 score), explicit `measurement / observation / hypothesis`, `strengths[]` & `preserve[]`.
 - **Two visually & structurally distinct rendered prototypes** before locking `target.json`, plus a 3-wave structural-first roadmap (rejecting cosmetic-only Wave 1 patches and failing closed when the partner model is unavailable) compiled directly into a hash-bound `plan.json` (`product_upgrade`).
 - **Blind randomized BEFORE vs AFTER comparison packs (`nestra product blind-pack` / `delta`)** with explicit `LEAP | TIE_NO_LEAP | REGRESSION | UNVERIFIED` verdicts, Tier 1 owner blind vote, and Tier 2 external human panel support (`external_human_panel: "UNVERIFIED"` until votes are imported).
+- **v0.18.1 — Research Gate, Structural Fingerprinting & 5-Axis Anti-AI-Slop Enforcement:** adds mandatory `research.json` (`nestra product validate-research`, `>=2` distinct reference hosts, artifact SHA-256 provenance, `sacred_cows_removed[]`, `bespoke_signature_object`), 5-projection `journey_structure` fingerprinting (collapsing visual costume-skins over the same form into 1 hash), `target.json` `schema_version: 2` (5 independent gates including real WCAG 2.2 sRGB contrast math & dragging-movement alternatives), and immutable `product_upgrade.research_sha256` binding in compiled plans and Morning Digest.
 
 ```bash
 nestra product capture --dir <captures_dir> --baseline-id base-1 --commit HEAD --platform ios --out capture.json
+nestra product validate-research --research research.json --baseline baseline.json --json
 python3 benchmarks/product_upgrade_eval.py --json
 ```
 
@@ -478,8 +480,8 @@ nestra/
 │   └── scripts/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── nestra_profiles.py    # v0.17.0 orthogonal Quality Profiles (engineering + product), one-way diff escalation & verdicts
-│       ├── nestra_baseline.py    # v0.18.0 Product Baseline importer, 6-dim rubric, blind compare pack & delta evaluator
-│       ├── nestra_roadmap.py     # v0.18.0 Target aspiration, 2-direction prototypes, 3-wave roadmap & plan compiler
+│       ├── nestra_baseline.py    # v0.18/v0.18.1 Product Baseline, 5-projection structural fingerprint, WCAG 2.2 & delta
+│       ├── nestra_roadmap.py     # v0.18/v0.18.1 Research Gate, Target v2 (5-axis gates), 3-wave roadmap & plan compiler
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks

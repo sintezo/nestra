@@ -21,14 +21,15 @@ def digest(obj: dict) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")).hexdigest()
 
 
-def example_documents() -> dict:
+def example_documents(platform: str = "ios") -> dict:
+    viewport = [1280, 800] if platform == "web" else [390, 844]
     capture = baseline_mod.validate_capture({
         "schema_version": 1,
         "baseline_id": "review-01",
-        "subject": {"commit": "abc1234", "build_sha256": "1" * 64, "fixture_sha256": "2" * 64, "platform": "ios"},
+        "subject": {"commit": "abc1234", "build_sha256": "1" * 64, "fixture_sha256": "2" * 64, "platform": platform},
         "journeys": [{"id": "review", "user_goal": "Approve plan", "variants": [
-            {"theme": "light", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "a" * 64}]},
-            {"theme": "dark", "viewport": [390, 844], "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "b" * 64}]},
+            {"theme": "light", "viewport": viewport, "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "a" * 64}]},
+            {"theme": "dark", "viewport": viewport, "text_scale": 1.0, "steps": [{"id": "s1", "frame_sha256": "b" * 64}]},
         ]}],
     })
     baseline = baseline_mod.validate_baseline({
@@ -88,6 +89,124 @@ def example_documents() -> dict:
     }
     plan_source = {**binding, "target_sha256": digest(target), "initiatives": [slice_one, rollout]}
     return {"baseline": baseline, "target": target, "roadmap": plan_source}
+
+
+def example_v2_documents(platform: str = "web") -> dict:
+    """Synthetic reference artifacts and platform-specific review journeys."""
+    docs = example_documents(platform)
+    web = platform == "web"
+    baseline = docs["baseline"] = baseline_mod.validate_baseline({
+        **docs["baseline"],
+        "journey_structure": {
+            "navigation": {"pattern": "top_nav" if web else "tab_bar", "entry_points": ["queue"]},
+            "steps": ["overview", "inspect", "confirm", "decide"],
+            "primary_object": {"kind": "form", "canvas_dominant": False},
+            "visible_fields": {"primary": ["amount", "request"], "disclosed": ["history"]},
+            "primary_actions": ["approve", "reject"],
+        },
+    })
+    binding = {"baseline_id": baseline["baseline_id"], "baseline_sha256": digest(baseline)}
+    alternative = "Previous and Next revision buttons with keyboard and screen reader support"
+    research = docs["research"] = {
+        **binding, "schema_version": 1,
+        "references": [
+            {"id": "inbox", "title": "Split inbox", "url": "https://inbox.example/review",
+             "artifact_sha256": "c" * 64, "finding_ids": ["F1"],
+             "grammar": {"hierarchy": "Pending first", "navigation": "Queue beside detail",
+                         "interaction": "Select a row", "state_transition": "Advance after approval"},
+             "adopt": "Keep queue position", "reject": "Auto-advance on accidental tap"},
+            {"id": "diff", "title": "Revision viewer", "url": "https://diff.example/history",
+             "artifact_sha256": "d" * 64, "finding_ids": ["F2"],
+             "grammar": {"hierarchy": "Changed fields first", "navigation": "Inline revision rail",
+                         "interaction": "Drag between versions", "state_transition": "Update changed fields"},
+             "adopt": "Inline comparisons", "reject": "Drag-only controls"},
+        ],
+        "vision": {
+            "product_thesis": "Compare changes where approval happens",
+            "emotional_job": "Feel certain which revision will ship",
+            "anti_costume_check": "Can the reviewer compare without opening another tab?",
+            "sacred_cows_removed": [{"item": "History tab", "projection": "navigation",
+                                     "reason": "Switching tabs loses the selected request"}],
+            "bespoke_signature_object": {"name": "Revision rail", "object": "Selected revision pair",
+                                         "gesture": "Drag to compare", "data_binding": "Request revision IDs",
+                                         "accessible_alternative": alternative},
+        },
+    }
+    target, source = docs["target"], docs["roadmap"]
+    target.update(binding, schema_version=2, research_sha256=digest(research))
+    if not web:
+        target["direction_prototypes"][0].update(title="Queue drawer", structural_thesis="Keep the queue one tap away")
+        target["visual_system"]["surfaces"] = "Review sheet and queue drawer"
+        target["chosen_rationale"] = "Keep the selected revision in view when checking the queue."
+        source["initiatives"][0]["structural_change"] = "Move the queue into a drawer beside the revision sheet"
+    for proto in target["direction_prototypes"]:
+        split = proto["id"] == "split"
+        pattern = ("split_view" if web else "drawer") if split else "single_canvas"
+        proto["journey_structure"] = {
+            "navigation": {"pattern": pattern, "entry_points": ["history", "queue"]},
+            "steps": ["compare", "decide"] if split else ["inspect", "decide"],
+            "primary_object": {"kind": "comparison_seam" if split else "document", "canvas_dominant": True},
+            "visible_fields": {"primary": ["amount", "history", "request"], "disclosed": []},
+            "primary_actions": ["approve", "reject"] if split else ["approve", "inspect", "reject"],
+        }
+        proto["contrast_pairs"] = [
+            {"role": "body", "theme": "light", "fg": "#222", "bg": "#FFF"},
+            {"role": "body", "theme": "dark", "fg": "#EEE", "bg": "#111"},
+        ]
+        proto["accessible_alternative"] = alternative
+        proto["buildability"] = {
+            "data_source": "Request revision history",
+            "implementation_mechanism": "CSS grid and range input" if web else "SwiftUI drawer and slider",
+            "fallback_when_missing": "Show current revision with comparison disabled",
+            "behavior_test": "Select a prior revision and verify the displayed amount changes",
+        }
+    source.update(binding, target_sha256=digest(target))
+    source["initiatives"][0]["changed_projections"] = ["navigation", "primary_object", "steps"]
+    source["initiatives"][1]["changed_projections"] = ["visible_fields"]
+    return docs
+
+
+def v2_checks() -> dict:
+    checks = {}
+    docs = example_v2_documents("web")
+    for platform, fixture in (("web", docs), ("ios", example_v2_documents("ios"))):
+        plan = roadmap.compile_roadmap_to_plan(**fixture, goal="Compare revisions",
+                                              default_check=["python3", "-m", "unittest"])
+        checks[f"v2_{platform}_compiled"] = all(
+            plan["product_upgrade"].get(f"{key}_sha256") == digest(doc) for key, doc in fixture.items()
+        )
+
+    baseline, research, target = docs["baseline"], docs["research"], docs["target"]
+    first, second = target["direction_prototypes"]
+    structure = first["journey_structure"]
+
+    # Validate mutations directly so stale downstream hashes cannot count as gate failures.
+    def bad_direction(**changes):
+        edited = dict(target, direction_prototypes=[first, {**second, **changes}])
+        return rejected(lambda: roadmap.validate_target(edited, baseline=baseline, research=research))
+
+    checks["color_only_skin_rejected"] = bad_direction(journey_structure=baseline["journey_structure"],
+                                                       accent_color="#FF0")
+    renamed = [dict(id=f"new-{i}", role=role) for i, role in enumerate(structure["steps"])]
+    checks["renamed_step_ids_rejected"] = bad_direction(journey_structure=dict(structure, steps=renamed))
+    checks["reordered_sets_rejected"] = bad_direction(journey_structure=dict(
+        structure, primary_actions=structure["primary_actions"][::-1],
+        navigation=dict(structure["navigation"], entry_points=structure["navigation"]["entry_points"][::-1]),
+        visible_fields=dict(structure["visible_fields"], primary=structure["visible_fields"]["primary"][::-1]),
+    ))
+    removal = dict(research["vision"]["sacred_cows_removed"][0], projection="primary_actions")
+    fake = dict(research, vision=dict(research["vision"], sacred_cows_removed=[removal]))
+    checks["fake_removal_rejected"] = rejected(lambda: roadmap.validate_target(
+        dict(target, research_sha256=digest(fake)), baseline=baseline, research=fake))
+    checks["tampered_research_sha_rejected"] = rejected(lambda: roadmap.validate_target(
+        dict(target, research_sha256="0" * 64), baseline=baseline, research=research))
+    light, dark = second["contrast_pairs"]
+    checks["low_contrast_rejected"] = bad_direction(contrast_pairs=[dict(light, fg="#BBB"), dark])
+    checks["missing_drag_alternative_rejected"] = bad_direction(accessible_alternative="")
+    docs["roadmap"]["initiatives"][0]["structural_change"] = "Zmień wyłącznie kolor tego samego formularza"
+    checks["polish_cosmetic_only_rejected"] = rejected(lambda: roadmap.compile_roadmap_to_plan(
+        **docs, goal="Compare revisions", default_check=["python3", "-m", "unittest"]))
+    return checks
 
 
 def rejected(func, error=ValueError) -> bool:
@@ -201,6 +320,7 @@ def evaluate() -> dict:
         "tampered_baseline_rejected": rejected(lambda: compile_plan(baseline=dict(docs["baseline"], strengths=["Altered"]))),
         "tampered_target_rejected": rejected(lambda: compile_plan(target=dict(target, product_promise="Altered"))),
         "calibration_round_trip": calibration_probe(),
+        **v2_checks(),
     }
     return {"checks": checks, "overall_ok": all(checks.values())}
 

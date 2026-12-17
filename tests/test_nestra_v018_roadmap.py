@@ -18,7 +18,7 @@ sys.path.insert(0, str(BENCHMARK.parent))
 import calibrate
 import nestra_roadmap as rm
 from nestra_run import normalize_and_validate_plan
-from product_upgrade_eval import digest, example_documents
+from product_upgrade_eval import digest, example_documents, example_v2_documents
 
 
 class Documents(unittest.TestCase):
@@ -242,6 +242,210 @@ class PlanTests(Documents):
             self.assertNotIn("pixels", json.dumps(idea))
             self.assertLessEqual(max(map(len, idea.values())), 1024)
         self.assertEqual(rm.export_initiatives_to_idea_hive_payload(self.roadmap, version="next")[0]["candidate_version"], "next")
+
+
+class VisionTests(Documents):
+    def setUp(self):
+        self.docs = example_v2_documents()
+        self.target, self.research = self.docs["target"], self.docs["research"]
+        self.baseline, self.roadmap = self.docs["baseline"], self.docs["roadmap"]
+        self.chosen, self.other = self.target["direction_prototypes"]
+        self.refs = self.research["references"]
+        self.vision = self.research["vision"]
+
+    def validate(self):
+        return rm.validate_target(self.target, baseline=self.baseline, research=self.research)
+
+    def test_research_normalization_and_hash_binding(self):
+        canonical = copy.deepcopy(self.research)
+        self.refs[0].update(title=" Split inbox ", artifact_sha256="C" * 64)
+        self.vision["product_thesis"] += " "
+        before = copy.deepcopy(self.docs)
+        normalized = rm.validate_research(self.research, baseline=self.baseline)
+        self.assertEqual(normalized, canonical)
+        self.assertEqual(rm.validate_research(normalized), normalized)
+        self.assertEqual(self.compile()["product_upgrade"]["research_sha256"], digest(canonical))
+        self.assertEqual(self.docs, before)
+
+    def test_research_requires_every_field_and_valid_vision(self):
+        for obj in (self.research, self.refs[0], self.refs[0]["grammar"], self.vision,
+                    self.vision["sacred_cows_removed"][0], self.vision["bespoke_signature_object"]):
+            for key, value in list(obj.items()):
+                with self.subTest(key=key):
+                    del obj[key]
+                    with self.assertRaises(ValueError):
+                        rm.validate_research(self.research)
+                    obj[key] = value
+        for obj, key, bad in [
+            (self.research, "schema_version", True), (self.research, "schema_version", 2),
+            (self.research, "baseline_sha256", "A" * 64), (self.research, "references", self.refs[:1]),
+            (self.refs[0], "finding_ids", []), (self.refs[0], "finding_ids", [" "]),
+            (self.refs[0]["grammar"], "interaction", 42), (self.refs[0], "reject", " "),
+            (self.vision, "sacred_cows_removed", []), (self.vision, "emotional_job", " "),
+            (self.vision["sacred_cows_removed"][0], "projection", "palette"),
+            (self.vision["bespoke_signature_object"], "accessible_alternative", ""),
+        ]:
+            with self.subTest(key=key, bad=bad):
+                original, obj[key] = obj[key], bad
+                with self.assertRaises(ValueError):
+                    rm.validate_research(self.research)
+                obj[key] = original
+
+    def test_references_require_distinct_artifacts_hosts_and_ids(self):
+        first, second = self.refs
+        for key, bad in [
+            ("id", first["id"]), ("id", " space"), ("id", "space "),
+            ("artifact_sha256", first["artifact_sha256"].upper()), ("artifact_sha256", "x" * 64),
+            ("url", "http://INBOX.example.:8080/other"), ("url", "https://diff.example@inbox.example/"),
+            ("url", "ftp://diff.example"), ("url", "https:///empty"), ("url", "https://."),
+            ("url", "https://bad host/path"), ("url", "http://[invalid"), ("url", "https://diff.example:bad"),
+        ]:
+            edited = dict(self.research, references=[first, dict(second, **{key: bad})])
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                rm.validate_research(edited)
+        third = dict(first, id="preview", artifact_sha256="e" * 64)
+        rm.validate_research(dict(self.research, references=[first, second, third]))
+
+    def test_research_checks_baseline_identity_and_all_findings(self):
+        for key, bad in (("baseline_id", "other"), ("baseline_sha256", "0" * 64)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                rm.validate_research({**self.research, key: bad}, baseline=self.baseline)
+        self.refs[1]["finding_ids"].append("missing")
+        rm.validate_research(self.research)
+        with self.assertRaisesRegex(ValueError, "finding_ids"):
+            rm.validate_research(self.research, baseline=self.baseline)
+
+    def test_v2_requires_bound_sources_and_all_target_fields(self):
+        self.assertEqual(self.validate(), self.target)
+        for args in ({}, {"research": self.research}, {"baseline": self.baseline}):
+            with self.subTest(args=list(args)), self.assertRaisesRegex(ValueError, "baseline and research"):
+                rm.validate_target(self.target, **args)
+        for obj in (self.target, self.other, self.other["buildability"]):
+            for key, value in list(obj.items()):
+                with self.subTest(key=key):
+                    del obj[key]
+                    with self.assertRaises(ValueError):
+                        self.validate()
+                    obj[key] = value
+        del self.baseline["journey_structure"]
+        with self.assertRaisesRegex(ValueError, "journey_structure"):
+            self.validate()
+
+    def test_each_direction_needs_two_changes_and_a_top_three_change(self):
+        base = self.baseline["journey_structure"]
+        new = self.other["journey_structure"]
+        for keys in ((), ("navigation",), ("visible_fields", "primary_actions")):
+            self.other["journey_structure"] = {**base, **{k: new[k] for k in keys}}
+            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "two projections"):
+                self.validate()
+        self.other["journey_structure"] = dict(base, steps=new["steps"], primary_actions=new["primary_actions"])
+        self.validate()
+
+    def test_fingerprints_compare_nonadjacent_directions_after_normalization(self):
+        clone = copy.deepcopy(self.chosen)
+        clone.update(id="clone", structural_thesis="Different title", frame_sha256="f" * 64)
+        self.target["direction_prototypes"].append(clone)
+        structure = clone["journey_structure"]
+        structure["steps"] = [{"role": role, "id": str(i)} for i, role in enumerate(structure["steps"])]
+        structure["visible_fields"]["primary"].reverse()
+        structure["primary_actions"].reverse()
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
+            self.validate()
+
+    def test_every_removal_must_match_chosen_direction(self):
+        self.vision["sacred_cows_removed"].append(
+            {"item": "Fixed actions", "projection": "primary_actions", "reason": "Allow inspection"})
+        self.target["research_sha256"] = digest(self.research)
+        with self.assertRaisesRegex(ValueError, "sacred_cows_removed.*primary_actions"):
+            self.validate()
+        self.target["chosen_direction_id"] = self.other["id"]
+        self.validate()
+
+    def test_accessibility_and_buildability_even_on_unchosen_prototype(self):
+        for obj, key, bad, error in [
+            (self.other, "contrast_pairs", self.other["contrast_pairs"][:1], "dark"),
+            (self.other["contrast_pairs"][1], "fg", "#222", "WCAG"),
+            (self.other, "accessible_alternative", " ", "accessible_alternative"),
+            *((self.other["buildability"], key, "", key) for key in self.other["buildability"]),
+        ]:
+            with self.subTest(key=key):
+                original, obj[key] = obj[key], bad
+                with self.assertRaisesRegex(ValueError, error):
+                    self.validate()
+                obj[key] = original
+
+    def test_every_initiative_bound_to_chosen_changes_before_selection(self):
+        args = dict(target=self.target, baseline=self.baseline, research=self.research)
+        self.assertEqual(rm.validate_roadmap(self.roadmap, **args), self.roadmap)
+        rollout = self.roadmap["initiatives"][1]
+        for claims in (None, [], [" "], ["palette"], ["steps", "primary_actions"]):
+            if claims is None:
+                del rollout["changed_projections"]
+            else:
+                rollout["changed_projections"] = claims
+            with self.subTest(claims=claims):
+                with self.assertRaisesRegex(ValueError, "changed_projections"):
+                    rm.validate_roadmap(self.roadmap, **args)
+                with self.assertRaisesRegex(ValueError, "changed_projections"):
+                    self.compile(wave=1)
+
+    def test_polish_cosmetic_and_structural_clauses(self):
+        for change in (
+            "Zmień wyłącznie kolor tego samego formularza", "Zmień barwę ikony nawigacji",
+            "Podmień paletę bez zmiany układu", "Zmień czcionkę", "Dodaj obramowanie",
+            "Dodaj cień", "Więcej cieni", "Zaokrąglij rogi", "Zwiększ odstępy",
+            "Popraw marginesy", "Nowe tło", "Zmiana tła", "Przemalowanie panelu",
+            "Kosmetyczna poprawka", "Zmień motyw, nie zmieniaj nawigacji",
+        ):
+            with self.subTest(change=change):
+                self.assertTrue(rm.is_cosmetic_only_change(change))
+        for change in ("Połącz dwa formularze i zmień kolor", "Nowa paleta oraz uproszczenie nawigacji",
+                       "Usuń krok potwierdzenia, popraw odstępy", "Przebuduj układ i dodaj cień"):
+            with self.subTest(change=change):
+                self.assertFalse(rm.is_cosmetic_only_change(change))
+
+    def test_compiler_checks_each_link_and_retains_v1_optional_research(self):
+        for key, value, reason in [
+            ("research", None, "research"), ("baseline", dict(self.baseline, strengths=[]), "baseline_sha256"),
+            ("research", dict(self.research, baseline_id="other"), "baseline_id"),
+            ("research", dict(self.research, vision=dict(self.vision, product_thesis="Other")), "research_sha256"),
+            ("target", dict(self.target, research_sha256="0" * 64), "research_sha256"),
+            ("target", dict(self.target, baseline_id="other"), "baseline_id"),
+            ("target", dict(self.target, product_promise="Other"), "target_sha256"),
+            ("roadmap", dict(self.roadmap, baseline_sha256="0" * 64), "baseline_sha256"),
+        ]:
+            with self.subTest(key=key, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.compile(**{key: value})
+        legacy = example_documents()
+        self.assertNotIn("research_sha256", self.compile(**legacy, research=None)["product_upgrade"])
+        research = dict(self.research, baseline_sha256=digest(legacy["baseline"]))
+        self.assertEqual(self.compile(**legacy, research=research)["product_upgrade"]["research_sha256"], digest(research))
+
+    def test_cli_research_to_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def cli(*args, expected=0):
+                result = subprocess.run([sys.executable, str(SCRIPT_DIR / "nestra_roadmap.py"), *args],
+                                        cwd=tmp, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                return json.loads(result.stdout) if not expected else result.stderr
+
+            for key, doc in self.docs.items():
+                Path(tmp, key).write_text(json.dumps(doc), encoding="utf-8")
+            inputs = ["--research", "research"]
+            self.assertEqual(cli("validate-research", *inputs, "--json"), self.research)
+            inputs += ["--baseline", "baseline"]
+            self.assertEqual(cli("validate-research", *inputs, "--json"), self.research)
+            inputs += ["--target", "target"]
+            self.assertEqual(cli("validate-target", *inputs, "--json"), self.target)
+            inputs += ["--roadmap", "roadmap"]
+            self.assertEqual(cli("validate-roadmap", *inputs, "--json"), self.roadmap)
+            inputs += ["--goal", "Review in context", "--default-check", '["python3","-m","unittest"]']
+            self.assertEqual(cli("compile-plan", *inputs), self.compile())
+            self.assertIn("research", cli("compile-plan", *inputs[2:], expected=2))
+            self.refs[0]["adopt"] = "Altered"
+            Path(tmp, "research").write_text(json.dumps(self.research), encoding="utf-8")
+            self.assertIn("research_sha256", cli("compile-plan", *inputs, expected=2))
 
 
 class UpgradeCalibrationTests(unittest.TestCase):

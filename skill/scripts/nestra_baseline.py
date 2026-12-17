@@ -52,7 +52,86 @@ REQUIRED_THEMES: tuple[str, ...] = ("light", "dark")
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_STRUCT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _BLIND_LABELS: tuple[str, ...] = ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta")
+
+JOURNEY_PROJECTIONS: tuple[str, ...] = (
+    "navigation",
+    "steps",
+    "primary_object",
+    "visible_fields",
+    "primary_actions",
+)
+TOP3_PROJECTIONS: tuple[str, ...] = ("navigation", "steps", "primary_object")
+
+NAVIGATION_PATTERNS: tuple[str, ...] = (
+    "tab_bar",
+    "stack",
+    "sidebar",
+    "top_nav",
+    "single_canvas",
+    "split_view",
+    "command_palette",
+    "wizard_linear",
+    "drawer",
+    "hybrid",
+)
+
+STEP_ROLES: tuple[str, ...] = (
+    "entry",
+    "overview",
+    "triage",
+    "inspect",
+    "compare",
+    "compose",
+    "configure",
+    "decide",
+    "confirm",
+    "execute",
+    "monitor",
+    "recover",
+    "empty",
+    "error",
+    "complete",
+)
+
+PRIMARY_OBJECT_KINDS: tuple[str, ...] = (
+    "form",
+    "table_list",
+    "card_feed",
+    "visual_artifact",
+    "comparison_seam",
+    "canvas",
+    "timeline",
+    "document",
+    "conversation",
+    "media_player",
+    "map",
+    "dashboard",
+    "metric_dial",
+)
+
+ACTION_VERBS: tuple[str, ...] = (
+    "approve",
+    "reject",
+    "compare",
+    "steer",
+    "create",
+    "edit",
+    "delete",
+    "filter",
+    "search",
+    "navigate",
+    "inspect",
+    "configure",
+    "share",
+    "export",
+    "retry",
+    "pause",
+    "resume",
+    "undo",
+)
 
 
 def canonical_sha256(obj: Any) -> str:
@@ -582,7 +661,227 @@ def validate_baseline(data: Any, *, capture: dict[str, Any] | None = None) -> di
         out["ux_metrics"] = dict(data["ux_metrics"])
     if isinstance(data.get("glass_ceiling"), str) and data["glass_ceiling"].strip():
         out["glass_ceiling"] = data["glass_ceiling"].strip()
+    if "journey_structure" in data and data.get("journey_structure") is not None:
+        out["journey_structure"] = validate_journey_structure(data["journey_structure"])
     return out
+
+
+# ---------------------------------------------------------------------------
+# 2b. v0.18.1 — Structural Fingerprint (5 normalized projections) & WCAG 2.2
+# ---------------------------------------------------------------------------
+
+def _norm_struct_token(value: Any, field: str) -> str:
+    raw = _require_str(value, field).lower()
+    norm = re.sub(r"[\s\-/]+", "_", raw).strip("_")
+    if not _STRUCT_TOKEN_RE.match(norm):
+        raise ValueError(f"{field} contains invalid token: {value!r}")
+    return norm
+
+
+def _norm_token_set(values: Any, field: str, *, minimum: int = 0) -> list[str]:
+    if not isinstance(values, list):
+        raise ValueError(f"{field} must be a list of strings")
+    out = sorted({_norm_struct_token(v, field) for v in values})
+    if len(out) < minimum:
+        raise ValueError(f"{field} must contain at least {minimum} unique entries")
+    return out
+
+
+def validate_journey_structure(raw: Any) -> dict[str, Any]:
+    """Validate and normalize a 5-projection structural model of a product journey.
+
+    Projections:
+      1. navigation      — controlled pattern + sorted unique entry_points
+      2. steps           — semantically ORDERED list of controlled step roles (ignores step IDs/labels)
+      3. primary_object  — controlled kind + strict boolean canvas_dominant
+      4. visible_fields  — disjoint sorted sets: primary (len>=1) vs disclosed (len>=0)
+      5. primary_actions — sorted unique set of controlled semantic action verbs
+
+    Cosmetic tokens (colors, fonts, labels, IDs, themes) are excluded so visual
+    costume-skinning of the same form hashes to the exact same structural fingerprint.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("journey_structure must be a JSON object")
+    required = set(JOURNEY_PROJECTIONS)
+    missing = [k for k in JOURNEY_PROJECTIONS if k not in raw]
+    extra = [k for k in raw if k not in required]
+    if missing or extra:
+        raise ValueError(f"journey_structure keys mismatch (missing={missing}, extra={extra})")
+
+    # 1. navigation
+    nav = raw["navigation"]
+    if not isinstance(nav, dict):
+        raise ValueError("journey_structure.navigation must be an object")
+    nav_pattern = _require_str(nav.get("pattern"), "journey_structure.navigation.pattern").lower()
+    if nav_pattern not in NAVIGATION_PATTERNS:
+        raise ValueError(
+            f"journey_structure.navigation.pattern must be one of {NAVIGATION_PATTERNS}, got {nav_pattern!r}"
+        )
+    entry_points = _norm_token_set(nav.get("entry_points"), "journey_structure.navigation.entry_points", minimum=1)
+
+    # 2. steps (semantic order preserved; cosmetic ids/labels ignored)
+    raw_steps = raw["steps"]
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise ValueError("journey_structure.steps must be a non-empty ordered list")
+    steps_norm: list[str] = []
+    for idx, step in enumerate(raw_steps):
+        if isinstance(step, str):
+            role = _require_str(step, f"journey_structure.steps[{idx}]").lower()
+        elif isinstance(step, dict):
+            role = _require_str(step.get("role"), f"journey_structure.steps[{idx}].role").lower()
+        else:
+            raise ValueError(f"journey_structure.steps[{idx}] must be a role string or object with 'role'")
+        if role not in STEP_ROLES:
+            raise ValueError(
+                f"journey_structure.steps[{idx}] role must be one of {STEP_ROLES}, got {role!r}"
+            )
+        steps_norm.append(role)
+
+    # 3. primary_object
+    po = raw["primary_object"]
+    if not isinstance(po, dict):
+        raise ValueError("journey_structure.primary_object must be an object")
+    po_kind = _require_str(po.get("kind"), "journey_structure.primary_object.kind").lower()
+    if po_kind not in PRIMARY_OBJECT_KINDS:
+        raise ValueError(
+            f"journey_structure.primary_object.kind must be one of {PRIMARY_OBJECT_KINDS}, got {po_kind!r}"
+        )
+    canvas_dominant = po.get("canvas_dominant")
+    if type(canvas_dominant) is not bool:
+        raise ValueError("journey_structure.primary_object.canvas_dominant must be a boolean")
+
+    # 4. visible_fields (disjoint sorted sets)
+    vf = raw["visible_fields"]
+    if not isinstance(vf, dict):
+        raise ValueError("journey_structure.visible_fields must be an object")
+    vf_primary = _norm_token_set(vf.get("primary"), "journey_structure.visible_fields.primary", minimum=1)
+    vf_disclosed = _norm_token_set(vf.get("disclosed", []), "journey_structure.visible_fields.disclosed", minimum=0)
+    overlap = sorted(set(vf_primary) & set(vf_disclosed))
+    if overlap:
+        raise ValueError(f"journey_structure.visible_fields overlap between primary and disclosed: {overlap}")
+
+    # 5. primary_actions (controlled sorted set)
+    raw_actions = raw["primary_actions"]
+    if not isinstance(raw_actions, list) or not raw_actions:
+        raise ValueError("journey_structure.primary_actions must be a non-empty list")
+    actions_set: set[str] = set()
+    for idx, act in enumerate(raw_actions):
+        verb = _require_str(act, f"journey_structure.primary_actions[{idx}]").lower()
+        if verb not in ACTION_VERBS:
+            raise ValueError(
+                f"journey_structure.primary_actions[{idx}] must be one of {ACTION_VERBS}, got {verb!r}"
+            )
+        actions_set.add(verb)
+    actions_norm = sorted(actions_set)
+
+    return {
+        "navigation": {"pattern": nav_pattern, "entry_points": entry_points},
+        "steps": steps_norm,
+        "primary_object": {"kind": po_kind, "canvas_dominant": canvas_dominant},
+        "visible_fields": {"primary": vf_primary, "disclosed": vf_disclosed},
+        "primary_actions": actions_norm,
+    }
+
+
+def journey_fingerprint(structure: Any) -> dict[str, Any]:
+    """Compute canonical SHA-256 fingerprint & per-projection hashes for a journey structure."""
+    norm = validate_journey_structure(structure)
+    return {
+        "sha256": canonical_sha256(norm),
+        "projections": {p: canonical_sha256(norm[p]) for p in JOURNEY_PROJECTIONS},
+        "normalized": norm,
+    }
+
+
+def compare_journey_structures(baseline_struct: Any, candidate_struct: Any) -> dict[str, Any]:
+    """Compare two journey structures across all 5 projections."""
+    fp_base = journey_fingerprint(baseline_struct)
+    fp_cand = journey_fingerprint(candidate_struct)
+    changed = [p for p in JOURNEY_PROJECTIONS if fp_base["projections"][p] != fp_cand["projections"][p]]
+    unchanged = [p for p in JOURNEY_PROJECTIONS if fp_base["projections"][p] == fp_cand["projections"][p]]
+    top3_changed = [p for p in TOP3_PROJECTIONS if p in changed]
+    return {
+        "baseline_sha256": fp_base["sha256"],
+        "candidate_sha256": fp_cand["sha256"],
+        "same_fingerprint": fp_base["sha256"] == fp_cand["sha256"],
+        "changed_projections": changed,
+        "unchanged_projections": unchanged,
+        "top3_changed": top3_changed,
+    }
+
+
+def _parse_hex_rgb(hex_color: Any) -> tuple[int, int, int]:
+    if not isinstance(hex_color, str) or not _HEX_COLOR_RE.match(hex_color.strip()):
+        raise ValueError(f"invalid sRGB hex color: {hex_color!r} (expected #RGB or #RRGGBB)")
+    h = hex_color.strip()[1:]
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _linearize_srgb(channel_8bit: int) -> float:
+    c = channel_8bit / 255.0
+    if c <= 0.04045:
+        return c / 12.92
+    return ((c + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.2 relative luminance (0.0 to 1.0) from an sRGB hex color."""
+    r, g, b = _parse_hex_rgb(hex_color)
+    return 0.2126 * _linearize_srgb(r) + 0.7152 * _linearize_srgb(g) + 0.0722 * _linearize_srgb(b)
+
+
+def wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Compute WCAG 2.2 contrast ratio between two sRGB hex colors (1.0 to 21.0)."""
+    l1 = relative_luminance(fg_hex)
+    l2 = relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def validate_contrast_pairs(pairs: Any, *, require_themes: tuple[str, ...] = REQUIRED_THEMES) -> list[dict[str, Any]]:
+    """Validate foreground/background contrast pairs against WCAG 2.2 AA thresholds (4.5 normal / 3.0 large)."""
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("contrast_pairs must be a non-empty list")
+    evaluated: list[dict[str, Any]] = []
+    seen_themes: set[str] = set()
+    for idx, item in enumerate(pairs):
+        if not isinstance(item, dict):
+            raise ValueError(f"contrast_pairs[{idx}] must be an object")
+        role = _require_str(item.get("role"), f"contrast_pairs[{idx}].role")
+        fg = _require_str(item.get("fg"), f"contrast_pairs[{idx}].fg")
+        bg = _require_str(item.get("bg"), f"contrast_pairs[{idx}].bg")
+        large = item.get("large", False)
+        if type(large) is not bool:
+            raise ValueError(f"contrast_pairs[{idx}].large must be a boolean")
+        theme = item.get("theme")
+        theme_norm: str | None = None
+        if theme is not None:
+            theme_norm = _require_str(theme, f"contrast_pairs[{idx}].theme").lower()
+            seen_themes.add(theme_norm)
+        ratio = wcag_contrast_ratio(fg, bg)
+        min_ratio = 3.0 if large else 4.5
+        if ratio < min_ratio:
+            raise ValueError(
+                f"contrast_pairs[{idx}] ({role}) failed WCAG 2.2 AA: {ratio:.2f}:1 < {min_ratio:.1f}:1 ({fg} on {bg})"
+            )
+        entry: dict[str, Any] = {
+            "role": role,
+            "fg": fg.upper(),
+            "bg": bg.upper(),
+            "large": large,
+            "ratio": round(ratio, 3),
+            "min_ratio": min_ratio,
+        }
+        if theme_norm is not None:
+            entry["theme"] = theme_norm
+        evaluated.append(entry)
+    if require_themes:
+        missing_themes = [t for t in require_themes if t not in seen_themes]
+        if missing_themes:
+            raise ValueError(f"contrast_pairs must cover required themes {list(require_themes)}; missing {missing_themes}")
+    return evaluated
 
 
 # ---------------------------------------------------------------------------
@@ -1033,13 +1332,13 @@ def main(argv: list[str] | None = None) -> int:
     p_dec.add_argument("--choice", required=True)
     p_dec.add_argument("--key", required=True, type=Path)
 
-    # Delegate roadmap/target subcommands cleanly to nestra_roadmap.py when available.
-    for rm_cmd in ("validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
+    # Delegate roadmap/target/research subcommands cleanly to nestra_roadmap.py when available.
+    for rm_cmd in ("validate-research", "validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
         sub.add_parser(rm_cmd, add_help=False, help=f"Forwarded to nestra_roadmap.py {rm_cmd}")
 
     args, extra = parser.parse_known_args(argv)
     try:
-        if args.subcommand in ("validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
+        if args.subcommand in ("validate-research", "validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
             import nestra_roadmap as nr_map
             return nr_map.main([args.subcommand, *extra])
         if extra:

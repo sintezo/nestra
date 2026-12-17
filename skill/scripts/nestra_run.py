@@ -429,10 +429,21 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
             raise ValueError("product_upgrade.baseline_id must be a non-empty string")
         pu_out["baseline_id"] = bid
         for hkey in ("baseline_sha256", "target_sha256", "roadmap_sha256"):
-            hval = str(raw_pu.get(hkey) or "").strip().lower()
+            raw_hval = raw_pu.get(hkey)
+            if not isinstance(raw_hval, str):
+                raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
+            hval = raw_hval.strip().lower()
             if not sha_re.match(hval):
                 raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
             pu_out[hkey] = hval
+        if "research_sha256" in raw_pu:
+            raw_rval = raw_pu["research_sha256"]
+            if not isinstance(raw_rval, str):
+                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
+            rval = raw_rval.strip().lower()
+            if not sha_re.match(rval):
+                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
+            pu_out["research_sha256"] = rval
         if raw_pu.get("chosen_direction_id"):
             pu_out["chosen_direction_id"] = str(raw_pu["chosen_direction_id"]).strip()
         if "initiative_ids" in raw_pu:
@@ -2695,8 +2706,13 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
     product_rows: list[str] = []
     pu = digest.get("product_upgrade")
     if isinstance(pu, dict):
+        research_part = (
+            f" · research={str(pu.get('research_sha256') or '')[:12]}"
+            if pu.get("research_sha256")
+            else ""
+        )
         product_rows.append(
-            f"Baseline {pu.get('baseline_id')} · target={str(pu.get('target_sha256') or '')[:12]} "
+            f"Baseline {pu.get('baseline_id')}{research_part} · target={str(pu.get('target_sha256') or '')[:12]} "
             f"· roadmap={str(pu.get('roadmap_sha256') or '')[:12]}"
         )
     pd = digest.get("product_delta")
