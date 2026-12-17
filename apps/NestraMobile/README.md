@@ -20,6 +20,8 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 ```
 
 ## Features
+- **Chat and Consult** show your message and a thinking card immediately. You can type a follow-up while you wait. A failed send restores the original draft if the composer is still empty.
+- **Archive** hides a stopped mission from Command and Morning Digests. Long-press the card or use the archive box in Mission. The Mac must be online and the device needs `decide` or `admin` access and biometric confirmation. Restore the mission on the Mac with `nestra archive --state-dir <dir> --undo`.
 - **Zero-Trust Multi-Node Pairing:** Camera QR scan, `nestra://pair` deep link (mandatory confirmation screen — never auto-redeems), or manual code entry. Bearer tokens live exclusively in iOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
 - **Command** — Parallel federated polling across paired Nestra nodes, owner-priority sorting, protected read-only offline summary cache (`NSFileProtectionComplete`), and live authenticated SSE streaming (`Last-Event-ID`).
 - **Decision Deck** — Review options, send an answer and track confirmation from your Mac. Mandatory Face ID / Touch ID (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
@@ -60,8 +62,11 @@ Each launch redeems a fresh single-use code and syncs runs, projects, ideas
 and chat threads. The harness also checks the chat messages and mission
 detail requests. Apple Vision reads the captured pixels locally to confirm
 that the mission goal, assistant reply and milestone title reached the UI.
-A failed check exits nonzero. The server, simulator and working files are
-removed on exit. The output directory receives these files on success.
+A failed check exits nonzero. Each run deletes its Simulator clone and temporary
+server data on exit. The harness keeps an unpaired iOS template under
+`~/Library/Caches/dev.nestra.mobile.liveqa` and incremental Xcode build data
+under `apps/NestraMobile/.build/live-qa`. It installs the app only on the clone.
+The output directory receives these files on success.
 
 | File | Evidence |
 | --- | --- |
@@ -69,6 +74,8 @@ removed on exit. The output directory receives these files on success.
 | `living_eyes_live_01_command.png` | Approved garden journal mission |
 | `living_eyes_live_02_chat.png` | Saved conversation about spring flowers |
 | `living_eyes_live_03_detail.png` | Mission details and first milestone |
+| `living_eyes_live_04_pulse.png` | Live test activity on the same mission |
+| `living_eyes_live_05_completed.png` | Completed mission with live indicators cleared |
 
 The launch arguments `--qa-live-origin`, `--qa-live-code` and `--qa-screen`
 are compiled only for Debug Simulator builds. They require a numeric

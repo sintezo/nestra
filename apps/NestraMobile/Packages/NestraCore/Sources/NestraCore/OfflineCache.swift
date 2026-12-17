@@ -48,6 +48,28 @@ public actor OfflineSummaryCache {
         return try? decoder.decode(CachedNodeSnapshot.self, from: data)
     }
 
+    /// Keep unrelated summaries and their original freshness date. Older polls cannot undo the eviction.
+    func removeRun(nodeId: String, runKey: String, generation: Int) {
+        guard generation >= lastSavedGeneration[nodeId, default: 0] else { return }
+        lastSavedGeneration[nodeId] = generation
+        let file = fileURL(for: nodeId)
+        guard let old = load(nodeId: nodeId), old.nodeId == nodeId else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        let filtered = CachedNodeSnapshot(
+            nodeId: nodeId, updatedAt: old.updatedAt,
+            runs: old.runs.filter { $0.runKey != runKey },
+            inbox: old.inbox.filter { $0.runKey != runKey },
+            projects: old.projects
+        )
+        do {
+            try save(filtered, generation: generation)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     public func clear(nodeId: String) {
         lastSavedGeneration.removeValue(forKey: nodeId)
         try? FileManager.default.removeItem(at: fileURL(for: nodeId))

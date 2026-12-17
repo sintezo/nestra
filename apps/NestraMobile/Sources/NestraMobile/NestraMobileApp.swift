@@ -1,8 +1,87 @@
 import BackgroundTasks
 import NestraCore
+import os
 import SwiftUI
 import UIKit
 import UserNotifications
+
+/// Non-MainActor one-shot completion guard for BGAppRefreshTask.
+/// Apple documents `BGTask.setTaskCompleted(success:)` as callable from any thread,
+/// and `OSAllocatedUnfairLock` guarantees completion is reported at most once across
+/// normal finish and expiration.
+private final class OneShotBGTaskCompletion: @unchecked Sendable {
+    private let task: BGAppRefreshTask
+    private let completed = OSAllocatedUnfairLock(initialState: false)
+
+    init(task: BGAppRefreshTask) {
+        self.task = task
+    }
+
+    func complete(success: Bool) {
+        let shouldComplete = completed.withLock { alreadyCompleted -> Bool in
+            guard !alreadyCompleted else { return false }
+            alreadyCompleted = true
+            return true
+        }
+        if shouldComplete {
+            task.setTaskCompleted(success: success)
+        }
+    }
+}
+
+/// Top-level nonisolated namespace for BGTaskScheduler registration and handling.
+/// Must NOT live inside `@MainActor struct NestraMobileApp`: in Swift 6, closures
+/// formed inside `@MainActor` functions (including `App.init()`) inherit `@MainActor`
+/// runtime assertions and crash (`_dispatch_assert_queue_fail`) when iOS invokes the
+/// background refresh launch or expiration handler on a private background queue.
+private enum BackgroundRefreshManager {
+    static let taskIdentifier = "dev.nestra.mobile.refresh"
+    private static let registered = OSAllocatedUnfairLock(initialState: false)
+
+    static func registerIfNeeded() {
+        let shouldRegister = registered.withLock { didRegister -> Bool in
+            guard !didRegister else { return false }
+            didRegister = true
+            return true
+        }
+        guard shouldRegister else { return }
+
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
+            handle(task)
+        }
+    }
+
+    static func scheduleNext() {
+        let req = BGAppRefreshTaskRequest(identifier: taskIdentifier)
+        req.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(req)
+    }
+
+    private static func handle(_ task: BGTask) {
+        guard let refreshTask = task as? BGAppRefreshTask else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+        scheduleNext()
+
+        let completion = OneShotBGTaskCompletion(task: refreshTask)
+        let bgTask = Task {
+            let bgCoord = await MainActor.run { NestraCoordinator() }
+            let alerts = await bgCoord.refreshAll()
+            guard !Task.isCancelled else {
+                completion.complete(success: false)
+                return
+            }
+            await LocalNotificationBridge.postZeroContent(alerts)
+            completion.complete(success: true)
+        }
+
+        refreshTask.expirationHandler = {
+            bgTask.cancel()
+            completion.complete(success: false)
+        }
+    }
+}
 
 struct NotificationRoute: Equatable, Sendable {
     let id = UUID()
@@ -74,8 +153,6 @@ struct NestraMobileApp: App {
     @State private var pendingDeepLinkPayload: PairingPayload?
     @State private var deepLinkError: String?
 
-    private static let refreshTaskId = "dev.nestra.mobile.refresh"
-
     #if DEBUG && targetEnvironment(simulator)
     private let qa = LiveQA(arguments: CommandLine.arguments)
     #endif
@@ -97,23 +174,7 @@ struct NestraMobileApp: App {
         _coordinator = State(initialValue: demo?.coordinator ?? NestraCoordinator())
         guard demo == nil else { return }
 
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskId, using: nil) { task in
-            guard let refreshTask = task as? BGAppRefreshTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            let bgTask = Task {
-                let bgCoord = await MainActor.run { NestraCoordinator() }
-                let alerts = await bgCoord.refreshAll()
-                await LocalNotificationBridge.postZeroContent(alerts)
-                refreshTask.setTaskCompleted(success: true)
-            }
-            refreshTask.expirationHandler = {
-                bgTask.cancel()
-                refreshTask.setTaskCompleted(success: false)
-            }
-            Self.scheduleNextBackgroundRefresh()
-        }
+        BackgroundRefreshManager.registerIfNeeded()
     }
 
     var body: some Scene {
@@ -155,6 +216,8 @@ struct NestraMobileApp: App {
             .onChange(of: phase) { _, phase in
                 if phase == .active, !coordinator.nodes.isEmpty, appDelegate.registration != .pending {
                     Task { await appDelegate.enableNotifications(for: coordinator) }
+                } else if phase == .background {
+                    BackgroundRefreshManager.scheduleNext()
                 }
             }
             .onOpenURL { url in
@@ -174,14 +237,8 @@ struct NestraMobileApp: App {
                 Text(deepLinkError ?? "")
             }
             .onAppear {
-                Self.scheduleNextBackgroundRefresh()
+                BackgroundRefreshManager.scheduleNext()
             }
-    }
-
-    private static func scheduleNextBackgroundRefresh() {
-        let req = BGAppRefreshTaskRequest(identifier: refreshTaskId)
-        req.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
-        try? BGTaskScheduler.shared.submit(req)
     }
 }
 

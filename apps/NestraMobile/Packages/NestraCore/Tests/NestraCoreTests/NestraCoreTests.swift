@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import Testing
 #if canImport(CoreImage)
 import CoreImage
 #endif
@@ -22,19 +23,19 @@ final class InMemoryMetadataStore: PairedNodeMetadataStore, @unchecked Sendable 
     }
 }
 
-final class NestraCoreTests: XCTestCase {
-    private func repoRoot() -> URL {
-        // .../apps/NestraMobile/Packages/NestraCore/Tests/NestraCoreTests/NestraCoreTests.swift
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // NestraCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // NestraCore
-            .deletingLastPathComponent() // Packages
-            .deletingLastPathComponent() // NestraMobile
-            .deletingLastPathComponent() // apps
-            .deletingLastPathComponent() // repo root
-    }
+private func repoRoot() -> URL {
+    // .../apps/NestraMobile/Packages/NestraCore/Tests/NestraCoreTests/NestraCoreTests.swift
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // NestraCoreTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // NestraCore
+        .deletingLastPathComponent() // Packages
+        .deletingLastPathComponent() // NestraMobile
+        .deletingLastPathComponent() // apps
+        .deletingLastPathComponent() // repo root
+}
 
+final class NestraCoreTests: XCTestCase {
     func testApprovalActivityHidesPlanHashAndBranch() {
         XCTAssertEqual(humanizeRunReason("Approved plan 012345abcdef on branch nestra/autopilot-spring"),
                        "Your Mac saved the approved plan.")
@@ -283,8 +284,12 @@ final class NestraCoreTests: XCTestCase {
             }
         }
     }
+}
 
-    func testFullAPIClientContractAgainstRealLiveNestraServer() async throws {
+// Each integration case owns its server, pairing and temporary repository.
+// Swift Testing can run them concurrently while the slow model is thinking.
+struct NestraLiveTests {
+    private func withLiveServer(_ body: (PairingPayload) async throws -> Void) async throws {
         let server = Process()
         server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         server.arguments = [repoRoot().appendingPathComponent("tests/nestra_live_contract.py").path, "serve"]
@@ -298,7 +303,7 @@ final class NestraCoreTests: XCTestCase {
         defer {
             try? input.fileHandleForWriting.close()
             server.waitUntilExit()
-            XCTAssertEqual(server.terminationStatus, 0)
+            #expect(server.terminationStatus == 0)
         }
 
         var uri = Data()
@@ -306,68 +311,195 @@ final class NestraCoreTests: XCTestCase {
             uri.append(byte)
         }
         let payload = try PairingURIParser.parse(String(decoding: uri, as: UTF8.self))
+        try await body(payload)
+    }
+
+    @Test func testSlowLLMRequestsSurviveHostThinkingWhilePollsStayFast() async throws {
+        try await withLiveServer { payload in
+            let tokens = InMemoryTokenStore()
+            let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
+            let api = try NestraAPIClient(nodeId: node.id, origin: node.origin, tokenStore: tokens)
+            let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
+            let run = try await api.approveDraft(draft, runId: "slow-test")
+            let idea = try await api.createIdea(projectId: "maps", text: "Store tiles offline")
+            let thread = try await api.createChatThread(title: "Routes", projectId: "maps")
+            let planThread = try await api.createChatThread(title: "Plan", projectId: "maps")
+            _ = try await api.sendChatMessage(threadId: planThread.id, message: "Cache the route, slow plan")
+
+            let start = ContinuousClock.now
+            // Check each elapsed time independently. One slow request must not mask
+            // another fixture accidentally returning inside the old 20-second limit.
+            @Sendable func delayed<T>(_ seconds: Int, _ request: () async throws -> T) async rethrows -> T {
+                let began = ContinuousClock.now
+                let result = try await request()
+                #expect(ContinuousClock.now - began >= .seconds(seconds))
+                return result
+            }
+            async let consult = delayed(36) {
+                try await api.sendConsult(runKey: run.runKey, message: "slow response")
+            }
+            async let chat = delayed(25) {
+                try await api.sendChatMessage(threadId: thread.id, message: "Cache the route, slow response")
+            }
+            async let vision = delayed(25) {
+                try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps, slow response")
+            }
+            async let plan = api.createPlanFromChatThread(threadId: planThread.id, projectId: "maps")
+            async let ideas = api.exploreIdeas(projectId: "maps", ideaIds: [idea.idea.id], question: "slow response")
+
+            #expect(api.session.configuration.timeoutIntervalForRequest == 20)
+            #expect(api.llmSession.configuration.timeoutIntervalForRequest == 90)
+            var requests: [URLRequest] = []
+            while requests.count < 5 && ContinuousClock.now < start + .seconds(5) {
+                try await Task.sleep(for: .milliseconds(50))
+                requests = await api.llmSession.allTasks.compactMap(\.originalRequest)
+            }
+            #expect(requests.map(\.timeoutInterval) == Array(repeating: 90, count: 5))
+            let polled = try await api.fetchRuns()
+            #expect(polled.map(\.runKey) == [run.runKey])
+            #expect(ContinuousClock.now - start < .seconds(20))
+            let replies = try await (consult, chat, vision, plan, ideas)
+            #expect(replies.0.modelStatus == "llm")
+            #expect(replies.0.reply == "Maps are ready.")
+            #expect(replies.1.map(\.role) == [.user, .assistant])
+            #expect(replies.1.last?.content == "Choose a map format.")
+            let history = try await api.listChatMessages(threadId: thread.id)
+            #expect(history == replies.1)
+            #expect(replies.2.plannerStatus == "llm")
+            #expect(replies.3.plannerStatus == "llm")
+            #expect(replies.4.exchange.reply == "Try a local tile pack.")
+        }
+    }
+
+    @Test func testArchivingQueuedDecisionClearsWaitingNoticeAndOfflineInbox() async throws {
+        try await withLiveServer { payload in
+            try await Self.verifyQueuedArchive(payload)
+        }
+    }
+
+    @MainActor
+    private static func verifyQueuedArchive(_ payload: PairingPayload) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OfflineSummaryCache(directory: directory)
+        let biometrics = MockBiometricGate()
+        let coordinator = NestraCoordinator(
+            tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
+            biometricGate: biometrics, cache: cache
+        )
+        let node = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+        let api = try coordinator.client(for: node)
+        let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
+        let run = try await api.approveDraft(draft, runId: "queued-archive")
+        _ = try await api.startRun(runKey: run.runKey)
+        let deadline = ContinuousClock.now + .seconds(15)
+        while try await api.fetchRunDetail(runKey: run.runKey).status != "WAITING_FOR_OWNER" {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await coordinator.refreshNode(node)
+        let item = try #require(coordinator.inboxItems.first)
+        _ = try await coordinator.submitDecision(item: item, answer: "MBTiles", resume: false)
+        #expect(coordinator.pendingDecisionCount == 1)
+        let before = await cache.load(nodeId: node.id)
+        #expect(before?.inbox.map(\.runKey) == [run.runKey])
+        let priorCalls = biometrics.callCount
+        biometrics.setApproved(false)
+        do {
+            try await coordinator.archiveRun(node: node, runKey: run.runKey)
+            Issue.record("Archive must wait for device authentication")
+        } catch NestraError.biometricsFailed {}
+        #expect(biometrics.callCount == priorCalls + 1)
+        #expect(coordinator.pendingDecisionCount == 1)
+        #expect(coordinator.runs.map(\.run.runKey) == [run.runKey])
+        let stillVisible = try await api.fetchRuns()
+        #expect(stillVisible.map(\.runKey) == [run.runKey])
+
+        biometrics.setApproved(true)
+        let result = try await coordinator.archiveRun(node: node, runKey: run.runKey)
+        #expect(biometrics.callCount == priorCalls + 2)
+        #expect(result.archived == true)
+        #expect(result.runKey == run.runKey)
+        #expect(coordinator.runs.isEmpty)
+        let visible = try await api.fetchRuns()
+        #expect(visible.isEmpty)
+        #expect(coordinator.pendingDecisionCount == 0)
+        #expect(coordinator.recentlyCommittedDecisions.isEmpty)
+        #expect(coordinator.inboxItems.isEmpty)
+        let after = await cache.load(nodeId: node.id)
+        #expect(after?.runs.count == 0)
+        #expect(after?.inbox.count == 0)
+        let live = try await api.fetchInbox()
+        #expect(live.isEmpty)
+    }
+
+    @Test func testFullAPIClientContractAgainstRealLiveNestraServer() async throws {
+        try await withLiveServer(verifyLiveContract)
+    }
+
+    private func verifyLiveContract(_ payload: PairingPayload) async throws {
         let tokens = InMemoryTokenStore()
         let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
         let api = try NestraAPIClient(nodeId: node.nodeId, origin: node.origin, tokenStore: tokens)
         let health = try await api.fetchHealth()
-        XCTAssertTrue(health.ok)
-        XCTAssertEqual(health.nodeId, payload.nodeId)
+        #expect(health.ok)
+        #expect(health.nodeId == payload.nodeId)
         let projects = try await api.fetchProjects()
-        XCTAssertEqual(projects.map(\.projectId), ["maps"])
-        let project = try XCTUnwrap(projects.first)
-        XCTAssertEqual(project.name, "Route Maps")
-        let projectUID = try XCTUnwrap(project.projectUid)
+        #expect(projects.map(\.projectId) == ["maps"])
+        let project = try #require(projects.first)
+        #expect(project.name == "Route Maps")
+        let projectUID = try #require(project.projectUid)
 
         let registration = try await api.registerPushToken(String(repeating: "ab", count: 32), environment: "sandbox")
-        XCTAssertTrue(registration.registered)
-        XCTAssertEqual(registration.environment, "sandbox")
+        #expect(registration.registered)
+        #expect(registration.environment == "sandbox")
         let push = try await api.fetchPushStatus()
-        XCTAssertEqual(push, registration)
+        #expect(push == registration)
         let removed = try await api.unregisterPushToken()
-        XCTAssertFalse(removed.registered)
+        #expect(!removed.registered)
         let unregistered = try await api.fetchPushStatus()
-        XCTAssertEqual(unregistered, removed)
+        #expect(unregistered == removed)
 
         let captured = try await api.createIdea(projectId: project.id, text: "Store tiles offline")
-        XCTAssertTrue(captured.created)
+        #expect(captured.created)
         let ideas = try await api.fetchIdeas(projectId: project.id)
-        XCTAssertEqual(ideas.projectUid, projectUID)
-        XCTAssertEqual(ideas.ideas.map(\.id), [captured.idea.id])
-        XCTAssertEqual(ideas.ideas.first?.text, "Store tiles offline")
+        #expect(ideas.projectUid == projectUID)
+        #expect(ideas.ideas.map(\.id) == [captured.idea.id])
+        #expect(ideas.ideas.first?.text == "Store tiles offline")
         let exploration = try await api.exploreIdeas(projectId: project.id, ideaIds: [captured.idea.id])
-        XCTAssertEqual(exploration.exchange.reply, "Try a local tile pack.")
-        XCTAssertFalse(exploration.exchange.authorizedExecution)
+        #expect(exploration.exchange.reply == "Try a local tile pack.")
+        #expect(!exploration.exchange.authorizedExecution)
         let candidate = try await api.updateIdeaState(projectId: project.id, ideaId: captured.idea.id,
                                                      state: "candidate", candidateVersion: "v1")
-        XCTAssertEqual(candidate.candidateVersion, "v1")
+        #expect(candidate.candidateVersion == "v1")
         let settings = try await api.setIdeaCaptureMuted(projectId: project.id, muted: true)
-        XCTAssertTrue(settings.ideaCaptureMuted)
+        #expect(settings.ideaCaptureMuted)
         let vision = try await api.createPlanDraft(projectId: project.id, vision: "Save offline maps",
                                                    sourceIdeaIds: [candidate.id])
-        XCTAssertEqual(vision.plannerStatus, "llm")
+        #expect(vision.plannerStatus == "llm")
         let candidates = try await api.fetchIdeas(projectId: project.id, state: "candidate")
-        XCTAssertTrue(candidates.ideaCaptureMuted)
-        XCTAssertEqual(candidates.ideas.first?.linkedDraftIds, [vision.id])
+        #expect(candidates.ideaCaptureMuted)
+        #expect(candidates.ideas.first?.linkedDraftIds == [vision.id])
 
         let thread = try await api.createChatThread(title: "Routes", projectId: project.id)
-        XCTAssertEqual(thread.projectUid, projectUID)
+        #expect(thread.projectUid == projectUID)
         let messages = try await api.sendChatMessage(threadId: thread.id, message: "Cache the route")
-        XCTAssertEqual(messages.map(\.role), [.user, .assistant])
-        XCTAssertEqual(messages.map(\.content), ["Cache the route", "Choose a map format."])
+        #expect(messages.map(\.role) == [.user, .assistant])
+        #expect(messages.map(\.content) == ["Cache the route", "Choose a map format."])
         let stored = try await api.listChatMessages(threadId: thread.id)
-        XCTAssertEqual(stored, messages)
+        #expect(stored == messages)
         let draft = try await api.createPlanFromChatThread(threadId: thread.id, projectId: project.id)
-        XCTAssertEqual(draft.goal, "Save offline maps")
-        XCTAssertEqual(draft.plannerStatus, "llm")
-        XCTAssertEqual(draft.baseCommit, project.headSha)
-        XCTAssertFalse(draft.approved)
+        #expect(draft.goal == "Save offline maps")
+        #expect(draft.plannerStatus == "llm")
+        #expect(draft.baseCommit == project.headSha)
+        #expect(!draft.approved)
         let threads = try await api.listChatThreads()
-        XCTAssertEqual(threads.map(\.id), [thread.id])
-        XCTAssertEqual(threads.first?.linkedDraftIds, [draft.id])
+        #expect(threads.map(\.id) == [thread.id])
+        #expect(threads.first?.linkedDraftIds == [draft.id])
         let drafts = try await api.listDrafts()
-        XCTAssertEqual(Set(drafts.map(\.id)), [vision.id, draft.id])
+        #expect(Set(drafts.map(\.id)) == [vision.id, draft.id])
         let beforeApproval = try await api.fetchRuns()
-        XCTAssertTrue(beforeApproval.isEmpty)
+        #expect(beforeApproval.isEmpty)
 
         // Wait for observed runner transitions, including process exit before resuming.
         func waitForRun(_ key: String, status: String, image: String? = nil) async throws -> RunDetail {
@@ -378,7 +510,7 @@ final class NestraCoreTests: XCTestCase {
                     return detail
                 }
                 if ContinuousClock.now >= deadline {
-                    XCTFail("Expected \(status), saw \(detail.status) for \(key): \(detail.reason ?? "")")
+                    Issue.record("Expected \(status), saw \(detail.status) for \(key): \(detail.reason ?? "")")
                     throw CancellationError()
                 }
                 try await Task.sleep(for: .milliseconds(100))
@@ -388,51 +520,51 @@ final class NestraCoreTests: XCTestCase {
         let approval = try await api.approveDraft(draft, runId: "offline")
         let key = approval.runKey
         let runs = try await api.fetchRuns()
-        XCTAssertEqual(runs.map(\.runKey), [key])
-        XCTAssertEqual(runs.first?.status, "READY")
+        #expect(runs.map(\.runKey) == [key])
+        #expect(runs.first?.status == "READY")
         let started = try await api.startRun(runKey: key)
-        XCTAssertEqual(started.started, true)
+        #expect(started.started == true)
         let waiting = try await waitForRun(key, status: "WAITING_FOR_OWNER")
-        XCTAssertFalse(waiting.isRunning)
+        #expect(!waiting.isRunning)
         let report = try await api.fetchInterventionPatterns()
-        XCTAssertEqual(report.nodeId, node.nodeId)
-        XCTAssertEqual(report.ownerDecisions.first?.category, "owner_decision")
-        XCTAssertEqual(report.ownerDecisions.first?.automatable, false)
+        #expect(report.nodeId == node.nodeId)
+        #expect(report.ownerDecisions.first?.category == "owner_decision")
+        #expect(report.ownerDecisions.first?.automatable == false)
         let filtered = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: projectUID)
-        XCTAssertEqual(filtered.delegatableFriction.first?.whyNeeded, "Missing SDK")
-        XCTAssertNotNil(filtered.delegatableFriction.first?.suggestedAutomation)
+        #expect(filtered.delegatableFriction.first?.whyNeeded == "Missing SDK")
+        #expect(filtered.delegatableFriction.first?.suggestedAutomation != nil)
         let other = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: "different")
-        XCTAssertTrue(other.delegatableFriction.isEmpty)
+        #expect(other.delegatableFriction.isEmpty)
         let inbox = try await api.fetchInbox()
-        XCTAssertEqual(inbox.map(\.runKey), [key])
-        let question = try XCTUnwrap(inbox.first?.openQuestion)
-        XCTAssertEqual(question.prompt, "Which map format?")
+        #expect(inbox.map(\.runKey) == [key])
+        let question = try #require(inbox.first?.openQuestion)
+        #expect(question.prompt == "Which map format?")
 
         // The model reads the open question from the live snapshot. Both entry fields
         // must survive the POST envelope and the independent history read.
         let consult = try await api.sendConsult(runKey: key, message: "What do I need to decide?")
-        XCTAssertEqual(consult.question, "What do I need to decide?")
-        XCTAssertEqual(consult.reply, "Which map format?")
-        XCTAssertEqual(consult.modelStatus, "llm")
-        XCTAssertFalse(consult.authorizedExecution)
+        #expect(consult.question == "What do I need to decide?")
+        #expect(consult.reply == "Which map format?")
+        #expect(consult.modelStatus == "llm")
+        #expect(!consult.authorizedExecution)
         let history = try await api.fetchChatHistory(runKey: key)
-        XCTAssertEqual(history, [consult])
+        #expect(history == [consult])
 
         let answer = try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
                                                         answer: "MBTiles", expectedStateSeq: question.seq, resume: false)
-        XCTAssertEqual(answer.deliveryState, .queued)
+        #expect(answer.deliveryState == .queued)
         let resumed = try await api.resumeRun(runKey: key)
-        XCTAssertEqual(resumed.started, true)
+        #expect(resumed.started == true)
         let completed = try await waitForRun(key, status: "COMPLETED")
-        XCTAssertEqual(completed.milestonesDone, 1)
-        XCTAssertFalse(completed.hasLiveActivity)
+        #expect(completed.milestonesDone == 1)
+        #expect(!completed.hasLiveActivity)
         let emptyInbox = try await api.fetchInbox()
-        XCTAssertTrue(emptyInbox.isEmpty)
+        #expect(emptyInbox.isEmpty)
         let changes = try await api.fetchRunChanges(runKey: key)
-        XCTAssertTrue(changes.available)
-        XCTAssertEqual(changes.baseSha, draft.baseCommit)
-        XCTAssertEqual(changes.files.map(\.path), ["format.txt"])
-        XCTAssertTrue(changes.diffPreview.contains("+MBTiles"))
+        #expect(changes.available)
+        #expect(changes.baseSha == draft.baseCommit)
+        #expect(changes.files.map(\.path) == ["format.txt"])
+        #expect(changes.diffPreview.contains("+MBTiles"))
 
         let snapshot = Task {
             try await api.streamEvents(runKey: key).first { $0.event == "snapshot" }
@@ -443,15 +575,21 @@ final class NestraCoreTests: XCTestCase {
         }
         defer { timeout.cancel() }
         let event = try await snapshot.value
-        XCTAssertNotNil(event?.id)
-        XCTAssertTrue(event?.data.contains(key) == true)
+        #expect(event?.id != nil)
+        #expect(event?.data.contains(key) == true)
 
         // A separate run stays active until stopped, exercising the real SIGINT path.
         let second = try await api.approveDraft(vision, runId: "stop-test")
         let launch = try await api.startRun(runKey: second.runKey)
-        XCTAssertEqual(launch.started, true)
+        #expect(launch.started == true)
         let active = try await waitForRun(second.runKey, status: "RUNNING", image: "map.png")
-        XCTAssertTrue(active.hasLiveActivity)
+        #expect(active.hasLiveActivity)
+        do {
+            try await api.archiveRun(runKey: second.runKey)
+            Issue.record("An active run cannot be archived")
+        } catch let error as NestraError {
+            #expect(error == .httpError(409, "run_is_running"))
+        }
         let streaming = Task {
             try await api.streamEvents(runKey: second.runKey).first {
                 $0.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey)?.liveActivity.last?.phase == "testing"
@@ -463,34 +601,33 @@ final class NestraCoreTests: XCTestCase {
         }
         defer { streamTimeout.cancel() }
         let frame = try await streaming.value
-        let pulse = try XCTUnwrap(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey))
-        XCTAssertTrue(pulse.isRunning)
-        XCTAssertEqual(pulse.liveActivity.last?.actor, "Astra")
-        XCTAssertEqual(pulse.liveActivity.last?.summary, "Running tests")
-        XCTAssertNil(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: key))
-        XCTAssertNil(frame?.liveActivityUpdate(nodeId: "other", runKey: second.runKey))
-        XCTAssertEqual(frame?.shouldTriggerDetailRefresh, false)
+        let pulse = try #require(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey))
+        #expect(pulse.isRunning)
+        #expect(pulse.liveActivity.last?.actor == "Astra")
+        #expect(pulse.liveActivity.last?.summary == "Running tests")
+        #expect(frame?.liveActivityUpdate(nodeId: node.nodeId, runKey: key) == nil)
+        #expect(frame?.liveActivityUpdate(nodeId: "other", runKey: second.runKey) == nil)
+        #expect(frame?.shouldTriggerDetailRefresh == false)
         let refreshed = try await api.fetchRunDetail(runKey: second.runKey)
-        XCTAssertEqual(refreshed.liveActivity, pulse.liveActivity)
-        XCTAssertEqual(try JSONDecoder().decode(RunDetail.self, from: JSONEncoder().encode(refreshed)).liveActivity,
-                       pulse.liveActivity)
+        #expect(refreshed.liveActivity == pulse.liveActivity)
+        #expect((try JSONDecoder().decode(RunDetail.self, from: JSONEncoder().encode(refreshed)).liveActivity == pulse.liveActivity))
         let fallback = try await api.sendConsult(runKey: second.runKey, message: "How is it going?")
-        XCTAssertEqual(fallback.modelStatus, "model_unavailable")
-        XCTAssertTrue(fallback.reply.contains("0 of 1"))
+        #expect(fallback.modelStatus == "model_unavailable")
+        #expect(fallback.reply.contains("0 of 1"))
         for marker in ["**", "`", "RUNNING"] {
-            XCTAssertFalse(fallback.reply.contains(marker), fallback.reply)
+            #expect(!fallback.reply.contains(marker), "\(fallback.reply)")
         }
         let png = try await api.fetchEvidencePNG(runKey: second.runKey, filename: "map.png")
-        XCTAssertGreaterThan(png.count, 32)
+        #expect(png.count > 32)
         let stopped = try await api.stopRun(runKey: second.runKey)
-        XCTAssertEqual(stopped.stopped, true)
+        #expect(stopped.stopped == true)
         let interrupted = try await waitForRun(second.runKey, status: "INTERRUPTED")
-        XCTAssertFalse(interrupted.isRunning)
-        XCTAssertTrue(interrupted.liveActivity.isEmpty)
+        #expect(!interrupted.isRunning)
+        #expect(interrupted.liveActivity.isEmpty)
     }
 
     @MainActor
-    func testLiveEndToEndAgainstRealNestraUIServer() async throws {
+    @Test func testLiveEndToEndAgainstRealNestraUIServer() async throws {
         let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
         let harness = #"""
         import json, os, shutil, subprocess, sys, tempfile, threading
@@ -595,10 +732,9 @@ final class NestraCoreTests: XCTestCase {
         proc.standardInput = inPipe
         try proc.run()
         defer {
-            if proc.isRunning {
-                try? inPipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8))
-                proc.terminate()
-            }
+            try? inPipe.fileHandleForWriting.close()
+            proc.waitUntilExit()
+            #expect(proc.terminationStatus == 0)
         }
 
         func readLineJSON() throws -> [String: Any] {
@@ -609,12 +745,12 @@ final class NestraCoreTests: XCTestCase {
                 if chunk[0] == 0x0A { break }
                 buf.append(chunk)
             }
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+            return try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
         }
 
         let boot = try readLineJSON()
-        let pairURI = try XCTUnwrap(boot["pair_uri"] as? String)
-        let runKey = try XCTUnwrap(boot["run_key"] as? String)
+        let pairURI = try #require(boot["pair_uri"] as? String)
+        let runKey = try #require(boot["run_key"] as? String)
 
         let tokenStore = InMemoryTokenStore()
         let metaStore = InMemoryMetadataStore()
@@ -640,33 +776,33 @@ final class NestraCoreTests: XCTestCase {
         do {
             paired = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "iPhone E2E")
         } catch {
-            XCTFail("confirmAndCompletePairing failed: \(error)")
+            Issue.record("confirmAndCompletePairing failed: \(error)")
             return
         }
-        XCTAssertEqual(paired.nodeId, payload.nodeId)
-        XCTAssertEqual(coord.runs.count, 1)
-        XCTAssertEqual(coord.inboxItems.count, 1)
-        XCTAssertEqual(coord.inboxItems[0].deliveryState, .open)
-        XCTAssertEqual(coord.inboxItems[0].item.openQuestion.options, ["Ship it", "Hold"])
-        XCTAssertNotNil(coord.runs.first?.run.wallUsedS)
-        XCTAssertEqual(coord.projectsByNode[paired.nodeId]?.first?.projectId, "demo-proj")
+        #expect(paired.nodeId == payload.nodeId)
+        #expect(coord.runs.count == 1)
+        #expect(coord.inboxItems.count == 1)
+        #expect(coord.inboxItems[0].deliveryState == .open)
+        #expect(coord.inboxItems[0].item.openQuestion.options == ["Ship it", "Hold"])
+        #expect(coord.runs.first?.run.wallUsedS != nil)
+        #expect(coord.projectsByNode[paired.nodeId]?.first?.projectId == "demo-proj")
 
         // 2) Verify offline cache saved read-only summary with ZERO bearer tokens on disk
-        XCTAssertTrue(coord.nodeStatuses[paired.nodeId]?.online == true, "Node error: \(coord.nodeStatuses[paired.nodeId]?.errorMessage ?? "none")")
+        #expect(coord.nodeStatuses[paired.nodeId]?.online == true, "Node error: \(coord.nodeStatuses[paired.nodeId]?.errorMessage ?? "none")")
         let cachedFile = cacheDir.appendingPathComponent("\(paired.nodeId).json")
         let cachedText = try String(contentsOf: cachedFile, encoding: .utf8)
-        let storedToken = try XCTUnwrap(try tokenStore.loadToken(for: paired.nodeId))
-        XCTAssertFalse(cachedText.contains(storedToken), "Offline cache must NEVER contain Bearer tokens!")
+        let storedToken = try #require(try tokenStore.loadToken(for: paired.nodeId))
+        #expect(!cachedText.contains(storedToken), "Offline cache must NEVER contain Bearer tokens!")
 
         // 3) Verify Living Eyes PNG fetch & Run Detail & Changes
         let api = try coord.client(for: paired)
         let detail = try await api.fetchRunDetail(runKey: runKey)
-        XCTAssertEqual(detail.runId, "mobile-e2e")
-        XCTAssertEqual(detail.evidence.images, ["living_eyes_desktop.png"])
+        #expect(detail.runId == "mobile-e2e")
+        #expect(detail.evidence.images == ["living_eyes_desktop.png"])
         let pngData = try await api.fetchEvidencePNG(runKey: runKey, filename: "living_eyes_desktop.png")
-        XCTAssertGreaterThan(pngData.count, 32)
+        #expect(pngData.count > 32)
         let changes = try await api.fetchRunChanges(runKey: runKey)
-        XCTAssertTrue(changes.available)
+        #expect(changes.available)
 
         // 4) Verify SSE live stream delivers journal events with monotonic cursor IDs
         var receivedSSE: [SSEEvent] = []
@@ -678,85 +814,219 @@ final class NestraCoreTests: XCTestCase {
         }
         try await Task.sleep(nanoseconds: 700_000_000)
         sseTask.cancel()
-        XCTAssertFalse(receivedSSE.isEmpty, "SSE stream must emit initial journal events")
-        XCTAssertNotNil(receivedSSE.first?.id)
-        XCTAssertTrue(receivedSSE.allSatisfy { $0.shouldTriggerDetailRefresh }, "Server snapshot/activity events must trigger live refresh!")
+        #expect(!receivedSSE.isEmpty, "SSE stream must emit initial journal events")
+        #expect(receivedSSE.first?.id != nil)
+        #expect(receivedSSE.allSatisfy { $0.shouldTriggerDetailRefresh }, "Server snapshot/activity events must trigger live refresh!")
 
         // 5) Consult (`chat` scope) & Plan Draft (`Vision -> Plan`)
         let consult = try await api.sendConsult(runKey: runKey, message: "What is the current status?")
-        XCTAssertEqual(consult.question, "What is the current status?")
-        XCTAssertFalse(consult.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(consult.question == "What is the current status?")
+        #expect(!consult.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let history = try await api.fetchChatHistory(runKey: runKey)
-        XCTAssertEqual(history, [consult])
-        XCTAssertTrue(consult.reply.contains("Ship mobile build?"))
-        XCTAssertFalse(detail.hasLiveActivity, "An active event stream does not mean work is running")
-        XCTAssertFalse(consult.authorizedExecution)
-        XCTAssertEqual(consult.modelStatus, "model_unavailable")
+        #expect(history == [consult])
+        #expect(consult.reply.contains("Ship mobile build?"))
+        #expect(!detail.hasLiveActivity, "An active event stream does not mean work is running")
+        #expect(!consult.authorizedExecution)
+        #expect(consult.modelStatus == "model_unavailable")
 
         let draft = try await api.createPlanDraft(projectId: "demo-proj", vision: "Add health badge. Verify badge rendering.")
-        XCTAssertEqual(draft.nodeId, paired.nodeId)
-        XCTAssertFalse(draft.approved)
+        #expect(draft.nodeId == paired.nodeId)
+        #expect(!draft.approved)
 
         // 6) Biometric gate MUST block mutations when rejected (zero network call!)
         do {
             _ = try await coord.submitDecision(item: coord.inboxItems[0], answer: "Ship it", resume: false)
-            XCTFail("Biometrics rejection must block decision submission")
+            Issue.record("Biometrics rejection must block decision submission")
         } catch let err as NestraError {
-            if case .biometricsFailed = err {} else { XCTFail("Expected .biometricsFailed, got \(err)") }
+            if case .biometricsFailed = err {} else { Issue.record("Expected .biometricsFailed, got \(err)") }
         }
-        XCTAssertEqual(biometrics.callCount, 1)
+        #expect(biometrics.callCount == 1)
 
         // 7) Biometrics approved -> submit decision -> explicitly `queued (202)` -> runner commits -> inbox clears!
         biometrics.setApproved(true)
         let ansRes = try await coord.submitDecision(item: coord.inboxItems[0], answer: "Ship it", resume: false)
-        XCTAssertEqual(ansRes.deliveryState, .queued)
-        XCTAssertEqual(coord.pendingDecisionCount, 1)
-        XCTAssertTrue(coord.recentlyCommittedDecisions.isEmpty)
-        XCTAssertEqual(coord.inboxItems.first?.deliveryState, .queued)
+        #expect(ansRes.deliveryState == .queued)
+        #expect(coord.pendingDecisionCount == 1)
+        #expect(coord.recentlyCommittedDecisions.isEmpty)
+        #expect(coord.inboxItems.first?.deliveryState == .queued)
 
         // Approve draft with biometrics enabled
         let draftApproval = try await coord.approveDraft(node: paired, draft: draft, runId: "from-mobile-1", startImmediately: false)
-        XCTAssertTrue(draftApproval.approved)
+        #expect(draftApproval.approved)
 
         // Runner commits the queued decision -> inbox clears AND coordinator explicitly surfaces committed confirmation!
         inPipe.fileHandleForWriting.write(Data("commit_decision\n".utf8))
         let commitReply = try readLineJSON()
-        XCTAssertEqual(commitReply["rc"] as? Int, 0)
+        #expect(commitReply["rc"] as? Int == 0)
         await coord.refreshAll()
-        XCTAssertTrue(coord.inboxItems.isEmpty)
-        XCTAssertEqual(coord.pendingDecisionCount, 1)
-        XCTAssertTrue(coord.recentlyCommittedDecisions.isEmpty, "A missing question alone cannot confirm delivery")
+        #expect(coord.inboxItems.isEmpty)
+        #expect(coord.pendingDecisionCount == 1)
+        #expect(coord.recentlyCommittedDecisions.isEmpty, "A missing question alone cannot confirm delivery")
         inPipe.fileHandleForWriting.write(Data("publish_confirmation\n".utf8))
-        XCTAssertEqual(try readLineJSON()["ready"] as? Bool, true)
+        #expect((try readLineJSON()["ready"] as? Bool == true))
         await coord.refreshAll()
-        XCTAssertTrue(coord.inboxItems.isEmpty, "Committed decision must clear Decision Inbox")
-        XCTAssertEqual(coord.pendingDecisionCount, 0)
-        XCTAssertEqual(coord.recentlyCommittedDecisions.count, 1, "Runner commit must be explicitly visible!")
-        XCTAssertEqual(coord.recentlyCommittedDecisions.first?.questionId, "q-mob")
-        XCTAssertEqual(coord.recentlyCommittedDecisions.first?.answer, "Ship it")
-        XCTAssertEqual(coord.recentlyCommittedDecisions.first?.wasSuperseded, false)
+        #expect(coord.inboxItems.isEmpty, "Committed decision must clear Decision Inbox")
+        #expect(coord.pendingDecisionCount == 0)
+        #expect(coord.recentlyCommittedDecisions.count == 1, "Runner commit must be explicitly visible!")
+        #expect(coord.recentlyCommittedDecisions.first?.questionId == "q-mob")
+        #expect(coord.recentlyCommittedDecisions.first?.answer == "Ship it")
+        #expect(coord.recentlyCommittedDecisions.first?.wasSuperseded == false)
 
         // Completed runs acknowledge resume without launching, and stop without signalling.
         let finished = try await api.fetchRunDetail(runKey: runKey)
-        XCTAssertFalse(finished.hasLiveActivity)
-        XCTAssertEqual(finished.status, "COMPLETED")
+        #expect(!finished.hasLiveActivity)
+        #expect(finished.status == "COMPLETED")
         let resume = try await api.resumeRun(runKey: runKey)
-        XCTAssertEqual(resume.noop, true)
-        XCTAssertEqual(resume.runKey, runKey)
+        #expect(resume.noop == true)
+        #expect(resume.runKey == runKey)
         let stop = try await api.stopRun(runKey: runKey)
-        XCTAssertEqual(stop.stopped, false)
+        #expect(stop.stopped == false)
+
+        biometrics.setApproved(false)
+        do {
+            try await coord.archiveRun(node: paired, runKey: runKey)
+            Issue.record("Archive must require biometric confirmation")
+        } catch NestraError.biometricsFailed {}
+        let before = try await api.fetchRuns()
+        #expect(before.contains { $0.runKey == runKey })
+        let priorSnapshot = await cache.load(nodeId: paired.id)
+        biometrics.setApproved(true)
+        let archived = try await coord.archiveRun(node: paired, runKey: runKey)
+        #expect(archived.archived == true)
+        let remaining = before.filter { $0.runKey != runKey }.map(\.runKey)
+        #expect(remaining == [draftApproval.runKey])
+        #expect(coord.runs.map(\.run.runKey) == remaining)
+        try await cache.save(#require(priorSnapshot), generation: 1)
+        let cached = await cache.load(nodeId: paired.id)
+        #expect(cached?.runs.map(\.runKey) == remaining)
+        let live = try await api.fetchRuns()
+        #expect(live.map(\.runKey) == remaining)
 
         // 8) Revoke device -> next request MUST fail with `.unauthorized` (401)
         inPipe.fileHandleForWriting.write(Data("revoke:\(paired.deviceId)\n".utf8))
         _ = try readLineJSON()
         do {
             _ = try await api.fetchHealth()
-            XCTFail("Revoked token must fail with 401 unauthorized")
+            Issue.record("Revoked token must fail with 401 unauthorized")
         } catch let err as NestraError {
-            if case .unauthorized = err {} else { XCTFail("Expected .unauthorized, got \(err)") }
+            if case .unauthorized = err {} else { Issue.record("Expected .unauthorized, got \(err)") }
         }
+        await coord.refreshNode(paired)
+        #expect(coord.nodeStatuses[paired.id]?.usingOfflineCache == true)
+        #expect(coord.runs.map(\.run.runKey) == remaining)
     }
 
+    @MainActor
+    @Test func testCompetingDecisionShowsAuthoritativeRunnerAnswerNotSupersededSubmission() async throws {
+        let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
+        let harness = #"""
+        import json, shutil, subprocess, sys, tempfile, threading
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import nestra_qr as nqr, nestra_run as nr, nestra_ui as ui
+
+        tmp = Path(tempfile.mkdtemp(prefix="nestra-compete-"))
+        repo = tmp / "r"; repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
+        (repo / "README.md").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+        pf = tmp / "plan.json"
+        pf.write_text(json.dumps({
+            "schema_version": "0.6", "goal": "Competing answers",
+            "criteria": [{"id": "C1", "text": "out.txt exists", "check": ["python3", "-c", "import pathlib, sys; sys.exit(0 if pathlib.Path('out.txt').is_file() else 1)"]}],
+            "limits": {"wall_s": 120, "sessions": 4, "retries": 4, "session_s": 60},
+            "permissions": {"allowed_scope": ["worktree"]},
+            "milestones": [{"id": "M1", "title": "Ask", "task": "Ask", "covers": ["C1"], "risk": []}],
+        }), encoding="utf-8")
+        runs_root = tmp / "runs"; auth_dir = tmp / "auth"
+        app = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(pf), run_id="compete-1")
+        st_dir = Path(app["state_dir"])
+        w = tmp / "w.py"
+        w.write_text(
+            "import json, os\nfrom pathlib import Path\n"
+            "p = Path(os.environ['NESTRA_PROMPT_FILE']).read_text(encoding='utf-8')\n"
+            "if 'Owner answer: Later question' in p:\n"
+            "    Path('out.txt').write_text('done\\n', encoding='utf-8')\n"
+            "elif 'Owner answer: Hold' in p:\n"
+            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q1', 'prompt': 'Second reused q1?'}), encoding='utf-8')\n"
+            "else:\n"
+            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q1', 'prompt': 'Hold or Ship?'}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        rc, out = nr.execute_run(state_dir=st_dir, is_resume=False, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
+        assert rc == nr.EXIT_WAITING
+        # Competing device queues "Hold" FIRST for seq1!
+        nr.enqueue_owner_decision(st_dir, question_id="q1", answer="Hold", expected_state_seq=out["open_question"]["seq"], idempotency_key="idem-winner-hold")
+        srv, _ = ui.start_ui_server(runs_root=runs_root, auth_dir=auth_dir, host="127.0.0.1", port=0)
+        ch = srv.device_store.create_pairing_challenge(scopes=["read", "decide"], label="Phone")
+        origin = f"http://127.0.0.1:{srv.server_port}"
+        pair_uri = nqr.build_pairing_uri(origin=origin, node_id=srv.node_id, code=ch["code"], scopes=ch["scopes"], expires_at=ch["expires_at"], label="Phone")
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        print(json.dumps({"pair_uri": pair_uri}), flush=True)
+        for line in sys.stdin:
+            if line.strip() == "commit":
+                # Commit "Hold" for first q1 -> opens reused q1 (higher seq) -> commit "Later question" for second q1!
+                rc2, out2 = nr.execute_run(state_dir=st_dir, is_resume=True, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
+                assert rc2 == nr.EXIT_WAITING, rc2
+                nr.enqueue_owner_decision(st_dir, question_id="q1", answer="Later question", expected_state_seq=out2["open_question"]["seq"], idempotency_key="idem-later-q1")
+                rc3, _ = nr.execute_run(state_dir=st_dir, is_resume=True, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
+                print(json.dumps({"rc": rc3}), flush=True)
+            elif line.strip() == "quit":
+                break
+        srv.shutdown(); srv.server_close(); shutil.rmtree(tmp, ignore_errors=True)
+        """#
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", harness, scriptsDir]
+        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
+        let outPipe = Pipe(); let inPipe = Pipe()
+        proc.standardOutput = outPipe; proc.standardInput = inPipe
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8))
+                proc.terminate()
+            }
+        }
+        func readJSON() throws -> [String: Any] {
+            var buf = Data()
+            while true {
+                let b = outPipe.fileHandleForReading.readData(ofLength: 1)
+                if b.isEmpty || b[0] == 0x0A { break }
+                buf.append(b)
+            }
+            return try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        }
+        let boot = try readJSON()
+        let payload = try PairingURIParser.parse(try #require(boot["pair_uri"] as? String))
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: MockBiometricGate(shouldApprove: true),
+                                      cache: OfflineSummaryCache(directory: cacheDir))
+        _ = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+        // Mobile submits competing answer "Ship it"
+        let item = try #require(coord.inboxItems.first)
+        _ = try await coord.submitDecision(item: item, answer: "Ship it", resume: false)
+
+        // Runner commits "Hold" (the first queued decision)
+        inPipe.fileHandleForWriting.write(Data("commit\n".utf8))
+        let commitOut = try readJSON()
+        #expect(commitOut["rc"] as? Int == 0)
+        await coord.refreshAll()
+
+        let committed = try #require(coord.recentlyCommittedDecisions.first)
+        #expect(coord.pendingDecisionCount == 0)
+        #expect(committed.answer == "Hold", "Must display runner's authoritative committed answer, NEVER the superseded mobile answer!")
+        #expect(committed.wasSuperseded, "Must explicitly flag that mobile's submission was superseded!")
+    }
+}
+
+extension NestraCoreTests {
+    // Keep this wall-clock check separate from concurrent server startup on MainActor.
     @MainActor
     func testSlowHostDoesNotBlockHealthyHostPublishing() async throws {
         let script = #"""
@@ -844,7 +1114,10 @@ final class NestraCoreTests: XCTestCase {
             PairedNodeConfig(nodeId: "node-fast", origin: "http://127.0.0.1:\(fastPort)", displayName: "Fast", deviceId: "d1", scopes: ["read"]),
             PairedNodeConfig(nodeId: "node-slow", origin: "http://127.0.0.1:\(slowPort)", displayName: "Slow", deviceId: "d2", scopes: ["read"]),
         ])
-        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: MockBiometricGate())
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: MockBiometricGate(),
+                                      cache: OfflineSummaryCache(directory: cacheDir))
 
         let refreshTask = Task { await coord.refreshAll() }
         // Fast host MUST publish both runs well before the 2.5s slow host finishes!
@@ -865,111 +1138,6 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertNotNil(secondUpdated)
         XCTAssertGreaterThan(secondUpdated!.timeIntervalSince(firstUpdated!), 0.25, "Fast host must keep refreshing independently while slow host takes 2.5s!")
         XCTAssertLessThan(Date().timeIntervalSince(pollStart), 2.0)
-    }
-
-    @MainActor
-    func testCompetingDecisionShowsAuthoritativeRunnerAnswerNotSupersededSubmission() async throws {
-        let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
-        let harness = #"""
-        import json, shutil, subprocess, sys, tempfile, threading
-        from pathlib import Path
-        sys.path.insert(0, sys.argv[1])
-        import nestra_qr as nqr, nestra_run as nr, nestra_ui as ui
-
-        tmp = Path(tempfile.mkdtemp(prefix="nestra-compete-"))
-        repo = tmp / "r"; repo.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
-        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
-        (repo / "README.md").write_text("hi\n", encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
-        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
-        pf = tmp / "plan.json"
-        pf.write_text(json.dumps({
-            "schema_version": "0.6", "goal": "Competing answers",
-            "criteria": [{"id": "C1", "text": "out.txt exists", "check": ["python3", "-c", "import pathlib, sys; sys.exit(0 if pathlib.Path('out.txt').is_file() else 1)"]}],
-            "limits": {"wall_s": 120, "sessions": 4, "retries": 4, "session_s": 60},
-            "permissions": {"allowed_scope": ["worktree"]},
-            "milestones": [{"id": "M1", "title": "Ask", "task": "Ask", "covers": ["C1"], "risk": []}],
-        }), encoding="utf-8")
-        runs_root = tmp / "runs"; auth_dir = tmp / "auth"
-        app = ui.approve_via_cockpit(runs_root=runs_root, repo_path=str(repo), plan_path=str(pf), run_id="compete-1")
-        st_dir = Path(app["state_dir"])
-        w = tmp / "w.py"
-        w.write_text(
-            "import json, os\nfrom pathlib import Path\n"
-            "p = Path(os.environ['NESTRA_PROMPT_FILE']).read_text(encoding='utf-8')\n"
-            "if 'Owner answer: Later question' in p:\n"
-            "    Path('out.txt').write_text('done\\n', encoding='utf-8')\n"
-            "elif 'Owner answer: Hold' in p:\n"
-            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q1', 'prompt': 'Second reused q1?'}), encoding='utf-8')\n"
-            "else:\n"
-            "    Path(os.environ['NESTRA_QUESTION_OUT_FILE']).write_text(json.dumps({'question_id': 'q1', 'prompt': 'Hold or Ship?'}), encoding='utf-8')\n",
-            encoding="utf-8",
-        )
-        rc, out = nr.execute_run(state_dir=st_dir, is_resume=False, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
-        assert rc == nr.EXIT_WAITING
-        # Competing device queues "Hold" FIRST for seq1!
-        nr.enqueue_owner_decision(st_dir, question_id="q1", answer="Hold", expected_state_seq=out["open_question"]["seq"], idempotency_key="idem-winner-hold")
-        srv, _ = ui.start_ui_server(runs_root=runs_root, auth_dir=auth_dir, host="127.0.0.1", port=0)
-        ch = srv.device_store.create_pairing_challenge(scopes=["read", "decide"], label="Phone")
-        origin = f"http://127.0.0.1:{srv.server_port}"
-        pair_uri = nqr.build_pairing_uri(origin=origin, node_id=srv.node_id, code=ch["code"], scopes=ch["scopes"], expires_at=ch["expires_at"], label="Phone")
-        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-        print(json.dumps({"pair_uri": pair_uri}), flush=True)
-        for line in sys.stdin:
-            if line.strip() == "commit":
-                # Commit "Hold" for first q1 -> opens reused q1 (higher seq) -> commit "Later question" for second q1!
-                rc2, out2 = nr.execute_run(state_dir=st_dir, is_resume=True, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
-                assert rc2 == nr.EXIT_WAITING, rc2
-                nr.enqueue_owner_decision(st_dir, question_id="q1", answer="Later question", expected_state_seq=out2["open_question"]["seq"], idempotency_key="idem-later-q1")
-                rc3, _ = nr.execute_run(state_dir=st_dir, is_resume=True, worker_argv=[sys.executable, str(w)], push_notifier=lambda: None)
-                print(json.dumps({"rc": rc3}), flush=True)
-            elif line.strip() == "quit":
-                break
-        srv.shutdown(); srv.server_close(); shutil.rmtree(tmp, ignore_errors=True)
-        """#
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        proc.arguments = ["-c", harness, scriptsDir]
-        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
-        let outPipe = Pipe(); let inPipe = Pipe()
-        proc.standardOutput = outPipe; proc.standardInput = inPipe
-        try proc.run()
-        defer {
-            if proc.isRunning {
-                try? inPipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8))
-                proc.terminate()
-            }
-        }
-        func readJSON() throws -> [String: Any] {
-            var buf = Data()
-            while true {
-                let b = outPipe.fileHandleForReading.readData(ofLength: 1)
-                if b.isEmpty || b[0] == 0x0A { break }
-                buf.append(b)
-            }
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
-        }
-        let boot = try readJSON()
-        let payload = try PairingURIParser.parse(try XCTUnwrap(boot["pair_uri"] as? String))
-        let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: MockBiometricGate(shouldApprove: true))
-        _ = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
-        // Mobile submits competing answer "Ship it"
-        let item = try XCTUnwrap(coord.inboxItems.first)
-        _ = try await coord.submitDecision(item: item, answer: "Ship it", resume: false)
-
-        // Runner commits "Hold" (the first queued decision)
-        inPipe.fileHandleForWriting.write(Data("commit\n".utf8))
-        let commitOut = try readJSON()
-        XCTAssertEqual(commitOut["rc"] as? Int, 0)
-        await coord.refreshAll()
-
-        let committed = try XCTUnwrap(coord.recentlyCommittedDecisions.first)
-        XCTAssertEqual(coord.pendingDecisionCount, 0)
-        XCTAssertEqual(committed.answer, "Hold", "Must display runner's authoritative committed answer, NEVER the superseded mobile answer!")
-        XCTAssertTrue(committed.wasSuperseded, "Must explicitly flag that mobile's submission was superseded!")
     }
 
     func testMorningDigestDecodingAndStaleEvidenceGuard() throws {
@@ -1047,9 +1215,11 @@ final class NestraCoreTests: XCTestCase {
             XCTAssertNil(decoded.validMorningDigest)
         }
     }
+}
 
+extension NestraLiveTests {
     @MainActor
-    func testPlanToRunRecoveryPartialStartRetryAndProjectIsolation() async throws {
+    @Test func testPlanToRunRecoveryPartialStartRetryAndProjectIsolation() async throws {
         let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
         let harness = #"""
         import http.server, json, shutil, subprocess, sys, tempfile, threading, urllib.request, urllib.error
@@ -1151,13 +1321,16 @@ final class NestraCoreTests: XCTestCase {
             if b.isEmpty || b[0] == 0x0A { break }
             buf.append(b)
         }
-        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
-        let payload = try PairingURIParser.parse(try XCTUnwrap(boot["pair_uri"] as? String))
+        let boot = try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let payload = try PairingURIParser.parse(try #require(boot["pair_uri"] as? String))
 
         let tokenStore = InMemoryTokenStore()
         let metaStore = InMemoryMetadataStore()
         let biometrics = MockBiometricGate(shouldApprove: true)
-        let coord1 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics)
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let coord1 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics,
+                                      cache: OfflineSummaryCache(directory: cacheDir))
         let paired = try await coord1.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
         let api = try coord1.client(for: paired)
 
@@ -1165,54 +1338,55 @@ final class NestraCoreTests: XCTestCase {
         let draftA = try await api.createPlanDraft(projectId: "proj-a", vision: "Build feature alpha cleanly.")
         let draftB = try await api.createPlanDraft(projectId: "proj-b", vision: "Build feature beta cleanly.")
         await coord1.refreshDrafts(for: paired)
-        XCTAssertEqual(coord1.drafts(for: paired.nodeId, projectId: "proj-a").map(\.draftId), [draftA.draftId])
-        XCTAssertEqual(coord1.drafts(for: paired.nodeId, projectId: "proj-b").map(\.draftId), [draftB.draftId])
+        #expect(coord1.drafts(for: paired.nodeId, projectId: "proj-a").map(\.draftId) == [draftA.draftId])
+        #expect(coord1.drafts(for: paired.nodeId, projectId: "proj-b").map(\.draftId) == [draftB.draftId])
 
         // Partial success: approve succeeds (201), start fails (500 injected) -> runKey preserved, NO re-approval!
         let outcome = try await coord1.approveAndStartDraft(node: paired, draft: draftA, runId: "p2r-alpha", startImmediately: true)
-        XCTAssertTrue(outcome.approval.approved)
-        XCTAssertTrue(outcome.needsManualRetryStart)
-        XCTAssertFalse(outcome.approval.runKey.isEmpty)
+        #expect(outcome.approval.approved)
+        #expect(outcome.needsManualRetryStart)
+        #expect(!outcome.approval.runKey.isEmpty)
 
         // Simulate COLD APP RESTART (brand-new coordinator sharing only Keychain + metadata!)
-        let coord2 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics)
+        let coord2 = NestraCoordinator(tokenStore: tokenStore, metadataStore: metaStore, biometricGate: biometrics,
+                                      cache: OfflineSummaryCache(directory: cacheDir))
         await coord2.refreshAll()
-        let recoveredA = try XCTUnwrap(coord2.drafts(for: paired.nodeId, projectId: "proj-a").first(where: { $0.draftId == draftA.draftId }))
-        XCTAssertTrue(recoveredA.approved)
-        XCTAssertEqual(recoveredA.approvedRunKey, outcome.approval.runKey)
-        XCTAssertEqual(coord2.lifecyclePhase(for: recoveredA), .approvedReady(runKey: outcome.approval.runKey))
-        XCTAssertNotNil(coord2.federatedRun(nodeId: paired.nodeId, runKey: outcome.approval.runKey), "Open Run must resolve immediately after restart")
+        let recoveredA = try #require(coord2.drafts(for: paired.nodeId, projectId: "proj-a").first(where: { $0.draftId == draftA.draftId }))
+        #expect(recoveredA.approved)
+        #expect(recoveredA.approvedRunKey == outcome.approval.runKey)
+        #expect(coord2.lifecyclePhase(for: recoveredA) == .approvedReady(runKey: outcome.approval.runKey))
+        #expect(coord2.federatedRun(nodeId: paired.nodeId, runKey: outcome.approval.runKey) != nil, "Open Run must resolve immediately after restart")
 
         // Biometric denial MUST block Retry Start
         biometrics.setApproved(false)
         do {
             _ = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
-            XCTFail("Expected biometric failure to block Retry Start")
+            Issue.record("Expected biometric failure to block Retry Start")
         } catch let err as NestraError {
-            if case .biometricsFailed = err {} else { XCTFail("Expected .biometricsFailed, got \(err)") }
+            if case .biometricsFailed = err {} else { Issue.record("Expected .biometricsFailed, got \(err)") }
         }
 
         // Biometric approval -> Retry Start succeeds cleanly (second call fails closed once run is no longer READY!)
         biometrics.setApproved(true)
         let startRes = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
-        XCTAssertTrue(startRes.ok)
+        #expect(startRes.ok)
         // Wait briefly for worker to run/complete and verify Retry Start is refused when no longer READY
         try await Task.sleep(nanoseconds: 700_000_000)
         await coord2.refreshAll()
         do {
             _ = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
-            XCTFail("Retry Start must fail closed once run is no longer READY")
+            Issue.record("Retry Start must fail closed once run is no longer READY")
         } catch let err as NestraError {
             if case .httpError(409, let msg) = err {
-                XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+                #expect(msg == "run_not_ready_for_retry_start")
             } else {
-                XCTFail("Expected 409 run_not_ready_for_retry_start, got \(err)")
+                Issue.record("Expected 409 run_not_ready_for_retry_start, got \(err)")
             }
         }
     }
 
     @MainActor
-    func testHardenedPlanToRunGuardsOutOfOrderRefreshAndStrictProjectIsolation() async throws {
+    @Test func testHardenedPlanToRunGuardsOutOfOrderRefreshAndStrictProjectIsolation() async throws {
         // Controlled Python mock host testing all 6 adversarial state/race invariants:
         // 1) 201 approve -> 500 start -> 503 drafts still records approval locally (never regresses to .draft)
         // 2) Retry Start rejects: BLOCKED+persisted READY, missing is_running/sessions_used,
@@ -1227,6 +1401,7 @@ final class NestraCoreTests: XCTestCase {
             "detail_override": None,
             "detail_seq": [],
             "detail_delay_on_call": 0,
+            "detail_gate_on_call": 0,
             "detail_calls": 0,
             "start_response": None,
             "runs_calls": 0,
@@ -1235,6 +1410,8 @@ final class NestraCoreTests: XCTestCase {
             "node_id": "node-primary",
         }
         lock = threading.Lock()
+        detail_entered = threading.Event()
+        detail_release = threading.Event()
 
         def base_draft(did="d-1", pid="proj-a", nid="node-primary", approved=False, rk=None):
             return {
@@ -1282,6 +1459,11 @@ final class NestraCoreTests: XCTestCase {
                     with lock:
                         for k, v in body.items():
                             state[k] = v
+                        if body.get("reset_detail_gate"):
+                            detail_entered.clear()
+                            detail_release.clear()
+                        if body.get("release_detail_gate"):
+                            detail_release.set()
                     return self._send(200, {"ok": True, "start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
                 if self.path.endswith("/approve"):
                     with lock:
@@ -1297,6 +1479,9 @@ final class NestraCoreTests: XCTestCase {
                 return self._send(404, {"error": "not_found"})
 
             def do_GET(self):
+                if self.path == "/__wait_detail_gate":
+                    ok = detail_entered.wait(timeout=5.0)
+                    return self._send(200, {"entered": ok})
                 if self.path == "/__stats":
                     with lock:
                         return self._send(200, {"start_posts": state["start_posts"], "approve_posts": state["approve_posts"]})
@@ -1340,13 +1525,17 @@ final class NestraCoreTests: XCTestCase {
                         state["detail_calls"] += 1
                         dc = state["detail_calls"]
                         delay_on = state["detail_delay_on_call"]
+                        gate_on = state["detail_gate_on_call"]
                         if state["detail_seq"]:
                             d = state["detail_seq"].pop(0)
                         elif state["detail_override"] is not None:
                             d = state["detail_override"]
                         else:
                             d = base_detail()
-                    if delay_on and dc == delay_on:
+                    if gate_on and dc == gate_on:
+                        detail_entered.set()
+                        detail_release.wait(timeout=5.0)
+                    elif delay_on and dc == delay_on:
                         time.sleep(0.28)
                     return self._send(200, d)
                 return self._send(404, {"error": "not_found"})
@@ -1385,8 +1574,8 @@ final class NestraCoreTests: XCTestCase {
             if b.isEmpty || b[0] == 0x0A { break }
             buf.append(b)
         }
-        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
-        let origin = try XCTUnwrap(boot["origin"] as? String)
+        let boot = try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let origin = try #require(boot["origin"] as? String)
 
         func postControl(_ body: [String: Any]) async throws {
             var req = URLRequest(url: URL(string: "\(origin)/__control")!)
@@ -1396,8 +1585,8 @@ final class NestraCoreTests: XCTestCase {
         }
         func fetchStartPosts() async throws -> Int {
             let (data, _) = try await URLSession.shared.data(from: URL(string: "\(origin)/__stats")!)
-            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            return obj["start_posts"] as? Int ?? -1
+            struct Stats: Decodable { let start_posts: Int }
+            return try JSONDecoder().decode(Stats.self, from: data).start_posts
         }
 
         let tokenStore = InMemoryTokenStore()
@@ -1426,18 +1615,18 @@ final class NestraCoreTests: XCTestCase {
 
         // 1) P1 #1: 201 approve -> 500 start -> 503 drafts MUST record approval immediately & never stay .draft!
         let outcome = try await coord.approveAndStartDraft(node: node, draft: unapprovedDraft, runId: "r-1", startImmediately: true)
-        XCTAssertTrue(outcome.approval.approved)
-        XCTAssertTrue(outcome.needsManualRetryStart)
-        XCTAssertTrue(coord.unavailableDraftNodes.contains(node.id))
-        let cachedAfter503 = try XCTUnwrap(coord.drafts(for: "node-primary", projectId: "proj-a").first(where: { $0.draftId == "d-1" }))
-        XCTAssertTrue(cachedAfter503.approved, "Approval must survive 503 /drafts refresh failure")
-        XCTAssertEqual(cachedAfter503.approvedRunKey, "rk-1")
-        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .approvedReady(runKey: "rk-1"))
+        #expect(outcome.approval.approved)
+        #expect(outcome.needsManualRetryStart)
+        #expect(coord.unavailableDraftNodes.contains(node.id))
+        let cachedAfter503 = try #require(coord.drafts(for: "node-primary", projectId: "proj-a").first(where: { $0.draftId == "d-1" }))
+        #expect(cachedAfter503.approved, "Approval must survive 503 /drafts refresh failure")
+        #expect(cachedAfter503.approvedRunKey == "rk-1")
+        #expect(coord.lifecyclePhase(for: cachedAfter503) == .approvedReady(runKey: "rk-1"))
         // Even passing the OLD unapprovedDraft struct must resolve via coordinator's authoritative ledger!
-        XCTAssertEqual(coord.lifecyclePhase(for: unapprovedDraft), .approvedReady(runKey: "rk-1"))
+        #expect(coord.lifecyclePhase(for: unapprovedDraft) == .approvedReady(runKey: "rk-1"))
 
         let postsAfterApprove = try await fetchStartPosts()
-        XCTAssertEqual(postsAfterApprove, 1)
+        #expect(postsAfterApprove == 1)
 
         // 2) P1 #2: Retry Start MUST reject contradictory/missing/mismatched/mid-FaceID-changed states with ZERO POSTs!
         let baseDetailDict: [String: Any] = [
@@ -1455,7 +1644,7 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["mode": "normal", "detail_override": blockedPersistedReady])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject BLOCKED + persisted READY")
+            Issue.record("Must reject BLOCKED + persisted READY")
         } catch NestraError.httpError(409, _) {}
 
         // 2b) Missing is_running
@@ -1464,7 +1653,7 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["detail_override": missingRunning])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject missing is_running")
+            Issue.record("Must reject missing is_running")
         } catch NestraError.httpError(409, _) {}
 
         // 2c) Missing sessions_used
@@ -1473,7 +1662,7 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["detail_override": missingSessions])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject missing sessions_used")
+            Issue.record("Must reject missing sessions_used")
         } catch NestraError.httpError(409, _) {}
 
         // 2d) Mismatched detail.run_key
@@ -1482,18 +1671,18 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["detail_override": wrongRunKey])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject mismatched run_key")
+            Issue.record("Must reject mismatched run_key")
         } catch NestraError.httpError(409, let msg) {
-            XCTAssertEqual(msg, "run_identity_mismatch")
+            #expect(msg == "run_identity_mismatch")
         }
 
         // 2e) Transition READY -> BLOCKED DURING Face ID prompt -> post-biometric revalidation blocks POST!
         try await postControl(["detail_override": NSNull(), "detail_seq": [baseDetailDict, blockedPersistedReady]])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject mid-FaceID READY -> BLOCKED transition")
+            Issue.record("Must reject mid-FaceID READY -> BLOCKED transition")
         } catch NestraError.httpError(409, let msg) {
-            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+            #expect(msg == "run_not_ready_for_retry_start")
         }
 
         // 2e-2) Explicitly empty persisted_status "" MUST be rejected
@@ -1502,39 +1691,43 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["mode": "normal", "detail_override": emptyPersisted, "detail_seq": []])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject explicitly empty persisted_status")
+            Issue.record("Must reject explicitly empty persisted_status")
         } catch NestraError.httpError(409, let msg) {
-            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+            #expect(msg == "run_not_ready_for_retry_start")
         }
 
         // 2e-3) Contradictory fresh run summary (RUNNING, sessions=1) while detail says READY MUST be rejected!
         try await postControl(["mode": "summary_running", "detail_override": baseDetailDict, "detail_seq": []])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject contradictory RUNNING run summary even when detail says READY")
+            Issue.record("Must reject contradictory RUNNING run summary even when detail says READY")
         } catch NestraError.httpError(409, let msg) {
-            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+            #expect(msg == "run_not_ready_for_retry_start")
         }
 
-        // 2e-4) Concurrent refresh publishes RUNNING while post-auth detail (delayed READY) is suspended -> MUST block POST!
-        try await postControl(["mode": "normal", "detail_override": baseDetailDict, "detail_seq": [], "detail_calls": 0, "detail_delay_on_call": 2])
+        // 2e-4) Concurrent refresh publishes RUNNING while post-auth detail (gated READY) is suspended -> MUST block POST!
+        try await postControl([
+            "mode": "normal", "detail_override": baseDetailDict, "detail_seq": [],
+            "detail_calls": 0, "detail_delay_on_call": 0, "detail_gate_on_call": 2, "reset_detail_gate": true
+        ])
         let concurrentRefreshTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 80_000_000)
+            _ = try? await URLSession.shared.data(from: URL(string: "\(origin)/__wait_detail_gate")!)
             try? await postControl(["mode": "summary_running"])
             _ = await coord.refreshNode(node)
+            try? await postControl(["release_detail_gate": true])
         }
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject retry when concurrent refresh publishes RUNNING during suspended post-auth detail fetch")
+            Issue.record("Must reject retry when concurrent refresh publishes RUNNING during suspended post-auth detail fetch")
         } catch NestraError.httpError(409, let msg) {
-            XCTAssertEqual(msg, "run_not_ready_for_retry_start")
+            #expect(msg == "run_not_ready_for_retry_start")
         }
         await concurrentRefreshTask.value
-        try await postControl(["mode": "normal", "detail_delay_on_call": 0])
+        try await postControl(["mode": "normal", "detail_gate_on_call": 0, "detail_delay_on_call": 0])
 
         // Confirm ZERO additional /actions/start POSTs across all eight rejected attempts!
         let postsAfterRejects = try await fetchStartPosts()
-        XCTAssertEqual(postsAfterRejects, 1, "Rejected retries must NEVER hit POST /actions/start")
+        #expect(postsAfterRejects == 1, "Rejected retries must NEVER hit POST /actions/start")
 
         // 2f) Backend returns 200 { ok: true, noop: true, status: "COMPLETED" } -> must NOT report success!
         try await postControl([
@@ -1544,7 +1737,7 @@ final class NestraCoreTests: XCTestCase {
         ])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
-            XCTFail("Must reject 200 noop COMPLETED as non-started")
+            Issue.record("Must reject 200 noop COMPLETED as non-started")
         } catch NestraError.httpError(409, _) {}
 
         // 3) P2 #1: Out-of-order delayed READY refresh MUST NOT regress newer RUNNING lifecycle OR offline cache!
@@ -1554,26 +1747,26 @@ final class NestraCoreTests: XCTestCase {
         }
         try await Task.sleep(nanoseconds: 60_000_000)
         _ = await coord.refreshNode(node) // call 2: returns RUNNING immediately
-        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"))
+        #expect(coord.lifecyclePhase(for: cachedAfter503) == .started(runKey: "rk-1", status: "RUNNING"))
         await slowTask.value
-        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"), "Delayed READY response must NEVER overwrite newer RUNNING state")
+        #expect(coord.lifecyclePhase(for: cachedAfter503) == .started(runKey: "rk-1", status: "RUNNING"), "Delayed READY response must NEVER overwrite newer RUNNING state")
 
         // Next refresh goes offline -> OfflineSummaryCache MUST still restore RUNNING, NEVER stale READY!
         try await postControl(["mode": "offline_all"])
         _ = await coord.refreshNode(node)
-        XCTAssertEqual(coord.nodeStatuses["node-primary"]?.usingOfflineCache, true)
-        XCTAssertEqual(coord.lifecyclePhase(for: cachedAfter503), .started(runKey: "rk-1", status: "RUNNING"), "Offline recovery must NEVER regress to stale READY snapshot")
+        #expect(coord.nodeStatuses["node-primary"]?.usingOfflineCache == true)
+        #expect(coord.lifecyclePhase(for: cachedAfter503) == .started(runKey: "rk-1", status: "RUNNING"), "Offline recovery must NEVER regress to stale READY snapshot")
 
         // 4) P2 #2: Strict project isolation (nil/empty returns []) & foreign-node drafts excluded!
         try await postControl(["mode": "foreign_drafts"])
         await coord.refreshDrafts(for: node)
-        XCTAssertTrue(coord.drafts(for: "node-primary", projectId: nil).isEmpty, "Nil project must not expose drafts")
-        XCTAssertTrue(coord.drafts(for: "node-primary", projectId: "").isEmpty, "Empty project must not expose drafts")
-        XCTAssertEqual(coord.drafts(for: "node-primary", projectId: "proj-a").map(\.draftId), ["d-1"], "Foreign-node draft must be excluded")
+        #expect(coord.drafts(for: "node-primary", projectId: nil).isEmpty, "Nil project must not expose drafts")
+        #expect(coord.drafts(for: "node-primary", projectId: "").isEmpty, "Empty project must not expose drafts")
+        #expect(coord.drafts(for: "node-primary", projectId: "proj-a").map(\.draftId) == ["d-1"], "Foreign-node draft must be excluded")
     }
 
     @MainActor
-    func testIdeaHiveLiveEndToEndWithRealServerAndBiometricGates() async throws {
+    @Test func testIdeaHiveLiveEndToEndWithRealServerAndBiometricGates() async throws {
         let scriptsDir = repoRoot().appendingPathComponent("skill/scripts").path
         let harness = #"""
         import json, shutil, subprocess, sys, tempfile, threading
@@ -1620,55 +1813,58 @@ final class NestraCoreTests: XCTestCase {
             if b.isEmpty || b[0] == 0x0A { break }
             buf.append(b)
         }
-        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
-        let payload = try PairingURIParser.parse(try XCTUnwrap(boot["pair_uri"] as? String))
+        let boot = try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let payload = try PairingURIParser.parse(try #require(boot["pair_uri"] as? String))
 
         let biometrics = MockBiometricGate(shouldApprove: false) // Start with biometrics DENIED!
-        let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: biometrics)
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: biometrics,
+                                      cache: OfflineSummaryCache(directory: cacheDir))
         let paired = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
 
         // 1) Quick 3-second capture (`chat` scope) works with 0 runs and requires NO Face ID!
         let created1 = try await coord.captureIdea(on: paired, projectId: "hive-app", text: "Unify retry handling across adapters", kind: "hypothesis", why: "Seen in 3 modules")
-        XCTAssertTrue(created1.created)
-        XCTAssertEqual(created1.idea.state, "captured")
+        #expect(created1.created)
+        #expect(created1.idea.state == "captured")
         let created2 = try await coord.captureIdea(on: paired, projectId: "hive-app", text: "Add quiet digest link", kind: "idea")
-        XCTAssertTrue(created2.created)
+        #expect(created2.created)
 
         // 2) Multi-select Project Explore works with 0 runs & returns authorizedExecution == false!
         let ex = try await coord.exploreIdeas(on: paired, projectId: "hive-app", ideaIds: [created1.idea.id, created2.idea.id])
-        XCTAssertFalse(ex.authorizedExecution)
-        XCTAssertEqual(ex.ideaIds, [created1.idea.id, created2.idea.id])
+        #expect(!ex.authorizedExecution)
+        #expect(ex.ideaIds == [created1.idea.id, created2.idea.id])
 
         // 3) State mutation & Mute toggle MUST fail closed when biometrics are denied!
         do {
             _ = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12")
-            XCTFail("Expected biometric denial to block candidate marking")
+            Issue.record("Expected biometric denial to block candidate marking")
         } catch NestraError.biometricsFailed {}
         do {
             _ = try await coord.setIdeaCaptureMuted(on: paired, projectId: "hive-app", muted: true)
-            XCTFail("Expected biometric denial to block mute toggle")
+            Issue.record("Expected biometric denial to block mute toggle")
         } catch NestraError.biometricsFailed {}
 
         // 4) With Face ID approved -> Candidate, Mute, and informational Vision draft backlink succeed!
         biometrics.setApproved(true)
         let cand = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12", candidateNote: "Worth exploring")
-        XCTAssertEqual(cand.state, "candidate")
-        XCTAssertEqual(cand.candidateVersion, "v0.12")
+        #expect(cand.state == "candidate")
+        #expect(cand.candidateVersion == "v0.12")
 
         let muteRes = try await coord.setIdeaCaptureMuted(on: paired, projectId: "hive-app", muted: true)
-        XCTAssertTrue(muteRes.ideaCaptureMuted)
-        XCTAssertTrue(coord.isIdeaCaptureMuted(nodeId: paired.nodeId, projectId: "hive-app"))
+        #expect(muteRes.ideaCaptureMuted)
+        #expect(coord.isIdeaCaptureMuted(nodeId: paired.nodeId, projectId: "hive-app"))
 
         let api = try coord.client(for: paired)
         let draft = try await api.createPlanDraft(projectId: "hive-app", vision: "Build unified retry layer", sourceIdeaIds: [created1.idea.id])
-        XCTAssertFalse(draft.approved)
+        #expect(!draft.approved)
         let refreshed = try await coord.refreshIdeas(for: paired, projectId: "hive-app", state: "candidate")
-        XCTAssertEqual(refreshed.first?.linkedDraftIds, [draft.draftId])
-        XCTAssertTrue(coord.runs.isEmpty, "Idea Hive capture/explore/candidate/draft must NEVER auto-start runs")
+        #expect(refreshed.first?.linkedDraftIds == [draft.draftId])
+        #expect(coord.runs.isEmpty, "Idea Hive capture/explore/candidate/draft must NEVER auto-start runs")
     }
 
     @MainActor
-    func testIdeaHiveRebindEvictionRemoveNodePurgeAndDelayedRefreshMutationGuard() async throws {
+    @Test func testIdeaHiveRebindEvictionRemoveNodePurgeAndDelayedRefreshMutationGuard() async throws {
         // Controlled Python mock host reproducing P1 #2 (project rebind & removeNode) and P2 #2 (delayed GET vs capture+mute)
         let serverCode = #"""
         import http.server, json, sys, threading, time
@@ -1797,8 +1993,8 @@ final class NestraCoreTests: XCTestCase {
             if b.isEmpty || b[0] == 0x0A { break }
             buf.append(b)
         }
-        let boot = try XCTUnwrap(JSONSerialization.jsonObject(with: buf) as? [String: Any])
-        let origin = try XCTUnwrap(boot["origin"] as? String)
+        let boot = try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
+        let origin = try #require(boot["origin"] as? String)
 
         func postControl(_ body: [String: Any]) async throws {
             var req = URLRequest(url: URL(string: "\(origin)/__control")!)
@@ -1812,7 +2008,10 @@ final class NestraCoreTests: XCTestCase {
         let node = PairedNodeConfig(nodeId: "node-hive", origin: origin, displayName: "Hive", deviceId: "dev-h", scopes: ["read", "chat", "decide"])
         let meta = InMemoryMetadataStore()
         meta.saveNodes([node])
-        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: meta, biometricGate: MockBiometricGate(shouldApprove: true))
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let coord = NestraCoordinator(tokenStore: tokenStore, metadataStore: meta, biometricGate: MockBiometricGate(shouldApprove: true),
+                                      cache: OfflineSummaryCache(directory: cacheDir))
         await coord.refreshAll()
 
         // 1) P2 #2: Delayed GET (returns empty + unmuted) MUST NOT overwrite confirmed captureIdea + setIdeaCaptureMuted!
@@ -1824,8 +2023,8 @@ final class NestraCoreTests: XCTestCase {
         _ = try await coord.captureIdea(on: node, projectId: "app", text: "Confirmed capture")
         _ = try await coord.setIdeaCaptureMuted(on: node, projectId: "app", muted: true)
         await slowGet.value
-        XCTAssertEqual(coord.ideas(for: "node-hive", projectId: "app").map(\.text), ["Confirmed capture"], "Delayed GET must not wipe confirmed capture")
-        XCTAssertTrue(coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"), "Delayed GET must not wipe confirmed mute state")
+        #expect(coord.ideas(for: "node-hive", projectId: "app").map(\.text) == ["Confirmed capture"], "Delayed GET must not wipe confirmed capture")
+        #expect(coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"), "Delayed GET must not wipe confirmed mute state")
 
         // 2) P1 #2a: Delayed capture returning old UID after rebind MUST NOT repopulate evicted cache!
         try await postControl(["delay_next_post": true])
@@ -1836,13 +2035,13 @@ final class NestraCoreTests: XCTestCase {
         try await postControl(["project_uid": "proj_222222222222", "ideas": [], "muted": false])
         _ = await coord.refreshNode(node)
         await staleCapture.value
-        XCTAssertTrue(coord.ideas(for: "node-hive", projectId: "app").isEmpty, "Delayed old-UID capture must NOT repopulate after rebind")
-        XCTAssertTrue(coord.ideasByProject.isEmpty, "Evicted UID must remain absent from ideasByProject")
-        XCTAssertFalse(coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"))
+        #expect(coord.ideas(for: "node-hive", projectId: "app").isEmpty, "Delayed old-UID capture must NOT repopulate after rebind")
+        #expect(coord.ideasByProject.isEmpty, "Evicted UID must remain absent from ideasByProject")
+        #expect(!coord.isIdeaCaptureMuted(nodeId: "node-hive", projectId: "app"))
 
         // 3) P1 #2b: Delayed capture & mute returning after removeNode MUST NOT repopulate caches!
         _ = try await coord.captureIdea(on: node, projectId: "app", text: "New repo note")
-        XCTAssertEqual(coord.ideas(for: "node-hive", projectId: "app").count, 1)
+        #expect(coord.ideas(for: "node-hive", projectId: "app").count == 1)
         try await postControl(["delay_next_post": true])
         let postRemoveMute = Task { @MainActor in
             _ = try? await coord.setIdeaCaptureMuted(on: node, projectId: "app", muted: true)
@@ -1850,8 +2049,8 @@ final class NestraCoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 60_000_000)
         await coord.removeNode(node)
         await postRemoveMute.value
-        XCTAssertTrue(coord.ideasByProject.isEmpty, "removeNode must purge and keep ideasByProject empty after delayed POST")
-        XCTAssertTrue(coord.ideaCaptureMutedByProject.isEmpty, "removeNode must purge and keep ideaCaptureMutedByProject empty after delayed POST")
+        #expect(coord.ideasByProject.isEmpty, "removeNode must purge and keep ideasByProject empty after delayed POST")
+        #expect(coord.ideaCaptureMutedByProject.isEmpty, "removeNode must purge and keep ideaCaptureMutedByProject empty after delayed POST")
     }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nestra v0.15.0 — Mission Control: standalone local Web UI & terminal watch TUI.
+"""Nestra v0.15.1 — Mission Control: standalone local Web UI & terminal watch TUI.
 
 Zero-dependency (Python 3.9+ stdlib) control room layered cleanly over
 `nestra_run.py` and `~/.nestra/runs/` so Nestra runs completely independently
@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -176,7 +176,7 @@ def _schedule_handoff_resume_watcher(
                         _HANDOFF_WATCHERS.pop(key, None)
                     return
 
-                code, _res = launch_detached_run(
+                code, result = launch_detached_run(
                     runs_root,
                     run_key,
                     force_resume=True,
@@ -184,7 +184,8 @@ def _schedule_handoff_resume_watcher(
                     challenge_argv=challenge_argv,
                     auth_dir=auth_dir,
                 )
-                if code != 409:
+                # Only a runner race is transient. Restoring visibility must never restart an archived run.
+                if code != 409 or result.get("error") != "already_running":
                     with _HANDOFF_WATCHERS_LOCK:
                         if _HANDOFF_WATCHERS.get(key, 0) > seen_gen:
                             continue
@@ -533,8 +534,8 @@ def _decode_run_key(run_key: str) -> list[str]:
     return parts
 
 
-def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
-    """Strictly read-only discovery of all approved Autopilot runs under `runs_root`."""
+def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[dict[str, Any]]:
+    """Read approved runs without taking runner locks. Invalid markers never hide a run."""
     resolved_root = _validate_runs_root(runs_root)
     if not resolved_root.is_dir():
         return []
@@ -561,6 +562,15 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
     host_name = socket.gethostname().split(".")[0]
     for st_dir in candidates:
+        archived = False
+        if os.path.lexists(st_dir / "archived.json"):
+            try:
+                with _open_folder(st_dir) as folder:
+                    archived = _has_archive_marker(folder)
+            except (OSError, ValueError):
+                pass
+        if archived and not include_archived:
+            continue
         key = _run_key_for(resolved_root, st_dir)
         is_running = _is_run_lock_held(st_dir)
         try:
@@ -573,6 +583,7 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
                     "run_key": key,
                     "host_name": host_name,
                     "run_id": st["run_id"],
+                    "archived": archived,
                     "state_dir": str(st_dir),
                     "status": "RUNNING" if is_running else st["status"],
                     "persisted_status": st["status"],
@@ -602,6 +613,7 @@ def discover_runs(runs_root: Path) -> list[dict[str, Any]]:
                     "run_key": key,
                     "host_name": host_name,
                     "run_id": st_dir.name,
+                    "archived": archived,
                     "state_dir": str(st_dir),
                     "status": "CORRUPT",
                     "persisted_status": "CORRUPT",
@@ -640,6 +652,76 @@ def resolve_run_dir(runs_root: Path, run_key: str) -> Path:
     if not (resolved / "approval.json").is_file() or (resolved / "approval.json").is_symlink():
         raise FileNotFoundError(f"run not found: {run_key}")
     return resolved
+
+
+def _has_archive_marker(folder: int) -> bool:
+    try:
+        info = os.stat("archived.json", dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+        raise ValueError("archived.json must be a regular archive marker, not a symlink")
+    marker = _evidence_object(folder, "archived.json")
+    if not marker or not all(isinstance(marker.get(k), str) for k in ("archived_at", "archived_by")):
+        raise ValueError("invalid archived.json")
+    return True
+
+
+@contextmanager
+def _archive_lock(folder: int, name: str) -> Iterator[None]:
+    try:
+        fd = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{name} must not be a symlink") from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{name} must be a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def archive_run(
+    runs_root: Path, run_key: str, *, archived_by: str = "cli", undo: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """Change only the visibility marker, serialized with detached launches and CLI runners."""
+    state = resolve_run_dir(runs_root, run_key)
+    busy = 409, {"ok": False, "error": "run_is_running", "run_key": run_key}
+    with _get_launch_mutex(state), _open_folder(state) as folder:
+        if not stat.S_ISREG(os.stat("approval.json", dir_fd=folder, follow_symlinks=False).st_mode):
+            raise ValueError("invalid approval.json")
+        try:
+            with _archive_lock(folder, "launch.lock"):
+                # Check for a just-spawned runner before trying to take its state lock.
+                if _is_run_lock_held(state):
+                    return busy
+                with _archive_lock(folder, nr.STATE_LOCK_FILENAME):
+                    archived = _has_archive_marker(folder)
+                    if undo and archived:
+                        os.unlink("archived.json", dir_fd=folder)
+                    elif not undo and not archived:
+                        _publish_archive_marker(folder, archived_by)
+                    os.fsync(folder)
+        except BlockingIOError:
+            return busy
+    return 200, {"ok": True, "run_key": run_key, "archived": not undo, "noop": archived == (not undo)}
+
+
+def _publish_archive_marker(folder: int, archived_by: str) -> None:
+    temp = f".archive-{secrets.token_hex(16)}.tmp"
+    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump({"archived_at": nr._utc_now(), "archived_by": archived_by}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        # Atomic create without replacing even a dangling symlink or another writer's marker.
+        os.link(temp, "archived.json", src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+    finally:
+        os.unlink(temp, dir_fd=folder)
 
 
 def _read_evidence_bytes(folder: int, filename: str) -> bytes:
@@ -1144,6 +1226,9 @@ def launch_detached_run(
 
             if _is_run_lock_held(st_dir) or _is_run_lock_file_busy(st_dir):
                 return 409, {"ok": False, "error": "already_running", "run_key": run_key}
+
+            if os.path.lexists(st_dir / "archived.json"):
+                return 409, {"ok": False, "error": "run_is_archived", "run_key": run_key}
 
             st = nr.get_status(st_dir)
             if st["status"] == "COMPLETED":
@@ -3576,8 +3661,12 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             merged.update(extra_headers)
         for k, v in merged.items():
             self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # A mobile client can leave mid-response. Don't try to send a second (500) response.
+            self.close_connection = True
 
     def _send_json(
         self,
@@ -4103,7 +4192,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             if path in ("/api/runs", "/api/v1/runs"):
-                runs = discover_runs(self.server.runs_root)
+                runs = discover_runs(self.server.runs_root, include_archived=query.get("include_archived") == ["1"])
                 is_owner = bool(ctx.principal and ctx.principal.is_loopback_owner)
                 for r in runs:
                     r["node_id"] = self.server.node_id
@@ -4217,7 +4306,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             raise ValueError("thread_project_mismatch")
         return project
 
-    def _authorize_private(self, path: str) -> ng.GatewayContext | None:
+    def _authorize_private(self, path: str, *, write_scope: str | None = "chat") -> ng.GatewayContext | None:
         """Require credentials even on loopback and pin writes to this exact Origin."""
         mutate = self.command == "POST"
         # Unlike the public loopback shell, private records always require credentials.
@@ -4225,7 +4314,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         if not self.headers.get("Authorization") and not self.headers.get("X-Nestra-CSRF"):
             self._send_json(401, {"error": "authentication_required"})
             return None
-        ctx = self._authorize(method=self.command, path=path, required_scope="chat" if mutate else "read")
+        ctx = self._authorize(method=self.command, path=path, required_scope=write_scope if mutate else "read")
         if ctx is None:
             return None
         principal = ctx.principal
@@ -4607,6 +4696,22 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 )
                 return
 
+            # POST /api/v1/runs/<key>/actions/archive allows either independent capability.
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "runs"] and parts[4:] == ["actions", "archive"]:
+                ctx = self._authorize_private(path, write_scope=None)
+                if ctx is None:
+                    return
+                principal = ctx.principal
+                if not principal or not (principal.has_scope("decide") or principal.has_scope("admin")):
+                    self._send_json(403, {"error": "insufficient_scope"}, ctx=ctx)
+                    return
+                if self._read_json_body(ctx) is None:
+                    return
+                code, payload = archive_run(self.server.runs_root, parts[3], archived_by=principal.device_id or "owner")
+                payload["node_id"] = self.server.node_id
+                self._send_json(code, payload, ctx=ctx)
+                return
+
             # Decide endpoints: inspect-plan, approve, draft approve, decision inbox answer, run actions, Idea Hive state/settings.
             ctx = self._authorize(method="POST", path=path, required_scope="decide")
             if ctx is None:
@@ -4924,6 +5029,7 @@ def _render_watch_frame(runs: list[dict[str, Any]], selected_idx: int, detail: d
             lines.append(
                 f" {marker} {r['run_id']:<20s} [{r['status']:<16s}]  MS {r['milestones_done']}/{r['milestones_total']}  "
                 f"SES {r['sessions_used']}/{r['sessions_limit']}  WALL {r['wall_used_s']:.1f}s/{r['wall_limit_s']:.0f}s"
+                + ("  [archived]" if r.get("archived") else "")
             )
     if detail is not None:
         lines.append("-" * 98)
@@ -4953,10 +5059,11 @@ def run_watch_tui(
     interval: float = 2.0,
     once: bool = False,
     as_json: bool = False,
+    include_archived: bool = False,
 ) -> int:
     """Lightweight ANSI terminal TUI over read-only `discover_runs` / `get_run_detail`."""
     if once or as_json or not sys.stdin.isatty() or not sys.stdout.isatty():
-        runs = discover_runs(runs_root)
+        runs = discover_runs(runs_root, include_archived=include_archived)
         if as_json:
             print(json.dumps({"version": VERSION, "runs_root": str(runs_root), "runs": runs}, indent=2, ensure_ascii=False))
         else:
@@ -4972,7 +5079,7 @@ def run_watch_tui(
     try:
         tty.setcbreak(fd)
         while True:
-            runs = discover_runs(runs_root)
+            runs = discover_runs(runs_root, include_archived=include_archived)
             if runs:
                 selected = max(0, min(selected, len(runs) - 1))
                 if show_detail:
@@ -5037,6 +5144,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_watch.add_argument("--interval", type=float, default=2.0, help="Refresh interval in seconds (default: 2.0).")
     p_watch.add_argument("--once", action="store_true", help="Render one snapshot and exit.")
     p_watch.add_argument("--json", action="store_true", help="Emit JSON runs list and exit.")
+    p_watch.add_argument("--include-archived", action="store_true", help="Also list archived runs.")
+
+    p_archive = sub.add_parser("archive", help="Hide a stopped run without deleting its state or evidence.")
+    p_archive.add_argument("--state-dir", required=True, help="Approved run state directory.")
+    p_archive.add_argument("--undo", action="store_true", help="Restore the run to normal discovery.")
+    p_archive.add_argument("--json", action="store_true", help="Emit JSON result.")
 
     p_pair = sub.add_parser("pair", help="Create a single-use short-lived Zero-Trust device pairing code.")
     p_pair.add_argument("--scopes", default="read", help="Comma-separated scopes: read,chat,decide,admin (default: read).")
@@ -5150,9 +5263,26 @@ def main(argv: list[str] | None = None) -> int:
         return run_watch_tui(runs_root=_default_runs_root())
 
     try:
+        if args.command == "archive":
+            state = Path(args.state_dir).expanduser().absolute()
+            _reject_symlink_chain(state, label="state_dir")
+            state = state.resolve(strict=True)
+            code, result = archive_run(state.parent, _run_key_for(state.parent, state), undo=args.undo)
+            if args.json:
+                # An explicit state directory may not belong to the gateway's configured runs root.
+                result.pop("run_key")
+                result["state_dir"] = str(state)
+                print(json.dumps(result))
+            elif code == 200:
+                print("Restored" if args.undo else "Archived", state)
+            else:
+                print(result["error"], file=sys.stderr)
+            return 0 if code == 200 else 1
+
         if args.command == "watch":
             rr = Path(args.runs_root).expanduser() if args.runs_root else _default_runs_root()
-            return run_watch_tui(runs_root=rr, interval=args.interval, once=args.once, as_json=args.json)
+            return run_watch_tui(runs_root=rr, interval=args.interval, once=args.once, as_json=args.json,
+                                 include_archived=args.include_archived)
 
         if args.command == "pair":
             ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()

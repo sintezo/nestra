@@ -264,9 +264,18 @@ python3 skill/scripts/nestra_run.py status --state-dir ~/.nestra/runs/proj-v1 --
 ```bash
 nestra ui --port 8787 --open     # Standalone local Web UI (loopback-only)
 nestra watch                     # Live ANSI terminal cockpit (q quits without stopping runs)
-nestra watch --json              # Machine-readable JSON snapshot of all runs
+nestra watch --json              # Visible runs and their state directories
+nestra watch --json --include-archived
+nestra archive --state-dir <dir>
+nestra archive --state-dir <dir> --undo
 nestra status --state-dir <dir>  # Direct passthrough to nestra_run.py
 ```
+
+Archiving hides a stopped run from Command, the inbox and normal discovery. Its worktree,
+journal and evidence stay in place. Use `--undo` before restarting it. Running jobs refuse
+archival. The HTTP action `POST /api/v1/runs/<key>/actions/archive` requires the host's
+exact Origin and either `decide` or `admin`. Use `GET /api/v1/runs?include_archived=1`
+to include archived runs in the list.
 
 ---
 

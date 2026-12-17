@@ -277,6 +277,7 @@ private struct ConsultView: View {
             }
             .padding(.horizontal)
             ConsultThread(coordinator: coordinator, item: current).id(current.id)
+                .onAppear { selection = current.id } // Keep the thread stable as polling reorders runs.
         } else {
             ContentUnavailableView("No missions yet", systemImage: "bubble.left",
                                    description: Text("Start a plan to ask about its progress."))
@@ -289,19 +290,19 @@ struct ConsultThread: View {
     let item: FederatedRunItem
     @State private var question = ""
     @State private var messages: [ConsultMessage] = []
-    @State private var busy = false
+    @State private var busy: ConversationActivity?
     @State private var failure: String?
     @FocusState private var editing: Bool
     private var input: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var online: Bool { coordinator.nodeStatuses[item.node.id]?.online == true }
     private var canConsult: Bool { item.node.hasScope("chat") }
-    private var canSend: Bool { canConsult && online && !busy && (1...4000).contains(input.unicodeScalars.count) }
+    private var canSend: Bool { canConsult && online && busy == nil && (1...4000).contains(input.unicodeScalars.count) }
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if messages.isEmpty && !busy && failure == nil {
+                    if messages.isEmpty && busy == nil && failure == nil {
                         Text("Ask about the work. Consulting won’t change your project.")
                             .foregroundStyle(NestraTheme.muted)
                     }
@@ -309,28 +310,25 @@ struct ConsultThread: View {
                     // questions within that second must still have distinct rows.
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                         VStack(alignment: .leading, spacing: 10) {
-                            NestraMarkdownText(message.question).font(.headline)
-                            NestraMarkdownText(replyText(message)).textSelection(.enabled)
+                            ChatBubble(content: message.question, user: true)
+                            ChatBubble(content: replyText(message), user: false)
                             if message.modelStatus == "model_unavailable" {
                                 Text("Showing the latest project snapshot.")
                                     .font(.footnote).foregroundStyle(NestraTheme.amber)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .nestraCard()
                     }
-                    if busy { ProgressView() }
+                    if let busy { ConversationProgress(activity: busy) }
+                    Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal)
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await loadHistory() }
             .onChange(of: editing) { _, focused in
-                if focused, let index = messages.indices.last { reader.scrollTo(index, anchor: .bottom) }
+                if focused { reader.scrollTo("end", anchor: .bottom) }
             }
-            .onChange(of: messages.indices.last) { _, index in
-                if let index { reader.scrollTo(index, anchor: .bottom) }
-            }
+            .onChange(of: busy) { _, _ in reader.scrollTo("end", anchor: .bottom) }
         }
         .task { await loadHistory() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -341,9 +339,8 @@ struct ConsultThread: View {
                     Text("Reconnect to your Mac to consult.")
                 } else if input.unicodeScalars.count > 4000 {
                     Text("Shorten your question to 4,000 characters.")
-                } else if let failure {
-                    Text(failure).foregroundStyle(NestraTheme.rose)
                 }
+                if let failure { MessageFailureBanner(message: failure) }
                 composer.font(.body).foregroundStyle(NestraTheme.ink)
             }
             .font(.footnote).foregroundStyle(NestraTheme.amber)
@@ -358,8 +355,8 @@ struct ConsultThread: View {
                 .padding(.horizontal, 12).padding(.vertical, 14)
                 .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14))
                 .focused($editing)
-                .disabled(busy || !canConsult)
-            Button { Task { await send() } } label: {
+                .disabled(!canConsult)
+            Button(action: send) {
                 Image(systemName: "arrow.up").accessibilityLabel("Send")
             }
             .buttonStyle(NestraPrimaryButtonStyle())
@@ -380,9 +377,9 @@ struct ConsultThread: View {
     }
 
     private func loadHistory() async {
-        guard !busy, canConsult else { return }
-        busy = true
-        defer { busy = false }
+        guard busy == nil, canConsult else { return }
+        busy = .loading
+        defer { busy = nil }
         do {
             let api = try coordinator.client(for: item.node)
             messages = try await api.fetchChatHistory(runKey: item.run.runKey)
@@ -390,17 +387,24 @@ struct ConsultThread: View {
         } catch { if !Task.isCancelled { failure = mobileMessage(error) } }
     }
 
-    private func send() async {
+    private func send() {
         guard canSend else { return }
+        let originalDraft = question
         let text = input
         editing = false
-        busy = true
+        busy = .sending(text)
+        question = ""
         failure = nil
-        defer { busy = false }
-        do {
-            let api = try coordinator.client(for: item.node)
-            messages.append(try await api.sendConsult(runKey: item.run.runKey, message: text))
-            question = ""
-        } catch { failure = mobileMessage(error) }
+        Task {
+            defer { busy = nil }
+            do {
+                let api = try coordinator.client(for: item.node)
+                let reply = try await api.sendConsult(runKey: item.run.runKey, message: text)
+                messages.append(reply)
+            } catch {
+                if question.isEmpty { question = originalDraft }
+                failure = mobileMessage(error)
+            }
+        }
     }
 }

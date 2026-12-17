@@ -7,6 +7,7 @@ struct ProjectDetailView: View {
     }
 
     @Environment(\.demoPreview) private var preview
+    @Environment(\.dismiss) private var dismiss
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     @State private var studio: Studio = .activity
@@ -55,6 +56,18 @@ struct ProjectDetailView: View {
         .foregroundStyle(NestraTheme.ink)
         .navigationTitle("Mission")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if preview == nil, online, let current = coordinator.federatedRun(nodeId: item.node.id, runKey: item.run.runKey),
+                   current.node == item.node, current.run.runId == item.run.runId, current.canArchive,
+                   detail?.isRunning == false, loadError == nil {
+                    Button("Archive", systemImage: "archivebox") {
+                        Task { await runAction("archive") }
+                    }
+                    .disabled(isMutating)
+                }
+            }
+        }
         .task(id: item.id) {
             await reload()
             if preview == nil { await listenSSE() }
@@ -155,7 +168,7 @@ struct ProjectDetailView: View {
             if !online {
                 Text("Offline · Reconnect to your Mac to make changes.")
                     .font(.footnote).foregroundStyle(NestraTheme.amber)
-            } else if !item.node.hasScope("decide") {
+            } else if !item.node.hasScope("decide") && !item.node.hasScope("admin") {
                 Text("This device needs approval access to control the mission.")
                     .font(.footnote).foregroundStyle(NestraTheme.muted)
             }
@@ -306,6 +319,11 @@ struct ProjectDetailView: View {
         actionError = nil
         defer { isMutating = false }
         do {
+            if action == "archive" {
+                try await coordinator.archiveRun(node: item.node, runKey: item.run.runKey)
+                dismiss()
+                return
+            }
             _ = try await coordinator.triggerRunAction(node: item.node, runKey: item.run.runKey, action: action)
             await reload()
         } catch { actionError = mobileMessage(error) }

@@ -52,7 +52,7 @@ _SCOPE_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_MESSAGE_CHARS = 4000
 _MAX_CHAT_HISTORY = 100
 _MAX_LLM_CONTEXT_CHARS = 6000
-_LLM_TIMEOUT_S = 35.0
+_LLM_TIMEOUT_S = 60.0
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _EXPLORATION_QUESTIONS = (
     "1. What concrete problem does this solve?\n"

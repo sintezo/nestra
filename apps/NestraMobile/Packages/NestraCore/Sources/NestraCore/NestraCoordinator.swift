@@ -872,7 +872,31 @@ public final class NestraCoordinator {
         return result
     }
 
+    @discardableResult
+    public func archiveRun(node: PairedNodeConfig, runKey: String) async throws -> RunActionResult {
+        guard node.hasScope("decide") || node.hasScope("admin") else {
+            throw NestraError.forbidden("Archiving requires decide or admin permission")
+        }
+        try await biometricGate.authorize(reason: "Archive this Nestra run")
+        let result = try await client(for: node).archiveRun(runKey: runKey)
+        guard nodes.contains(node) else { return result }
+
+        // A refresh started before the host confirmed the archive may still contain this run.
+        let generation = nodeRefreshGeneration[node.id, default: 0] + 1
+        nodeRefreshGeneration[node.id] = generation
+        runsByNode[node.id]?.removeAll { $0.runKey == runKey }
+        inboxByNode[node.id]?.removeAll { $0.runKey == runKey }
+        // The host keeps queued answers on disk. Stop showing a delivery notice for a hidden run.
+        submittedDecisions = submittedDecisions.filter {
+            $0.value.nodeId != node.id || $0.value.runKey != runKey
+        }
+        rebuildFederatedLists()
+        await cache.removeRun(nodeId: node.id, runKey: runKey, generation: generation)
+        return result
+    }
+
     public func triggerRunAction(node: PairedNodeConfig, runKey: String, action: String) async throws -> RunActionResult {
+        if action == "archive" { return try await archiveRun(node: node, runKey: runKey) }
         try await biometricGate.authorize(reason: "Authorize Nestra \(action) action")
         let api = try client(for: node)
         let res: RunActionResult

@@ -25,6 +25,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case biometricsFailed(String)
     case decodingFailed(String)
     case networkFailure(String)
+    case requestTimedOut
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +43,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .biometricsFailed(let msg): return "Biometric verification failed: \(msg)"
         case .decodingFailed(let msg): return "Invalid server response: \(msg)"
         case .networkFailure(let msg): return "Network error: \(msg)"
+        case .requestTimedOut: return "Request timed out. Check if your Mac is busy and try again."
         }
     }
 }
@@ -1031,15 +1033,18 @@ public struct DraftApproveAndStartResult: Equatable, Sendable {
 }
 
 public struct RunActionResult: Codable, Sendable {
+    public let nodeId: String?
     public let runKey: String?
     enum CodingKeys: String, CodingKey {
-        case ok, started, stopped, noop, status, message, error
+        case ok, started, stopped, archived, noop, status, message, error
+        case nodeId = "node_id"
         case runKey = "run_key"
     }
 
     public let ok: Bool
     public let started: Bool?
     public let stopped: Bool?
+    public let archived: Bool?
     public let noop: Bool?
     public let status: String?
     public let message: String?
