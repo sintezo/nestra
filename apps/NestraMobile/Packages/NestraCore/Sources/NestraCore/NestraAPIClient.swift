@@ -5,8 +5,10 @@ public final class NestraAPIClient: Sendable {
     public let nodeId: String
     public let approvedOrigin: String
     private let tokenStore: any SecretTokenStore
-    private let session: URLSession
+    let session: URLSession
     private let redirectDelegate: StrictRedirectDelegate
+    let llmSession: URLSession
+    private let llmRedirectDelegate: StrictRedirectDelegate
     private let decoder: JSONDecoder
 
     public init(
@@ -22,11 +24,13 @@ public final class NestraAPIClient: Sendable {
         let (sess, del) = EphemeralSessionFactory.makeSession(approvedOrigin: norm)
         self.session = sess
         self.redirectDelegate = del
+        (llmSession, llmRedirectDelegate) = EphemeralSessionFactory.makeSession(approvedOrigin: norm, timeoutSeconds: 90)
         self.decoder = JSONDecoder()
     }
 
     deinit {
         session.finishTasksAndInvalidate()
+        llmSession.finishTasksAndInvalidate()
     }
 
     // MARK: - Unauthenticated Pairing Completion (single-use code in RAM only)
@@ -209,7 +213,7 @@ public final class NestraAPIClient: Sendable {
         struct Response: Decodable { let node_id: String; let thread: ChatThread; let messages: [ChatMessage] }
         let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/messages"
         let body = try JSONSerialization.data(withJSONObject: ["message": message])
-        let data = try await sendJSON(method: "POST", path: path, body: body)
+        let data = try await sendJSON(method: "POST", path: path, body: body, timeoutSeconds: 90)
         let response = try decode(Response.self, from: data)
         try assertNodeMatches(response.node_id)
         guard response.thread.id == threadId, response.messages.map(\.role) == [.user, .assistant] else {
@@ -221,7 +225,7 @@ public final class NestraAPIClient: Sendable {
     public func createPlanFromChatThread(threadId: String, projectId: String) async throws -> PlanDraft {
         let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/plan"
         let body = try JSONSerialization.data(withJSONObject: ["project_id": projectId])
-        let data = try await sendJSON(method: "POST", path: path, body: body, expectedStatuses: [201])
+        let data = try await sendJSON(method: "POST", path: path, body: body, expectedStatuses: [201], timeoutSeconds: 90)
         let draft = try decode(PlanDraft.self, from: data)
         try assertNodeMatches(draft.nodeId)
         guard draft.projectId == projectId, !draft.approved, draft.immutable else {
@@ -233,7 +237,7 @@ public final class NestraAPIClient: Sendable {
     @discardableResult
     public func registerPushToken(_ deviceToken: String, environment: String) async throws -> PushStatus {
         let body = try JSONSerialization.data(withJSONObject: ["device_token": deviceToken, "environment": environment])
-        let data = try await sendJSON(method: "POST", path: "/api/v1/push/register", body: body)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/push/register", body: body, timeoutSeconds: 5)
         let status = try decode(PushStatus.self, from: data)
         guard status.registered, status.environment == environment else {
             throw NestraError.decodingFailed("Unconfirmed push registration")
@@ -243,14 +247,14 @@ public final class NestraAPIClient: Sendable {
 
     @discardableResult
     public func unregisterPushToken() async throws -> PushStatus {
-        let data = try await sendJSON(method: "DELETE", path: "/api/v1/push/unregister")
+        let data = try await sendJSON(method: "DELETE", path: "/api/v1/push/unregister", timeoutSeconds: 5)
         let status = try decode(PushStatus.self, from: data)
         guard !status.registered else { throw NestraError.decodingFailed("Unconfirmed push removal") }
         return status
     }
 
     public func fetchPushStatus() async throws -> PushStatus {
-        let data = try await sendJSON(method: "GET", path: "/api/v1/push/status")
+        let data = try await sendJSON(method: "GET", path: "/api/v1/push/status", timeoutSeconds: 5)
         return try decode(PushStatus.self, from: data)
     }
 
@@ -271,7 +275,7 @@ public final class NestraAPIClient: Sendable {
     public func sendConsult(runKey: String, message: String) async throws -> ConsultMessage {
         let safeKey = try encodePathSegment(runKey)
         let body = try JSONSerialization.data(withJSONObject: ["message": message])
-        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/chat/consult", body: body)
+        let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/chat/consult", body: body, timeoutSeconds: 90)
         let response = try decode(ConsultResponse.self, from: data)
         try assertNodeMatches(response.node_id)
         try assertRunMatches(response.run_key, expected: runKey)
@@ -306,7 +310,7 @@ public final class NestraAPIClient: Sendable {
             payload["source_idea_ids"] = sourceIdeaIds
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
-        let data = try await sendJSON(method: "POST", path: "/api/v1/drafts", body: body, expectedStatuses: [200, 201])
+        let data = try await sendJSON(method: "POST", path: "/api/v1/drafts", body: body, expectedStatuses: [200, 201], timeoutSeconds: 90)
         let draft = try decode(PlanDraft.self, from: data)
         try assertNodeMatches(draft.nodeId)
         guard draft.projectId == projectId, !draft.approved, draft.immutable else {
@@ -382,7 +386,7 @@ public final class NestraAPIClient: Sendable {
             method: "POST",
             path: "/api/v1/projects/\(safeProject)/ideas/explore",
             body: body,
-            expectedStatuses: [200]
+            timeoutSeconds: 90
         )
         let res = try decode(IdeaExploreResponse.self, from: data)
         try assertNodeMatches(res.nodeId)
@@ -520,6 +524,19 @@ public final class NestraAPIClient: Sendable {
         return try decodeLaunch(data, runKey: runKey)
     }
 
+    @discardableResult
+    public func archiveRun(runKey: String) async throws -> RunActionResult {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(
+            method: "POST", path: "/api/v1/runs/\(safeKey)/actions/archive", body: Data("{}".utf8)
+        )
+        let result = try decode(RunActionResult.self, from: data)
+        try assertNodeMatches(result.nodeId ?? "")
+        try assertRunMatches(result.runKey, expected: runKey)
+        guard result.ok, result.archived == true else { throw NestraError.decodingFailed("Unconfirmed archive") }
+        return result
+    }
+
     public func stopRun(runKey: String) async throws -> RunActionResult {
         let safeKey = try encodePathSegment(runKey)
         let data = try await sendJSON(method: "POST", path: "/api/v1/runs/\(safeKey)/actions/stop", body: Data("{}".utf8), expectedStatuses: [200, 202])
@@ -647,12 +664,6 @@ public final class NestraAPIClient: Sendable {
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        // HostLLMAdapter can take 35 seconds, longer than the ordinary session timeout.
-        if method == "POST", path.hasPrefix("/api/v1/chat/threads/") || path == "/api/v1/drafts"
-            || path.hasSuffix("/chat/consult") || path.hasSuffix("/ideas/explore") {
-            req.timeoutInterval = 60
-        }
-        if path.hasPrefix("/api/v1/push/") { req.timeoutInterval = 5 }
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(approvedOrigin, forHTTPHeaderField: "Origin")
         req.setValue(accept, forHTTPHeaderField: "Accept")
@@ -670,9 +681,11 @@ public final class NestraAPIClient: Sendable {
         method: String,
         path: String,
         body: Data? = nil,
-        expectedStatuses: Set<Int> = [200]
+        expectedStatuses: Set<Int> = [200],
+        timeoutSeconds: TimeInterval = 20
     ) async throws -> Data {
-        try await sendRaw(method: method, path: path, body: body, accept: "application/json", expectedStatuses: expectedStatuses)
+        try await sendRaw(method: method, path: path, body: body, accept: "application/json",
+                          expectedStatuses: expectedStatuses, timeoutSeconds: timeoutSeconds)
     }
 
     private func sendRaw(
@@ -680,10 +693,16 @@ public final class NestraAPIClient: Sendable {
         path: String,
         body: Data? = nil,
         accept: String,
-        expectedStatuses: Set<Int> = [200]
+        expectedStatuses: Set<Int> = [200],
+        timeoutSeconds: TimeInterval = 20
     ) async throws -> Data {
-        let req = try makeAuthenticatedRequest(method: method, path: path, body: body, accept: accept)
-        let (data, response) = try await Self.perform(req, session: session, delegate: redirectDelegate)
+        var req = try makeAuthenticatedRequest(method: method, path: path, body: body, accept: accept)
+        req.timeoutInterval = timeoutSeconds
+        let longRequest = timeoutSeconds > 20
+        let (data, response) = try await Self.perform(
+            req, session: longRequest ? llmSession : session,
+            delegate: longRequest ? llmRedirectDelegate : redirectDelegate
+        )
         guard expectedStatuses.contains(response.statusCode) else {
             throw Self.mapHTTPError(status: response.statusCode, data: data)
         }

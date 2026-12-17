@@ -1031,15 +1031,18 @@ public struct DraftApproveAndStartResult: Equatable, Sendable {
 }
 
 public struct RunActionResult: Codable, Sendable {
+    public let nodeId: String?
     public let runKey: String?
     enum CodingKeys: String, CodingKey {
-        case ok, started, stopped, noop, status, message, error
+        case ok, started, stopped, archived, noop, status, message, error
+        case nodeId = "node_id"
         case runKey = "run_key"
     }
 
     public let ok: Bool
     public let started: Bool?
     public let stopped: Bool?
+    public let archived: Bool?
     public let noop: Bool?
     public let status: String?
     public let message: String?

@@ -284,7 +284,7 @@ final class NestraCoreTests: XCTestCase {
         }
     }
 
-    func testFullAPIClientContractAgainstRealLiveNestraServer() async throws {
+    private func withLiveServer(_ body: (PairingPayload) async throws -> Void) async throws {
         let server = Process()
         server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         server.arguments = [repoRoot().appendingPathComponent("tests/nestra_live_contract.py").path, "serve"]
@@ -306,6 +306,95 @@ final class NestraCoreTests: XCTestCase {
             uri.append(byte)
         }
         let payload = try PairingURIParser.parse(String(decoding: uri, as: UTF8.self))
+        try await body(payload)
+    }
+
+    func testSlowLLMRequestsSurviveHostThinkingWhilePollsStayFast() async throws {
+        try await withLiveServer { payload in
+            let tokens = InMemoryTokenStore()
+            let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
+            let api = try NestraAPIClient(nodeId: node.id, origin: node.origin, tokenStore: tokens)
+            let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
+            let run = try await api.approveDraft(draft, runId: "slow-test")
+            let idea = try await api.createIdea(projectId: "maps", text: "Store tiles offline")
+            let thread = try await api.createChatThread(title: "Routes", projectId: "maps")
+            let planThread = try await api.createChatThread(title: "Plan", projectId: "maps")
+            _ = try await api.sendChatMessage(threadId: planThread.id, message: "Cache the route, slow plan")
+
+            let start = ContinuousClock.now
+            async let consult = api.sendConsult(runKey: run.runKey, message: "slow response")
+            async let chat = api.sendChatMessage(threadId: thread.id, message: "Cache the route, slow response")
+            async let vision = api.createPlanDraft(projectId: "maps", vision: "Save offline maps, slow response")
+            async let plan = api.createPlanFromChatThread(threadId: planThread.id, projectId: "maps")
+            async let ideas = api.exploreIdeas(projectId: "maps", ideaIds: [idea.idea.id], question: "slow response")
+
+            XCTAssertEqual(api.session.configuration.timeoutIntervalForRequest, 20)
+            XCTAssertEqual(api.llmSession.configuration.timeoutIntervalForRequest, 90)
+            var requests: [URLRequest] = []
+            while requests.count < 5 && ContinuousClock.now < start + .seconds(5) {
+                try await Task.sleep(for: .milliseconds(50))
+                requests = await api.llmSession.allTasks.compactMap(\.originalRequest)
+            }
+            XCTAssertEqual(requests.map(\.timeoutInterval), Array(repeating: 90, count: 5))
+            let polled = try await api.fetchRuns()
+            XCTAssertEqual(polled.map(\.runKey), [run.runKey])
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(20))
+            let replies = try await (consult, chat, vision, plan, ideas)
+            XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .seconds(36))
+            XCTAssertEqual(replies.0.reply, "Maps are ready.")
+            XCTAssertEqual(replies.1.last?.content, "Choose a map format.")
+            XCTAssertEqual(replies.2.plannerStatus, "llm")
+            XCTAssertEqual(replies.3.plannerStatus, "llm")
+            XCTAssertEqual(replies.4.exchange.reply, "Try a local tile pack.")
+        }
+    }
+
+    func testArchivingQueuedDecisionClearsWaitingNoticeAndOfflineInbox() async throws {
+        try await withLiveServer { payload in
+            try await Self.verifyQueuedArchive(payload)
+        }
+    }
+
+    @MainActor
+    private static func verifyQueuedArchive(_ payload: PairingPayload) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OfflineSummaryCache(directory: directory)
+        let coordinator = NestraCoordinator(
+            tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
+            biometricGate: MockBiometricGate(shouldApprove: true), cache: cache
+        )
+        let node = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
+        let api = try coordinator.client(for: node)
+        let draft = try await api.createPlanDraft(projectId: "maps", vision: "Save offline maps")
+        let run = try await api.approveDraft(draft, runId: "queued-archive")
+        _ = try await api.startRun(runKey: run.runKey)
+        let deadline = ContinuousClock.now + .seconds(15)
+        while try await api.fetchRunDetail(runKey: run.runKey).status != "WAITING_FOR_OWNER" {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await coordinator.refreshNode(node)
+        let item = try XCTUnwrap(coordinator.inboxItems.first)
+        _ = try await coordinator.submitDecision(item: item, answer: "MBTiles", resume: false)
+        XCTAssertEqual(coordinator.pendingDecisionCount, 1)
+        let before = await cache.load(nodeId: node.id)
+        XCTAssertEqual(before?.inbox.map(\.runKey), [run.runKey])
+        try await coordinator.archiveRun(node: node, runKey: run.runKey)
+        XCTAssertEqual(coordinator.pendingDecisionCount, 0)
+        XCTAssertTrue(coordinator.recentlyCommittedDecisions.isEmpty)
+        XCTAssertTrue(coordinator.inboxItems.isEmpty)
+        let after = await cache.load(nodeId: node.id)
+        XCTAssertEqual(after?.inbox.count, 0)
+        let live = try await api.fetchInbox()
+        XCTAssertTrue(live.isEmpty)
+    }
+
+    func testFullAPIClientContractAgainstRealLiveNestraServer() async throws {
+        try await withLiveServer(verifyLiveContract)
+    }
+
+    private func verifyLiveContract(_ payload: PairingPayload) async throws {
         let tokens = InMemoryTokenStore()
         let node = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Phone", tokenStore: tokens)
         let api = try NestraAPIClient(nodeId: node.nodeId, origin: node.origin, tokenStore: tokens)
@@ -452,6 +541,12 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(launch.started, true)
         let active = try await waitForRun(second.runKey, status: "RUNNING", image: "map.png")
         XCTAssertTrue(active.hasLiveActivity)
+        do {
+            try await api.archiveRun(runKey: second.runKey)
+            XCTFail("An active run cannot be archived")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .httpError(409, "run_is_running"))
+        }
         let streaming = Task {
             try await api.streamEvents(runKey: second.runKey).first {
                 $0.liveActivityUpdate(nodeId: node.nodeId, runKey: second.runKey)?.liveActivity.last?.phase == "testing"
@@ -595,10 +690,9 @@ final class NestraCoreTests: XCTestCase {
         proc.standardInput = inPipe
         try proc.run()
         defer {
-            if proc.isRunning {
-                try? inPipe.fileHandleForWriting.write(contentsOf: Data("quit\n".utf8))
-                proc.terminate()
-            }
+            try? inPipe.fileHandleForWriting.close()
+            proc.waitUntilExit()
+            XCTAssertEqual(proc.terminationStatus, 0)
         }
 
         func readLineJSON() throws -> [String: Any] {
@@ -746,6 +840,26 @@ final class NestraCoreTests: XCTestCase {
         let stop = try await api.stopRun(runKey: runKey)
         XCTAssertEqual(stop.stopped, false)
 
+        biometrics.setApproved(false)
+        do {
+            try await coord.archiveRun(node: paired, runKey: runKey)
+            XCTFail("Archive must require biometric confirmation")
+        } catch NestraError.biometricsFailed {}
+        let before = try await api.fetchRuns()
+        XCTAssertTrue(before.contains { $0.runKey == runKey })
+        let priorSnapshot = await cache.load(nodeId: paired.id)
+        biometrics.setApproved(true)
+        let archived = try await coord.archiveRun(node: paired, runKey: runKey)
+        XCTAssertEqual(archived.archived, true)
+        let remaining = before.filter { $0.runKey != runKey }.map(\.runKey)
+        XCTAssertEqual(remaining, [draftApproval.runKey])
+        XCTAssertEqual(coord.runs.map(\.run.runKey), remaining)
+        try await cache.save(XCTUnwrap(priorSnapshot), generation: 1)
+        let cached = await cache.load(nodeId: paired.id)
+        XCTAssertEqual(cached?.runs.map(\.runKey), remaining)
+        let live = try await api.fetchRuns()
+        XCTAssertEqual(live.map(\.runKey), remaining)
+
         // 8) Revoke device -> next request MUST fail with `.unauthorized` (401)
         inPipe.fileHandleForWriting.write(Data("revoke:\(paired.deviceId)\n".utf8))
         _ = try readLineJSON()
@@ -755,6 +869,9 @@ final class NestraCoreTests: XCTestCase {
         } catch let err as NestraError {
             if case .unauthorized = err {} else { XCTFail("Expected .unauthorized, got \(err)") }
         }
+        await coord.refreshNode(paired)
+        XCTAssertEqual(coord.nodeStatuses[paired.id]?.usingOfflineCache, true)
+        XCTAssertEqual(coord.runs.map(\.run.runKey), remaining)
     }
 
     @MainActor

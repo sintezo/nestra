@@ -932,9 +932,9 @@ def _default_state_dir(repo_root: Path, run_id: str) -> Path:
 
 
 def approve_plan(
-    *,
     repo_path: Path,
     plan_path: Path,
+    *,
     run_id: str,
     state_dir: Path | None = None,
     branch: str | None = None,
@@ -2447,6 +2447,8 @@ def execute_run(
 
     try:
         with _state_lock(resolved_state):
+            if os.path.lexists(resolved_state / "archived.json"):
+                raise ValueError("run_is_archived: restore with nestra archive --undo --state-dir <DIR>")
             entries, truncated_tail = _read_journal(journal_path)
             st = _derive_state(approval, entries, state_dir=resolved_state)
             plan = st["plan"]

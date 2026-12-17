@@ -17,6 +17,12 @@ from pathlib import Path
 
 
 def model(prompt: str) -> str:
+    # Exercise the actual subprocess budget and URLSession read timeout, with no external model.
+    if "slow response" in prompt or ("VISION:\n" in prompt and "slow plan" in prompt):
+        if "OWNER QUESTION:\n" in prompt:
+            time.sleep(36)  # Also exceeds the old 35-second host cutoff.
+            return "Maps are ready."
+        time.sleep(25)
     if "VISION:\n" in prompt:
         vision = prompt.split("VISION:\n", 1)[1]
         if "Save offline maps" not in vision and not all(
