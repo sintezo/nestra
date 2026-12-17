@@ -289,17 +289,47 @@ def distribute_internal_build(
 
     assert build_id is not None
 
-    # 4) Assign build to internal beta group (idempotent on 204 or 409 already-assigned)
-    st_add, body_add = client.request(
-        "POST",
-        f"/v1/betaGroups/{group_id}/relationships/builds",
-        payload={"data": [{"type": "builds", "id": build_id}]},
-    )
-    already_assigned = False
-    if st_add == 409:
-        already_assigned = True
-    elif st_add not in (200, 201, 204):
-        raise RuntimeError(f"ASC POST betaGroups/{group_id}/relationships/builds failed (HTTP {st_add}): {body_add}")
+    # The relationship endpoint can lag behind /builds even after VALID.
+    # Retry only the missing-build response, never the archive or upload.
+    def wait_for_replication(step: str) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Timed out {step} for {version} ({build}) in '{group_name}'")
+        _log(f"Waiting for App Store Connect {step} for {version} ({build})...")
+        time.sleep(min(remaining, max(0.05, float(poll_interval_s))))
+
+    while True:
+        st_add, body_add = client.request(
+            "POST",
+            f"/v1/betaGroups/{group_id}/relationships/builds",
+            payload={"data": [{"type": "builds", "id": build_id}]},
+        )
+        if st_add in (200, 201, 204, 409):
+            break
+        if st_add == 404 and any(
+            error.get("code") == "NOT_FOUND" and f"'builds' with id '{build_id}'" in str(error.get("detail"))
+            for error in body_add.get("errors", []) if isinstance(error, dict)
+        ):
+            wait_for_replication("to recognize the build")
+            continue
+        raise RuntimeError(f"ASC internal group assignment failed (HTTP {st_add}): {body_add}")
+
+    # A conflict alone does not establish membership. Confirm the exact build
+    # through the group filter even after a successful write.
+    already_assigned = st_add == 409
+    while True:
+        status, response = client.request("GET", "/v1/builds", query={
+            "filter[app]": app_id, "filter[betaGroups]": group_id,
+            "filter[version]": build, "filter[preReleaseVersion.version]": version, "limit": "5",
+        })
+        if status != 200:
+            raise RuntimeError(f"ASC group membership check failed (HTTP {status})")
+        if any(isinstance(item, dict) and item.get("id") == build_id
+               for item in response.get("data") or []):
+            break
+        if already_assigned:
+            raise RuntimeError("ASC assignment conflict (HTTP 409) without verified group membership")
+        wait_for_replication("to confirm group membership")
 
     return {
         "ok": True,
