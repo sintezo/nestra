@@ -418,6 +418,29 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         validated_secrets = ns.validate_secret_refs(raw_secrets)
         if validated_secrets:
             out_plan["secrets"] = validated_secrets
+    if "product_upgrade" in data and data.get("product_upgrade") is not None:
+        raw_pu = data.get("product_upgrade")
+        if not isinstance(raw_pu, dict):
+            raise ValueError("product_upgrade must be an object")
+        sha_re = re.compile(r"^[0-9a-f]{64}$")
+        pu_out: dict[str, Any] = {}
+        bid = str(raw_pu.get("baseline_id") or "").strip()
+        if not bid:
+            raise ValueError("product_upgrade.baseline_id must be a non-empty string")
+        pu_out["baseline_id"] = bid
+        for hkey in ("baseline_sha256", "target_sha256", "roadmap_sha256"):
+            hval = str(raw_pu.get(hkey) or "").strip().lower()
+            if not sha_re.match(hval):
+                raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
+            pu_out[hkey] = hval
+        if raw_pu.get("chosen_direction_id"):
+            pu_out["chosen_direction_id"] = str(raw_pu["chosen_direction_id"]).strip()
+        if "initiative_ids" in raw_pu:
+            raw_iids = raw_pu["initiative_ids"]
+            if not isinstance(raw_iids, list) or not all(isinstance(x, str) and x.strip() for x in raw_iids):
+                raise ValueError("product_upgrade.initiative_ids must be a list of strings")
+            pu_out["initiative_ids"] = [x.strip() for x in raw_iids]
+        out_plan["product_upgrade"] = pu_out
     return out_plan
 
 
@@ -1515,6 +1538,8 @@ def _validate_replan_proposal(
         return None, 0, "replan_forbidden: cannot modify cost/time limits (requires new approve)"
     if "permissions" in proposal and _canonical_hash(proposal["permissions"]) != approval["permissions_sha256"]:
         return None, 0, "replan_forbidden: cannot modify permissions or allowed_scope (requires new approve)"
+    if "product_upgrade" in proposal and _canonical_hash(proposal["product_upgrade"]) != _canonical_hash(base_plan.get("product_upgrade")):
+        return None, 0, "replan_forbidden: cannot modify product_upgrade hashes/aspiration (requires new approve)"
     if "allowed_scope" in proposal:
         raw_as = proposal["allowed_scope"]
         if not isinstance(raw_as, list) or not all(isinstance(x, str) and x.strip() for x in raw_as):
@@ -2620,7 +2645,14 @@ def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], ima
             challenge.append(ch_item)
 
     quality_profiles = [profiles_by_ms[k] for k in sorted(profiles_by_ms.keys())]
-    return {
+    product_upgrade = state["plan"].get("product_upgrade")
+    product_delta = None
+    for entry in reversed(entries):
+        ev = entry.get("evidence") or {}
+        if isinstance(ev.get("product_delta"), dict):
+            product_delta = dict(ev["product_delta"])
+            break
+    out_digest: dict[str, Any] = {
         "run_id": approval["run_id"],
         "status": status,
         "branch": approval["branch"],
@@ -2635,6 +2667,11 @@ def _morning_digest(approval: dict[str, Any], entries: list[dict[str, Any]], ima
         "milestone": entries[-1].get("milestone"),
         "next_decision": _NEXT_DECISION[status],
     }
+    if product_upgrade:
+        out_digest["product_upgrade"] = dict(product_upgrade)
+    if product_delta:
+        out_digest["product_delta"] = product_delta
+    return out_digest
 
 
 def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
@@ -2655,6 +2692,20 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
         f"{item['milestone']} — {item['summary']} ({item['routing_source']})"
         for item in (digest.get("quality_profiles") or [])
     ]
+    product_rows: list[str] = []
+    pu = digest.get("product_upgrade")
+    if isinstance(pu, dict):
+        product_rows.append(
+            f"Baseline {pu.get('baseline_id')} · target={str(pu.get('target_sha256') or '')[:12]} "
+            f"· roadmap={str(pu.get('roadmap_sha256') or '')[:12]}"
+        )
+    pd = digest.get("product_delta")
+    if isinstance(pd, dict):
+        product_rows.append(
+            f"Delta {pd.get('verdict', 'UNVERIFIED')} — {pd.get('reason', '')}"
+        )
+        if pd.get("blind_pack_html"):
+            product_rows.append(f"Blind comparison pack: {pd['blind_pack_html']}")
     sections = {
         "Run": [
             f"{digest['run_id']} — {digest['status']}",
@@ -2673,6 +2724,8 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
         ],
         "Living Eyes": digest["living_eyes"],
     }
+    if product_rows:
+        sections["Product Upgrade & Delta"] = product_rows
     md = ["# Morning Digest"]
     page = [
         '<!doctype html><html lang="en"><head><meta charset="utf-8">',
@@ -2680,7 +2733,7 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
     ]
     for heading, rows in sections.items():
         md.append(f"\n## {heading}\n")
-        page.append(f"<h2>{heading}</h2><ul>")
+        page.append(f"<h2>{html.escape(heading)}</h2><ul>")
         for row in rows or ["None"]:
             # Indented Markdown code blocks keep filenames and journal text inert.
             md.append("    " + " ".join(row.splitlines()))
@@ -2714,6 +2767,39 @@ def _write_morning_digest(state_dir: Path, approval: dict[str, Any], entries: li
             images = sorted(f.name for f in files if f.name.startswith("living_eyes_")
                             and f.name.lower().endswith(".png") and f.is_file(follow_symlinks=False))
         digest = _morning_digest(approval, entries, images)
+        if "product_delta" not in digest:
+            try:
+                pfd = os.open("product_delta.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            except OSError:
+                pfd = None
+            if pfd is not None:
+                try:
+                    if stat.S_ISREG(os.fstat(pfd).st_mode):
+                        with os.fdopen(pfd, "r", encoding="utf-8") as pstream:
+                            pfd = None
+                            raw_pd = json.loads(pstream.read())
+                            pd_verdict = raw_pd.get("verdict") if isinstance(raw_pd, dict) else None
+                            if isinstance(pd_verdict, str) and pd_verdict in ("LEAP", "TIE_NO_LEAP", "REGRESSION", "UNVERIFIED"):
+                                digest["product_delta"] = raw_pd
+                            elif digest.get("product_upgrade"):
+                                digest["product_delta"] = {
+                                    "verdict": "UNVERIFIED",
+                                    "reason": "Malformed evidence/product_delta.json (invalid verdict).",
+                                }
+                except Exception:
+                    if digest.get("product_upgrade"):
+                        digest["product_delta"] = {
+                            "verdict": "UNVERIFIED",
+                            "reason": "Malformed or unreadable evidence/product_delta.json.",
+                        }
+                finally:
+                    if pfd is not None:
+                        os.close(pfd)
+            elif digest.get("product_upgrade"):
+                digest["product_delta"] = {
+                    "verdict": "UNVERIFIED",
+                    "reason": "Awaiting post-run capture and Tier 1 owner blind delta comparison.",
+                }
         try:
             import nestra_ideas
             digest["observations_captured"] = nestra_ideas.count_staged_observations(state_dir / "evidence")[0]

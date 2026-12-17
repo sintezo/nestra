@@ -615,6 +615,14 @@ CHALLENGE_LENSES: dict[str, str] = {
         "End with exactly one verdict line: `CHALLENGE_VERDICT: APPROVE`, `CHALLENGE_VERDICT: FIX_REQUIRED` "
         "(confirmed P1), or `CHALLENGE_VERDICT: UNVERIFIED` (incomplete journey, stale capture, or missing pixel access)."
     ),
+    "product-baseline": (
+        "LENS [PRODUCT BASELINE & CRAFT]: Inspect the provided full-journey Light+Dark captures independently "
+        "to diagnose real product craft vs generic templates. Evaluate all 6 anchored dimensions "
+        "(visual_identity, craft_hierarchy, ux_friction, information_architecture, state_completeness, theme_polish) "
+        "using strictly ordinal tiers (BROKEN | FUNCTIONAL_GENERIC | COHESIVE | CRAFT — NO global 1-10 score). "
+        "Separate measurements, observations, and hypotheses; cite exact capture refs and counterevidence; "
+        "explicitly list strengths[] to preserve and the single biggest structural glass ceiling that local patches cannot fix."
+    ),
 }
 
 SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp")

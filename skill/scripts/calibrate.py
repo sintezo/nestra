@@ -17,6 +17,8 @@ MIN_MODE_SAMPLES = 15
 MIN_SHADOW_SAMPLES = 10
 PROFILES = ("engineering", "product")
 GATE_STATUSES = ("PASS", "FIX_REQUIRED", "UNVERIFIED", "NOT_RUN")
+DELTA_VERDICTS = ("LEAP", "TIE_NO_LEAP", "REGRESSION", "UNVERIFIED")
+BLIND_PREFERENCES = ("C_OVER_A", "C_OVER_B", "TIE", "BEFORE_PREFERRED")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -236,6 +238,28 @@ def summarize_shadow(rows: list[dict[str, Any]], *, per_profile: bool = False) -
     }
 
 
+def summarize_product_upgrades(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = dict.fromkeys(DELTA_VERDICTS, 0)
+    wins = total = 0
+    for row in rows:
+        counts[row["delta_verdict"]] += 1
+        preference = row.get("owner_blind_preference")
+        if preference in BLIND_PREFERENCES:
+            total += 1
+            wins += preference in ("C_OVER_A", "C_OVER_B")
+    evaluated = len(rows) - counts["UNVERIFIED"]
+    return {
+        "runs": len(rows),
+        "verdict_counts": counts,
+        "evaluated_runs": evaluated,
+        "leap_rate_pct": round(100 * counts["LEAP"] / evaluated, 1) if evaluated else 0.0,
+        "regression_count": counts["REGRESSION"],
+        "tie_count": counts["TIE_NO_LEAP"],
+        "owner_blind_wins": wins,
+        "owner_blind_total": total,
+    }
+
+
 def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | None = None) -> dict[str, Any]:
     by_mode = defaultdict(list)
     by_domain = defaultdict(list)
@@ -246,6 +270,7 @@ def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | 
     shadow_by_profile = defaultdict(list)
     shadow_rows = []
     regular_rows = []
+    upgrade_rows = []
 
     for row in entries:
         gates = profile_rows(row)
@@ -256,6 +281,11 @@ def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | 
             run = gates[profile]
         else:
             run = run_result(row, gates)
+        # Count a hybrid run once, even if its product gate repeats the verdict.
+        if profile in (None, "product"):
+            upgrade = row if "delta_verdict" in row else gates.get("product", {})
+            if upgrade.get("delta_verdict") in DELTA_VERDICTS:
+                upgrade_rows.append(upgrade)
         if row.get("shadow_audit") is True:
             shadow_rows.append(run)
             for name, gate in gates.items():
@@ -347,6 +377,7 @@ def build_summary(entries: list[dict[str, Any]], malformed: int, profile: str | 
         "by_domain": {k: summarize_group(v) for k, v in sorted(by_domain.items())},
         "by_lead": {k: summarize_group(v) for k, v in sorted(by_lead.items())},
         "hints": hints,
+        **({"product_upgrades": summarize_product_upgrades(upgrade_rows)} if upgrade_rows else {}),
     }
 
 
@@ -369,6 +400,16 @@ def format_report(summary: dict[str, Any], log_path: Path) -> str:
         f"Unverified changes: {ov['unverified_changes']} | Regressions: {ov['regressions']} | "
         f"New tests/rules: {ov['new_tests_or_rules']} | Median overhead: {med}"
     )
+
+    upgrades = summary.get("product_upgrades")
+    if upgrades:
+        counts = upgrades["verdict_counts"]
+        lines.append(
+            f"Product upgrades: {upgrades['runs']} runs | LEAP: {counts['LEAP']}/{upgrades['evaluated_runs']} "
+            f"evaluated ({upgrades['leap_rate_pct']}%) | TIE_NO_LEAP: {upgrades['tie_count']} | "
+            f"REGRESSION: {upgrades['regression_count']} | UNVERIFIED: {counts['UNVERIFIED']} | "
+            f"Owner blind wins: {upgrades['owner_blind_wins']}/{upgrades['owner_blind_total']}"
+        )
 
     sh = summary["shadow_audit"]
     if sh["runs"] > 0:
