@@ -35,6 +35,81 @@ final class NestraCoreTests: XCTestCase {
             .deletingLastPathComponent() // repo root
     }
 
+    func testRunNoticesDistinguishCheckTimeoutFromMissionLimit() {
+        let limit = humanizeRunReason("wall_s exhausted during base RED check")
+        XCTAssertTrue(limit.contains("time limit"))
+        XCTAssertTrue(limit.contains("original code"))
+        XCTAssertTrue(humanizeRunReason("wall_s limit reached (60s/60s)").contains("time limit"))
+        let check = humanizeRunReason("base_red_check_timeout")
+        XCTAssertTrue(check.contains("timed out"))
+        XCTAssertFalse(check.contains("mission"))
+        XCTAssertEqual(humanizeRunReason("The pre-check on the original code timed out (criterion:C2)."), check)
+        XCTAssertFalse(humanizeRunReason("retries limit reached on M2 (3/3); consider fresh NEGOTIATE brainstorm").contains("NEGOTIATE"))
+        XCTAssertFalse(humanizeRunReason("Worker timed out after 60s (rc=124)").contains("rc="))
+        XCTAssertTrue(humanizeRunReason("BUDGET_EXHAUSTED").contains("limit"))
+        XCTAssertTrue(humanizeRunReason("challenge_fix_required_rc_1").contains("requested changes"))
+        XCTAssertEqual(humanizeRunReason("Milestone M2 verified and committed at 012345abcdef"),
+                       "The changes passed verification and were saved.")
+        XCTAssertEqual(humanizeRunReason("Review tests/test_run.py"), "Review tests/test_run.py")
+        XCTAssertFalse(humanizeRunReason("Unexpected revision 012345abcdef").contains("012345abcdef"))
+        let stalled = "Stagnation on M2: 2 consecutive CHALLENGE failures with identical code diff (012345abcdef). Offer fresh NEGOTIATE brainstorm."
+        XCTAssertEqual(humanizeRunReason(stalled), humanizeRunReason("stagnation"))
+        XCTAssertFalse(humanizeRunReason(stalled).contains("NEGOTIATE"))
+        XCTAssertTrue(humanizeRunReason("Trailer commit failed clean verification").contains("failed"))
+        XCTAssertTrue(humanizeRunReason("Trailer commit 012345abcdef verified cleanly").contains("passed"))
+    }
+
+    func testRunChangesRequiresPreviewButAllowsEmptyDiff() throws {
+        let decoder = JSONDecoder()
+        for available in [true, false] {
+            let data = try JSONSerialization.data(withJSONObject: ["available": available, "diff_preview": ""])
+            let changes = try decoder.decode(RunChanges.self, from: data)
+            XCTAssertEqual(changes.available, available)
+            XCTAssertEqual(changes.diffPreview, "")
+        }
+        for invalid in [#"{"available":true}"#, #"{"diff_preview":""}"#] {
+            XCTAssertThrowsError(try decoder.decode(RunChanges.self, from: Data(invalid.utf8)))
+        }
+    }
+
+    func testRequiredChatAndDecisionContentCannotDecodeAsBlank() throws {
+        let decoder = JSONDecoder()
+        let message = #"{"message_id":"m","role":"assistant","created_at":"now","content":"**Ready**","model_status":"llm"}"#
+        let decision = #"{"question_id":"q","answer":"Proceed","expected_state_seq":1,"idempotency_key":"abc123"}"#
+        XCTAssertEqual(try decoder.decode(ChatMessage.self, from: Data(message.utf8)).content, "**Ready**")
+        XCTAssertEqual(try decoder.decode(AnsweredQuestionRecord.self, from: Data(decision.utf8)).answer, "Proceed")
+        for field in ["**Ready**", "llm"] {
+            let blank = message.replacingOccurrences(of: field, with: " ")
+            XCTAssertThrowsError(try decoder.decode(ChatMessage.self, from: Data(blank.utf8)))
+        }
+        let blank = decision.replacingOccurrences(of: "Proceed", with: " ")
+        XCTAssertThrowsError(try decoder.decode(AnsweredQuestionRecord.self, from: Data(blank.utf8)))
+    }
+
+    func testConsultRequiresEnvelopeAndReadableEntry() throws {
+        let entry: [String: Any] = [
+            "mode": "consult", "ts": "2026-12-17T14:00:00Z", "author": "Phone",
+            "question": "Status?", "reply": "**Running**", "model_status": "llm", "authorized_execution": false
+        ]
+        func decode(_ entry: [String: Any]?) throws -> ConsultResponse {
+            var body: [String: Any] = ["node_id": "mac", "run_key": "run"]
+            body["entry"] = entry
+            return try JSONDecoder().decode(ConsultResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        XCTAssertEqual(try decode(entry).entry.reply, "**Running**")
+        XCTAssertThrowsError(try decode(nil))
+        for key in entry.keys {
+            var invalid = entry
+            invalid[key] = nil
+            XCTAssertThrowsError(try decode(invalid), "Missing \(key)")
+        }
+        for key in ["question", "reply", "ts", "author", "model_status"] {
+            var invalid = entry
+            invalid[key] = "   "
+            XCTAssertThrowsError(try decode(invalid), "Blank \(key)")
+        }
+    }
+
     func testCommandSummaryAndOptionsSurviveOfflineRoundTrip() throws {
         let data = Data("""
         {"run_key":"k","run_id":"r","status":"WAITING_FOR_OWNER","wall_used_s":127.5,
@@ -302,6 +377,7 @@ final class NestraCoreTests: XCTestCase {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-c", harness, scriptsDir]
+        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
         let outPipe = Pipe()
         let inPipe = Pipe()
         proc.standardOutput = outPipe
@@ -397,6 +473,12 @@ final class NestraCoreTests: XCTestCase {
 
         // 5) Consult (`chat` scope) & Plan Draft (`Vision -> Plan`)
         let consult = try await api.sendConsult(runKey: runKey, message: "What is the current status?")
+        XCTAssertEqual(consult.question, "What is the current status?")
+        XCTAssertFalse(consult.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let history = try await api.fetchChatHistory(runKey: runKey)
+        XCTAssertEqual(history, [consult])
+        XCTAssertTrue(consult.reply.contains("Ship mobile build?"))
+        XCTAssertFalse(detail.hasLiveActivity, "An active event stream does not mean work is running")
         XCTAssertFalse(consult.authorizedExecution)
         XCTAssertEqual(consult.modelStatus, "model_unavailable")
 
@@ -442,6 +524,16 @@ final class NestraCoreTests: XCTestCase {
         XCTAssertEqual(coord.recentlyCommittedDecisions.first?.questionId, "q-mob")
         XCTAssertEqual(coord.recentlyCommittedDecisions.first?.answer, "Ship it")
         XCTAssertEqual(coord.recentlyCommittedDecisions.first?.wasSuperseded, false)
+
+        // Completed runs acknowledge resume without launching, and stop without signalling.
+        let finished = try await api.fetchRunDetail(runKey: runKey)
+        XCTAssertFalse(finished.hasLiveActivity)
+        XCTAssertEqual(finished.status, "COMPLETED")
+        let resume = try await api.resumeRun(runKey: runKey)
+        XCTAssertEqual(resume.noop, true)
+        XCTAssertEqual(resume.runKey, runKey)
+        let stop = try await api.stopRun(runKey: runKey)
+        XCTAssertEqual(stop.stopped, false)
 
         // 8) Revoke device -> next request MUST fail with `.unauthorized` (401)
         inPipe.fileHandleForWriting.write(Data("revoke:\(paired.deviceId)\n".utf8))
@@ -630,6 +722,7 @@ final class NestraCoreTests: XCTestCase {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-c", harness, scriptsDir]
+        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
         let outPipe = Pipe(); let inPipe = Pipe()
         proc.standardOutput = outPipe; proc.standardInput = inPipe
         try proc.run()
@@ -701,6 +794,16 @@ final class NestraCoreTests: XCTestCase {
         {"run_id": "demo-run", "status": "BLOCKED", "branch": "nestra/autopilot-demo-run", "milestone": "M2", "blockers": ["CHALLENGE unavailable"], "next_decision": "Check reviewer availability and resume."}
         """
         let dec = JSONDecoder()
+
+        for status in ["STOPPED", "PAUSED", "COMPLETED", "BLOCKED", "READY", "RUNNING"] {
+            for running in [true, false] {
+                let data = makeDetailJSON(isRunning: running, status: status, runId: "test", digestJSON: nil)
+                let detail = try dec.decode(RunDetail.self, from: data)
+                XCTAssertEqual(detail.hasLiveActivity, running && status == "RUNNING")
+                let summary = try dec.decode(RunSummary.self, from: data)
+                XCTAssertEqual(summary.hasLiveActivity, detail.hasLiveActivity)
+            }
+        }
 
         // 1) Matching stopped run -> validMorningDigest is visible
         let dOk = try dec.decode(RunDetail.self, from: makeDetailJSON(isRunning: false, status: "BLOCKED", runId: "demo-run", digestJSON: validDigest))
@@ -820,6 +923,7 @@ final class NestraCoreTests: XCTestCase {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-c", harness, scriptsDir]
+        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
         let outPipe = Pipe(); let inPipe = Pipe()
         proc.standardOutput = outPipe; proc.standardInput = inPipe
         try proc.run()
@@ -1112,6 +1216,7 @@ final class NestraCoreTests: XCTestCase {
         let outcome = try await coord.approveAndStartDraft(node: node, draft: unapprovedDraft, runId: "r-1", startImmediately: true)
         XCTAssertTrue(outcome.approval.approved)
         XCTAssertTrue(outcome.needsManualRetryStart)
+        XCTAssertTrue(coord.unavailableDraftNodes.contains(node.id))
         let cachedAfter503 = try XCTUnwrap(coord.drafts(for: "node-primary", projectId: "proj-a").first(where: { $0.draftId == "d-1" }))
         XCTAssertTrue(cachedAfter503.approved, "Approval must survive 503 /drafts refresh failure")
         XCTAssertEqual(cachedAfter503.approvedRunKey, "rk-1")
@@ -1223,7 +1328,7 @@ final class NestraCoreTests: XCTestCase {
         try await postControl([
             "detail_override": baseDetailDict,
             "detail_seq": [],
-            "start_response": ["code": 200, "body": ["ok": true, "noop": true, "status": "COMPLETED"]]
+            "start_response": ["code": 200, "body": ["ok": true, "noop": true, "status": "COMPLETED", "run_key": "rk-1"]]
         ])
         do {
             _ = try await coord.retryStartApprovedDraft(node: node, draft: cachedAfter503)
@@ -1287,6 +1392,7 @@ final class NestraCoreTests: XCTestCase {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-c", harness, scriptsDir]
+        proc.environment = ProcessInfo.processInfo.environment.merging(["NESTRA_CHAT_LLM_DISABLED": "1"]) { _, test in test }
         let outPipe = Pipe(); let inPipe = Pipe()
         proc.standardOutput = outPipe; proc.standardInput = inPipe
         try proc.run()

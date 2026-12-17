@@ -85,6 +85,7 @@ struct PairingFlowSheet: View {
                 Label("Scan Mac QR", systemImage: "qrcode.viewfinder")
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .background(NestraTheme.canvas.ignoresSafeArea())
     }
@@ -206,8 +207,8 @@ struct PairingFlowSheet: View {
         do {
             let norm = try OriginGuard.normalize(manualOrigin)
             let code = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard code.count >= 6 else {
-                errorMessage = "Pairing code must be at least 6 characters."
+            guard (6...128).contains(code.count) else {
+                errorMessage = "Enter the full pairing code from your Mac (6 to 128 characters)."
                 return
             }
             isManualCode = true
@@ -282,6 +283,8 @@ struct QRScannerSheet: View {
                 }
                 Button("Enter code manually", action: onManual)
                     .font(.subheadline.bold()).frame(minHeight: 48)
+                    .tint(.white).padding(.horizontal, 16)
+                    .background(.black.opacity(0.72), in: Capsule())
             }
             .padding(.horizontal, 22).padding(.vertical, 12)
         }

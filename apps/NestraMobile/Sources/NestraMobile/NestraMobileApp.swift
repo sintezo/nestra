@@ -135,7 +135,7 @@ struct NestraMobileApp: App {
                 do {
                     pendingDeepLinkPayload = try PairingURIParser.parse(url.absoluteString)
                 } catch {
-                    deepLinkError = error.localizedDescription
+                    deepLinkError = mobileMessage(error)
                 }
             }
             .alert("Invalid Pairing Link", isPresented: Binding(

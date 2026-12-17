@@ -51,7 +51,7 @@ final class DemoPreviewState {
             details = Dictionary(uniqueKeysWithValues: records.map { ($0.runKey, $0) })
             changes = [
                 "summit": try decoder.decode(RunChanges.self, from: Data(Self.patch.utf8)),
-                "field": try decoder.decode(RunChanges.self, from: Data(#"{"available":true}"#.utf8))
+                "field": try decoder.decode(RunChanges.self, from: Data(#"{"available":true,"diff_preview":""}"#.utf8))
             ]
             let question = try decoder.decode(InboxItem.self, from: Data(Self.notes.utf8))
             let projects = try decoder.decode([RegisteredProject].self, from: Data(Self.projects.utf8))
@@ -96,7 +96,7 @@ final class DemoPreviewState {
     [
       {"message_id":"1","role":"user","created_at":"09:38","content":"Can hikers use North Ridge without a signal?"},
       {"message_id":"2","role":"assistant","created_at":"09:39","model_status":"llm",
-       "content":"Yes. All 48 tiles are saved. The route stayed visible in airplane mode."},
+       "content":"Yes. **All 48 tiles** are saved. The route stayed visible in airplane mode."},
       {"message_id":"3","role":"user","created_at":"09:40","content":"What if a new download stops halfway?"},
       {"message_id":"4","role":"assistant","created_at":"09:41","model_status":"llm",
        "content":"Keep the last complete map. Resume missing tiles when the signal returns, then switch maps once all 48 are verified."}

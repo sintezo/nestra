@@ -26,6 +26,7 @@ private struct ConversationView: View {
     @State private var messages: [ChatMessage] = []
     @State private var projectID: String?
     @State private var text = ""
+    @State private var threadFailure: String?
     @State private var showingThreads = false
     @State private var choosingTarget = false
     @State private var draft: PlanDraft?
@@ -48,14 +49,19 @@ private struct ConversationView: View {
             VStack(spacing: 0) {
                 actions
                 transcript
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(NestraTheme.amber)
-                        .font(.footnote.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18).padding(.vertical, 8)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(NestraTheme.amber)
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                    }
+                    composer
                 }
-                composer
+                .background(NestraTheme.canvas)
             }
             .background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle("Chat")
@@ -187,6 +193,9 @@ private struct ConversationView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await reload() }
+            .onChange(of: editing) { _, focused in
+                if focused { reader.scrollTo("end", anchor: .bottom) }
+            }
             .onChange(of: messages.last?.id) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             .onChange(of: busy) { _, _ in
                 withAnimation(reduceMotion ? nil : .snappy) { reader.scrollTo("end", anchor: .bottom) }
@@ -223,6 +232,9 @@ private struct ConversationView: View {
     private var threadPicker: some View {
         NavigationStack {
             List {
+                if let threadFailure {
+                    Text(threadFailure).font(.footnote).foregroundStyle(NestraTheme.rose)
+                }
                 Button {
                     showingThreads = false
                     newChat(nil)
@@ -234,10 +246,10 @@ private struct ConversationView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
-                                Text(item.title).font(.headline).lineLimit(1)
+                                NestraMarkdownText(item.title).font(.headline).lineLimit(1)
                                 if item.id == thread?.id { Image(systemName: "checkmark") }
                             }
-                            Text(item.lastMessagePreview).lineLimit(2).foregroundStyle(NestraTheme.muted)
+                            NestraMarkdownText(item.lastMessagePreview).lineLimit(2).foregroundStyle(NestraTheme.muted)
                             Text("\(item.projectId ?? "Cluster") · \(item.messageCount) messages")
                                 .font(NestraTheme.Typography.label)
                         }
@@ -248,8 +260,9 @@ private struct ConversationView: View {
             .toolbar { Button("Done") { showingThreads = false } }
             .task {
                 guard preview == nil else { return }
+                threadFailure = nil
                 do { threads = try await coordinator.listChatThreads(on: node) }
-                catch { if !Task.isCancelled { failure = mobileMessage(error) } }
+                catch { if !Task.isCancelled { threadFailure = mobileMessage(error) } }
             }
         }
     }
@@ -292,6 +305,7 @@ private struct ConversationView: View {
     private func loadMessages(_ item: ChatThread) async throws {
         let history = try await coordinator.listChatMessages(on: node, threadId: item.id)
         if item.id != thread?.id { text = "" }
+        loaded = true
         thread = item
         projectID = item.projectId
         messages = history
@@ -336,7 +350,7 @@ private struct ConversationView: View {
 
     private func report(_ error: Error) {
         if case NestraError.httpError(503, "model_unavailable") = error {
-            failure = "Model unavailable. On \(node.displayName), start the host with NESTRA_CHAT_LLM_ENABLE=1, then try again."
+            failure = "The model on \(node.displayName) didn’t respond. Check that it’s available and try again."
         } else {
             failure = mobileMessage(error)
         }
@@ -357,7 +371,7 @@ private struct ChatBubble: View {
                     Text("Nestra").font(.subheadline.bold()).foregroundStyle(NestraTheme.cyan)
                 }
             }
-            Text(verbatim: content)
+            NestraMarkdownText(content)
                 .lineSpacing(3).textSelection(.enabled)
                 .foregroundStyle(user ? NestraTheme.onSignal : NestraTheme.ink)
                 .padding(.horizontal, 15).padding(.vertical, 12)
@@ -367,6 +381,6 @@ private struct ChatBubble: View {
         .padding(user ? .leading : .trailing, 42)
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(user ? "You" : "Nestra"), \(content)")
+        .accessibilityHint(user ? "Your message" : "Nestra’s reply")
     }
 }

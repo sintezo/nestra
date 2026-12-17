@@ -93,6 +93,7 @@ public final class NestraCoordinator {
     public var pendingDecisionCount: Int { submittedDecisions.count }
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
+    public private(set) var unavailableDraftNodes: Set<String> = []
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
     public private(set) var ideasByProject: [String: [ProjectIdea]] = [:]
     public private(set) var ideaCaptureMutedByProject: [String: Bool] = [:]
@@ -117,7 +118,6 @@ public final class NestraCoordinator {
         let questionId: String
         let seq: Int
         let idempotencyKey: String
-        let answer: String
     }
 
     /// Per-node slices updated incrementally as each host responds (slow host never blocks healthy hosts!).
@@ -232,7 +232,12 @@ public final class NestraCoordinator {
         // Keep the pairing credential until the host has had a chance to unregister this device.
         _ = try? await unregisterPushToken(on: node)
         guard nodes.contains(node) else { return }
-        try? tokenStore.deleteToken(for: node.nodeId)
+        do {
+            try tokenStore.deleteToken(for: node.nodeId)
+        } catch {
+            lastError = "Couldn’t remove the pairing from Keychain. Unlock this device and try again."
+            return
+        }
         pushStatuses[node.id] = nil
         clients.removeValue(forKey: node.nodeId)
         nodes.removeAll { $0.nodeId == node.nodeId }
@@ -241,6 +246,7 @@ public final class NestraCoordinator {
         inboxByNode.removeValue(forKey: node.nodeId)
         projectsByNode.removeValue(forKey: node.nodeId)
         draftsByNode.removeValue(forKey: node.nodeId)
+        unavailableDraftNodes.remove(node.nodeId)
         nodeRefreshGeneration.removeValue(forKey: node.nodeId)
         draftFetchGeneration.removeValue(forKey: node.nodeId)
         let prefix = "\(node.nodeId)::"
@@ -293,10 +299,15 @@ public final class NestraCoordinator {
     public func refreshDrafts(for node: PairedNodeConfig) async {
         let nextGen = (draftFetchGeneration[node.nodeId] ?? 0) + 1
         draftFetchGeneration[node.nodeId] = nextGen
-        guard let api = try? client(for: node) else { return }
-        if let fetched = try? await api.listDrafts() {
-            guard draftFetchGeneration[node.nodeId] == nextGen else { return }
-            draftsByNode[node.nodeId] = normalizeDrafts(fetched, for: node.nodeId)
+        do {
+            let fetched = try await client(for: node).listDrafts()
+            guard nodes.contains(node), draftFetchGeneration[node.id] == nextGen else { return }
+            unavailableDraftNodes.remove(node.id)
+            draftsByNode[node.id] = normalizeDrafts(fetched, for: node.id)
+        } catch {
+            if nodes.contains(node), draftFetchGeneration[node.id] == nextGen, !Task.isCancelled {
+                unavailableDraftNodes.insert(node.id)
+            }
         }
     }
 
@@ -324,7 +335,7 @@ public final class NestraCoordinator {
         if live.isExplicitlyReadyForInitialStart {
             return .approvedReady(runKey: rk)
         }
-        return .started(runKey: rk, status: live.status)
+        return .started(runKey: rk, status: live.status == "RUNNING" && !live.isRunning ? "PAUSED" : live.status)
     }
 
     /// Resolve a live `FederatedRunItem` by `(nodeId, runKey)` for direct `Open Run` navigation.
@@ -457,8 +468,13 @@ public final class NestraCoordinator {
         inboxByNode[node.nodeId] = nodeInbox
         reconcileProjectIdeaIdentities(nodeId: node.nodeId, incomingProjects: nodeProjects)
         projectsByNode[node.nodeId] = nodeProjects
-        if let nodeDrafts, draftFetchGeneration[node.nodeId] == draftGen {
-            draftsByNode[node.nodeId] = normalizeDrafts(nodeDrafts, for: node.nodeId)
+        if status.online, draftFetchGeneration[node.id] == draftGen {
+            if let nodeDrafts {
+                unavailableDraftNodes.remove(node.id)
+                draftsByNode[node.id] = normalizeDrafts(nodeDrafts, for: node.id)
+            } else {
+                unavailableDraftNodes.insert(node.id)
+            }
         }
         if status.online {
             let snapshot = CachedNodeSnapshot(
@@ -481,30 +497,22 @@ public final class NestraCoordinator {
                 guard let detail = try? await api.fetchRunDetail(runKey: info.runKey) else {
                     continue
                 }
-                if let exact = detail.committedAnswersByIdem[info.idempotencyKey] {
-                    submittedDecisions.removeValue(forKey: dKey)
-                    recordCommittedDecision(
-                        info,
-                        authoritativeAnswer: exact.answer ?? info.answer,
-                        authoritativeIdem: exact.idempotencyKey ?? info.idempotencyKey,
-                        wasSuperseded: false
-                    )
-                } else if let winner = detail.committedAnswersByIdem.values.first(where: {
-                    $0.questionId == info.questionId && $0.expectedStateSeq == info.seq
-                }) ?? (detail.answeredQuestions[info.questionId]?.expectedStateSeq == info.seq
-                    ? detail.answeredQuestions[info.questionId]
-                    : nil),
-                          let winIdem = winner.idempotencyKey,
-                          !winIdem.isEmpty {
-                    // A competing submission won THIS exact (question_id, expected_state_seq) in the runner journal!
-                    submittedDecisions.removeValue(forKey: dKey)
-                    recordCommittedDecision(
-                        info,
-                        authoritativeAnswer: winner.answer ?? "",
-                        authoritativeIdem: winIdem,
-                        wasSuperseded: winIdem != info.idempotencyKey
-                    )
-                }
+                guard detail.runId == info.runId, nodes.contains(node),
+                      submittedDecisions[dKey]?.idempotencyKey == info.idempotencyKey else { continue }
+                let winner = detail.committedAnswersByIdem[info.idempotencyKey]
+                    ?? detail.committedAnswersByIdem.values.first {
+                        $0.questionId == info.questionId && $0.expectedStateSeq == info.seq
+                    }
+                    ?? detail.answeredQuestions[info.questionId]
+                guard let winner, winner.questionId == info.questionId,
+                      winner.expectedStateSeq == info.seq else { continue }
+                submittedDecisions.removeValue(forKey: dKey)
+                recordCommittedDecision(
+                    info,
+                    authoritativeAnswer: winner.answer,
+                    authoritativeIdem: winner.idempotencyKey,
+                    wasSuperseded: winner.idempotencyKey != info.idempotencyKey
+                )
             }
         }
 
@@ -656,8 +664,7 @@ public final class NestraCoordinator {
             runId: item.item.runId,
             questionId: item.item.openQuestion.questionId,
             seq: item.item.openQuestion.seq,
-            idempotencyKey: resolvedIdem,
-            answer: answer
+            idempotencyKey: resolvedIdem
         )
         let dKey = decisionKey(
             nodeId: item.node.nodeId,
@@ -715,8 +722,9 @@ public final class NestraCoordinator {
         } catch {
             // Confirm host state without auto-retrying the mutation!
             await refreshNode(node)
-            if let live = (runsByNode[node.nodeId] ?? []).first(where: { $0.runKey == approval.runKey }),
-               (live.isRunning || live.sessionsUsed > 0 || live.status == "RUNNING" || live.status == "COMPLETED") {
+            if nodeStatuses[node.id]?.online == true,
+               let live = (runsByNode[node.id] ?? []).first(where: { $0.runKey == approval.runKey }),
+               live.hasLiveActivity || live.sessionsUsed > 0 || live.status == "COMPLETED" {
                 return DraftApproveAndStartResult(
                     approval: approval,
                     startAttempted: true,

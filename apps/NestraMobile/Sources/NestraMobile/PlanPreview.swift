@@ -2,12 +2,12 @@ import NestraCore
 import SwiftUI
 
 extension DraftLifecyclePhase {
-    var badgeStatus: String {
+    func badgeStatus(online: Bool) -> String {
         switch self {
         case .draft: "DRAFT"
         case .approvedReady: "APPROVED_READY"
         case .approvedUnlinked: "APPROVED_UNLINKED"
-        case .started(_, let status): status
+        case .started(_, let status): online ? status : "OFFLINE"
         }
     }
 }
@@ -32,7 +32,7 @@ struct PlanPreview: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let node = coordinator.nodes.first(where: { $0.id == draft.nodeId }) {
                     HStack {
-                        StatusPill(status: phase.badgeStatus)
+                        StatusPill(status: phase.badgeStatus(online: coordinator.nodeStatuses[node.id]?.online == true))
                         Spacer()
                         Text(node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
                     }
@@ -61,6 +61,7 @@ struct PlanPreview: View {
             }
             .padding()
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Plan Review")
         .navigationBarTitleDisplayMode(.inline)
@@ -105,7 +106,7 @@ struct PlanPreview: View {
             }
             if let limits = draft.limits {
                 if let wall = limits.wallS, wall.isFinite, wall >= 0, wall < 1e10 {
-                    LabeledContent("Time budget", value: Duration.seconds(wall).formatted(
+                    LabeledContent("Time limit", value: Duration.seconds(wall).formatted(
                         .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)
                     ))
                 }
@@ -216,7 +217,7 @@ struct PlanPreview: View {
 
     private func showStartedRun(_ node: PairedNodeConfig, key: String) {
         NestraHaptics.success()
-        message = "Mission started."
         openedRun = coordinator.federatedRun(nodeId: node.id, runKey: key)
+        message = openedRun == nil ? "Launch confirmed. Refresh to open the mission." : nil
     }
 }
