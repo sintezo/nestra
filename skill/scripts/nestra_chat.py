@@ -1320,6 +1320,9 @@ class ChatAndDraftStore:
                 if active is not None:
                     raise TurnConflictError(f"active_turn_in_progress:{active['turn_id']}")
 
+                code_read_active = bool(allow_code_read and repo_path is not None)
+                if not allow_code_read and self.thread_has_code_read_turns(thread_id, thread):
+                    raise PermissionError("code_read_required")
                 now = _thread_timestamp()
                 turn_id = f"turn_{secrets.token_hex(8)}"
                 prior_messages = list(thread["messages"])
@@ -1333,6 +1336,8 @@ class ChatAndDraftStore:
                 if norm_ctx is not None:
                     user_msg["context"] = norm_ctx
                 thread["messages"].append(user_msg)
+                if code_read_active:
+                    thread["has_code_read_turns"] = True
                 if thread.get("title") in ("", "New chat"):
                     thread["title"] = _trim_cleanly(" ".join(content.split()), 72)
                 thread.update(
@@ -1356,7 +1361,7 @@ class ChatAndDraftStore:
                     "user_message_id": user_msg["message_id"],
                     "assistant_message_id": None,
                     "context": norm_ctx,
-                    "code_read_enabled": bool(allow_code_read and repo_path is not None),
+                    "code_read_enabled": code_read_active,
                     "plan_card": None,
                     "error": None,
                     "created_at": now,
@@ -1497,6 +1502,9 @@ class ChatAndDraftStore:
                         "model_status": status,
                         "turn_id": turn_id,
                     }
+                    if code_read_active:
+                        asst_msg["code_read_used"] = True
+                        latest_thread["has_code_read_turns"] = True
                     if plan_card is not None:
                         asst_msg["plan_card"] = plan_card
                     latest_thread["messages"].append(asst_msg)
@@ -1638,10 +1646,32 @@ class ChatAndDraftStore:
             na._atomic_write_json_0600(path, {**thread, "messages": []})
         return thread
 
-    def list_threads(self) -> list[dict[str, Any]]:
+    def thread_has_code_read_turns(self, thread_id: str, thread_data: dict[str, Any] | None = None) -> bool:
+        """Return True if this thread ever executed a turn with `code_read` enabled (including legacy turns)."""
+        data = thread_data if isinstance(thread_data, dict) else self._read_thread(thread_id)
+        if data.get("has_code_read_turns"):
+            return True
+        if any(isinstance(m, dict) and m.get("code_read_used") for m in (data.get("messages") or [])):
+            return True
+        for t in self._list_thread_turns(thread_id):
+            if t.get("code_read_enabled"):
+                return True
+        return False
+
+    def list_threads(self, *, allow_code_read: bool = True) -> list[dict[str, Any]]:
         na.reject_symlink_chain(self._threads_dir, label="chat_threads")
-        threads = [self.get_thread(p.stem) for p in self._threads_dir.glob("thread_*.json")
-                   if _THREAD_ID_RE.fullmatch(p.stem)]
+        threads: list[dict[str, Any]] = []
+        for p in self._threads_dir.glob("thread_*.json"):
+            if not _THREAD_ID_RE.fullmatch(p.stem):
+                continue
+            data = self._read_thread(p.stem)
+            has_code = self.thread_has_code_read_turns(p.stem, data)
+            if not allow_code_read and has_code:
+                continue
+            summary = self._thread_summary(data)
+            if has_code:
+                summary["has_code_read_turns"] = True
+            threads.append(summary)
         return sorted(threads, key=lambda t: (t["updated_at"], t["thread_id"]), reverse=True)
 
     def get_thread(self, thread_id: str) -> dict[str, Any]:

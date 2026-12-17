@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.20.0"
+VERSION = "0.20.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -3132,11 +3132,23 @@ async function renderNodesModal() {
   try {
     const data = await apiGet("/api/v1/devices");
     byId("pair-create-section").hidden = false;
-    devEl.innerHTML = (data.devices || []).map(d => `
+    devEl.innerHTML = (data.devices || []).map(d => {
+      const role = d.role || "custom";
+      const rev = Number(d.permissions_revision || 0);
+      const scopes = d.scopes || [];
+      const canUpgradeOwner = d.active && role !== "owner" && scopes.includes("read") && scopes.includes("chat") && scopes.includes("decide") && !scopes.includes("code_read");
+      return `
       <div class="device-row">
-        <div><strong>${esc(d.label)}</strong><small>${esc((d.scopes || []).join(", "))} · ${d.active ? "Active" : "Revoked"}</small></div>
-        ${d.active ? `<button type="button" data-revoke="${esc(d.device_id)}">Revoke</button>` : ""}
-      </div>`).join("") || '<p class="meta">No paired devices yet.</p>';
+        <div>
+          <strong>${esc(d.label)}</strong>
+          <small>${esc(role)} · rev ${rev} · ${esc(scopes.join(", "))} · ${d.active ? "Active" : "Revoked"}</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${canUpgradeOwner ? `<button type="button" data-upgrade-owner="${esc(d.device_id)}" data-rev="${rev}" data-label="${esc(d.label)}">Enable code analysis</button>` : ""}
+          ${d.active ? `<button type="button" data-revoke="${esc(d.device_id)}">Revoke</button>` : ""}
+        </div>
+      </div>`;
+    }).join("") || '<p class="meta">No paired devices yet.</p>';
   } catch {
     byId("pair-create-section").hidden = IS_REMOTE_GATEWAY;
   }
@@ -3180,6 +3192,21 @@ byId("btn-pair-create").onclick = async () => {
   }
 };
 nodesModal.onclick = async ev => {
+  const upgBtn = ev.target.closest("[data-upgrade-owner]");
+  if (upgBtn) {
+    const devId = upgBtn.dataset.upgradeOwner;
+    const rev = Number(upgBtn.dataset.rev || 0);
+    const label = upgBtn.dataset.label || devId;
+    if (!window.confirm(`Grant read-only code analysis (+code_read) to ${label} (${devId})? Existing bearer token stays active without QR re-pairing.`)) {
+      return;
+    }
+    try {
+      await apiPost(`/api/v1/devices/${encodeURIComponent(devId)}/scopes`, { role: "owner", expected_revision: rev });
+      showToast("Updated device permissions in place (no QR needed).");
+      renderNodesModal();
+    } catch (e) { byId("nodes-error").textContent = e.message; }
+    return;
+  }
   const revBtn = ev.target.closest("[data-revoke]");
   if (revBtn) {
     try {
@@ -3860,6 +3887,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.sse_poll_interval = max(0.05, float(sse_poll_interval))
         self.sse_heartbeat_interval = max(0.5, float(sse_heartbeat_interval))
         self.device_store.add_revocation_listener(self.sse_limiter.notify_revoked)
+        self.device_store.add_permission_listener(self.sse_limiter.notify_revoked)
         self._scan_lock = threading.Lock()
         self._scan: concurrent.futures.Future | None = None
         super().__init__(server_address, _MissionControlHandler)
@@ -3983,11 +4011,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "version": VERSION,
             "api_version": "v1",
             "capabilities": [
-                "runs", "changes", "digest", "sse_events", "device_pairing", "project_registry",
-                "pwa", "project_chat", "chat_threads", "plan_drafts", "decision_inbox", "zero_content_push", "apns", "secret_refs",
+                "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
+                "project_registry", "pwa", "project_chat", "chat_threads", "plan_drafts",
+                "decision_inbox", "zero_content_push", "apns", "secret_refs",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
+            "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],
+            "permissions_revision": int(principal.permissions_revision) if principal else 0,
+            "credential_generation": int(principal.credential_generation) if principal else 0,
             "device_id": principal.device_id if principal else None,
             "device_label": principal.label if principal else None,
             "transport": transport,
@@ -4018,13 +4050,30 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
 
-            def send_frame(raw: bytes) -> bool:
+            def send_raw(raw: bytes) -> bool:
                 try:
                     self.wfile.write(raw)
                     self.wfile.flush()
                     return True
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return False
+
+            def check_access() -> bool:
+                ok_access, reason = self.server.device_store.check_principal_access(
+                    ctx.principal, required_scopes=("read",)
+                )
+                if ok_access:
+                    return True
+                if reason == "device_revoked":
+                    send_raw(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                else:
+                    send_raw(ng.format_sse_frame("permissions_changed", {"reason": reason}))
+                return False
+
+            def send_frame(raw: bytes) -> bool:
+                if not check_access():
+                    return False
+                return send_raw(raw)
 
             last_pulse: tuple[bool, list[dict[str, Any]]] | None = None
 
@@ -4115,15 +4164,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
             last_heartbeat = time.monotonic()
             while not stop_ev.is_set():
-                if ctx.principal and not self.server.device_store.is_principal_active(ctx.principal):
-                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                if not check_access():
                     return
                 stop_ev.wait(timeout=self.server.sse_poll_interval)
-                if stop_ev.is_set():
-                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                if not check_access():
                     return
-                if ctx.principal and not self.server.device_store.is_principal_active(ctx.principal):
-                    send_frame(ng.format_sse_frame("revoked", {"error": "device_revoked"}))
+                if stop_ev.is_set():
+                    send_raw(ng.format_sse_frame("permissions_changed", {"reason": "permissions_changed"}))
                     return
                 state = ng.collect_run_stream_state(
                     node_id=self.server.node_id, run_key=run_key, state_dir=st_dir
@@ -4628,10 +4675,19 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
     def _stream_turn_sse(self, ctx: ng.GatewayContext, thread_id: str, turn_id: str, *, allow_code_read: bool = False) -> None:
         store = self.server.chat_store
-        # Verify turn exists and caller has required scope before sending 200 SSE headers.
+        # Verify turn and thread access before sending 200 SSE headers.
         initial = store.get_turn(thread_id, turn_id)
-        if initial.get("code_read_enabled") and not allow_code_read:
+        needs_code = bool(initial.get("code_read_enabled") or store.thread_has_code_read_turns(thread_id))
+        if needs_code and not allow_code_read:
             self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+            return
+        req_scopes = ("chat", "code_read") if needs_code else ("chat",)
+        ok_init, reason_init = self.server.device_store.check_principal_access(ctx.principal, required_scopes=req_scopes)
+        if not ok_init:
+            if reason_init == "device_revoked":
+                self._send_json(401, {"error": "device_revoked"}, ctx=ctx)
+            else:
+                self._send_json(403, {"error": "insufficient_scope", "detail": reason_init}, ctx=ctx)
             return
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -4652,9 +4708,22 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         deadline = time.monotonic() + 300.0
         terminal_events = {"completed", "failed", "cancelled"}
 
+        def _check_turn_access() -> bool:
+            ok_acc, reason = self.server.device_store.check_principal_access(ctx.principal, required_scopes=req_scopes)
+            if ok_acc:
+                return True
+            ev_name = "revoked" if reason == "device_revoked" else "permissions_changed"
+            payload = {"error": "device_revoked"} if reason == "device_revoked" else {"reason": reason}
+            frame = f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            self.wfile.write(frame.encode("utf-8"))
+            self.wfile.flush()
+            return False
+
         def _emit_events(batch: list[dict[str, Any]]) -> bool:
             nonlocal cursor, last_write
             for ev in batch:
+                if not _check_turn_access():
+                    return True
                 seq = int(ev.get("seq") or 0)
                 ev_name = str(ev.get("event") or "message")
                 data_json = (
@@ -4673,14 +4742,17 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
         try:
             while time.monotonic() < deadline:
+                if not _check_turn_access():
+                    return
                 if _emit_events(store.read_turn_events(thread_id, turn_id, after_seq=cursor)):
                     return
                 cur = store.get_turn(thread_id, turn_id)
                 if cur.get("status") in terminal_events:
-                    # Terminal event is always appended before turn.json transitions; flush any remaining events.
                     _emit_events(store.read_turn_events(thread_id, turn_id, after_seq=cursor))
                     return
                 if time.monotonic() - last_write >= 15.0:
+                    if not _check_turn_access():
+                        return
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
                     last_write = time.monotonic()
@@ -4694,24 +4766,31 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         if ctx is None:
             return
         principal = ctx.principal
+        # Strict scope separation: `admin` on paired devices NEVER implies `code_read`.
         allow_code_read = bool(
             principal and (
                 principal.is_loopback_owner
                 or "code_read" in principal.scopes
-                or "admin" in principal.scopes
             )
         )
         store = self.server.chat_store
         node_id = self.server.node_id
         if not mutate:
             if not tail:
-                self._send_json(200, {"node_id": node_id, "threads": store.list_threads()}, ctx=ctx)
+                self._send_json(
+                    200,
+                    {"node_id": node_id, "threads": store.list_threads(allow_code_read=allow_code_read)},
+                    ctx=ctx,
+                )
             elif len(tail) == 2 and tail[1] == "messages":
+                if not allow_code_read and store.thread_has_code_read_turns(tail[0]):
+                    self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+                    return
                 messages = store.get_thread_messages(tail[0])
                 self._send_json(200, {"node_id": node_id, "thread_id": tail[0], "messages": messages}, ctx=ctx)
             elif len(tail) == 3 and tail[1] == "turns":
                 turn = store.get_turn(tail[0], tail[2])
-                if turn.get("code_read_enabled") and not allow_code_read:
+                if not allow_code_read and (turn.get("code_read_enabled") or store.thread_has_code_read_turns(tail[0])):
                     self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
                     return
                 events = store.read_turn_events(tail[0], tail[2])
@@ -4736,7 +4815,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return
         if len(tail) == 4 and tail[1] == "turns" and tail[3] == "cancel":
             existing = store.get_turn(tail[0], tail[2])
-            if existing.get("code_read_enabled") and not allow_code_read:
+            if not allow_code_read and (existing.get("code_read_enabled") or store.thread_has_code_read_turns(tail[0])):
                 self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
                 return
             turn = store.cancel_turn(tail[0], tail[2])
@@ -4747,6 +4826,9 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return
         thread_id, action = tail
         try:
+            if not allow_code_read and store.thread_has_code_read_turns(thread_id):
+                self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
+                return
             if action == "turns":
                 thread = store.get_thread(thread_id)
                 project = self._thread_project(body.get("project_id"), thread)
@@ -4872,6 +4954,39 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     challenge["origin"] = pair_origin
                     challenge["qr_svg"] = nqr.render_qr_svg(uri)
                 self._send_json(201, challenge, ctx=ctx)
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "devices"] and parts[4] == "scopes":
+                ctx = self._authorize(method="POST", path=path, required_scope="admin")
+                if ctx is None:
+                    return
+                # Only the local loopback Mac owner may edit device permissions (never a remote paired device).
+                if ctx.is_public_host or not (ctx.principal and ctx.principal.is_loopback_owner):
+                    self._send_json(403, {"error": "loopback_admin_required"}, ctx=ctx)
+                    return
+                body = self._read_json_body(ctx)
+                if body is None:
+                    return
+                expected_rev = body.get("expected_revision")
+                if expected_rev is not None and (isinstance(expected_rev, bool) or not isinstance(expected_rev, int)):
+                    raise ValueError("expected_revision must be an integer")
+                role_val = body.get("role")
+                scopes_val = body.get("scopes")
+                if scopes_val is not None and not isinstance(scopes_val, list):
+                    raise ValueError("scopes must be a list of scope names")
+                if role_val is not None and not isinstance(role_val, str):
+                    raise ValueError("role must be a string")
+                try:
+                    res = self.server.device_store.update_device_scopes(
+                        parts[3],
+                        scopes=scopes_val,
+                        role=role_val,
+                        expected_revision=expected_rev,
+                    )
+                except (na.PermissionConflictError, na.DeviceRevokedError) as exc:
+                    self._send_json(409, {"error": "permission_conflict", "detail": str(exc)}, ctx=ctx)
+                    return
+                self._send_json(200, res, ctx=ctx)
                 return
 
             if len(parts) == 5 and parts[:3] == ["api", "v1", "devices"] and parts[4] == "revoke":
@@ -5523,16 +5638,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_archive.add_argument("--json", action="store_true", help="Emit JSON result.")
 
     p_pair = sub.add_parser("pair", help="Create a single-use short-lived Zero-Trust device pairing code.")
-    p_pair.add_argument("--scopes", default="read", help="Comma-separated scopes: read,chat,decide,admin (default: read).")
+    p_pair.add_argument("--role", default="", help="Named role preset: owner, advisor, viewer (overrides --scopes).")
+    p_pair.add_argument("--scopes", default="read", help="Comma-separated scopes: read,code_read,chat,decide,admin (default: read).")
     p_pair.add_argument("--label", default="Paired device", help="Human-readable device label (e.g. 'iPhone').")
     p_pair.add_argument("--ttl", type=int, default=na.DEFAULT_PAIR_TTL_SECONDS, help="Challenge TTL in seconds (30-900).")
     p_pair.add_argument("--origin", default="", help="Approved HTTPS origin (e.g. https://host.ts.net) to emit QR & nestra://pair URI.")
     p_pair.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_pair.add_argument("--json", action="store_true", help="Emit JSON challenge payload.")
 
-    p_dev = sub.add_parser("devices", help="List or revoke paired Zero-Trust devices.")
-    p_dev.add_argument("action", choices=("list", "revoke"), help="Sub-action: list or revoke.")
-    p_dev.add_argument("device_id", nargs="?", default="", help="Device ID (required for revoke).")
+    p_dev = sub.add_parser("devices", help="List, update permissions, or revoke paired Zero-Trust devices.")
+    p_dev.add_argument("action", choices=("list", "revoke", "grant", "remove-scope", "set-role"), help="Sub-action: list, set-role, grant, remove-scope, or revoke.")
+    p_dev.add_argument("device_id", nargs="?", default="", help="Device ID (required for set-role, grant, remove-scope, revoke).")
+    p_dev.add_argument("values", nargs="*", help="Role name (for set-role) or scope name(s) (for grant / remove-scope).")
+    p_dev.add_argument("--expected-revision", type=int, default=None, help="Optional optimistic permissions_revision check.")
     p_dev.add_argument("--auth-dir", default="", help="Auth store directory (default: ~/.nestra/auth).")
     p_dev.add_argument("--json", action="store_true", help="Emit JSON output.")
 
@@ -5661,8 +5779,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "pair":
             ad = Path(args.auth_dir).expanduser() if args.auth_dir else na.default_auth_dir()
             store = na.DeviceStore(ad)
-            scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
-            ch = store.create_pairing_challenge(scopes=scopes, label=args.label, ttl_seconds=args.ttl)
+            if args.role:
+                ch = store.create_pairing_challenge(role=args.role, label=args.label, ttl_seconds=args.ttl)
+            else:
+                scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
+                ch = store.create_pairing_challenge(scopes=scopes, label=args.label, ttl_seconds=args.ttl)
             if args.origin:
                 pair_origin = ng.normalize_origin(args.origin, allow_http_loopback=True)
                 uri = nqr.build_pairing_uri(
@@ -5696,14 +5817,53 @@ def main(argv: list[str] | None = None) -> int:
                 if args.json:
                     print(json.dumps({"node_id": store.get_node_id(), "devices": devs}, indent=2, ensure_ascii=False))
                 elif not devs:
-                    print("No paired devices yet. Run `nestra pair --scopes read --label 'Phone'` to pair one.")
+                    print("No paired devices yet. Run `nestra pair --role owner --label 'iPhone'` to pair one.")
                 else:
                     for d in devs:
                         state_lbl = "ACTIVE" if d["active"] else f"REVOKED({d['revoked_at']})"
-                        print(f"  {d['device_id']}  [{state_lbl}]  scopes={','.join(d['scopes'])}  label={d['label']}")
+                        print(
+                            f"  {d['device_id']}  [{state_lbl}]  role={d['role']}  "
+                            f"rev={d['permissions_revision']}  scopes={','.join(d['scopes'])}  label={d['label']}"
+                        )
                 return 0
             if not args.device_id:
-                raise ValueError("device_id is required for `nestra devices revoke <device_id>`")
+                raise ValueError(f"device_id is required for `nestra devices {args.action} <device_id>`")
+            if args.action == "set-role":
+                if len(args.values) != 1:
+                    raise ValueError("specify one role: owner, advisor, or viewer")
+                res = store.update_device_scopes(
+                    args.device_id, role=args.values[0], expected_revision=args.expected_revision
+                )
+                if args.json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                else:
+                    diff_parts = [f"+{s}" for s in res["added"]] + [f"-{s}" for s in res["removed"]]
+                    diff_str = " ".join(diff_parts) if diff_parts else "(no change)"
+                    print(
+                        f"Updated {res['device_id']} ({res['label']}): role={res['role']} "
+                        f"rev={res['permissions_revision']} [{diff_str}] scopes={','.join(res['scopes'])}"
+                    )
+                return 0
+            if args.action in ("grant", "remove-scope"):
+                raw_vals = [s.strip() for v in args.values for s in v.split(",") if s.strip()]
+                if not raw_vals:
+                    raise ValueError(f"at least one scope is required for `nestra devices {args.action}`")
+                kwargs: dict[str, Any] = {"expected_revision": args.expected_revision}
+                if args.action == "grant":
+                    kwargs["grant"] = raw_vals
+                else:
+                    kwargs["remove"] = raw_vals
+                res = store.update_device_scopes(args.device_id, **kwargs)
+                if args.json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                else:
+                    diff_parts = [f"+{s}" for s in res["added"]] + [f"-{s}" for s in res["removed"]]
+                    diff_str = " ".join(diff_parts) if diff_parts else "(no change)"
+                    print(
+                        f"Updated {res['device_id']} ({res['label']}): role={res['role']} "
+                        f"rev={res['permissions_revision']} [{diff_str}] scopes={','.join(res['scopes'])}"
+                    )
+                return 0
             res = store.revoke_device(args.device_id)
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
