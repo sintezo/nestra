@@ -650,8 +650,8 @@ def _validate_research_v2(
             "capture_method": ev_method,
             "captured_at": ev_captured_str,
         }
-        if "dimensions" in raw_ev and raw_ev["dimensions"] is not None:
-            dims = raw_ev["dimensions"]
+        dims = ev_norm.pop("dimensions", None)
+        if dims is not None:
             if (
                 not isinstance(dims, list)
                 or len(dims) != 2

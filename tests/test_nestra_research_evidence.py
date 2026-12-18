@@ -601,6 +601,20 @@ class PrePrototypeGateAndBindingTests(unittest.TestCase):
             ideas = rm.export_initiatives_to_idea_hive_payload(chain["roadmap"])
             self.assertEqual(len(ideas), 2)
 
+    def test_null_dimensions_are_equivalent_to_omitting_optional_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chain = build_verified_chain(Path(tmp))
+            research = chain["research"]
+            evidence = research["references"][0]["evidence"]
+            kwargs = {"baseline": chain["baseline"], "evidence_dir": chain["evidence_dir"]}
+            evidence.pop("dimensions")
+            omitted = rm.validate_research(research, **kwargs)
+            evidence["dimensions"] = None
+            self.assertEqual(rm.validate_research(research, **kwargs), omitted)
+            evidence["dimensions"] = [999, 999]
+            with self.assertRaisesRegex(ValueError, "dimensions mismatch"):
+                rm.validate_research(research, **kwargs)
+
     def test_tampered_or_stale_evidence_breaks_every_stage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             chain = build_verified_chain(Path(tmp))

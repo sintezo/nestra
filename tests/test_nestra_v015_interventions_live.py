@@ -209,6 +209,37 @@ open("m1.txt", "w").write("OK1")
         self.assertEqual([p["count"] for p in report["owner_decisions"]], [1])
         self.assertEqual([p["count"] for p in report["delegatable_friction"]], [1, 1])
 
+    def test_manual_step_answer_during_push_reaches_next_worker_without_resume(self):
+        repo = self.root / "repo"
+        _init_git_repo(repo)
+        plan = _base_plan(retries=3)
+        plan["criteria"].pop()
+        plan["milestones"].pop()
+        state = self.root / "state"
+        nr.approve_plan(repo_path=repo, plan_path=_write_plan(repo, plan), run_id="spring", state_dir=state)
+        worker = _make_worker(self.root, """
+import os, pathlib
+if os.environ["NESTRA_ATTEMPT"] == "1":
+    pathlib.Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text('{"manual_step":"manual_click"}')
+else:
+    prompt = pathlib.Path(os.environ["NESTRA_PROMPT_FILE"]).read_text(encoding="utf-8")
+    assert "Manual step manual_click (Complete the manual step) — Owner answer: Completed" in prompt
+    pathlib.Path("m1.txt").write_text("OK1")
+""")
+
+        def answer_during_push():
+            q = nr.get_status(state)["open_question"]
+            nr.enqueue_owner_decision(state, question_id=q["question_id"], answer="Completed",
+                                      expected_state_seq=q["seq"], idempotency_key="during-push")
+
+        code, result = nr.execute_run(state_dir=state, is_resume=False, worker_argv=worker,
+                                      push_notifier=answer_during_push)
+        self.assertEqual(code, nr.EXIT_OK, result)
+        row, = self.store.list_entries()
+        self.assertEqual((row["category"], row["status"]), ("manual_click", "confirmed"))
+        answer, = nr.get_status(state)["answered_questions"].values()
+        self.assertEqual(answer["manual_step"], "manual_click")
+
     def test_select_one_candidate_and_ignore_unbound_history(self):
         uid = "proj_0123456789ab"
         ideas = ni.IdeaStore(self.auth)
