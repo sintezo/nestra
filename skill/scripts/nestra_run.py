@@ -1233,6 +1233,9 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                     "options": list(q_ev.get("options") or []),
                     "opened_at": str(e.get("ts") or ""),
                 }
+                manual = q_ev.get("manual_step")
+                if isinstance(manual, str) and manual in MANUAL_STEPS:
+                    open_question["manual_step"] = manual
                 terminal_status = "WAITING_FOR_OWNER"
                 terminal_reason = f"Waiting for owner decision ({qid})"
         elif ev == "QUESTION_ANSWERED":
@@ -1250,6 +1253,12 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                 "answered_at": str(e.get("ts") or ""),
                 "seq": int(e.get("seq") or 0),
             }
+            # Bind to the original opening, including journals created before answer
+            # events carried the manual step. Never derive it from owner-supplied text.
+            if (open_question and open_question["question_id"] == qid
+                    and open_question["seq"] == rec_ans["expected_state_seq"]
+                    and "manual_step" in open_question):
+                rec_ans["manual_step"] = open_question["manual_step"]
             if idem:
                 committed_idempotency_keys.add(idem)
                 committed_answers_by_idem[idem] = rec_ans
@@ -2550,7 +2559,12 @@ def _build_worker_prompt(
     err_note = f"\nPrevious verification error to fix:\n{last_error}\n" if last_error else ""
     ans_note = ""
     if owner_answers:
-        ans_lines = "\n".join(f"- [{a.get('question_id')}] Owner answer: {a.get('answer')}" for a in owner_answers)
+        lines = []
+        for answer in owner_answers:
+            step = answer.get("manual_step")
+            context = f"Manual step {step} ({MANUAL_STEPS[step][0]}) — " if step in MANUAL_STEPS else ""
+            lines.append(f"- [{answer.get('question_id')}] {context}Owner answer: {answer.get('answer')}")
+        ans_lines = "\n".join(lines)
         ans_note = f"\n## Committed Owner Decisions\n{ans_lines}\n"
     q_rule = (
         f"4. If blocked on an owner product/scope decision, write a JSON object `{{\"prompt\": \"...\", \"options\": [...]}}` "
@@ -3163,6 +3177,8 @@ def execute_run(
                             "answer": str(qitem["answer"]),
                             "answered_by_device_id": q_dev,
                         }
+                        if "manual_step" in target_q:
+                            ans_ev["manual_step"] = target_q["manual_step"]
                         q_ms = target_q.get("milestone") or None
                         record(
                             "QUESTION_ANSWERED",
@@ -3950,13 +3966,7 @@ def execute_run(
                             if remaining_wall() <= _WORKER_START_MARGIN_S:
                                 return time_stop(f"wall_s limit reached after push ({wall_used_s:.1f}s/{limits['wall_s']}s)", mid, attempt_num)
                             # Re-check inbox under `lock` in case owner answered while push was dispatching!
-                            opened_obj = {
-                                "question_id": qid,
-                                "seq": q_seq,
-                                "milestone": mid,
-                                "prompt": q_prompt,
-                                "options": q_opts,
-                            }
+                            opened_obj = {**q_ev, "seq": q_seq, "milestone": mid}
                             if try_commit_queued_answer(opened_obj) is not None:
                                 continue
                             return EXIT_WAITING, {

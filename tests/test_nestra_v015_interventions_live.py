@@ -186,7 +186,17 @@ Path(os.environ["NESTRA_QUESTION_OUT_FILE"]).write_text(json.dumps({"prompt": "p
             nr.enqueue_owner_decision(state, question_id=q["question_id"], answer=answer,
                                       expected_state_seq=q["seq"], idempotency_key=f"test-{i}")
             self.assertEqual(self.store.list_entries()[0]["status"], "waiting")
-        worker = _make_worker(self.root, "open('m1.txt','w').write('OK1')")
+        # A fresh worker sees both earlier prerequisites with their respective answers.
+        # The mixed prompt above remains a normal decision and cannot inject a step.
+        worker = _make_worker(self.root, """
+import os, pathlib
+prompt = pathlib.Path(os.environ["NESTRA_PROMPT_FILE"]).read_text(encoding="utf-8")
+assert "Manual step auth_login (Sign in on the Mac) — Owner answer: Completed" in prompt
+assert "Manual step env_setup (Finish local setup) — Owner answer: Unable to complete" in prompt
+assert "Manual step manual_click" not in prompt
+assert "private-login" not in prompt
+open("m1.txt", "w").write("OK1")
+""")
         code, result = nr.execute_run(state_dir=state, is_resume=True, worker_argv=worker)
         self.assertEqual(code, nr.EXIT_OK, result)
         rows = self.store.list_entries(project_id="demo", project_uid=project["project_uid"])
