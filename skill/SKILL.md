@@ -220,6 +220,15 @@ Across 13 blind A/B product runs (`10`-task pilot + `3`-task re-test, `v0.3` vs 
 3. **Before delivery (Verification):** Verify every `requirement.id` (`acceptance_check`) and every `non_goal` (`intent_fidelity.py validate` / `summary` / `check`). When the existing router invokes `CHALLENGE`, pass `--intent-file intent.json --raw-prompt-file <raw-prompt>` so the blind reviewer audits both requirement fulfillment and initial interpretation fidelity.
 4. **Hard mechanical locking deferred (`DEFER_HARD_PROTECTION`):** Across all `13/13` pilot & re-test runs (including 4 controlled session resumes), external-baseline drift observation (`intent_fidelity.py snapshot` / `observe` / `pilot-summary`) confirmed **`0/13` silent contract erosion** and **`0/13` missing contracts** — no hashes, ledgers, or automatic mutation locks are warranted.
 
+### Visual & Brand Research for product upgrades
+
+For a product upgrade or brand redesign, complete research before generating prototypes or choosing a target. Routine local styling retains the normal SOLO route.
+
+1. Establish a baseline with findings and journey structure. Inspect relevant visual captures from at least two external domains. Keep them locally and record the actual URLs and capture times. Run `nestra product inspect-evidence --evidence-dir evidence --all`.
+2. Run `nestra product init-research --baseline baseline.json --evidence-dir evidence --reference 'a=a.png=SOURCE_URL_A' --reference 'b=b.png=SOURCE_URL_B' --out research.json` with real paths and URLs. Include `--subject-url` when available. Replace all TODOs. Tie each source to findings and explain what to adopt or reject about hierarchy, typography, materials, navigation, interaction and state changes. Define a distinctive interaction with an accessible alternative, at least three clichés to avoid and two observable checks.
+3. Require a successful `nestra product pre-prototype-gate --baseline baseline.json --research research.json --evidence-dir evidence --out gate.json`. If evidence is unavailable, report the gap as UNVERIFIED. Never invent captures or provenance. The offline checks verify file integrity only.
+4. Render at least two structurally different directions. Inspect them and bind each file via `frame_path` and `frame_sha256`. Use target v3 and roadmap v2 with the research and manifest hashes from the gate. Map each check to prototype evidence. Pass `--research research.json --evidence-dir evidence --prototype-dir prototypes --require-verified-research` to `nestra product validate-target`, `validate-roadmap` and `compile-plan` with the corresponding baseline, target and roadmap inputs. Reserve `--legacy` for reproducing archived roadmaps. See `docs/visual-research.md` in the repository for the complete workflow.
+
 ## 3.6. Working Delivery (`v0.5` — Verified Runtime Gate, Works Natively in `SOLO`)
 
 Empirically validated across a 12-task paired blind pilot (`v0.4` vs `v0.5` on `Astra High SOLO`: timeouts dropped `6/12 → 0/12`, median build time dropped `-27%`, `0` false `PASS`, `1:1` visual parity). Works natively in **`SOLO`** (zero mandatory 2nd model, Python stdlib only) for executable web apps and CLI/backend deliverables via `skill/scripts/verify_delivery.py`:
@@ -250,6 +259,18 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - `run` and `resume` apply the idle watchdog to workers and reviews. The approved `wall_s` and worker `session_s` still apply. Only a CHALLENGE idle timeout allows a single extended retry per milestone attempt, including across resume. Neon must supply `RETRY_REQUEST_IDLE_S` (whole seconds above the current idle limit, at most 600 and within the remaining budget) and a concrete `RETRY_REASON`. Read-only Astra must explicitly return `RETRY_APPROVAL: APPROVE`. Each decision call gets at most 60 seconds. Both calls and the retry consume the original wall budget. Rejection, missing evidence or a second idle timeout blocks the review. Exhausting the wall budget stops the run.
    - Set `--idle-timeout-seconds` for both workers and reviews, or override reviews with `NESTRA_CHALLENGE_IDLE_TIMEOUT_S` and `NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S`. The optional JSON argv hooks `--challenge-justify-argv` and `--challenge-approver-argv` receive context on stdin. The journal stores requests, decisions, durations and evidence paths.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
+
+### Owner intervention history
+
+For a necessary manual prerequisite inside an approved Autopilot worker, write
+`{"manual_step":"auth_login"}`, `{"manual_step":"env_setup"}` or
+`{"manual_step":"manual_click"}` to `NESTRA_QUESTION_OUT_FILE` and exit 0.
+Keep product, permission and scope choices in a standard owner question.
+Never ask for secrets in the inbox. After resume, verify a confirmed step.
+Respect a declined step. For repeated blockers, inspect
+`nestra interventions analyze --project <id> --json` and offer the owner an
+individual candidate under **Saved Ideas → Friction Insights**. A saved idea
+does not authorize execution.
 
 ## 3.8. Mission Control (`v0.7` — Standalone Local Web UI & Terminal `watch`)
 

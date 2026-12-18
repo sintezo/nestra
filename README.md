@@ -411,6 +411,45 @@ python3 benchmarks/profile_eval.py --json
 
 ---
 
+## Intervention history
+
+An approved worker that needs a manual step can write one of the following
+requests to `NESTRA_QUESTION_OUT_FILE` and exit successfully. Use the existing
+question format for choices that require the owner’s judgment.
+
+| Request | Action in Decision Inbox |
+| --- | --- |
+| `{"manual_step":"auth_login"}` | Sign in on the Mac |
+| `{"manual_step":"env_setup"}` | Finish local setup |
+| `{"manual_step":"manual_click"}` | Complete the manual step |
+
+The runner pauses, sends the existing zero-content notification and waits for
+the owner. Keep credentials on the device where they are needed. Never paste
+passwords or codes in the inbox. The answer becomes effective only when the
+runner commits it on resume. A worker must verify the prerequisite independently.
+Each attempt consumes the approved session and retry budgets.
+
+The private registry records the time, project, run, milestone, session, action
+and reason. Automatic entries use fixed descriptions. They never copy a worker
+prompt, an inbox answer, a file path or a command log into the registry. A
+completion marker updates the original stop without counting it twice.
+The registry is best effort. A locked or unavailable file can leave gaps and
+the run journal remains authoritative. Old entries without a registration UID
+are available in the unfiltered local list. They do not enter a new project's
+suggestions. Keep manually recorded descriptions free of sensitive information.
+
+```bash
+nestra interventions list --project garden --limit 20 --json
+nestra interventions analyze --project garden --json
+```
+
+In [Nestra Mobile](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
+review the history under **Work → Saved Ideas → Friction Insights**. Select
+**Save as candidate** for an individual recurring cause. This creates a draft
+idea for review, leaves the run untouched and never delegates owner decisions.
+
+---
+
 ## v0.18 — Product Baseline & Ambitious UX/UI Upgrade Roadmap
 
 `v0.18.0` turns the `product` quality profile from defensive bug-catching into **measurable product-craft leaps** via [`skill/scripts/nestra_baseline.py`](skill/scripts/nestra_baseline.py) and [`skill/scripts/nestra_roadmap.py`](skill/scripts/nestra_roadmap.py):
@@ -418,11 +457,13 @@ python3 benchmarks/profile_eval.py --json
 - **Four versioned SHA-256 artifacts (`capture.json → baseline.json → target.json → roadmap.json`) + `delta.json`:** project-agnostic manifest importer across Light/Dark/viewport/states, 6 anchored behavioral dimensions (`BROKEN | FUNCTIONAL_GENERIC | COHESIVE | CRAFT`, zero vanity global 1–10 score), explicit `measurement / observation / hypothesis`, `strengths[]` & `preserve[]`.
 - **Two visually & structurally distinct rendered prototypes** before locking `target.json`, plus a 3-wave structural-first roadmap (rejecting cosmetic-only Wave 1 patches and failing closed when the partner model is unavailable) compiled directly into a hash-bound `plan.json` (`product_upgrade`).
 - **Blind randomized BEFORE vs AFTER comparison packs (`nestra product blind-pack` / `delta`)** with explicit `LEAP | TIE_NO_LEAP | REGRESSION | UNVERIFIED` verdicts, Tier 1 owner blind vote, and Tier 2 external human panel support (`external_human_panel: "UNVERIFIED"` until votes are imported).
-- **v0.18.1 — Research Gate, Structural Fingerprinting & 5-Axis Anti-AI-Slop Enforcement:** adds mandatory `research.json` (`nestra product validate-research`, `>=2` distinct reference hosts, artifact SHA-256 provenance, `sacred_cows_removed[]`, `bespoke_signature_object`), 5-projection `journey_structure` fingerprinting (collapsing visual costume-skins over the same form into 1 hash), `target.json` `schema_version: 2` (5 independent gates including real WCAG 2.2 sRGB contrast math & dragging-movement alternatives), and immutable `product_upgrade.research_sha256` binding in compiled plans and Morning Digest.
+- **[Visual & Brand Research](docs/visual-research.md)** runs before prototyping. Capture visual references from at least two external domains, analyze their typography, materials and interactions, and define observable checks for generic design patterns. The gate checks local files and their SHA-256 hashes. Source attribution and design quality still require review.
+- New plans bind research v2, target v3 and roadmap v2. Both rendered alternatives need files whose hashes match their declarations. The chosen design must change the user journey. The Morning Digest includes the research and evidence fingerprints. Use `compile-plan --legacy` only to reproduce a schema 1 roadmap.
+
+After collecting the files and filling in the research template, run
 
 ```bash
-nestra product capture --dir <captures_dir> --baseline-id base-1 --commit HEAD --platform ios --out capture.json
-nestra product validate-research --research research.json --baseline baseline.json --json
+nestra product pre-prototype-gate --research research.json --baseline baseline.json --evidence-dir evidence
 python3 benchmarks/product_upgrade_eval.py --json
 ```
 
@@ -481,7 +522,7 @@ nestra/
 │       ├── nestra_common.py      # Shared recursion guard, lenses, quota detection, disposable worktree, intent & delivery context
 │       ├── nestra_profiles.py    # v0.17.0 orthogonal Quality Profiles (engineering + product), one-way diff escalation & verdicts
 │       ├── nestra_baseline.py    # v0.18/v0.18.1 Product Baseline, 5-projection structural fingerprint, WCAG 2.2 & delta
-│       ├── nestra_roadmap.py     # v0.18/v0.18.1 Research Gate, Target v2 (5-axis gates), 3-wave roadmap & plan compiler
+│       ├── nestra_roadmap.py     # Verified visual research, target v3, roadmap v2 & plan compiler
 │       ├── intent_fidelity.py    # v0.4 minimal 4-field intent.json validator, compliance checker & pilot drift observer
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks

@@ -85,8 +85,9 @@ def serve(root: Path) -> None:
                                      worker_argv=command + ["worker"])
     with server:
         project = server.project_registry.register(project_id="maps", repo_path=repo, label="Route Maps")
-        server.intervention_store.record("env_setup", "Installed a tool", "Missing SDK",
-                                         project_id="maps", project_uid=project["project_uid"])
+        for session in (1, 2):
+            server.intervention_store.record("env_setup", "Installed a tool", "Missing SDK", session=session,
+                                             project_id="maps", project_uid=project["project_uid"])
         challenge = server.device_store.create_pairing_challenge(scopes=["read", "chat", "decide"])
         uri = qr.build_pairing_uri(origin=url, node_id=server.node_id, code=challenge["code"],
                                    scopes=challenge["scopes"], expires_at=challenge["expires_at"], label="Phone")

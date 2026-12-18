@@ -55,6 +55,7 @@ from nestra_common import (
 )
 import nestra_agent_tools as nat
 import nestra_profiles as np_mod
+from nestra_interventions import MANUAL_STEPS
 import nestra_secrets as ns
 
 EXIT_OK = 0
@@ -429,22 +430,15 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         if not bid:
             raise ValueError("product_upgrade.baseline_id must be a non-empty string")
         pu_out["baseline_id"] = bid
-        for hkey in ("baseline_sha256", "target_sha256", "roadmap_sha256"):
-            raw_hval = raw_pu.get(hkey)
-            if not isinstance(raw_hval, str):
+        if "evidence_manifest_sha256" in raw_pu and "research_sha256" not in raw_pu:
+            raise ValueError("product_upgrade.evidence_manifest_sha256 requires research_sha256")
+        hashes = ["baseline_sha256", "target_sha256", "roadmap_sha256"]
+        hashes.extend(key for key in ("research_sha256", "evidence_manifest_sha256") if key in raw_pu)
+        for hkey in hashes:
+            raw = raw_pu.get(hkey)
+            if not isinstance(raw, str) or not sha_re.fullmatch(raw.strip().lower()):
                 raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
-            hval = raw_hval.strip().lower()
-            if not sha_re.match(hval):
-                raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
-            pu_out[hkey] = hval
-        if "research_sha256" in raw_pu:
-            raw_rval = raw_pu["research_sha256"]
-            if not isinstance(raw_rval, str):
-                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
-            rval = raw_rval.strip().lower()
-            if not sha_re.match(rval):
-                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
-            pu_out["research_sha256"] = rval
+            pu_out[hkey] = raw.strip().lower()
         if raw_pu.get("chosen_direction_id"):
             pu_out["chosen_direction_id"] = str(raw_pu["chosen_direction_id"]).strip()
         if "initiative_ids" in raw_pu:
@@ -1239,6 +1233,9 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                     "options": list(q_ev.get("options") or []),
                     "opened_at": str(e.get("ts") or ""),
                 }
+                manual = q_ev.get("manual_step")
+                if isinstance(manual, str) and manual in MANUAL_STEPS:
+                    open_question["manual_step"] = manual
                 terminal_status = "WAITING_FOR_OWNER"
                 terminal_reason = f"Waiting for owner decision ({qid})"
         elif ev == "QUESTION_ANSWERED":
@@ -1256,6 +1253,12 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                 "answered_at": str(e.get("ts") or ""),
                 "seq": int(e.get("seq") or 0),
             }
+            # Bind to the original opening, including journals created before answer
+            # events carried the manual step. Never derive it from owner-supplied text.
+            if (open_question and open_question["question_id"] == qid
+                    and open_question["seq"] == rec_ans["expected_state_seq"]
+                    and "manual_step" in open_question):
+                rec_ans["manual_step"] = open_question["manual_step"]
             if idem:
                 committed_idempotency_keys.add(idem)
                 committed_answers_by_idem[idem] = rec_ans
@@ -2556,11 +2559,19 @@ def _build_worker_prompt(
     err_note = f"\nPrevious verification error to fix:\n{last_error}\n" if last_error else ""
     ans_note = ""
     if owner_answers:
-        ans_lines = "\n".join(f"- [{a.get('question_id')}] Owner answer: {a.get('answer')}" for a in owner_answers)
+        lines = []
+        for answer in owner_answers:
+            step = answer.get("manual_step")
+            context = f"Manual step {step} ({MANUAL_STEPS[step][0]}) — " if step in MANUAL_STEPS else ""
+            lines.append(f"- [{answer.get('question_id')}] {context}Owner answer: {answer.get('answer')}")
+        ans_lines = "\n".join(lines)
         ans_note = f"\n## Committed Owner Decisions\n{ans_lines}\n"
     q_rule = (
         f"4. If blocked on an owner product/scope decision, write a JSON object `{{\"prompt\": \"...\", \"options\": [...]}}` "
         f"to `{question_out_path}` and exit 0 without modifying out-of-scope files; Autopilot will pause in `WAITING_FOR_OWNER`.\n"
+        'For a necessary manual step instead, write {"manual_step":"auth_login"} (also env_setup or manual_click). '
+        'Never request passwords, codes or other secrets. Use the normal question for product or scope choices. '
+        'After confirmation verify the prerequisite independently. If declined, do not repeat or bypass it.\n'
         if question_out_path is not None
         else ""
     )
@@ -2720,6 +2731,8 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
             if pu.get("research_sha256")
             else ""
         )
+        if pu.get("evidence_manifest_sha256"):
+            research_part += f" · evidence={str(pu['evidence_manifest_sha256'])[:12]}"
         product_rows.append(
             f"Baseline {pu.get('baseline_id')}{research_part} · target={str(pu.get('target_sha256') or '')[:12]} "
             f"· roadmap={str(pu.get('roadmap_sha256') or '')[:12]}"
@@ -2955,6 +2968,11 @@ def execute_run(
             seq = st["next_seq"]
             redactor = None
 
+            def intervention_key(event_seq: int) -> str:
+                # Bind to this approval and journal position. No paths or answers in the registry.
+                return _canonical_hash([str(resolved_state), approval["plan_sha256"],
+                                        approval.get("approved_at"), run_id, event_seq])[:16]
+
             def record(
                 event: str,
                 *,
@@ -2989,9 +3007,25 @@ def execute_run(
                 if event in ("QUESTION_OPENED", "BLOCKED"):
                     _record_intervention(
                         "WAITING_FOR_OWNER" if event == "QUESTION_OPENED" else "BLOCKED",
-                        run_id=run_id, milestone=milestone, session=sessions_used,
+                        run_id=run_id, milestone=milestone, session=sessions_used or None,
                         repo_root=approval.get("repo_root"), reason=note, redactor=redactor,
+                        event_key=intervention_key(seq), manual_step=(evidence or {}).get("manual_step"),
                     )
+                elif event == "QUESTION_ANSWERED" and evidence:
+                    opening = evidence["expected_state_seq"]
+                    question = next((e for e in reversed(entries)
+                                     if e.get("event") == "QUESTION_OPENED" and e.get("seq") == opening), None)
+                    outcome = "answered"
+                    if question and (question.get("evidence") or {}).get("manual_step"):
+                        outcome = {"Completed": "confirmed", "Unable to complete": "declined"}.get(
+                            evidence["answer"], "answered")
+                    _record_intervention(outcome, run_id=run_id, event_key=intervention_key(opening))
+                elif event in ("START", "COMPLETED"):
+                    previous = next((e for e in reversed(entries)
+                                     if e.get("event") in ("BLOCKED", "START", "QUESTION_OPENED")), None)
+                    if previous and previous["event"] == "BLOCKED":
+                        _record_intervention("retried" if event == "START" else "completed",
+                                             run_id=run_id, event_key=intervention_key(previous["seq"]))
                 if event in ("COMPLETED", "BLOCKED", "STALLED", "BUDGET_EXHAUSTED"):
                     _notify_run_event(event, run_id, seq)
                 entries.append(entry)
@@ -3143,6 +3177,8 @@ def execute_run(
                             "answer": str(qitem["answer"]),
                             "answered_by_device_id": q_dev,
                         }
+                        if "manual_step" in target_q:
+                            ans_ev["manual_step"] = target_q["manual_step"]
                         q_ms = target_q.get("milestone") or None
                         record(
                             "QUESTION_ANSWERED",
@@ -3896,6 +3932,13 @@ def execute_run(
                             q_obj = json.loads(question_out.read_text(encoding="utf-8"))
                         except Exception:
                             q_obj = None
+                        manual = q_obj.get("manual_step") if isinstance(q_obj, dict) else None
+                        if isinstance(manual, str) and manual in MANUAL_STEPS and not q_obj.get("prompt"):
+                            action, why = MANUAL_STEPS[manual]
+                            q_obj = {"prompt": f"{action}. {why} Do not send passwords or codes.",
+                                     "options": ["Completed", "Unable to complete"]}
+                        else:
+                            manual = None
                         if isinstance(q_obj, dict) and isinstance(q_obj.get("prompt"), str) and q_obj["prompt"].strip():
                             raw_qid = str(q_obj.get("question_id") or "").strip()
                             qid = raw_qid if _QUESTION_ID_RE.fullmatch(raw_qid) else f"q_{secrets.token_hex(6)}"
@@ -3904,6 +3947,8 @@ def execute_run(
                             q_opts = [redactor.scrub_text(str(o).strip()[:160]) for o in raw_opts[:6] if str(o).strip()]
                             q_seq = seq
                             q_ev = {"question_id": qid, "prompt": q_prompt, "options": q_opts}
+                            if manual:
+                                q_ev["manual_step"] = manual
                             record("QUESTION_OPENED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, evidence=q_ev, note=q_prompt[:200])
                             _write_morning_digest(resolved_state, approval, entries)
                             # Charge enqueue time and any synchronous test notifier to the wall budget.
@@ -3921,13 +3966,7 @@ def execute_run(
                             if remaining_wall() <= _WORKER_START_MARGIN_S:
                                 return time_stop(f"wall_s limit reached after push ({wall_used_s:.1f}s/{limits['wall_s']}s)", mid, attempt_num)
                             # Re-check inbox under `lock` in case owner answered while push was dispatching!
-                            opened_obj = {
-                                "question_id": qid,
-                                "seq": q_seq,
-                                "milestone": mid,
-                                "prompt": q_prompt,
-                                "options": q_opts,
-                            }
+                            opened_obj = {**q_ev, "seq": q_seq, "milestone": mid}
                             if try_commit_queued_answer(opened_obj) is not None:
                                 continue
                             return EXIT_WAITING, {

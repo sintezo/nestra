@@ -72,7 +72,7 @@ struct IdeaHiveView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if project != nil {
                     if preview == nil, let node = selectedNode, let project, node.hasScope("read") {
-                        FrictionInsights(coordinator: coordinator, node: node, project: project)
+                        FrictionInsights(coordinator: coordinator, node: node, project: project, refresh: reloadIdeas)
                             .id([node.id, project.id, project.projectUid ?? ""])
                     }
                     filters
@@ -415,6 +415,7 @@ struct IdeaHiveView: View {
                     Label(attaching ? "Attach" : "Explore", systemImage: attaching ? "paperclip" : "sparkles").frame(minHeight: 44)
                 }
                 .disabled(!canConsult)
+                .accessibilityValue(idea.text)
                 Spacer(minLength: 0)
                 Button { handoffToVision(ideas: [idea]) } label: {
                     Label("Vision → Plan", systemImage: "wand.and.stars").frame(minHeight: 44)
@@ -619,6 +620,11 @@ private struct FrictionInsights: View {
     let coordinator: NestraCoordinator
     let node: PairedNodeConfig
     let project: RegisteredProject
+    let refresh: () async -> Void
+    @State private var showHistory = false
+    @State private var saving: String?
+    @State private var saved: Set<String> = []
+    @State private var saveMessage: String?
     @State private var expanded = false
     @State private var report: InterventionPatternSummary?
     @State private var errorMessage: String?
@@ -627,10 +633,20 @@ private struct FrictionInsights: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 12) {
                 if let report {
-                    if report.delegatableFriction.isEmpty && report.ownerDecisions.isEmpty {
+                    if let recent = report.recent, !recent.isEmpty {
+                        Button { showHistory = true } label: {
+                            Label("Recent interventions (\(recent.count))", systemImage: "clock.arrow.circlepath")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(NestraTheme.cyan)
+                                .frame(minHeight: 44)
+                        }
+                    } else if report.delegatableFriction.isEmpty && report.ownerDecisions.isEmpty {
                         Text("No intervention patterns yet for this project.")
                     }
                     section("Could be automated", patterns: report.delegatableFriction, suggestions: true)
+                    if let saveMessage {
+                        Text(saveMessage).foregroundStyle(NestraTheme.ink)
+                    }
                     section("Needs your judgment", patterns: report.ownerDecisions, suggestions: false)
                 } else if let errorMessage {
                     Text(errorMessage)
@@ -648,7 +664,29 @@ private struct FrictionInsights: View {
         }
         .tint(NestraTheme.cyan)
         .nestraCard()
+        .sheet(isPresented: $showHistory) {
+            NavigationStack {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(report?.recent ?? []) { item in
+                            incidentRow(item).nestraCard()
+                        }
+                    }
+                    .padding(18)
+                }
+                .background(NestraTheme.canvas)
+                .navigationTitle("Recent interventions")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showHistory = false }
+                    }
+                }
+            }
+        }
+        .transaction { $0.animation = nil }
         .task(id: expanded) {
+            saveMessage = nil
             report = nil
             errorMessage = nil
             guard expanded else { return }
@@ -664,6 +702,61 @@ private struct FrictionInsights: View {
         }
     }
 
+    private func incidentRow(_ item: InterventionPatternSummary.Incident) -> some View {
+        let session = item.session?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionLabel = session.flatMap { $0.isEmpty || $0 == "0" ? nil : "Session \($0)" }
+        let context = [item.runId, item.milestone, sessionLabel]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let state: (String, String) = switch item.status {
+        case "waiting": ("Waiting for you", "clock")
+        case "blocked": ("Blocked", "pause.circle")
+        case "confirmed": ("Confirmed", "checkmark.circle")
+        case "answered": ("Answered", "bubble.left")
+        case "declined": ("Couldn’t complete", "minus.circle")
+        case "retried": ("Retried", "arrow.clockwise")
+        case "completed": ("Run completed", "checkmark.circle")
+        default: ("Recorded", "clock.arrow.circlepath")
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(state.0, systemImage: state.1).font(.subheadline.weight(.semibold))
+                .foregroundStyle(NestraTheme.cyan)
+            if let date = try? Date(item.ts, strategy: .iso8601) {
+                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+            }
+            if !context.isEmpty { Text(context).font(.caption.bold()) }
+            if let task = item.taskSummary, !task.isEmpty, task != item.whatUserDid {
+                Text(task).foregroundStyle(NestraTheme.ink).fontWeight(.semibold)
+            }
+            Text(item.whyNeeded)
+            Text(item.whatUserDid).foregroundStyle(NestraTheme.ink).fontWeight(.medium)
+            if let time = item.updatedAt, let date = try? Date(time, strategy: .iso8601) {
+                Text("Updated \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption)
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(NestraTheme.muted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func save(_ pattern: InterventionPatternSummary.Pattern, uid: String) async {
+        guard saving == nil else { return }
+        saveMessage = nil
+        saving = pattern.id
+        defer { saving = nil }
+        do {
+            let client = try coordinator.client(for: node)
+            let created = try await client.proposeInterventionIdea(
+                projectId: project.id, projectUid: uid, fingerprint: pattern.fingerprint)
+            saved.insert(pattern.id)
+            saveMessage = created ? "Saved to Candidates. No mission started." : "No new candidate to add."
+            await refresh()
+        } catch {
+            saveMessage = mobileMessage(error) ?? "Couldn’t save this idea. Try again."
+        }
+    }
+
     @ViewBuilder private func section(
         _ title: String, patterns: [InterventionPatternSummary.Pattern], suggestions: Bool
     ) -> some View {
@@ -674,9 +767,17 @@ private struct FrictionInsights: View {
                     Text("\(pattern.count)×  \(pattern.whyNeeded)").foregroundStyle(NestraTheme.ink)
                     if suggestions, pattern.automatable, let suggestion = pattern.suggestedAutomation {
                         Text(suggestion)
+                        if pattern.count >= 2, node.hasScope("chat"), let uid = project.projectUid,
+                           report?.projectUid == uid, !saved.contains(pattern.id) {
+                            Button(saving == pattern.id ? "Saving…" : "Save as candidate") {
+                                Task { await save(pattern, uid: uid) }
+                            }
+                            .buttonStyle(NestraSecondaryButtonStyle())
+                            .accessibilityValue(pattern.whyNeeded)
+                            .disabled(saving != nil)
+                        }
                     }
                 }
-                .accessibilityElement(children: .combine)
             }
         }
     }

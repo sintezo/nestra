@@ -371,6 +371,31 @@ raise SystemExit(0)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), "1")
 
+    def test_conflict_requires_verified_membership_and_missing_group_is_not_retried(self):
+        from unittest.mock import Mock
+        sys.path.insert(0, str(DISTRIBUTE_SCRIPT.parent))
+        import distribute_testflight as dt
+        missing = {"errors": [{"code": "NOT_FOUND", "detail": "No such group"}]}
+        for code, body, verified in [
+            (404, missing, False), (404, {"errors": None}, False), (404, None, False),
+            (404, {"errors": 42}, False), (409, {}, False), (409, {}, True),
+        ]:
+            client = Mock()
+            client.request.side_effect = [
+                (200, {"data": [{"id": "app", "attributes": {"bundleId": "example"}}]}),
+                (200, {"data": [{"id": "g", "attributes": {"name": "team", "isInternalGroup": True}}]}),
+                (200, {"data": [{"id": "b", "attributes": {"processingState": "VALID"}}]}),
+                (code, body),
+                (200, {"data": [{"id": "b" if verified else "another-build"}]}),
+            ]
+            kwargs = dict(client=client, bundle_id="example", version="1", build="2", group_name="team")
+            if verified:
+                self.assertTrue(dt.distribute_internal_build(**kwargs)["already_assigned"])
+            else:
+                with self.assertRaisesRegex(RuntimeError, str(code)):
+                    dt.distribute_internal_build(**kwargs)
+            self.assertEqual(client.request.call_count, 4 if code == 404 else 5)
+
     def test_asc_internal_distribute_jwt_polling_and_external_group_refusal(self) -> None:
         """Verify ES256 JWT generation, PROCESSING->VALID polling, internal group assignment, and external refusal."""
         sys.path.insert(0, str(DISTRIBUTE_SCRIPT.parent))
@@ -449,6 +474,11 @@ raise SystemExit(0)
                     ]})
                     return
                 if parsed.path == "/v1/builds":
+                    query = urllib.parse.parse_qs(parsed.query)
+                    if "filter[betaGroups]" in query:
+                        state["confirmed"] = query["filter[betaGroups]"]
+                        self._send(200, {"data": [{"id": "build-22"}]})
+                        return
                     state["polls"] += 1
                     pstate = state["fail_state"] or ("PROCESSING" if state["polls"] == 1 else "VALID")
                     self._send(200, {"data": [{"id": "build-22", "attributes": {"version": "22", "processingState": pstate}}]})
@@ -459,6 +489,10 @@ raise SystemExit(0)
                 ln = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(ln).decode("utf-8"))
                 state["assigned"].append((self.path, body))
+                if len(state["assigned"]) == 1:
+                    self._send(404, {"errors": [{"code": "NOT_FOUND",
+                        "detail": "There is no resource of type 'builds' with id 'build-22'"}]})
+                    return
                 self._send(204)
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockASC)
@@ -515,7 +549,9 @@ raise SystemExit(0)
             self.assertEqual(out["group_name"], "PR")
             self.assertEqual(out["build_id"], "build-22")
             self.assertEqual(state["polls"], 2)
-            self.assertEqual(len(state["assigned"]), 1)
+            self.assertEqual(len(state["assigned"]), 2)
+            self.assertEqual(state["assigned"][0], state["assigned"][1])
+            self.assertEqual(state["confirmed"], ["grp-int"])
             self.assertEqual(state["assigned"][0][0], "/v1/betaGroups/grp-int/relationships/builds")
             self.assertTrue(all(h.startswith("Bearer ") for h in state["auth_headers"]))
 

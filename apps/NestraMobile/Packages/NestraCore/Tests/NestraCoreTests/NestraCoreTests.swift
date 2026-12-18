@@ -731,6 +731,16 @@ struct NestraLiveTests {
         #expect(filtered.delegatableFriction.first?.suggestedAutomation != nil)
         let other = try await api.fetchInterventionPatterns(projectId: project.id, projectUid: "different")
         #expect(other.delegatableFriction.isEmpty)
+        #expect(other.recent?.isEmpty == true)
+        #expect(filtered.projectUid == projectUID)
+        #expect(filtered.recent?.first?.status == "waiting")
+        #expect(filtered.recent?.last?.session == "1")
+        let pattern = try #require(filtered.delegatableFriction.first)
+        for expected in [true, false] {
+            let saved = try await api.proposeInterventionIdea(
+                projectId: project.id, projectUid: projectUID, fingerprint: pattern.fingerprint)
+            #expect(saved == expected)
+        }
         let inbox = try await api.fetchInbox()
         #expect(inbox.map(\.runKey) == [key])
         let question = try #require(inbox.first?.openQuestion)
@@ -1731,7 +1741,8 @@ extension NestraLiveTests {
                         return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "RUNNING", "RUNNING", True, 1)]})
                     if mode == "ooo_refresh":
                         if call_no == 1:
-                            time.sleep(0.35)
+                            detail_entered.set()
+                            detail_release.wait(timeout=10.0)
                             return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "READY", "READY", False, 0)]})
                         return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "RUNNING", "RUNNING", True, 1)]})
                     return self._send(200, {"node_id": "node-primary", "runs": [base_run("rk-1", "READY", "READY", False, 0)]})
@@ -1956,13 +1967,16 @@ extension NestraLiveTests {
         } catch NestraError.httpError(409, _) {}
 
         // 3) P2 #1: Out-of-order delayed READY refresh MUST NOT regress newer RUNNING lifecycle OR offline cache!
-        try await postControl(["mode": "ooo_refresh", "runs_calls": 0])
+        try await postControl(["mode": "ooo_refresh", "runs_calls": 0, "reset_detail_gate": true])
         let slowTask = Task { @MainActor in
-            _ = await coord.refreshNode(node) // call 1: sleeps 350ms then returns READY
+            _ = await coord.refreshNode(node)
         }
-        try await Task.sleep(nanoseconds: 60_000_000)
-        _ = await coord.refreshNode(node) // call 2: returns RUNNING immediately
+        // Wait for the first /runs request, even if its preliminary calls take longer on CI.
+        let (runsGate, _) = try await URLSession.shared.data(from: URL(string: "\(origin)/__wait_detail_gate")!)
+        try #require(try JSONDecoder().decode([String: Bool].self, from: runsGate)["entered"] == true)
+        _ = await coord.refreshNode(node)
         #expect(coord.lifecyclePhase(for: cachedAfter503) == .started(runKey: "rk-1", status: "RUNNING"))
+        try await postControl(["release_detail_gate": true])
         await slowTask.value
         #expect(coord.lifecyclePhase(for: cachedAfter503) == .started(runKey: "rk-1", status: "RUNNING"), "Delayed READY response must NEVER overwrite newer RUNNING state")
 
