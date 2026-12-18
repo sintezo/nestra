@@ -369,7 +369,11 @@ class EvidenceInspectionTests(unittest.TestCase):
             iend_chunk = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
             no_idat_png = b"\x89PNG\r\n\x1a\n" + ihdr_chunk + iend_chunk
 
+            mutated = bytearray(make_png())
+            mutated[mutated.index(b"IDAT") + 4] ^= 1
             bad_files = {
+                "broken-crc.png": bytes(mutated),
+                "trailing-data.png": make_png() + b"junk",
                 "empty.png": b"",
                 "text-as-png.png": b"not actually a png image at all",
                 "tiny-1x1.png": make_png(1, 1, 1),
@@ -454,6 +458,12 @@ class ExternalSourceAndDeconstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "subject_url"):
                 rm.validate_research(self_ref, baseline=baseline, evidence_dir=ev_dir)
 
+            self_ref["subject_url"] = "https://owner@app.linear.app/workspace"
+            with self.assertRaisesRegex(ValueError, "userinfo"):
+                rm.validate_research(self_ref, baseline=baseline, evidence_dir=ev_dir)
+            self_ref["subject_url"] = "http://localhost:3000/workspace"
+            rm.validate_research(self_ref, baseline=baseline, evidence_dir=ev_dir)
+
             # HTML-only references cannot satisfy visual capture requirement
             html_only = copy.deepcopy(chain["research"])
             for idx, ref in enumerate(html_only["references"], 1):
@@ -489,6 +499,10 @@ class ExternalSourceAndDeconstructionTests(unittest.TestCase):
                 lambda r: r["anti_slop_gate"]["banned_cliches"].__setitem__(1, r["anti_slop_gate"]["banned_cliches"][0].upper()),
                 lambda r: r["anti_slop_gate"].__setitem__("differentiation_thesis", "Lorem ipsum dolor sit amet"),
                 lambda r: r["anti_slop_gate"].__setitem__("slop_audit_checks", r["anti_slop_gate"]["slop_audit_checks"][:1]),
+                lambda r: r["vision"]["bespoke_signature_object"].update(accessible_alternative="TODO: use the keyboard button"),
+                lambda r: r["anti_slop_gate"]["slop_audit_checks"][1].update(
+                    verification=r["anti_slop_gate"]["slop_audit_checks"][0]["verification"]
+                ),
                 lambda r: r.pop("anti_slop_gate"),
             ]
             for idx, mutate in enumerate(mutations):
@@ -564,6 +578,16 @@ class PrePrototypeGateAndBindingTests(unittest.TestCase):
             )
             normalized = normalize_and_validate_plan(plan)
             self.assertEqual(normalized["product_upgrade"], plan["product_upgrade"])
+            self.assertEqual(normalized["product_upgrade"]["evidence_manifest_sha256"], gate["evidence_manifest_sha256"])
+            invalid = copy.deepcopy(plan)
+            del invalid["product_upgrade"]["research_sha256"]
+            with self.assertRaisesRegex(ValueError, "requires research_sha256"):
+                normalize_and_validate_plan(invalid)
+            with self.assertRaisesRegex(ValueError, "prototype-dir"):
+                rm.validate_target(chain["target"], baseline=chain["baseline"],
+                                   research=chain["research"], evidence_dir=chain["evidence_dir"])
+            with self.assertRaisesRegex(ValueError, "requires --target"):
+                rm.validate_roadmap(chain["roadmap"])
             self.assertEqual(plan["product_upgrade"]["research_sha256"], gate["research_sha256"])
             self.assertEqual(plan["product_upgrade"]["target_sha256"], digest(chain["target"]))
             self.assertEqual(plan["product_upgrade"]["roadmap_sha256"], digest(chain["roadmap"]))
@@ -772,6 +796,7 @@ class PrePrototypeGateAndBindingTests(unittest.TestCase):
                     baseline=chain["baseline"],
                     research=chain["research"],
                     evidence_dir=chain["evidence_dir"],
+                    prototype_dir=chain["prototype_dir"],
                 )
 
 
@@ -785,7 +810,7 @@ class OfflineCliSmokeTests(unittest.TestCase):
 
             def run_roadmap(*args: str, expected: int = 0) -> subprocess.CompletedProcess:
                 proc = subprocess.run(
-                    [sys.executable, str(SCRIPT_DIR / "nestra_roadmap.py"), *args],
+                    [sys.executable, str(SCRIPT_DIR / "nestra_ui.py"), "product", *args],
                     cwd=tmp,
                     capture_output=True,
                     text=True,

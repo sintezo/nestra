@@ -1333,12 +1333,16 @@ def main(argv: list[str] | None = None) -> int:
     p_dec.add_argument("--key", required=True, type=Path)
 
     # Delegate roadmap/target/research subcommands cleanly to nestra_roadmap.py when available.
-    for rm_cmd in ("validate-research", "validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
+    roadmap_commands = (
+        "inspect-evidence", "init-research", "pre-prototype-gate",
+        "validate-research", "validate-target", "validate-roadmap", "compile-plan", "export-ideas",
+    )
+    for rm_cmd in roadmap_commands:
         sub.add_parser(rm_cmd, add_help=False, help=f"Forwarded to nestra_roadmap.py {rm_cmd}")
 
     args, extra = parser.parse_known_args(argv)
     try:
-        if args.subcommand in ("validate-research", "validate-target", "validate-roadmap", "compile-plan", "export-ideas"):
+        if args.subcommand in roadmap_commands:
             import nestra_roadmap as nr_map
             return nr_map.main([args.subcommand, *extra])
         if extra:

@@ -254,6 +254,17 @@ def _external_source_domain(url: str) -> str:
     return source
 
 
+def _subject_domain(url: str) -> str | None:
+    """A local preview is a valid subject but cannot be an external source."""
+    if urlsplit(url).username is not None:
+        raise ValueError("subject_url must not contain embedded userinfo")
+    try:
+        return _external_source_domain(url)
+    except ValueError:
+        _hostname(url)
+        return None
+
+
 def _safe_rel_path(value: object, field: str) -> str:
     raw = _text(value, field).strip()
     if "\\" in raw or "\x00" in raw or raw.startswith("/"):
@@ -303,17 +314,19 @@ def _parse_png_dimensions(raw: bytes, rel_path: str) -> list[int]:
         if crc_end > len(raw):
             raise ValueError(f"truncated PNG chunk in {rel_path}")
         chunk_data = raw[data_start:data_end]
+        expected_crc = struct.unpack(">I", raw[data_end:crc_end])[0]
+        if (zlib.crc32(chunk_data, zlib.crc32(ctype)) & 0xFFFFFFFF) != expected_crc:
+            raise ValueError(f"PNG {ctype.decode('ascii', 'replace')} CRC mismatch: {rel_path}")
         if not seen_ihdr:
             if ctype != b"IHDR" or length != 13:
                 raise ValueError(f"PNG missing valid IHDR chunk: {rel_path}")
-            expected_crc = struct.unpack(">I", raw[data_end:crc_end])[0]
-            if (zlib.crc32(ctype + chunk_data) & 0xFFFFFFFF) != expected_crc:
-                raise ValueError(f"PNG IHDR CRC mismatch: {rel_path}")
             width, height = struct.unpack(">II", chunk_data[:8])
             seen_ihdr = True
         elif ctype == b"IDAT" and length > 0:
             seen_idat = True
         if ctype == b"IEND":
+            if length or crc_end != len(raw):
+                raise ValueError(f"invalid PNG end chunk: {rel_path}")
             seen_iend = True
             break
         pos = crc_end
@@ -550,7 +563,6 @@ def _validate_research_v2(
     *,
     baseline: dict | None = None,
     evidence_dir: Path | None = None,
-    verify_evidence: bool = True,
     max_evidence_age_days: int | None = None,
     now: datetime | None = None,
 ) -> dict:
@@ -566,13 +578,9 @@ def _validate_research_v2(
     normalized_subject_url: str | None = None
     if "subject_url" in data and data["subject_url"] is not None:
         normalized_subject_url = _text(data["subject_url"], "subject_url").strip()
-        try:
-            subject_domain = _external_source_domain(normalized_subject_url)
-        except ValueError:
-            _hostname(normalized_subject_url)
-            subject_domain = None
+        subject_domain = _subject_domain(normalized_subject_url)
 
-    if verify_evidence and evidence_dir is None:
+    if evidence_dir is None:
         raise ValueError("research v2 requires evidence_dir to verify captured reference bytes")
 
     references = []
@@ -654,29 +662,27 @@ def _validate_research_v2(
                 )
             ev_norm["dimensions"] = list(dims)
 
-        if verify_evidence:
-            assert evidence_dir is not None
-            actual = inspect_evidence_file(evidence_dir, ev_path)
-            if actual["sha256"] != ev_sha:
+        actual = inspect_evidence_file(evidence_dir, ev_path)
+        if actual["sha256"] != ev_sha:
+            raise ValueError(
+                f"{ref['id']}: evidence file SHA-256 mismatch for {ev_path} "
+                f"(expected {ev_sha}, actual {actual['sha256']})"
+            )
+        if actual["byte_size"] != ev_size:
+            raise ValueError(
+                f"{ref['id']}: evidence file byte_size mismatch for {ev_path} "
+                f"(expected {ev_size}, actual {actual['byte_size']})"
+            )
+        if actual["media_type"] != ev_media:
+            raise ValueError(
+                f"{ref['id']}: evidence file media_type mismatch for {ev_path} "
+                f"(expected {ev_media}, actual {actual['media_type']})"
+            )
+        if "dimensions" in ev_norm:
+            if "dimensions" not in actual or actual["dimensions"] != ev_norm["dimensions"]:
                 raise ValueError(
-                    f"{ref['id']}: evidence file SHA-256 mismatch for {ev_path} "
-                    f"(expected {ev_sha}, actual {actual['sha256']})"
+                    f"{ref['id']}: evidence file dimensions mismatch for {ev_path}"
                 )
-            if actual["byte_size"] != ev_size:
-                raise ValueError(
-                    f"{ref['id']}: evidence file byte_size mismatch for {ev_path} "
-                    f"(expected {ev_size}, actual {actual['byte_size']})"
-                )
-            if actual["media_type"] != ev_media:
-                raise ValueError(
-                    f"{ref['id']}: evidence file media_type mismatch for {ev_path} "
-                    f"(expected {ev_media}, actual {actual['media_type']})"
-                )
-            if "dimensions" in ev_norm:
-                if "dimensions" not in actual or actual["dimensions"] != ev_norm["dimensions"]:
-                    raise ValueError(
-                        f"{ref['id']}: evidence file dimensions mismatch for {ev_path}"
-                    )
 
         if ev_media in VISUAL_MEDIA_TYPES:
             visual_sources.add(source_domain)
@@ -766,6 +772,8 @@ def _validate_research_v2(
                 raw_chk.get("verification"), f"anti_slop_gate.{raw_chk['id']}.verification"
             ),
         })
+    if len({" ".join(check["verification"].casefold().split()) for check in slop_checks}) != len(slop_checks):
+        raise ValueError("slop_audit_checks must describe distinct verification steps")
     anti_slop = {
         **raw_anti_slop,
         "banned_cliches": cliches,
@@ -799,7 +807,7 @@ def _validate_research_v2(
     sig = _clean_fields(
         vision.get("bespoke_signature_object"), "name", "object", "gesture", "data_binding", "accessible_alternative",
     )
-    for skey in ("name", "object", "gesture", "data_binding"):
+    for skey in ("name", "object", "gesture", "data_binding", "accessible_alternative"):
         sig[skey] = _actionable_text(
             sig[skey], f"vision.bespoke_signature_object.{skey}", min_words=2, min_chars=5
         )
@@ -828,7 +836,6 @@ def validate_research(
     baseline: dict | None = None,
     evidence_dir: Path | None = None,
     require_verified_research: bool = False,
-    verify_evidence: bool = True,
     max_evidence_age_days: int | None = None,
     now: datetime | None = None,
 ) -> dict:
@@ -841,7 +848,6 @@ def validate_research(
             data,
             baseline=baseline,
             evidence_dir=evidence_dir,
-            verify_evidence=verify_evidence,
             max_evidence_age_days=max_evidence_age_days,
             now=now,
         )
@@ -916,7 +922,6 @@ def pre_prototype_gate(
         baseline=baseline_v,
         evidence_dir=evidence_dir,
         require_verified_research=True,
-        verify_evidence=True,
         max_evidence_age_days=max_evidence_age_days,
         now=now,
     )
@@ -925,7 +930,7 @@ def pre_prototype_gate(
     for ref in research_v["references"]:
         source_domain = _external_source_domain(ref["url"])
         distinct_sources.add(source_domain)
-        actual = inspect_evidence_file(evidence_dir, ref["evidence"]["path"])
+        actual = ref["evidence"]
         entry = {
             "id": ref["id"],
             "source_domain": source_domain,
@@ -982,10 +987,7 @@ def scaffold_research(
     subject_domain: str | None = None
     if subject_url is not None:
         subject_url = _text(subject_url, "subject_url").strip()
-        try:
-            subject_domain = _external_source_domain(subject_url)
-        except ValueError:
-            _hostname(subject_url)
+        subject_domain = _subject_domain(subject_url)
 
     finding_ids = sorted(_finding_ids(baseline_v) or set())
     default_findings = [finding_ids[0]] if finding_ids else ["TODO-FINDING-ID"]
@@ -1301,13 +1303,14 @@ def _validate_target_changes(
         baseline=baseline,
         evidence_dir=evidence_dir,
         require_verified_research=True,
-        verify_evidence=True,
         max_evidence_age_days=max_evidence_age_days,
         now=now,
     )
     if data["research_sha256"] != canonical_sha256(research_v):
         raise ValueError("target research_sha256 mismatch")
     _validate_target_v3_bindings(data, research_v)
+    if prototype_dir is None:
+        raise ValueError("target v3 requires --prototype-dir to verify rendered directions")
     return _validate_directions(data, baseline, research_v, prototype_dir=prototype_dir), research_v
 
 
@@ -1501,7 +1504,6 @@ def _ordered_initiatives(
             baseline=baseline,
             evidence_dir=evidence_dir,
             require_verified_research=require_verified_research or (version == 2),
-            verify_evidence=True,
             max_evidence_age_days=max_evidence_age_days,
             now=now,
         )
@@ -1579,6 +1581,8 @@ def validate_roadmap(
     # Standalone v1 roadmap checks also accept a findings-only baseline.
     if target is not None and baseline is not None:
         baseline = validate_baseline(baseline)
+    if isinstance(data, dict) and data.get("schema_version") == 2 and target is None:
+        raise ValueError("roadmap v2 validation requires --target, --baseline, --research and evidence files")
     _ordered_initiatives(
         data,
         baseline_finding_ids,
@@ -1700,6 +1704,8 @@ def compile_roadmap_to_plan(
         "target_sha256": roadmap["target_sha256"], "roadmap_sha256": canonical_sha256(roadmap),
         "chosen_direction_id": direction["id"], "initiative_ids": [i["id"] for i in selected],
     }
+    if target["schema_version"] == 3:
+        plan["product_upgrade"]["evidence_manifest_sha256"] = target["evidence_manifest_sha256"]
     if target["schema_version"] in (2, 3):
         # Already verified against the canonical research document by _validate_target_changes.
         plan["product_upgrade"]["research_sha256"] = target["research_sha256"]
@@ -1709,7 +1715,8 @@ def compile_roadmap_to_plan(
 
 
 def export_initiatives_to_idea_hive_payload(roadmap: dict, *, version: str = "v0.18.0") -> list[dict]:
-    validate_roadmap(roadmap)
+    # Exporting unapproved idea text only needs the shape, never a verification verdict.
+    _ordered_initiatives(roadmap)
     if len(_text(version, "version")) > 32:
         raise ValueError("candidate_version exceeds 32 characters")
     ideas = []
@@ -1746,7 +1753,7 @@ def _parse_reference_spec(raw: str) -> tuple[str, str, str]:
 def _add_evidence_args(sub: argparse.ArgumentParser, *, include_prototype_dir: bool = False) -> None:
     sub.add_argument("--evidence-dir", type=Path, help="Local directory containing captured reference evidence files")
     if include_prototype_dir:
-        sub.add_argument("--prototype-dir", type=Path, help="Optional local directory containing prototype frame images")
+        sub.add_argument("--prototype-dir", type=Path, help="Directory of rendered prototype frames (required for target v3)")
     sub.add_argument(
         "--require-verified-research",
         action="store_true",
@@ -1830,6 +1837,8 @@ def main(argv: list[str] | None = None) -> int:
     for key in ("baseline", "target", "roadmap"):
         compile_cmd.add_argument(f"--{key}", type=Path, required=True)
     compile_cmd.add_argument("--research", type=Path)
+    compile_cmd.add_argument("--legacy", action="store_true",
+                             help="Reproduce a pre-evidence roadmap v1 only. New plans require verified research.")
     _add_evidence_args(compile_cmd, include_prototype_dir=True)
     compile_cmd.add_argument("--goal", required=True)
     compile_cmd.add_argument("--wave", type=int, choices=(1, 2, 3))
@@ -1870,8 +1879,11 @@ def main(argv: list[str] | None = None) -> int:
                 max_evidence_age_days=max_age,
             )
         elif args.command == "compile-plan":
+            roadmap = _load(args.roadmap)
+            if args.legacy and (require_verified or roadmap.get("schema_version") != 1):
+                raise ValueError("--legacy is only for pre-evidence roadmap v1")
             result = compile_roadmap_to_plan(
-                roadmap=_load(args.roadmap),
+                roadmap=roadmap,
                 target=_load(args.target),
                 baseline=baseline,
                 research=research,
@@ -1883,7 +1895,7 @@ def main(argv: list[str] | None = None) -> int:
                 permissions=args.permissions,
                 evidence_dir=evidence_dir,
                 prototype_dir=prototype_dir,
-                require_verified_research=require_verified,
+                require_verified_research=not args.legacy,
                 max_evidence_age_days=max_age,
             )
         else:

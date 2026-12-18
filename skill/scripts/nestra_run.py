@@ -430,22 +430,15 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         if not bid:
             raise ValueError("product_upgrade.baseline_id must be a non-empty string")
         pu_out["baseline_id"] = bid
-        for hkey in ("baseline_sha256", "target_sha256", "roadmap_sha256"):
-            raw_hval = raw_pu.get(hkey)
-            if not isinstance(raw_hval, str):
+        if "evidence_manifest_sha256" in raw_pu and "research_sha256" not in raw_pu:
+            raise ValueError("product_upgrade.evidence_manifest_sha256 requires research_sha256")
+        hashes = ["baseline_sha256", "target_sha256", "roadmap_sha256"]
+        hashes.extend(key for key in ("research_sha256", "evidence_manifest_sha256") if key in raw_pu)
+        for hkey in hashes:
+            raw = raw_pu.get(hkey)
+            if not isinstance(raw, str) or not sha_re.fullmatch(raw.strip().lower()):
                 raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
-            hval = raw_hval.strip().lower()
-            if not sha_re.match(hval):
-                raise ValueError(f"product_upgrade.{hkey} must be a 64-character lowercase hex SHA-256")
-            pu_out[hkey] = hval
-        if "research_sha256" in raw_pu:
-            raw_rval = raw_pu["research_sha256"]
-            if not isinstance(raw_rval, str):
-                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
-            rval = raw_rval.strip().lower()
-            if not sha_re.match(rval):
-                raise ValueError("product_upgrade.research_sha256 must be a 64-character lowercase hex SHA-256")
-            pu_out["research_sha256"] = rval
+            pu_out[hkey] = raw.strip().lower()
         if raw_pu.get("chosen_direction_id"):
             pu_out["chosen_direction_id"] = str(raw_pu["chosen_direction_id"]).strip()
         if "initiative_ids" in raw_pu:
@@ -2724,6 +2717,8 @@ def _render_digest(digest: dict[str, Any]) -> tuple[str, str]:
             if pu.get("research_sha256")
             else ""
         )
+        if pu.get("evidence_manifest_sha256"):
+            research_part += f" · evidence={str(pu['evidence_manifest_sha256'])[:12]}"
         product_rows.append(
             f"Baseline {pu.get('baseline_id')}{research_part} · target={str(pu.get('target_sha256') or '')[:12]} "
             f"· roadmap={str(pu.get('roadmap_sha256') or '')[:12]}"

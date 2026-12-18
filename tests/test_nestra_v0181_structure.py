@@ -365,12 +365,14 @@ class TestV0181ChallengeRegressions(unittest.TestCase):
                 "baseline_id": "base-v0181",
                 "baseline_sha256": "1" * 64,
                 "research_sha256": "abcdef123456" + "0" * 52,
+                "evidence_manifest_sha256": "abc789123456" + "0" * 52,
                 "target_sha256": "2" * 64,
                 "roadmap_sha256": "3" * 64,
             },
         }
         md, _ = nr._render_digest(digest)
         self.assertIn("research=abcdef123456", md)
+        self.assertIn("evidence=abc789123456", md)
 
 
 if __name__ == "__main__":

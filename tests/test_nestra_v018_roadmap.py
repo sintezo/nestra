@@ -441,6 +441,8 @@ class VisionTests(Documents):
             inputs += ["--roadmap", "roadmap"]
             self.assertEqual(cli("validate-roadmap", *inputs, "--json"), self.roadmap)
             inputs += ["--goal", "Review in context", "--default-check", '["python3","-m","unittest"]']
+            self.assertIn("legacy downgrade", cli("compile-plan", *inputs, expected=2))
+            inputs.append("--legacy")
             self.assertEqual(cli("compile-plan", *inputs), self.compile())
             self.assertIn("research", cli("compile-plan", *inputs[2:], expected=2))
             self.refs[0]["adopt"] = "Altered"
@@ -497,7 +499,7 @@ class CommandTests(Documents):
             self.assertEqual(json.loads(cli("validate-roadmap", "--roadmap", "roadmap.json",
                                             "--baseline", "baseline.json").stdout), self.roadmap)
             self.assertEqual(len(json.loads(cli("export-ideas", "roadmap.json").stdout)), 2)
-            args = ["compile-plan", "--baseline", "baseline.json", "--target", "target.json",
+            args = ["compile-plan", "--legacy", "--baseline", "baseline.json", "--target", "target.json",
                     "--roadmap", "roadmap.json", "--goal", "Review in context",
                     "--default-check", '["python3","-m","unittest"]', "--wave", "2", "--out", "plan.json"]
             cli(*args)
