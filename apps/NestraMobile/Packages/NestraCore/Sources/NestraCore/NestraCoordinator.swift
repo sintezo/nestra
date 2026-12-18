@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+extension NestraError {
+    public var isTransientTurnReadFailure: Bool {
+        switch self {
+        case .networkFailure, .requestTimedOut, .httpError(408, _), .httpError(502, _),
+             .httpError(503, _), .httpError(504, _): true
+        default: false
+        }
+    }
+}
+
 public struct NodeRuntimeStatus: Identifiable, Sendable {
     public var id: String { node.nodeId }
     public let node: PairedNodeConfig
@@ -959,7 +969,35 @@ public final class NestraCoordinator {
     }
 
     public func fetchTurn(on node: PairedNodeConfig, threadId: String, turnId: String) async throws -> TurnStatusResponse {
-        try await client(for: node).fetchTurn(threadId: threadId, turnId: turnId)
+        try await Self.recoverTurnRead {
+            guard self.currentNode(for: node) == node else { throw NestraError.permissionsChanged }
+            let snapshot = try await self.client(for: node).fetchTurn(threadId: threadId, turnId: turnId)
+            guard self.currentNode(for: node) == node else { throw NestraError.permissionsChanged }
+            guard snapshot.turn.threadId == threadId, snapshot.turn.id == turnId else {
+                throw NestraError.decodingFailed("Unexpected turn identity")
+            }
+            return snapshot
+        }
+    }
+
+    /// The stream and the first status GET often fail together after a network transition.
+    /// Retry reads of the accepted turn only. Never replay a submission, action or cancellation.
+    static func recoverTurnRead(
+        delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)],
+        read: () async throws -> TurnStatusResponse
+    ) async throws -> TurnStatusResponse {
+        var backoff = delays.makeIterator()
+        while true {
+            try Task.checkCancellation()
+            do {
+                let snapshot = try await read()
+                try Task.checkCancellation()
+                return snapshot
+            } catch let error as NestraError where error.isTransientTurnReadFailure {
+                guard let delay = backoff.next() else { throw error }
+                try await Task.sleep(for: delay)
+            }
+        }
     }
 
     public func cancelTurn(on node: PairedNodeConfig, threadId: String, turnId: String) async throws -> DurableTurn {

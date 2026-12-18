@@ -320,6 +320,56 @@ final class NestraCoreTests: XCTestCase {
     }
 }
 
+@MainActor
+struct TurnReadRecoveryTests {
+    @Test func transientFailuresRecover() async throws {
+        var attempts = 0
+        let response = try await NestraCoordinator.recoverTurnRead(delays: [.zero, .zero]) {
+            attempts += 1
+            if attempts == 1 { throw NestraError.networkFailure("offline") }
+            if attempts == 2 { throw NestraError.httpError(503, "busy") }
+            let data = Data(#"{"node_id":"mac","turn":{"turn_id":"t","thread_id":"th","created_at":"now","updated_at":"now","status":"completed"},"events":[]}"#.utf8)
+            return try JSONDecoder().decode(TurnStatusResponse.self, from: data)
+        }
+        #expect(attempts == 3)
+        #expect(response.turn.status == "completed")
+    }
+
+    @Test func boundedRetriesAndPermanentErrors() async throws {
+        for (failure, limit) in [(NestraError.requestTimedOut, 3), (.permissionsChanged, 1),
+                                 (.unauthorized("revoked"), 1), (.httpError(404, "unknown"), 1),
+                                 (.redirectBlocked("redirect"), 1)] {
+            var attempts = 0
+            do {
+                _ = try await NestraCoordinator.recoverTurnRead(delays: [.zero, .zero]) {
+                    attempts += 1
+                    throw failure
+                }
+                Issue.record("Expected read failure")
+            } catch let error as NestraError {
+                #expect(error == failure)
+            }
+            #expect(attempts == limit)
+        }
+    }
+
+    @Test func cancelledReadCannotRetry() async throws {
+        let attempts = try await Task { @MainActor in
+            var count = 0
+            do {
+                _ = try await NestraCoordinator.recoverTurnRead(delays: [.zero]) {
+                    count += 1
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    throw NestraError.requestTimedOut
+                }
+                Issue.record("Expected cancellation")
+            } catch is CancellationError {}
+            return count
+        }.value
+        #expect(attempts == 1)
+    }
+}
+
 // Each integration case owns its server, pairing and temporary repository.
 // Swift Testing can run them concurrently while the slow model is thinking.
 struct NestraLiveTests {

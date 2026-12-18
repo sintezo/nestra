@@ -136,6 +136,30 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("return_chat", "Nestra", "Dismiss Plan Review", "Restore the inline plan", showing: review)
     }
 
+    func testGeneralPlanRecovery() throws {
+        try launch("general_plan_recovery")
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Show dates for each flower")
+        ready(app.buttons["Send message"]).tap()
+        try capture("offer", "General", "Recover after a dropped stream and failed status read",
+                    "Display the original offer once", showing: app.buttons["Prepare plan"])
+        ready(composer).tap()
+        composer.typeText("Tak")
+        ready(app.buttons["Send message"]).tap()
+        let choose = app.buttons["Choose project"]
+        try capture("target", "General", "Confirm in the original conversation",
+                    "Require an explicit target before drafting", showing: choose)
+        XCTAssertFalse(app.buttons["Review & Launch"].exists)
+        choose.tap()
+        let garden = app.buttons["Garden Journal"]
+        try capture("picker", "General", "Select the plan target", "Offer registered projects", showing: garden)
+        garden.tap()
+        try capture("draft", "Garden Journal", "Draft from the original history",
+                    "Show exactly one unapproved plan", showing: app.buttons["Review & Launch"])
+        XCTAssertEqual(app.buttons.matching(identifier: "Review & Launch").count, 1)
+    }
+
     func testMissionDetailHosts() throws {
         try launch("mission_detail_hosts")
         try capture("home", "Nestra", "Launch paired", "Show the pending decision", showing: resolve)
