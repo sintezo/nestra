@@ -131,6 +131,19 @@ class GeneralChatTests(unittest.TestCase):
             uid = self.server.project_registry.get(pid)["project_uid"]
             self.assertEqual(len(self.server.idea_store.list_ideas(project_uid=uid)), count)
 
+    def test_literal_idea_can_be_negative_but_a_declined_save_never_writes(self):
+        self.reply = "OK"
+        self.turn("Save idea: don't delete archived flowers")
+        self.turn("Zapisz pomysł – nie twórz duplikatów")
+        self.turn("Save idea for project garden: do not overwrite the calendar")
+        self.assertEqual(self.chat_calls, 0)
+        self.turn("Don't save idea: archive")
+        self.turn("Nie zapisuj pomysłu: archiwum")
+        self.turn("Save this idea but don't save it yet")
+        self.assertCountEqual(self.ideas(), ["don't delete archived flowers", "nie twórz duplikatów",
+                                            "do not overwrite the calendar"])
+        self.assertFalse(self.plans)
+
     def test_status_uses_current_draft_record(self):
         self.assertIn("nie powstał", self.turn("Co z planem?")["content"])
         card = self.turn("Przygotuj plan")["plan_card"]

@@ -277,6 +277,12 @@ _PROJECT_PREFIX = r"(?:dla projektu|w projekcie|for project|in project)"
 
 def _owner_command(text: str) -> tuple[str | None, str]:
     """Fast paths for explicit requests. Questions about the commands stay conversational."""
+    # A negation inside a delimited idea belongs to the note, not the command.
+    # Keep any project qualifier for the registration check in submit_turn.
+    literal = re.fullmatch(
+        rf"{_SAVE_VERB}(?:\s*[:–—-]\s*(.+)| ({_PROJECT_PREFIX} [^:\n]+:\s*.+))", text, re.I | re.S)
+    if literal and (literal[1] or literal[2]).strip():
+        return "save_idea", (literal[1] or literal[2]).strip()
     if nat.is_negated_request(text):
         return None, ""
     # Resolve references before extracting literal idea text. A separator explicitly
@@ -285,7 +291,7 @@ def _owner_command(text: str) -> tuple[str | None, str]:
         rf"{_SAVE_VERB}(?: {_PROJECT_PREFIX} ([^:?!\n]+?))?(?:,? (?:proszę|prosze|please))?[.!]?", text, re.I)
     if reference:
         return "confirm_idea", (reference[1] or "").strip()
-    capture = re.fullmatch(rf"{_SAVE_VERB}(?:\s*[:–—-]\s*|\s+)(.+)", text, re.I | re.S)
+    capture = re.fullmatch(rf"{_SAVE_VERB}\s+(.+)", text, re.I | re.S)
     if capture and capture[1].strip() and not text.endswith("?"):
         return "save_idea", capture[1].strip()
     if re.fullmatch(r"(?:pokaż|pokaz|wyświetl|wypisz|list|show) (?:mi |my |the )?(?:projekty|projects)[.!?]?", text, re.I):
