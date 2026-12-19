@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
