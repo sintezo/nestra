@@ -60,7 +60,7 @@ Requires a v0.24 or newer Mac host and the `read`, `chat`, `code_read` and `deci
 
 ## Agent journeys on the simulator
 
-Run all six XCUITest journeys on a disposable simulator from the repository root.
+Run all seven XCUITest journeys on a disposable simulator from the repository root.
 
 ```bash
 bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobile/.build/journeys --appearances light,dark
@@ -70,12 +70,15 @@ The test server uses a synthetic project and scripted model replies. Pairing,
 project reads, durable turn submission, event streams and plan drafts use the
 real host endpoints. Each appearance captures pairing, idea exploration through
 plan review, Seam comparison through mission evidence and Mac management,
-negotiation recovery, a single candidate saved from intervention history and
-General chat recovery. The last journey (`--journeys 6`) interrupts both the
+negotiation recovery, a single candidate saved from intervention history,
+General chat recovery and project setup. Journey 6 interrupts both the
 event stream and the first status read. It checks that “Tak” creates one draft
 from the original conversation on a single-project Mac. “Show ideas” then
 retrieves a saved idea in the same chat. Neither step uses an action button.
-The tests leave approvals untouched. Inspect the twelve storyboard PNGs,
+Journey 7 (`--journeys project_setup`) creates a folder, connects an existing one,
+cancels and reopens a Polish chat request, then drafts a plan in the new chat.
+Only the debug simulator uses a simulated biometric confirmation for setup.
+The tests leave mission approvals untouched. Inspect the fourteen storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
