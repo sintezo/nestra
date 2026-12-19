@@ -352,10 +352,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         tapReachable(app.buttons["project-setup-preview-create"])
 
         let confirm = app.buttons["project-setup-confirm-button"]
+        let previewFolder = app.descendants(matching: .any)["project-setup-preview-folder"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 12))
         if !confirm.isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts[newProjectName].exists)
-        XCTAssertTrue(app.staticTexts["Projects/\(newProjectName)"].exists)
+        XCTAssertEqual(previewFolder.value as? String, "Projects/\(newProjectName)")
         try capture("preview_new", "Project Preview", "Preview new project folder",
                     "Review logical folder and empty initial commit plan before Face ID", showing: confirm)
 
@@ -376,7 +377,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         tapReachable(previewExisting)
 
         XCTAssertTrue(confirm.waitForExistence(timeout: 12))
-        XCTAssertTrue(app.staticTexts["Projects/Orchard"].exists)
+        XCTAssertEqual(previewFolder.value as? String, "Projects/Orchard")
         try capture("preview_existing", "Project Preview", "Preview existing Orchard folder",
                     "Review existing folder state before Face ID", showing: confirm)
         tapReachable(confirm)
@@ -393,7 +394,7 @@ final class NestraMobileJourneyTests: XCTestCase {
 
         XCTAssertTrue(confirm.waitForExistence(timeout: 20), "Expected automatic project setup preview from typed command")
         XCTAssertTrue(app.staticTexts[typedProjectName].exists)
-        XCTAssertTrue(app.staticTexts["Projects/\(typedProjectName)"].exists)
+        XCTAssertEqual(previewFolder.value as? String, "Projects/\(typedProjectName)")
         try capture("typed_command_preview", "Podgląd projektu", "Send Polish create-project command in chat",
                     "Automatically present Polish preview without auto-applying", showing: confirm)
 
@@ -410,5 +411,12 @@ final class NestraMobileJourneyTests: XCTestCase {
         let typedProjectMenu = button(containing: "Project, \(typedProjectName)")
         try capture("typed_command_completed", "Nestra", "Reopen and confirm typed project setup",
                     "Switch immediately to a clean new chat for the newly created project", showing: typedProjectMenu)
+        ready(composer).tap()
+        composer.typeText("Przygotuj plan dodania listy faktur")
+        ready(app.buttons["Send message"]).tap()
+        try capture("project_draft", "Nestra", "Ask for an invoice plan without naming the project",
+                    "Show an unapproved draft for the new project", showing: app.buttons["Review & Launch"])
+        XCTAssertTrue(app.staticTexts[typedProjectName].exists)
+        XCTAssertFalse(app.buttons["Choose project"].exists)
     }
 }

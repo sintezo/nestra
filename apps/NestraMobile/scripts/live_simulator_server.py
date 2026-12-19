@@ -24,6 +24,13 @@ def journey_reply(prompt: str) -> str:
     # Return only an outline. The real thread endpoint validates and fills in
     # the approved behavioral unittest profile before persisting the draft.
     if prompt.startswith("You are Nestra Architect"):
+        if "listy faktur" in prompt:
+            return json.dumps({
+                "goal": "Dodaj listę faktur",
+                "milestones": [{"id": "M1", "title": "Lista faktur",
+                                "task": "Pokaż numer, datę i kwotę każdej faktury.",
+                                "risk": ["logic"]}],
+            })
         return json.dumps({
             "goal": "Record the first bloom of each spring flower",
             "milestones": [{"id": "M1", "title": "Track first blooms",
@@ -351,13 +358,13 @@ def check_journey_turns(root: Path) -> None:
             sys.exit("Saving an idea must not execute a run or answer an owner question.")
     general_count = len(list((root / "raw").glob("*/general_plan_recovery/steps.jsonl")))
     setup_count = len(list((root / "raw").glob("*/project_setup/steps.jsonl")))
-    expected_threads = chat_count + neg_count + general_count + setup_count
+    expected_threads = chat_count + neg_count + general_count + 2 * setup_count
     if not expected_threads:
         return
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + setup_count
+    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + 2 * setup_count
     if len(submissions) != expected_submissions or len(set(submissions)) != expected_threads:
         sys.exit(
             f"Expected {expected_threads} fresh threads with {expected_submissions} turns "
@@ -367,7 +374,7 @@ def check_journey_turns(root: Path) -> None:
     verified_chat = 0
     verified_neg = 0
     verified_general = 0
-    verified_setup = 0
+    setup_projects, draft_projects = [], []
     for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
         messages = store.get_thread_messages(thread_id)
@@ -377,7 +384,17 @@ def check_journey_turns(root: Path) -> None:
             setup = messages[1].get("project_setup") or {}
             if setup.get("mode") != "create" or setup.get("folder") != "Projects" or not setup.get("name"):
                 sys.exit(f"Expected host project_setup instruction on assistant reply: {messages[1]}")
-            verified_setup += 1
+            setup_projects.append(setup["name"].lower())
+            continue
+        if messages and messages[0]["content"] == "Przygotuj plan dodania listy faktur":
+            thread = store.get_thread(thread_id)
+            card = messages[-1].get("plan_card") or {}
+            if (len(messages) != 2 or not thread.get("project_uid")
+                    or thread.get("project_id") != card.get("project_id")
+                    or card.get("goal") != "Dodaj listę faktur" or card.get("approved") is not False
+                    or card.get("execution_gate") != "ready" or thread["linked_draft_ids"] != [card["draft_id"]]):
+                sys.exit("Expected one ready, unapproved invoice draft in a fresh project thread.")
+            draft_projects.append(thread["project_id"])
             continue
         if messages and messages[0]["content"] == "Show dates for each flower":
             if [m["role"] for m in messages] != ["user", "assistant"] * 3:
@@ -462,6 +479,9 @@ def check_journey_turns(root: Path) -> None:
             verified_neg += 1
         else:
             sys.exit(f"Unexpected journey thread starting with: {first_content!r}")
+    verified_setup = len(setup_projects)
+    if sorted(setup_projects) != sorted(draft_projects):
+        sys.exit("Invoice drafts must belong to the projects created in chat.")
     if (verified_chat != chat_count or verified_neg != neg_count
             or verified_general != general_count or verified_setup != setup_count):
         sys.exit(

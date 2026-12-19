@@ -471,12 +471,16 @@ struct ProjectSetupSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent(polish ? "Folder" : "Folder") {
+                        LabeledContent("Folder") {
                             Text(preview.folder)
                                 .font(NestraTheme.Typography.code)
                                 .foregroundStyle(NestraTheme.ink)
                                 .multilineTextAlignment(.trailing)
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Folder")
+                        .accessibilityValue(preview.folder)
+                        .accessibilityIdentifier("project-setup-preview-folder")
                         LabeledContent(polish ? "Identyfikator" : "Project ID") {
                             Text(preview.projectId)
                                 .font(NestraTheme.Typography.code)
@@ -722,6 +726,7 @@ struct ProjectSetupSheet: View {
         activeTask?.cancel()
         requestGeneration += 1
         let generation = requestGeneration
+        if browseState?.folder != folder { browseState = nil }
         currentFolder = folder
         isLoading = true
         errorState = nil
