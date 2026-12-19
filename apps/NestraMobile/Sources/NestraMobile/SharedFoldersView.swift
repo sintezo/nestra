@@ -718,34 +718,40 @@ struct SharedFoldersView: View {
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
-                        if index > 0 {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.bold())
-                                .foregroundStyle(NestraTheme.muted)
-                                .accessibilityHidden(true)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
+                            if index > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(NestraTheme.muted)
+                                    .accessibilityHidden(true)
+                            }
+                            let active = index == crumbs.count - 1
+                            Button {
+                                guard !active else { return }
+                                loadBrowse(location: crumb.location, offset: 0, append: false)
+                            } label: {
+                                Text(crumb.title)
+                                    .font(.footnote.weight(active ? .semibold : .medium))
+                                    .foregroundStyle(active ? NestraTheme.ink : NestraTheme.cyan)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        active ? NestraTheme.secondarySurface : NestraTheme.cyan.opacity(0.10),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isLoading || isLoadingMore || active)
+                            .id(crumb.location)
+                            .accessibilityIdentifier("shared-folders-breadcrumb-\(crumb.location)")
                         }
-                        let active = index == crumbs.count - 1
-                        Button {
-                            guard !active else { return }
-                            loadBrowse(location: crumb.location, offset: 0, append: false)
-                        } label: {
-                            Text(crumb.title)
-                                .font(.footnote.weight(active ? .semibold : .medium))
-                                .foregroundStyle(active ? NestraTheme.ink : NestraTheme.cyan)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    active ? NestraTheme.secondarySurface : NestraTheme.cyan.opacity(0.10),
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isLoading || isLoadingMore || active)
-                        .accessibilityIdentifier("shared-folders-breadcrumb-\(crumb.location)")
                     }
+                }
+                .onChange(of: currentBrowseLocation, initial: true) { _, location in
+                    reader.scrollTo(location, anchor: .trailing)
                 }
             }
 
