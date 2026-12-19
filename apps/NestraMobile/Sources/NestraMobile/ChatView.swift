@@ -183,10 +183,26 @@ private final class AgentThread {
         }
     }
 
-    private func watch(_ turn: LiveTurn, threadID: String, turnID: String) async {
-        defer { live = nil }
+    func reconnect() {
+        guard canChat, !loading, let thread else { return }
+        if let turn = live {
+            guard let id = turn.id, !turn.stopping else { return }
+            turnTask?.cancel()
+            turnTask = Task { await watch(turn, threadID: thread.id, turnID: id, refreshFirst: true) }
+        } else if messages.last?.role == .user || pending != nil {
+            Task { await open(thread) }
+        }
+    }
+
+    private func watch(_ turn: LiveTurn, threadID: String, turnID: String, refreshFirst: Bool = false) async {
+        // A foreground reconnect can replace this task while keeping the same turn.
+        defer { if !Task.isCancelled, live === turn { live = nil } }
         do {
-            while !Task.isCancelled {
+            if refreshFirst {
+                let snapshot = try await coordinator.fetchTurn(on: pairing, threadId: threadID, turnId: turnID)
+                if try await reconcile(snapshot, turn, threadID) { return }
+            }
+            while !Task.isCancelled && canChat {
                 do {
                     let stream = try coordinator.streamTurnEvents(on: node, threadId: threadID,
                                                                   turnId: turnID, afterSeq: turn.sequence)
@@ -194,28 +210,40 @@ private final class AgentThread {
                         guard !Task.isCancelled, canChat else { return }
                         if consume(event, turn) { return }
                     }
-                } catch is CancellationError { return }
-                catch let error as NestraError {
+                } catch let error as NestraError {
                     switch error {
-                    case .permissionsChanged, .unauthorized, .forbidden, .missingToken: throw error
+                    case .permissionsChanged, .unauthorized, .forbidden, .missingToken, .nodeMismatch, .redirectBlocked: throw error
                     default: break // Reconcile transport failures just like an early EOF.
                     }
                 } catch { /* Reconcile a dropped connection like an early EOF. */ }
                 try Task.checkCancellation()
-                let snapshot = try await coordinator.fetchTurn(on: node, threadId: threadID, turnId: turnID)
+                guard canChat else { return }
+                let snapshot = try await coordinator.fetchTurn(on: pairing, threadId: threadID, turnId: turnID)
                 if try await reconcile(snapshot, turn, threadID) { return }
                 try await Task.sleep(for: .seconds(1))
             }
-        } catch { report(error) }
+        } catch {
+            guard !Task.isCancelled, live === turn else { return }
+            if let error = error as? NestraError, error.isTransientTurnReadFailure {
+                failure = thread?.language == "pl"
+                    ? "Mac odebrał wiadomość. Przeciągnij w dół, aby pobrać odpowiedź."
+                    : "Your Mac received the message. Pull down to retrieve the reply."
+            } else {
+                report(error)
+            }
+        }
     }
 
     private func reconcile(_ snapshot: TurnStatusResponse, _ turn: LiveTurn, _ threadID: String) async throws -> Bool {
+        guard !Task.isCancelled, canChat, thread?.id == threadID else { return true }
         for event in snapshot.events {
             if consume(event, turn) { return true }
         }
         guard snapshot.turn.isTerminal else { return false }
         if snapshot.turn.status == "completed" {
-            messages = try await coordinator.listChatMessages(on: node, threadId: threadID)
+            let history = try await coordinator.listChatMessages(on: pairing, threadId: threadID)
+            guard !Task.isCancelled, canChat, thread?.id == threadID else { return true }
+            messages = history
         } else if snapshot.turn.status == "failed" {
             reportFailure(snapshot.turn.error)
         }
@@ -273,7 +301,10 @@ struct ChatView: View {
     @State private var threads: [ChatThread] = []
     @State private var threadFailure: String?
     @State private var reviewing: PlanDraft?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var wasBackgrounded = false
     @State private var choosingTarget = false
+    @State private var targetAction: SuggestedAction?
     @State private var fixtureLoaded = false
     @FocusState private var editing: Bool
 
@@ -318,9 +349,25 @@ struct ChatView: View {
                     }
             }
         }
-        .confirmationDialog("Draft for which project?", isPresented: $choosingTarget, titleVisibility: .visible) {
+        .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
+                            isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
-                Button(project.name) { draftPlan(project.id) }
+                Button(project.name) {
+                    if let action = targetAction {
+                        guard chat.canChat, !chat.busy, chat.messages.last?.suggestedActions?.contains(action) == true,
+                              let label = NegotiatePresentation.safeActionLabel(for: action, polish: chat.thread?.language == "pl")
+                        else { return }
+                        chat.projectID = project.id
+                        chat.send(action: action, label: label)
+                    } else { draftPlan(project.id) }
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasBackgrounded = true }
+            if phase == .active, wasBackgrounded {
+                wasBackgrounded = false
+                if preview == nil { chat.reconnect() }
             }
         }
         .navigationDestination(for: Workspace.self) { destination in
@@ -519,9 +566,15 @@ struct ChatView: View {
                     let dual = action.kind == "negotiate_and_plan"
                     Button {
                         editing = false
-                        chat.send(action: action, label: title)
+                        if chat.projectID == nil {
+                            chooseProject(for: action)
+                        } else {
+                            chat.send(action: action, label: title)
+                        }
                     } label: {
-                        Label(title, systemImage: dual ? "bubble.left.and.bubble.right" : "doc.badge.plus")
+                        Label(chat.projectID == nil && actions.count == 1 && !dual
+                              ? (polish ? "Wybierz projekt" : "Choose project") : title,
+                              systemImage: dual ? "bubble.left.and.bubble.right" : "doc.badge.plus")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NestraSecondaryButtonStyle())
@@ -618,6 +671,9 @@ struct ChatView: View {
         let gate = card.executionGate ?? "manual_review_required"
         return VStack(alignment: .leading, spacing: 12) {
             Label("Plan draft", systemImage: "doc.text").font(.subheadline.bold()).foregroundStyle(NestraTheme.muted)
+            if chat.projectID != card.projectId {
+                Text(name(card.projectId)).font(.subheadline.weight(.medium))
+            }
             Text(card.goal).font(.title3.bold())
             HStack {
                 Text(card.milestoneCount == 1 ? "1 milestone" : "\(card.milestoneCount) milestones")
@@ -695,8 +751,7 @@ struct ChatView: View {
                     Button("Attach Idea", systemImage: "paperclip") { path.append(Workspace.ideas(attaching: true)) }
                     Button("Draft Plan", systemImage: "doc.badge.plus") {
                         if let id = chat.projectID { draftPlan(id) }
-                        else if projects.isEmpty { chat.failure = "Add a project on your Mac to draft a plan." }
-                        else { choosingTarget = true }
+                        else { chooseProject(for: nil) }
                     }
                     .disabled(!chat.canChat)
                     Button("New chat", systemImage: "square.and.pencil") { newChat(chat.node, chat.projectID) }
@@ -772,7 +827,19 @@ struct ChatView: View {
         threads = []
         showingThreads = false
         choosingTarget = false
+        targetAction = nil
         chat = AgentThread(coordinator, node: node, projectID: projectID)
+    }
+
+    private func chooseProject(for action: SuggestedAction?) {
+        guard !projects.isEmpty else {
+            chat.failure = chat.thread?.language == "pl"
+                ? "Dodaj projekt na Macu, aby przygotować plan."
+                : "Add a project on your Mac to draft a plan."
+            return
+        }
+        targetAction = action
+        choosingTarget = true
     }
 
     private func draftPlan(_ id: String) {

@@ -42,6 +42,8 @@ def journey_reply(prompt: str) -> str:
                 {"kind": "negotiate_and_plan", "label": "Negotiate (Neon × Astra)"},
             ],
         })
+    if "Show dates for each flower" in current:
+        return "Keep the earliest bloom date. Shall I prepare a plan?"
     if "first bloom date" in current:
         return "Add a **first bloom** field to each flower. Keep the earliest date when a new bloom is logged."
     return "Start with **tulips and daffodils**. Record when each flower blooms."
@@ -128,7 +130,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
     env = config["NestraMobileUITests"]["EnvironmentVariables"]
     env["NESTRA_JOURNEY_ORIGIN"] = origin
     env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
-    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery", "intervention_history"):
+    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery", "intervention_history", "general_plan_recovery"):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
             env["NESTRA_JOURNEY_URI"] = nestra_qr.build_pairing_uri(
@@ -285,6 +287,21 @@ def serve(root: Path, journey: bool = False) -> int:
         stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "log_request", record))
         if journey:
             import nestra_chat
+            # Lose the first stream and status read for this one synthetic exchange.
+            original_chat = nestra_ui._MissionControlHandler._handle_chat_threads
+            interrupted = set()
+
+            def flaky_chat(handler, path, tail):
+                if handler.command == "GET" and len(tail) in (3, 4) and tail[1] == "turns":
+                    messages = handler.server.chat_store.get_thread_messages(tail[0])
+                    if (messages and messages[0]["content"] == "Show dates for each flower"
+                            and messages[0]["turn_id"] == tail[2]
+                            and path not in interrupted):
+                        interrupted.add(path)
+                        return handler._send_json(503, {"error": "temporarily_offline"})
+                return original_chat(handler, path, tail)
+
+            stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "_handle_chat_threads", flaky_chat))
             journey_runner = make_journey_runner()
             orig_adapter_init = nestra_chat.HostLLMAdapter.__init__
 
@@ -320,23 +337,41 @@ def check_journey_turns(root: Path) -> None:
             sys.exit("Expected one successful candidate save per journey.")
         if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in calls):
             sys.exit("Saving an idea must not execute a run or answer an owner question.")
-    expected_threads = chat_count + neg_count
+    general_count = len(list((root / "raw").glob("*/general_plan_recovery/steps.jsonl")))
+    expected_threads = chat_count + neg_count + general_count
     if not expected_threads:
         return
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    if len(submissions) != 2 * expected_threads or len(set(submissions)) != expected_threads:
+    if len(submissions) != 2 * expected_threads + general_count or len(set(submissions)) != expected_threads:
         sys.exit(
-            f"Expected {expected_threads} fresh threads with two accepted turns each "
+            f"Expected {expected_threads} fresh threads with two turns (three for General) "
             f"(observed {len(set(submissions))} threads, {len(submissions)} submissions)."
         )
     store = nestra_chat.ChatDraftStore(root / "auth")
     verified_chat = 0
     verified_neg = 0
+    verified_general = 0
     for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
         messages = store.get_thread_messages(thread_id)
+        if messages and messages[0]["content"] == "Show dates for each flower":
+            if [m["role"] for m in messages] != ["user", "assistant"] * 3:
+                sys.exit("General recovery duplicated or lost a message.")
+            first = f"{path}/{messages[0]['turn_id']}"
+            if not all([code, endpoint] in requests for code, endpoint in
+                       [(503, first + "/stream"), (503, first), (200, first)]):
+                sys.exit("Missing recovery evidence for interrupted stream and status read.")
+            card = messages[3].get("plan_card", {})
+            if (messages[2]["content"] != "Tak" or any(m.get("action_id") for m in messages[::2])
+                    or messages[4]["content"] != "Show ideas" or "Track the first bloom date" not in messages[5]["content"]
+                    or messages[5].get("plan_card")
+                    or card.get("project_id") != "garden" or card.get("approved") is not False
+                    or store.get_thread(thread_id)["linked_draft_ids"] != [card["draft_id"]]):
+                sys.exit("General chat must draft once on confirmation and retrieve ideas without button actions.")
+            verified_general += 1
+            continue
         if [m["role"] for m in messages] != ["user", "assistant", "user", "assistant"]:
             sys.exit("Expected two complete chat exchanges.")
         for message in messages[::2]:
@@ -404,10 +439,10 @@ def check_journey_turns(root: Path) -> None:
             verified_neg += 1
         else:
             sys.exit(f"Unexpected journey thread starting with: {first_content!r}")
-    if verified_chat != chat_count or verified_neg != neg_count:
+    if verified_chat != chat_count or verified_neg != neg_count or verified_general != general_count:
         sys.exit(
             f"Journey thread count mismatch: verified chat={verified_chat}/{chat_count}, "
-            f"negotiate_recovery={verified_neg}/{neg_count}."
+            f"negotiate_recovery={verified_neg}/{neg_count}, general_plan_recovery={verified_general}/{general_count}."
         )
     if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
         sys.exit("Review-only journeys must never take an approval action.")

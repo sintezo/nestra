@@ -68,7 +68,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -4868,6 +4868,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     context=body.get("context"),
                     intent=body.get("intent"),
                     action_id=body.get("action_id"),
+                    targets=self.server.project_registry.chat_targets(),
+                    resolve_project=self.server.project_registry.get,
                     project_id=project["project_id"] if project else None,
                     project_uid=project["project_uid"] if project else None,
                     node_id=node_id,

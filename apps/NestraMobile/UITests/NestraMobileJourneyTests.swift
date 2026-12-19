@@ -136,6 +136,29 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("return_chat", "Nestra", "Dismiss Plan Review", "Restore the inline plan", showing: review)
     }
 
+    func testGeneralPlanRecovery() throws {
+        try launch("general_plan_recovery")
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Show dates for each flower")
+        ready(app.buttons["Send message"]).tap()
+        try capture("offer", "General", "Recover after a dropped stream and failed status read",
+                    "Display the original offer once", showing: app.buttons["Prepare plan"])
+        ready(composer).tap()
+        composer.typeText("Tak")
+        ready(app.buttons["Send message"]).tap()
+        try capture("draft", "General", "Confirm in the original conversation",
+                    "Show exactly one unapproved plan", showing: app.buttons["Review & Launch"])
+        XCTAssertFalse(app.buttons["Choose project"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "Review & Launch").count, 1)
+        XCTAssertTrue(app.staticTexts["Garden Journal"].exists)
+        ready(composer).tap()
+        composer.typeText("Show ideas")
+        ready(app.buttons["Send message"]).tap()
+        let idea = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Track the first bloom date")).firstMatch
+        try capture("ideas", "General", "Ask for ideas in chat", "Show the saved idea in the reply", showing: idea)
+    }
+
     func testMissionDetailHosts() throws {
         try launch("mission_detail_hosts")
         try capture("home", "Nestra", "Launch paired", "Show the pending decision", showing: resolve)

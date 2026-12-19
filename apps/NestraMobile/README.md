@@ -24,7 +24,8 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 - **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
 - **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
 - **Live replies** arrive over server-sent events. Expand **Details** for host activity or tap **Stop** to cancel. A dropped stream resumes from the last event after checking the saved turn. Pull down to reconnect after going offline.
-- **Plans** appear inline when you ask for a plan in a project thread. **+ → Draft Plan** also lets you choose a project from a general chat. **Revise in chat** requests changes. **Review & Launch** checks the draft fingerprint and opens Plan Review. Launch requires a separate biometric confirmation.
+- **Plans** appear inline. Ask for a plan or reply “Tak” or “Yes” to a plan offer. In General, the host uses the sole registered project or asks which one to use. Reply with the project name or ID in the same conversation. You can also type “Revise the plan”, “Resume negotiation” or “Plan status”. **Review & Launch** checks the draft fingerprint and opens Plan Review. Launch requires a separate biometric confirmation.
+- **Chat actions** include “Show projects”, “Show ideas” and “Project status”. “Save idea – remind me to water the garden” adds an entry to Saved Ideas. If the agent proposes an idea, it shows the text and waits for confirmation. These actions also work in Polish.
 - **Work** groups runs by attention, activity, morning digests and recent wins. Browse plan drafts, capture ideas or open a mission to see evidence. Long-press a stopped run to archive it with biometric confirmation and `decide` or `admin` access. Restore it on the Mac with `nestra archive --state-dir <dir> --undo`.
 - **Macs** manages paired hosts. Scan a QR, review a `nestra://pair` link or enter a code. Tokens stay in Keychain. Optional `code_read` access lets the host inspect project code for chat. It does not grant editing or approval access.
 - **Resolve** lets you drag the seam or tap either reviewer to compare evidence. Only the separate approval button requests biometric confirmation. Text questions support suggested and custom answers.
@@ -47,7 +48,7 @@ swift apps/NestraMobile/scripts/render_app_icon.swift
 
 ## Agent journeys on the simulator
 
-Run all five XCUITest journeys on a disposable simulator from the repository root.
+Run all six XCUITest journeys on a disposable simulator from the repository root.
 
 ```bash
 bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobile/.build/journeys --appearances light,dark
@@ -57,8 +58,12 @@ The test server uses a synthetic project and scripted model replies. Pairing,
 project reads, durable turn submission, event streams and plan drafts use the
 real host endpoints. Each appearance captures pairing, idea exploration through
 plan review, Seam comparison through mission evidence and Mac management,
-negotiation recovery and a single candidate saved from intervention history.
-The tests leave approvals untouched. Inspect the ten storyboard PNGs,
+negotiation recovery, a single candidate saved from intervention history and
+General chat recovery. The last journey (`--journeys 6`) interrupts both the
+event stream and the first status read. It checks that “Tak” creates one draft
+from the original conversation on a single-project Mac. “Show ideas” then
+retrieves a saved idea in the same chat. Neither step uses an action button.
+The tests leave approvals untouched. Inspect the twelve storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
