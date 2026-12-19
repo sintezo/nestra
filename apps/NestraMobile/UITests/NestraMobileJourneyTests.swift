@@ -22,7 +22,7 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
-            if journey == "project_setup" || journey == "shared_folders" {
+            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" {
                 app.launchArguments += ["--qa-mock-biometrics"]
             }
         }
@@ -568,5 +568,149 @@ final class NestraMobileJourneyTests: XCTestCase {
                     showing: workSuggestion)
         ready(app.navigationBars["Shared Folders"].buttons.firstMatch).tap()
         ready(app.navigationBars["Hosts & Pairing"].buttons["Done"]).tap()
+    }
+
+    func testFolderBrowser() throws {
+        try launch("folder_browser")
+
+        func ensureVisible(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: timeout), "Missing control: \(element)")
+            for _ in 0..<4 where !element.isHittable {
+                app.swipeUp()
+            }
+        }
+
+        func tapReachable(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            ensureVisible(element, timeout: timeout)
+            ready(element).tap()
+        }
+
+        try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
+
+        // 1. Open Mac folder browser via Polish chat command without auto-sharing.
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Pokaż foldery na Macu")
+        ready(app.buttons["Send message"]).tap()
+
+        let homeEntry = app.buttons["shared-folders-browse-item-~"]
+        let drivesEntry = app.buttons["shared-folders-browse-item-/Volumes"]
+        ensureVisible(homeEntry, timeout: 20)
+        XCTAssertTrue(homeEntry.label.contains("Katalog domowy"))
+        XCTAssertTrue(drivesEntry.exists)
+        XCTAssertTrue(drivesEntry.label.contains("Dyski"))
+        XCTAssertFalse(app.buttons["shared-folders-confirm-button"].exists)
+        XCTAssertFalse(app.buttons["shared-folders-browse-share-button"].exists)
+        try capture("chat_browser_root", "Foldery na Macu", "Send Polish browse command in chat",
+                    "Auto-open Mac folder browser at localized Home and Drives without auto-sharing",
+                    showing: homeEntry)
+
+        // Close once and verify the reopen button stays available in conversation with no receipt.
+        ready(app.buttons["shared-folders-done-button"]).tap()
+        let reopen = app.buttons["reopen-shared-folders-button"]
+        ensureVisible(reopen)
+        XCTAssertTrue(reopen.label.contains("Przeglądaj foldery na Macu"))
+        XCTAssertFalse(app.staticTexts["shared-folders-chat-result"].exists)
+        try capture("chat_browser_reopen", "Nestra", "Close folder browser without sharing",
+                    "Keep General chat and offer reopen button to browse Mac folders", showing: reopen)
+
+        // 2. Reopen browser and navigate down: "" -> ~ -> ~/Studio -> ~/Studio/Clients -> ~/Studio/Clients/Sample.
+        tapReachable(reopen)
+        tapReachable(homeEntry)
+        let studioEntry = app.buttons["shared-folders-browse-item-~/Studio"]
+        ensureVisible(studioEntry)
+        XCTAssertFalse(app.buttons["shared-folders-browse-share-button"].exists)
+
+        tapReachable(studioEntry)
+        let clientsEntry = app.buttons["shared-folders-browse-item-~/Studio/Clients"]
+        ensureVisible(clientsEntry)
+
+        tapReachable(clientsEntry)
+        let sampleEntry = app.buttons["shared-folders-browse-item-~/Studio/Clients/Sample"]
+        ensureVisible(sampleEntry)
+
+        tapReachable(sampleEntry)
+        let emptyLeaf = app.descendants(matching: .any)["shared-folders-browse-empty"]
+        ensureVisible(emptyLeaf)
+        try capture("browser_deep_sample", "Sample", "Navigate down to Studio/Clients/Sample",
+                    "Show empty subfolder state with Back navigation", showing: emptyLeaf)
+
+        // 3. Navigate back to ~/Studio/Clients and preview sharing, then cancel back to browser.
+        ready(app.buttons["shared-folders-browse-back-button"]).tap()
+        let shareThisFolder = app.buttons["shared-folders-browse-share-button"]
+        ensureVisible(shareThisFolder)
+        XCTAssertTrue(sampleEntry.exists)
+        try capture("browser_clients", "Clients", "Navigate back to Studio/Clients",
+                    "Offer Share This Folder on ~/Studio/Clients alongside Sample subfolder",
+                    showing: shareThisFolder)
+
+        tapReachable(shareThisFolder)
+        let confirm = app.buttons["shared-folders-confirm-button"]
+        let previewName = app.descendants(matching: .any)["shared-folders-preview-name"]
+        let previewLocation = app.descendants(matching: .any)["shared-folders-preview-location"]
+        ensureVisible(confirm)
+        XCTAssertEqual(previewName.value as? String, "Clients")
+        XCTAssertEqual(previewLocation.value as? String, "~/Studio/Clients")
+        try capture("preview_cancel", "Udostępnij katalog", "Tap Share This Folder",
+                    "Show Polish preview with exact name and ~/Studio/Clients before Face ID",
+                    showing: confirm)
+
+        ready(app.buttons["shared-folders-cancel-button"]).tap()
+        ensureVisible(shareThisFolder)
+        XCTAssertTrue(sampleEntry.exists)
+        XCTAssertFalse(confirm.exists)
+
+        // 4. Confirm sharing ~/Studio/Clients with Face ID.
+        tapReachable(shareThisFolder)
+        ensureVisible(confirm)
+        ready(confirm).tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 12))
+
+        let generalMenu = button(containing: "Project, General")
+        ready(generalMenu)
+        let receipt = app.staticTexts["shared-folders-chat-result"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+        XCTAssertTrue(receipt.label.contains("Clients"))
+        try capture("chat_confirmed", "Nestra", "Confirm sharing Clients with Face ID",
+                    "Return to General chat with confirmation receipt for Clients", showing: receipt)
+
+        // 5. Verify Clients and Clients/Sample immediately appear in the project picker.
+        ready(generalMenu).tap()
+        ready(app.buttons["New Project…"]).tap()
+
+        let clientsRoot = app.buttons["project-setup-folder-Clients"]
+        ensureVisible(clientsRoot)
+        try capture("picker_clients_root", "Nowy projekt", "Open New Project picker",
+                    "Show newly shared Clients workspace immediately", showing: clientsRoot)
+
+        tapReachable(clientsRoot)
+        let sampleProject = app.buttons["project-setup-folder-Clients/Sample"]
+        ensureVisible(sampleProject)
+        try capture("picker_clients_sample", "Nowy projekt", "Open Clients in project picker",
+                    "Show Sample subfolder ready to connect", showing: sampleProject)
+
+        // 6. Return to picker roots, open Shared Folders, verify prominent browser CTA, and remove Clients.
+        ready(app.buttons["project-setup-up-button"]).tap()
+        tapReachable(app.buttons["project-setup-manage-shared-folders"])
+
+        let stopClients = app.buttons["shared-folder-remove-Clients"]
+        ensureVisible(stopClients)
+        XCTAssertTrue(app.buttons["shared-folders-browse-button"].exists)
+        tapReachable(stopClients)
+        ensureVisible(confirm)
+        XCTAssertEqual(previewName.value as? String, "Clients")
+        XCTAssertEqual(previewLocation.value as? String, "~/Studio/Clients")
+        ready(confirm).tap()
+
+        XCTAssertTrue(stopClients.waitForNonExistence(timeout: 12))
+        let browseCta = app.buttons["shared-folders-browse-button"]
+        ensureVisible(browseCta)
+        try capture("restored_shared_folders", "Udostępnione katalogi", "Stop sharing Clients to restore state",
+                    "Remove Clients without deleting files and keep Browse Mac Folders prominent",
+                    showing: browseCta)
+
+        ready(app.buttons["shared-folders-done-button"]).tap()
+        ready(app.buttons["project-setup-cancel-button"]).tap()
+        ready(generalMenu)
     }
 }

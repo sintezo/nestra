@@ -61,6 +61,39 @@ public struct SharedFoldersPreviewPresentation: Equatable, Sendable {
     }
 }
 
+public struct SharedFolderBrowseBreadcrumb: Equatable, Hashable, Identifiable, Sendable {
+    public var id: String { location }
+    public let title: String
+    public let location: String
+
+    public init(title: String, location: String) {
+        self.title = title
+        self.location = location
+    }
+}
+
+public struct SharedFolderBrowseShareStatus: Equatable, Sendable {
+    public let canShare: Bool
+    public let showsDisabledButton: Bool
+    public let buttonTitle: String
+    public let message: String
+    public let tone: SharedFoldersTone
+
+    public init(
+        canShare: Bool,
+        showsDisabledButton: Bool,
+        buttonTitle: String,
+        message: String,
+        tone: SharedFoldersTone
+    ) {
+        self.canShare = canShare
+        self.showsDisabledButton = showsDisabledButton
+        self.buttonTitle = buttonTitle
+        self.message = message
+        self.tone = tone
+    }
+}
+
 public enum SharedFoldersPresentation {
     public static func preferPolish(
         threadLanguage: String?,
@@ -74,7 +107,8 @@ public enum SharedFoldersPresentation {
         if let content = messageContent?.lowercased(), !content.isEmpty {
             let polishChars = CharacterSet(charactersIn: "ąćęłńóśźż")
             if content.rangeOfCharacter(from: polishChars) != nil { return true }
-            for token in ["udostepni", "katalog", "folder", "przestan", "dodaj"] where content.contains(token) {
+            for token in ["udostepni", "katalog", "foldery", "folderu", "folderow", "przestan", "dodaj", "pokaz", "przegladaj", "macu"]
+                where content.contains(token) {
                 return true
             }
         }
@@ -91,6 +125,260 @@ public enum SharedFoldersPresentation {
         polish
             ? "Zaktualizuj Nestrę na Macu, aby zarządzać udostępnionymi katalogami z telefonu."
             : "Update Nestra on your Mac to manage shared folders from your phone."
+    }
+
+    public static func browseUnsupportedMessage(polish: Bool) -> String {
+        polish
+            ? "Zaktualizuj Nestrę na Macu, aby przeglądać foldery z telefonu. Nadal możesz wybrać propozycję lub wpisać ścieżkę ręcznie."
+            : "Update Nestra on your Mac to browse folders from your phone. You can still choose a suggestion or enter a path manually."
+    }
+
+    public static func browseDisabledByPolicyMessage(polish: Bool) -> String {
+        polish
+            ? "Ten Mac pozwala udostępniać wyłącznie katalogi z listy propozycji. Przeglądanie pozostałych folderów jest wyłączone."
+            : "This Mac only allows sharing folders from the suggestions list above. Remote folder browsing is disabled."
+    }
+
+    public static func browseNavigationTitle(for location: String, polish: Bool) -> String {
+        switch location {
+        case "":
+            return polish ? "Foldery na Macu" : "Mac Folders"
+        case "~":
+            return polish ? "Katalog domowy" : "Home"
+        case "/Volumes":
+            return polish ? "Dyski" : "Drives"
+        default:
+            if let last = location.split(separator: "/").last, !last.isEmpty {
+                return String(last)
+            }
+            return polish ? "Foldery na Macu" : "Mac Folders"
+        }
+    }
+
+    public static func browseEntryTitle(_ entry: SharedFolderBrowseEntry, polish: Bool) -> String {
+        switch entry.location {
+        case "~":
+            return polish ? "Katalog domowy" : "Home"
+        case "/Volumes":
+            return polish ? "Dyski" : "Drives"
+        default:
+            return entry.name
+        }
+    }
+
+    public static func browseEntrySubtitle(_ entry: SharedFolderBrowseEntry) -> String? {
+        switch entry.location {
+        case "~", "/Volumes":
+            return entry.location
+        default:
+            return nil
+        }
+    }
+
+    public static func browseEntrySymbol(_ entry: SharedFolderBrowseEntry) -> String {
+        if entry.location == "~" { return "house.fill" }
+        if entry.location == "/Volumes" { return "externaldrive.fill" }
+        if isVolumeRoot(entry.location) { return "externaldrive" }
+        return "folder.fill"
+    }
+
+    public static func isVolumeRoot(_ location: String) -> Bool {
+        guard location.hasPrefix("/Volumes/") else { return false }
+        let rest = location.dropFirst("/Volumes/".count)
+        return !rest.isEmpty && !rest.contains("/")
+    }
+
+    public static func browseParentLocation(of location: String) -> String? {
+        guard !location.isEmpty else { return nil }
+        if location == "~" || location == "/Volumes" {
+            return ""
+        }
+        guard let slash = location.lastIndex(of: "/") else { return "" }
+        let prefix = String(location[..<slash])
+        if prefix.isEmpty { return "" }
+        return prefix
+    }
+
+    public static func browseBreadcrumbs(for location: String, polish: Bool) -> [SharedFolderBrowseBreadcrumb] {
+        var result = [
+            SharedFolderBrowseBreadcrumb(
+                title: polish ? "Miejsca" : "Locations",
+                location: ""
+            )
+        ]
+        guard !location.isEmpty else { return result }
+
+        if location == "~" || location.hasPrefix("~/") {
+            result.append(SharedFolderBrowseBreadcrumb(
+                title: polish ? "Katalog domowy" : "Home",
+                location: "~"
+            ))
+            if location.hasPrefix("~/") {
+                var running = "~"
+                for segment in location.dropFirst(2).split(separator: "/") {
+                    running += "/\(segment)"
+                    result.append(SharedFolderBrowseBreadcrumb(title: String(segment), location: running))
+                }
+            }
+        } else if location == "/Volumes" || location.hasPrefix("/Volumes/") {
+            result.append(SharedFolderBrowseBreadcrumb(
+                title: polish ? "Dyski" : "Drives",
+                location: "/Volumes"
+            ))
+            if location.hasPrefix("/Volumes/") {
+                var running = "/Volumes"
+                for segment in location.dropFirst("/Volumes/".count).split(separator: "/") {
+                    running += "/\(segment)"
+                    result.append(SharedFolderBrowseBreadcrumb(title: String(segment), location: running))
+                }
+            }
+        }
+        return result
+    }
+
+    public static func browseShareStatus(
+        for response: SharedFolderBrowseResponse,
+        polish: Bool
+    ) -> SharedFolderBrowseShareStatus {
+        let buttonTitle = polish ? "Udostępnij ten katalog" : "Share This Folder"
+        if response.canShare {
+            return SharedFolderBrowseShareStatus(
+                canShare: true,
+                showsDisabledButton: false,
+                buttonTitle: buttonTitle,
+                message: polish
+                    ? "Podfoldery tego katalogu pojawią się na liście przy dodawaniu projektów."
+                    : "Subfolders inside this folder will appear when adding or creating projects.",
+                tone: .info
+            )
+        }
+
+        if let reason = response.reason?.lowercased() {
+            switch reason {
+            case "already_shared":
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Ten katalog jest już udostępniony na tym Macu."
+                        : "This folder is already shared on this Mac.",
+                    tone: .ready
+                )
+            case "folder_conflict":
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Ten katalog koliduje z innym udostępnionym katalogiem na tym Macu (ta sama nazwa lub folder nadrzędny/podrzędny)."
+                        : "This folder conflicts with another shared folder on this Mac (same name, parent, or subfolder).",
+                    tone: .warning
+                )
+            case "too_many_folders":
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Osiągnięto limit udostępnionych katalogów na tym Macu. Przestań udostępniać jeden z nich, zanim dodasz kolejny."
+                        : "You’ve reached the shared folder limit on this Mac. Stop sharing one before adding another.",
+                    tone: .warning
+                )
+            case "restricted_folder":
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Mac chroni ten katalog i nie pozwala go udostępnić. Wybierz inny folder."
+                        : "Your Mac protects this folder and won’t share it. Choose another folder.",
+                    tone: .warning
+                )
+            case "unsafe_repository":
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Ten katalog jest repozytorium Git lub jest zablokowany ze względów bezpieczeństwa."
+                        : "This folder is a Git repository or blocked for safety.",
+                    tone: .warning
+                )
+            default:
+                return SharedFolderBrowseShareStatus(
+                    canShare: false,
+                    showsDisabledButton: true,
+                    buttonTitle: buttonTitle,
+                    message: polish
+                        ? "Tego katalogu nie można teraz udostępnić."
+                        : "This folder can’t be shared right now.",
+                    tone: .warning
+                )
+            }
+        }
+
+        let guidance: String
+        switch response.location {
+        case "":
+            guidance = polish
+                ? "Wybierz Katalog domowy lub Dyski, aby wskazać folder do udostępnienia."
+                : "Choose Home or Drives to navigate to a folder you want to share."
+        case "~":
+            guidance = polish
+                ? "Otwórz podfolder w katalogu domowym, który chcesz udostępnić."
+                : "Open a subfolder inside Home to share it."
+        case "/Volumes":
+            guidance = polish
+                ? "Wybierz podłączony dysk, a następnie podfolder do udostępnienia."
+                : "Choose a mounted drive, then open a subfolder to share it."
+        default:
+            if isVolumeRoot(response.location) {
+                guidance = polish
+                    ? "Otwórz podfolder na tym dysku, który chcesz udostępnić."
+                    : "Open a subfolder on this drive to share it."
+            } else {
+                guidance = polish
+                    ? "Otwórz podfolder, aby móc go udostępnić."
+                    : "Open a subfolder to share it."
+            }
+        }
+        return SharedFolderBrowseShareStatus(
+            canShare: false,
+            showsDisabledButton: false,
+            buttonTitle: buttonTitle,
+            message: guidance,
+            tone: .info
+        )
+    }
+
+    public static func browseEmptyMessage(for location: String, polish: Bool) -> String {
+        switch location {
+        case "":
+            return polish
+                ? "Brak dostępnych lokalizacji do przeglądania na tym Macu."
+                : "No browsable locations are available on this Mac."
+        case "/Volumes":
+            return polish
+                ? "Nie znaleziono podłączonych dysków zewnętrznych."
+                : "No mounted external drives were found."
+        default:
+            return polish
+                ? "Ten katalog nie zawiera podfolderów."
+                : "This folder has no subfolders."
+        }
+    }
+
+    public static func browseErrorPresentation(_ error: Error, polish: Bool) -> SharedFoldersErrorPresentation? {
+        if let nestraError = error as? NestraError,
+           case .httpError(404, let code) = nestraError,
+           code.lowercased() != "folder_not_found" {
+            return SharedFoldersErrorPresentation(
+                message: browseUnsupportedMessage(polish: polish),
+                recovery: .updateMac
+            )
+        }
+        return errorPresentation(error, polish: polish)
     }
 
     public static func previewPresentation(
@@ -172,6 +460,8 @@ public enum SharedFoldersPresentation {
         switch instruction.action {
         case .list:
             return polish ? "Otwórz udostępnione katalogi" : "Open shared folders"
+        case .browse:
+            return polish ? "Przeglądaj foldery na Macu" : "Browse Mac folders"
         case .add:
             if !instruction.target.isEmpty {
                 return polish
@@ -194,13 +484,13 @@ public enum SharedFoldersPresentation {
         switch instruction.action {
         case .add:
             return polish
-                ? "Wybierz proponowany katalog poniżej albo wpisz ścieżkę istniejącego folderu na Macu."
-                : "Choose a suggested folder below or enter the path to an existing folder on your Mac."
+                ? "Przeglądaj foldery na Macu, wybierz propozycję albo wpisz ścieżkę istniejącego folderu."
+                : "Browse folders on your Mac, choose a suggestion, or enter the path to an existing folder."
         case .remove:
             return polish
                 ? "Wybierz udostępniony katalog poniżej, aby przestać go udostępniać."
                 : "Choose an active shared folder below to stop sharing it."
-        case .list:
+        case .list, .browse:
             return nil
         }
     }

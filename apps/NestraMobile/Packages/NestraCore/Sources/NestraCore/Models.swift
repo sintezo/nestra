@@ -2107,7 +2107,29 @@ public struct ProjectSetupInstruction: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Shared Folders (`v0.24.1`)
+// MARK: - Shared Folders (`v0.24.1` + `v0.25.0` remote browse)
+
+public func isValidSharedFolderBrowseLocation(_ location: String, allowEmpty: Bool) -> Bool {
+    if location.isEmpty { return allowEmpty }
+    guard !location.contains("\\"),
+          !location.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+        return false
+    }
+    if location == "~" || location == "/Volumes" {
+        return true
+    }
+    let relative: Substring
+    if location.hasPrefix("~/") {
+        relative = location.dropFirst(2)
+    } else if location.hasPrefix("/Volumes/") {
+        relative = location.dropFirst("/Volumes/".count)
+    } else {
+        return false
+    }
+    guard !relative.isEmpty else { return false }
+    let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+    return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+}
 
 public enum SharedFolderAction: String, Codable, Hashable, Sendable {
     case add
@@ -2116,8 +2138,120 @@ public enum SharedFolderAction: String, Codable, Hashable, Sendable {
 
 public enum SharedFoldersInstructionAction: String, Codable, Hashable, Sendable {
     case list
+    case browse
     case add
     case remove
+}
+
+public struct SharedFolderBrowseEntry: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { location }
+    public let name: String
+    public let location: String
+
+    public init(name: String, location: String) {
+        self.name = name
+        self.location = location
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.requiredText(.name)
+        let decodedLocation = try c.requiredText(.location)
+        guard isValidSharedFolderBrowseLocation(decodedLocation, allowEmpty: false) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .location,
+                in: c,
+                debugDescription: "Expected logical browse location"
+            )
+        }
+        location = decodedLocation
+    }
+}
+
+public struct SharedFolderBrowseResponse: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let location: String
+    public let parent: String?
+    public let folders: [SharedFolderBrowseEntry]
+    public let canShare: Bool
+    public let reason: String?
+    public let nextOffset: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case location
+        case parent
+        case folders
+        case canShare = "can_share"
+        case reason
+        case nextOffset = "next_offset"
+    }
+
+    public init(
+        nodeId: String,
+        location: String,
+        parent: String?,
+        folders: [SharedFolderBrowseEntry],
+        canShare: Bool,
+        reason: String? = nil,
+        nextOffset: Int? = nil
+    ) {
+        self.nodeId = nodeId
+        self.location = location
+        self.parent = parent
+        self.folders = folders
+        self.canShare = canShare
+        self.reason = reason
+        self.nextOffset = nextOffset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        let decodedLocation = try c.decode(String.self, forKey: .location)
+        guard isValidSharedFolderBrowseLocation(decodedLocation, allowEmpty: true) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .location,
+                in: c,
+                debugDescription: "Expected logical browse location"
+            )
+        }
+        location = decodedLocation
+
+        if let decodedParent = try c.decodeIfPresent(String.self, forKey: .parent) {
+            guard isValidSharedFolderBrowseLocation(decodedParent, allowEmpty: true) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .parent,
+                    in: c,
+                    debugDescription: "Expected logical parent location"
+                )
+            }
+            parent = decodedParent
+        } else {
+            parent = nil
+        }
+
+        folders = try c.decode([SharedFolderBrowseEntry].self, forKey: .folders)
+        canShare = try c.decode(Bool.self, forKey: .canShare)
+        if let rawReason = try c.decodeIfPresent(String.self, forKey: .reason) {
+            let trimmed = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
+            reason = trimmed.isEmpty ? nil : trimmed
+        } else {
+            reason = nil
+        }
+        if let decodedNextOffset = try c.decodeIfPresent(Int.self, forKey: .nextOffset) {
+            guard decodedNextOffset > 0 else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .nextOffset,
+                    in: c,
+                    debugDescription: "Expected positive next_offset"
+                )
+            }
+            nextOffset = decodedNextOffset
+        } else {
+            nextOffset = nil
+        }
+    }
 }
 
 public struct SharedFolderEntry: Codable, Identifiable, Hashable, Sendable {
@@ -2255,8 +2389,12 @@ public struct SharedFoldersInstruction: Codable, Hashable, Sendable {
         switch action {
         case .add: return .add
         case .remove: return .remove
-        case .list: return nil
+        case .list, .browse: return nil
         }
+    }
+
+    public var opensBrowser: Bool {
+        action == .browse
     }
 
     public var canAutoPreview: Bool {

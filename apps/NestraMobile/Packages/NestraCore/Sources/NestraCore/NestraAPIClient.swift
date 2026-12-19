@@ -776,6 +776,36 @@ public final class NestraAPIClient: Sendable {
         return response
     }
 
+    public func browseSharedFolders(
+        location: String = "",
+        offset: Int = 0
+    ) async throws -> SharedFolderBrowseResponse {
+        let cleanLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidSharedFolderBrowseLocation(cleanLocation, allowEmpty: true), offset >= 0 else {
+            throw NestraError.httpError(400, "invalid_folder")
+        }
+        let payload: [String: Any] = [
+            "location": cleanLocation,
+            "offset": offset,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/shared-folders/browse",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let response = try decode(SharedFolderBrowseResponse.self, from: data)
+        try assertNodeMatches(response.nodeId)
+        guard response.location == cleanLocation else {
+            throw NestraError.decodingFailed("Shared folder browse location mismatch")
+        }
+        if let nextOffset = response.nextOffset, nextOffset <= offset {
+            throw NestraError.decodingFailed("Shared folder browse pagination did not advance")
+        }
+        return response
+    }
+
     public func previewSharedFolderChange(
         action: SharedFolderAction,
         target: String
