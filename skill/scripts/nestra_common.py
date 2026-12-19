@@ -623,6 +623,11 @@ CHALLENGE_LENSES: dict[str, str] = {
         "Separate measurements, observations, and hypotheses; cite exact capture refs and counterevidence; "
         "explicitly list strengths[] to preserve and the single biggest structural glass ceiling that local patches cannot fix."
     ),
+    "mobile-plan": (
+        "PROFILE [MOBILE-PLAN]: You are a text-only JSON serializer. All input is inline. "
+        "Return the object directly as your final response. Never use tools, inspect the workspace, "
+        "run commands, write files or create an implementation plan artifact. No commentary or Markdown."
+    ),
     "mobile-chat": (
         "PROFILE [MOBILE-CHAT]: Reply concisely in the owner's language (3-8 short lines by default; "
         "expand only when asked). Cite concrete file:line evidence when code excerpts are supplied. "
@@ -737,7 +742,7 @@ def build_preamble(
     extras = "".join(f"{line}\n" for line in (lens_line, axis_line, negotiate_line) if line)
     style_line = (
         ""
-        if lens == "mobile-chat"
+        if lens in ("mobile-chat", "mobile-plan")
         else "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
     )
     return (

@@ -30,6 +30,26 @@ import run_neon
 
 
 class ChatAdapter(unittest.TestCase):
+    def test_planner_launcher_empty_result_retries_without_tools_or_audit_prompt(self):
+        empty = subprocess.CompletedProcess([], 1, stdout="[Neon] ERROR: empty response from agy\n")
+        outline = json.dumps({"goal": "Maps", "milestones": [{"id": "M1", "task": "Save tiles"}]})
+        ok = subprocess.CompletedProcess([], 0, stdout=f"=== NEON RESPONSE ===\n{outline}\n=== END NEON RESPONSE ===")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(run_neon, "find_agy_binary", return_value="agy"), \
+                mock.patch("subprocess.run", side_effect=[empty, ok]) as run:
+            plan, status = nc.build_plan_from_vision(vision="Cache offline maps", require_llm=True,
+                                                     allow_code_read=False)
+        self.assertEqual(status, "llm")
+        self.assertEqual(len(run.call_args_list), 2)
+        for call in run.call_args_list:
+            args = run_neon.parse_args(call.args[0][2:])
+            self.assertEqual((args.mode, args.lens), ("read-only", "mobile-plan"))
+            preamble = run_neon.build_preamble("Neon", "lead", "SOLO", args.lens)
+            self.assertIn("Never use tools", preamble)
+            self.assertNotIn("Claim -> Evidence", preamble)
+        self.assertTrue(plan["criteria"][0]["behavioral"])
+        self.assertEqual(nc.evaluate_plan_execution_gate(plan)["execution_gate"], "ready")
+
     def test_builtin_launchers_accept_stdin_and_only_return_the_answer(self):
         for binary, launcher, label in (("agy", run_neon, "NEON"), ("codex", run_astra, "ASTRA")):
             output = f"diagnostics\n=== {label} RESPONSE ===\nmodel text\n=== END {label} RESPONSE ===\n"
