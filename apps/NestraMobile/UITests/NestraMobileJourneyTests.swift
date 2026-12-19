@@ -483,10 +483,16 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(workSuggestion)
         XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
 
-        // Cancel a delayed refresh after the host expires the second preview.
+        // A failed refresh must keep the expired ticket disabled and offer another refresh.
         tapReachable(workSuggestion)
         ready(confirm).tap()
-        tapReachable(button(containing: "Refresh Preview"))
+        let refreshPreview = app.buttons["shared-folders-refresh-preview-button"]
+        tapReachable(refreshPreview)
+        let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "drive is connected")).firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.isEnabled)
+        // Cancel the next refresh while it is in flight.
+        tapReachable(refreshPreview)
         XCTAssertTrue(app.staticTexts["Refreshing preview…"].waitForExistence(timeout: 2))
         ready(app.buttons["shared-folders-cancel-button"]).tap()
         ready(workSuggestion)

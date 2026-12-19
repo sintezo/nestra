@@ -135,8 +135,8 @@ public enum SharedFoldersPresentation {
 
     public static func browseDisabledByPolicyMessage(polish: Bool) -> String {
         polish
-            ? "Ten Mac pozwala udostępniać wyłącznie katalogi z listy propozycji. Przeglądanie pozostałych folderów jest wyłączone."
-            : "This Mac only allows sharing folders from the suggestions list above. Remote folder browsing is disabled."
+            ? "Na tym Macu można udostępniać tylko katalogi wskazane w ustawieniach. Przeglądanie pozostałych folderów jest wyłączone."
+            : "Only folders allowed in this Mac’s settings can be shared. Remote folder browsing is disabled."
     }
 
     public static func browseNavigationTitle(for location: String, polish: Bool) -> String {

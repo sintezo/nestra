@@ -337,7 +337,7 @@ def serve(root: Path, journey: bool = False) -> int:
 
             stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "_handle_chat_threads", flaky_chat))
             # Each synthetic phone cancels its first preview, then encounters
-            # an expired ticket and cancels the refresh while it is in flight.
+            # an expired ticket, a failed refresh, then cancels the next refresh.
             import nestra_shared_folders
             original_preview = nestra_shared_folders.SharedFolders.preview
             work_previews = {}
@@ -352,6 +352,8 @@ def serve(root: Path, journey: bool = False) -> int:
                         with service.registry._locked():
                             service.tickets[result["ticket"]].expires = 0
                     elif count == 3:
+                        raise nestra_shared_folders.SetupError("folder_unavailable", 409)
+                    elif count == 4:
                         time.sleep(4)  # No registry lock held during simulated latency.
                 return result
 
@@ -567,6 +569,8 @@ def check_journey_turns(root: Path) -> None:
     if shared_count or browser_count:
         expected_applies = 2 * (shared_count + browser_count)
         expected_min_previews = 4 * shared_count + 3 * browser_count
+        if requests.count([409, "/api/v1/shared-folders/preview"]) != shared_count:
+            sys.exit("Expected one failed shared-folder preview refresh per shared_folders journey.")
         if requests.count([409, "/api/v1/shared-folders/apply"]) != shared_count:
             sys.exit("Expected one expired shared-folder confirmation per shared_folders journey.")
         if requests.count([200, "/api/v1/shared-folders/apply"]) != expected_applies:

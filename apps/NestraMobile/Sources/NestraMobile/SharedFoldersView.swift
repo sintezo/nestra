@@ -104,7 +104,7 @@ struct SharedFoldersView: View {
         return polish ? "Udostępnione katalogi" : "Shared Folders"
     }
 
-    var body: some View {
+    private var folderContent: some View {
         Group {
             if liveNode == nil || isLocked {
                 ContentUnavailableView(
@@ -136,62 +136,60 @@ struct SharedFoldersView: View {
                 manageContent
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(NestraTheme.canvas.ignoresSafeArea())
-        .navigationTitle(navigationTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(!isSheet && (previewContext != nil || isBrowsing || isApplying))
-        .toolbar {
-            if let context = previewContext {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(polish ? "Anuluj" : "Cancel") {
-                        cancelPreview(context)
-                    }
-                    .disabled(isApplying)
-                    .accessibilityIdentifier("shared-folders-cancel-button")
+    }
+
+    @ToolbarContentBuilder
+    private var folderToolbar: some ToolbarContent {
+        if let context = previewContext {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(polish ? "Anuluj" : "Cancel") {
+                    cancelPreview(context)
                 }
-            } else if isBrowsing {
-                if !startedInBrowser {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(polish ? "Zamknij" : "Close") {
-                            exitBrowserToManage()
-                        }
-                        .disabled(isApplying)
-                        .accessibilityIdentifier("shared-folders-browse-close-button")
-                    }
-                }
-                if isSheet {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(polish ? "Gotowe" : "Done") {
-                            cancelAndDismiss()
-                        }
-                        .disabled(isApplying)
-                        .accessibilityIdentifier("shared-folders-done-button")
-                    }
-                }
-            } else if isSheet {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(polish ? "Gotowe" : "Done") {
-                        cancelAndDismiss()
-                    }
-                    .disabled(isApplying)
-                    .accessibilityIdentifier("shared-folders-done-button")
-                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-cancel-button")
             }
         }
-        .interactiveDismissDisabled(isApplying)
-        .onDisappear {
-            didDismiss = true
-            if !isApplying {
-                activeTask?.cancel()
-                activeTask = nil
+        if previewContext == nil && isBrowsing && !startedInBrowser {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(polish ? "Zamknij" : "Close") {
+                    exitBrowserToManage()
+                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-browse-close-button")
             }
         }
-        .task {
-            guard !didStartInitialLoad else { return }
-            didStartInitialLoad = true
-            startInitialFlow()
+        if previewContext == nil && isSheet {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(polish ? "Gotowe" : "Done") {
+                    cancelAndDismiss()
+                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-done-button")
+            }
         }
+    }
+
+    var body: some View {
+        folderContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(!isSheet && (previewContext != nil || isBrowsing || isApplying))
+            .toolbar { folderToolbar }
+            .interactiveDismissDisabled(isApplying)
+            .onDisappear {
+                didDismiss = true
+                if !isApplying {
+                    activeTask?.cancel()
+                    activeTask = nil
+                }
+            }
+            .task {
+                guard !didStartInitialLoad else { return }
+                didStartInitialLoad = true
+                startInitialFlow()
+            }
     }
 
     // MARK: - Old Host Fallback
@@ -590,7 +588,7 @@ struct SharedFoldersView: View {
                 }
             }
             .nestraCard()
-        } else {
+        } else if missingPrompt != SharedFoldersPresentation.browseDisabledByPolicyMessage(polish: polish) {
             Label(
                 SharedFoldersPresentation.browseDisabledByPolicyMessage(polish: polish),
                 systemImage: "info.circle"
@@ -977,7 +975,7 @@ struct SharedFoldersView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 16) {
-                if state.recovery == .retry || state.recovery == .editInput {
+                if browseState != nil, state.recovery == .retry || state.recovery == .editInput {
                     Button {
                         loadBrowse(location: currentBrowseLocation, offset: 0, append: false)
                     } label: {
@@ -1224,7 +1222,7 @@ struct SharedFoldersView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(NestraTheme.amber)
                 .fixedSize(horizontal: false, vertical: true)
-            if state.recovery == .refreshPreview, let context = previewContext {
+            if let context = previewContext, state.recovery == .refreshPreview || (isStalePreview && state.recovery == .retry) {
                 Button {
                     requestPreview(
                         action: context.action,
@@ -1507,7 +1505,6 @@ struct SharedFoldersView: View {
         isLoading = true
         errorState = nil
         statusNotice = nil
-        isStalePreview = false
 
         activeTask = Task {
             do {
@@ -1517,6 +1514,7 @@ struct SharedFoldersView: View {
                     target: target
                 )
                 guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
+                isStalePreview = false
                 previewContext = PreviewContext(
                     preview: preview,
                     action: action,
