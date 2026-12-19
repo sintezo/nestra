@@ -63,12 +63,13 @@ from nestra_common import classify_runtime_line  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
 import nestra_ideas as ni  # noqa: E402
 import nestra_interventions as interventions  # noqa: E402
+import nestra_project_setup as setup  # noqa: E402
 import nestra_push as np  # noqa: E402
 import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.23.1"
+VERSION = "0.24.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -3876,6 +3877,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.device_store = na.DeviceStore(resolved_auth_dir)
         self.node_id = self.device_store.get_node_id()
         self.project_registry = ng.ProjectRegistry(self.device_store.auth_dir)
+        self.project_setup = setup.ProjectSetup(self.project_registry)
         self.chat_store = nc.ChatDraftStore(self.device_store.auth_dir)
         self.idea_store = ni.IdeaStore(self.device_store.auth_dir)
         self.intervention_store = interventions.InterventionStore(self.device_store.auth_dir)
@@ -4020,7 +4022,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
-                "project_registry", "pwa", "project_chat", "chat_threads", "plan_drafts",
+                "project_registry", "project_setup", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate",
             ],
@@ -4653,6 +4655,45 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return None
         return ctx
 
+    def _handle_project_setup(self, path: str) -> None:
+        ctx = self._authorize_private(path, write_scope="decide")
+        if ctx is None:
+            return
+        principal = ctx.principal
+        if not principal or not all(principal.has_scope(scope) for scope in setup.SCOPES):
+            self._send_json(403, {"error": "insufficient_scope"}, ctx=ctx)
+            return
+        body = self._read_json_body(ctx)
+        if body is None:
+            return
+        service = self.server.project_setup
+        owner = (principal.device_id or "local", principal.credential_generation, principal.permissions_revision)
+        def recheck() -> None:
+            active, reason = self.server.device_store.check_principal_access(principal, required_scopes=setup.SCOPES)
+            if not active:
+                raise setup.SetupError(reason, 401 if reason == "device_revoked" else 403)
+
+        try:
+            recheck()
+            if path == "/api/v1/project-setup/browse" and set(body) == {"folder"}:
+                data = service.browse(body["folder"])
+            elif (path == "/api/v1/project-setup/preview" and {"mode", "folder"} <= body.keys()
+                  and body.keys() <= {"mode", "folder", "name"}):
+                data = service.preview(owner, body["mode"], body["folder"], body.get("name", ""))
+            elif path == "/api/v1/project-setup/apply" and set(body) == {"ticket"}:
+                data = service.apply(owner, body["ticket"], recheck=recheck)
+            else:
+                raise setup.SetupError("invalid_folder")
+            self._send_json(200, {"node_id": self.server.node_id, **data}, ctx=ctx)
+        except setup.SetupError as exc:
+            self._send_json(exc.status, {"error": exc.code}, ctx=ctx)
+        except FileNotFoundError:
+            self._send_json(404, {"error": "folder_not_found"}, ctx=ctx)
+        except FileExistsError:
+            self._send_json(409, {"error": "folder_exists"}, ctx=ctx)
+        except (OSError, ValueError, RuntimeError):
+            self._send_json(409, {"error": "unsafe_repository"}, ctx=ctx)
+
     def _handle_interventions(self, path: str, query: dict[str, list[str]]) -> None:
         ctx = self._authorize_private(path)
         if ctx is None:
@@ -4868,6 +4909,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     context=body.get("context"),
                     intent=body.get("intent"),
                     action_id=body.get("action_id"),
+                    allow_project_setup=bool(principal and all(principal.has_scope(s) for s in setup.SCOPES)),
                     targets=self.server.project_registry.chat_targets(),
                     resolve_project=self.server.project_registry.get,
                     project_id=project["project_id"] if project else None,
@@ -4928,6 +4970,10 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     code=code_str, device_label=label
                 )
                 self._send_json(status_code, payload, ctx=ctx)
+                return
+
+            if path.startswith("/api/v1/project-setup/"):
+                self._handle_project_setup(path)
                 return
 
             # Admin endpoints: pairing start, device revoke, project registration.

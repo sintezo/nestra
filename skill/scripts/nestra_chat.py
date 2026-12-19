@@ -45,6 +45,7 @@ from typing import Any, Callable, Iterator
 import nestra_agent_tools as nat
 import nestra_auth as na
 import nestra_ideas as ni
+import nestra_project_setup as setup
 import nestra_run as nr
 import nestra_secrets as ns
 
@@ -1796,6 +1797,7 @@ class ChatAndDraftStore:
         context: dict[str, Any] | None = None,
         intent: str | None = None,
         action_id: str | None = None,
+        allow_project_setup: bool = False,
         targets: list[dict[str, str]] | None = None,
         resolve_project: Callable[[str], dict[str, Any] | None] | None = None,
         project_id: str | None = None,
@@ -1827,6 +1829,7 @@ class ChatAndDraftStore:
         idea_text = ""
         action_topic = content
         from_offer = False
+        setup_request = None
         thread_lang = "en"
         try:
             with self._thread_flock(thread_id, blocking=False), self._locked():
@@ -1939,7 +1942,11 @@ class ChatAndDraftStore:
                 current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
                 retry_acknowledged = False
                 if routed_action is None and not norm_intent:
-                    routed_action, idea_text = _owner_command(content)
+                    setup_request = setup.parse_request(content)
+                    if setup_request:
+                        routed_action = "project_setup"
+                    else:
+                        routed_action, idea_text = _owner_command(content)
                     if (not routed_action and current_offer and pending.get("retry_draft")
                             and re.fullmatch(r"(?:spróbuj ponownie(?: przygotować plan)?|ponów|retry(?: drafting plan)?|try again)[.!]?", content, re.I)):
                         routed_action, from_offer = "draft_plan", True
@@ -2058,7 +2065,7 @@ class ChatAndDraftStore:
                                 project_id, project_uid = project["project_id"], project["project_uid"]
                                 repo_path = Path(project["repo_path"])
                 code_read_active = bool(allow_code_read and repo_path is not None
-                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea"})
+                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea", "project_setup"})
 
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -2387,7 +2394,15 @@ class ChatAndDraftStore:
                     return _trim_cleanly(guard.scrub_text(_read_action(kind, targets, snap, use_pl)), _MAX_MESSAGE_CHARS)
 
                 preserve_choice = routed_action in _READ_ACTIONS
-                if routed_action == "confirm_idea":
+                if routed_action == "project_setup":
+                    if allow_project_setup:
+                        clean_reply = ("Sprawdź folder na Macu i potwierdź dodanie projektu. Otworzę dla niego nowy czat."
+                                       if use_pl else "Review the folder on your Mac and confirm to open a new project chat.")
+                    else:
+                        clean_reply = ("Ten telefon nie ma uprawnień do dodawania projektów na Macu."
+                                       if use_pl else "This device does not have permission to add projects on your Mac.")
+                    _emit_answer_deltas(clean_reply)
+                elif routed_action == "confirm_idea":
                     clean_reply = ("Jaki pomysł zapisać? Podaj jego treść." if use_pl else "Which idea should I save? Send the text.")
                     _emit_answer_deltas(clean_reply)
                 elif target_conflict:
@@ -2647,6 +2662,8 @@ class ChatAndDraftStore:
                     if code_read_active:
                         asst_msg["code_read_used"] = True
                         latest_thread["has_code_read_turns"] = True
+                    if setup_request and allow_project_setup:
+                        asst_msg["project_setup"] = setup_request
                     if plan_card is not None:
                         asst_msg["plan_card"] = plan_card
                     if negotiate_summary is not None:

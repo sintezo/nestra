@@ -20,6 +20,18 @@ to regenerate the opaque 1024 × 1024 RGB source in the AppIcon asset catalog.
 swift apps/NestraMobile/scripts/render_app_icon.swift
 ```
 
+## Mac projects
+
+Use the project menu or ask in chat, in English or Polish. For example, try “Załóż nowy projekt o nazwie Faktury w folderze Projects” or “Add folder Projects/Invoices as a project”. The folders live on the selected Mac. You can cancel at the preview without creating a directory or changing Git.
+
+1. Pick a folder or name a new one inside an allowed workspace. By default the Mac offers `Projects` and creates it on confirmation if needed.
+2. Check the preview and confirm on the phone. A preview is valid on that device for ten minutes. Request a fresh one if the Mac restarts, the folder changes or permissions change.
+3. Continue in the new project chat. You can type “Przygotuj plan” without repeating the project name. Launch still requires a separate plan review and approval.
+
+Nestra reuses existing Git history and opens an existing registration for the same folder. If the folder needs Git, the Mac initializes it and creates an **empty first commit**. It preserves staged changes and leaves your files untouched. Only files committed to Git are available in a mission's separate worktree. Review and commit any existing files you want to include. Setup never pushes code or starts a mission.
+
+Requires a v0.24 or newer Mac host and the `read`, `chat`, `code_read` and `decide` scopes. The picker shows up to 250 child folders per level. It skips hidden folders, symbolic links and common build directories, and stops at repository boundaries. Select a folder inside a workspace, not the workspace itself. Linked Git worktrees and bare repositories are unsupported. See [host configuration](../../README.md#v024--add-a-mac-project-from-iphone) for custom workspaces.
+
 ## Features
 - **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
 - **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
