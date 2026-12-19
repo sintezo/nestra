@@ -179,7 +179,7 @@ def _extract_code_search_terms(query: str) -> list[str]:
 
 _POLISH_MARKERS = (
     " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
-    " zarzadzaj ", " udostepnionymi ", " cofnij ", " udostepnianie ",
+    " na macu ", " przegladaj ", " wybierz ", " zarzadzaj ", " udostepnionymi ", " cofnij ", " udostepnianie ",
     " udostepnij ", " udostepnione ", " przestan ", " udostepniac ", " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
@@ -2395,7 +2395,10 @@ class ChatAndDraftStore:
 
                 preserve_choice = routed_action in _READ_ACTIONS or routed_action == "shared_folders"
                 if routed_action == "shared_folders":
-                    if allow_project_setup:
+                    if allow_project_setup and shared_request["action"] == "browse":
+                        clean_reply = ("Wybierz katalog na Macu. Udostępnisz go dopiero po potwierdzeniu."
+                                       if use_pl else "Choose a folder on your Mac. Sharing requires confirmation.")
+                    elif allow_project_setup:
                         clean_reply = ("Otwieram udostępnione katalogi na tym Macu. Zmiany wymagają potwierdzenia."
                                        if use_pl else "Opening shared folders on this Mac. Changes require confirmation.")
                     else:

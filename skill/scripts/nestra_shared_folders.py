@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
 import stat
+import subprocess
+import sys
+import threading
 import time
 import unicodedata
 from contextlib import contextmanager
@@ -100,11 +104,52 @@ class Change:
     applied: bool = False
 
 
+# An AppKit panel in a short-lived process keeps the HTTP server independent
+# of the GUI event loop. The script is static. No request values enter it.
+_PANEL = """
+ObjC.import('AppKit')
+function run() {
+    const app = $.NSApplication.sharedApplication
+    app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+    const panel = $.NSOpenPanel.openPanel
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.canCreateDirectories = false
+    panel.resolvesAliases = false
+    panel.message = 'Choose a parent folder for projects. Review sharing in Nestra after choosing.'
+    panel.prompt = 'Choose Folder'
+    app.activateIgnoringOtherApps(true)
+    return JSON.stringify(panel.runModal === $.NSModalResponseOK ? ObjC.unwrap(panel.URL.path) : null)
+}
+"""
+
+
+def _choose_directory() -> Path | None:
+    if sys.platform != "darwin":
+        raise SetupError("picker_unavailable", 503)
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _PANEL],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=180, check=True)
+        value = json.loads(result.stdout)
+        if value is None:
+            return None
+        if isinstance(value, str) and value.startswith("/") and "\x00" not in value:
+            return Path(value)
+    except subprocess.TimeoutExpired:
+        raise SetupError("picker_timeout", 408) from None
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    raise SetupError("picker_unavailable", 503)
+
+
 class SharedFolders:
     """Mac policy is the ceiling. Only an unconfigured Mac accepts custom locations."""
 
     def __init__(self, registry: ng.ProjectRegistry):
         self.registry = registry
+        self._picker_lock = threading.Lock()
         self.file = registry.auth_dir / "shared_folders.json"
         self.tickets: dict[str, Change] = {}
         self.home = Path.home().resolve()
@@ -230,6 +275,98 @@ class SharedFolders:
         x, y = _key(str(a)), _key(str(b))
         return _key(a.name) == _key(b.name) or x == y or x.startswith(y + "/") or y.startswith(x + "/")
 
+    def _browser_folder(self, location: str) -> Folder:
+        if location == "~":
+            return Folder(self.home, location)
+        if location == "/Volumes":
+            return Folder(Path("/Volumes"), location)
+        if location.startswith("/Volumes/") and location.count("/") == 2:
+            mount = Path("/Volumes") / _component(location[9:])
+            if mount.is_symlink() or not os.path.ismount(mount):
+                raise SetupError("folder_unavailable", 409)
+            return Folder(mount, location)
+        if not location.startswith(("~/", "/Volumes/")):
+            raise SetupError("invalid_folder")
+        folder = self._custom(location)
+        if any(part.casefold().endswith((".photoslibrary", ".photolibrary", ".sparsebundle", ".backupbundle"))
+               for part in location.split("/")):
+            raise SetupError("restricted_folder", 403)
+        return folder
+
+    def browse(self, location: str, offset: int = 0) -> dict[str, Any]:
+        """Read a single level. Only return logical names, never file paths or contents."""
+        if self.default_root is None:
+            raise SetupError("restricted_folder", 403)
+        if (not isinstance(location, str) or len(location) > 1024
+                or type(offset) is not int or offset < 0):
+            raise SetupError("invalid_folder")
+        if not location:
+            return dict(location="", parent=None, can_share=False, reason=None, next_offset=None,
+                        folders=[dict(name="Home", location="~"), dict(name="Volumes", location="/Volumes")])
+
+        folder = self._browser_folder(location)
+        top = location in ("~", "/Volumes")
+        volume = location.startswith("/Volumes/") and location.count("/") == 2
+        parent = "" if top else location.rsplit("/", 1)[0]
+        rows = []
+        # Avoid holding the registry lock across filesystem access or a slow external disk.
+        try:
+            with self.open(folder, folder.path) as fd:
+                if not top and not volume and _repository(fd):
+                    raise SetupError("unsafe_repository", 409)
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+                                continue
+                            child = location + "/" + _component(entry.name)
+                            if len(child) > 1024:
+                                continue
+                            self._browser_folder(child)
+                        except (OSError, SetupError):
+                            continue
+                        rows.append(dict(name=entry.name, location=child))
+        except FileNotFoundError:
+            if location != "/Volumes":
+                raise SetupError("folder_not_found", 404) from None
+        except OSError:
+            raise SetupError("folder_unavailable", 409) from None
+        rows.sort(key=lambda row: (_key(row["name"]), row["name"]))
+        reason = None
+        if not top and not volume:
+            with self.registry._locked():
+                _, active = self.active()
+                try:
+                    self._check_add(folder, active)
+                except SetupError as exc:
+                    reason = exc.code
+        end = offset + 100
+        return dict(location=location, parent=parent, can_share=not (top or volume or reason),
+                    reason=reason, folders=rows[offset:end], next_offset=end if end < len(rows) else None)
+
+    def choose(self, owner: tuple[str, int, int]) -> dict[str, Any]:
+        """Called only by the authenticated local Mac UI. Selection never applies a share."""
+        if self.default_root is None:
+            raise SetupError("restricted_folder", 403)
+        if not self._picker_lock.acquire(blocking=False):
+            raise SetupError("picker_busy", 409)
+        try:
+            selected = _choose_directory()
+        finally:
+            self._picker_lock.release()
+        if selected is None:
+            return {"cancelled": True}
+        if selected == self.home or ".." in selected.parts:
+            raise SetupError("restricted_folder", 403)
+        if self.home in selected.parents:
+            location = "~/" + str(selected.relative_to(self.home))
+        elif Path("/Volumes") in selected.parents:
+            location = str(selected)
+        else:
+            raise SetupError("restricted_folder", 403)
+        self._browser_folder(location)
+        return self.preview(owner, "add", location)
+
     def _resolve(self, action: str, target: str, folders: dict[str, Folder]) -> Folder:
         if not isinstance(target, str) or not target or len(target) > 1024:
             raise SetupError("invalid_folder")
@@ -246,7 +383,11 @@ class SharedFolders:
         folder = next((f for f in self.base.values() if target in (f.name, f.location)), None)
         if not folder:
             folder = self._custom(target)
-        if folder in folders.values() or any(f.path == folder.path for f in folders.values()):
+        self._check_add(folder, folders)
+        return Folder(folder.path, folder.location, self._inspect(folder))
+
+    def _check_add(self, folder: Folder, folders: dict[str, Folder]) -> None:
+        if any(f.path == folder.path for f in folders.values()):
             raise SetupError("already_shared", 409)
         if folder.name not in self.base:
             if len(folders) >= 64:
@@ -255,7 +396,6 @@ class SharedFolders:
                 raise SetupError("folder_conflict", 409)
         elif self.base[folder.name].path != folder.path:
             raise SetupError("folder_conflict", 409)
-        return Folder(folder.path, folder.location, self._inspect(folder))
 
     def preview(self, owner: tuple[str, int, int], action: str, target: str) -> dict[str, Any]:
         with self.registry._locked():
@@ -306,6 +446,9 @@ class SharedFolders:
 def parse_shared_request(message: str) -> dict[str, str] | None:
     """Only direct owner commands can open the sheet. No chat command can confirm."""
     text = re.sub(r"^(?:prosz[eę]|please)[, ]+", "", message.strip(), flags=re.I).rstrip(".!")
+    if re.fullmatch(r"(?:(?:poka[zż]|przegl[aą]daj|otw[oó]rz|wybierz) (?:folder(?:y)?|katalogi?)(?: na Macu| Maca)|"
+                    r"(?:browse|show|choose|pick|select|open) (?:a |the |my )?(?:Mac folders?|folders? on (?:my |the )?Mac))", text, re.I):
+        return dict(action="browse", target="")
     if re.fullmatch(r"(?:(?:show|list|manage|open) (?:my )?shared folders|"
                     r"(?:poka[zż]|otw[oó]rz) udost[eę]pnione (?:katalogi|foldery)|"
                     r"zarz[aą]dzaj udost[eę]pnionymi (?:katalogami|folderami))", text, re.I):

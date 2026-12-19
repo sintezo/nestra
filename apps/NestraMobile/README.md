@@ -34,7 +34,9 @@ Requires a v0.24 or newer Mac host and the `read`, `chat`, `code_read` and `deci
 
 ### Shared folders
 
-With a v0.24.1 host, open **Macs → your Mac → Shared Folders**. Pick a suggestion or enter an existing location such as `~/Work` or `/Volumes/SSD/Clients`. Confirm with Face ID, then select a child folder in New Project. A Mac with an explicit workspace policy allows changes only within the configured list.
+With a v0.25.0 host, type **“Wybierz folder na Macu”** or **“Browse Mac folders”** in chat. Navigate Home or a mounted volume, select the parent of the projects you want, then review and confirm with Face ID. You can also open the browser from **Shared Folders** or the project picker’s **Manage Shared Folders** button. Browsing only requests folder names and never changes sharing. With explicit `NESTRA_MOBILE_PROJECT_ROOTS`, only configured choices are available.
+
+For suggestions or manual entry with v0.24.1 and later, open **Macs → your Mac → Shared Folders**. Pick a suggestion or enter an existing location such as `~/Work` or `/Volumes/SSD/Clients`. Confirm with Face ID, then select a child folder in New Project. A Mac with an explicit workspace policy allows changes only within the configured list.
 
 In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/Work”** or **“Przestań udostępniać folder Work”**. You can cancel before confirmation. Changes apply to all owner devices on the Mac. Stopping sharing keeps your files and existing project access intact.
 
@@ -84,8 +86,9 @@ retrieves a saved idea in the same chat. Neither step uses an action button.
 Journey 7 (`--journeys project_setup`) creates a folder, connects an existing one,
 cancels and reopens a Polish chat request, then drafts a plan in the new chat.
 Journey 8 (`--journeys shared_folders`) manages workspaces from the Mac settings and chat.
+Journey 9 (`--journeys folder_browser`) covers browsing, confirmation and project selection without entering a path.
 Only the debug simulator uses a simulated biometric confirmation for setup.
-The tests leave mission approvals untouched. Inspect the sixteen storyboard PNGs,
+The tests leave mission approvals untouched. Inspect the eighteen storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
