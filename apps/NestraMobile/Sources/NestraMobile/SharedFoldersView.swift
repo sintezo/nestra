@@ -814,6 +814,7 @@ struct SharedFoldersView: View {
         requestGeneration += 1
         activeTask?.cancel()
         activeTask = nil
+        isLoading = false
         previewContext = nil
         errorState = nil
         isStalePreview = false

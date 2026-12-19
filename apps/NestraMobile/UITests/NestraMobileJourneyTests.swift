@@ -483,6 +483,17 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(workSuggestion)
         XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
 
+        // Cancel a delayed refresh after the host expires the second preview.
+        tapReachable(workSuggestion)
+        ready(confirm).tap()
+        tapReachable(button(containing: "Refresh Preview"))
+        XCTAssertTrue(app.staticTexts["Refreshing preview…"].waitForExistence(timeout: 2))
+        ready(app.buttons["shared-folders-cancel-button"]).tap()
+        ready(workSuggestion)
+        XCTAssertTrue(app.buttons["shared-folders-refresh-button"].isEnabled)
+        XCTAssertTrue(app.buttons["shared-folder-remove-Projects"].isEnabled)
+        XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
+
         // 3. Confirm sharing Work with Face ID.
         tapReachable(workSuggestion)
         ensureVisible(confirm)

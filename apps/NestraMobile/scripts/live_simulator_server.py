@@ -334,6 +334,26 @@ def serve(root: Path, journey: bool = False) -> int:
                 return original_chat(handler, path, tail)
 
             stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "_handle_chat_threads", flaky_chat))
+            # Each synthetic phone cancels its first preview, then encounters
+            # an expired ticket and cancels the refresh while it is in flight.
+            import nestra_shared_folders
+            original_preview = nestra_shared_folders.SharedFolders.preview
+            work_previews = {}
+
+            def delayed_preview(service, owner, action, target):
+                result = original_preview(service, owner, action, target)
+                if action == "add" and target == "~/Work":
+                    with lock:
+                        count = work_previews.get(owner, 0) + 1
+                        work_previews[owner] = count
+                    if count == 2:
+                        with service.registry._locked():
+                            service.tickets[result["ticket"]].expires = 0
+                    elif count == 3:
+                        time.sleep(4)  # No registry lock held during simulated latency.
+                return result
+
+            stack.enter_context(patch.object(nestra_shared_folders.SharedFolders, "preview", delayed_preview))
             journey_runner = make_journey_runner()
             orig_adapter_init = nestra_chat.HostLLMAdapter.__init__
 
@@ -530,6 +550,8 @@ def check_journey_turns(root: Path) -> None:
     if shared_count:
         if not (root / "Work" / "Sample").is_dir():
             sys.exit("Stopping folder sharing must never delete folders or files on the Mac.")
+        if requests.count([409, "/api/v1/shared-folders/apply"]) != shared_count:
+            sys.exit("Expected one expired shared-folder confirmation per journey.")
         if requests.count([200, "/api/v1/shared-folders/apply"]) != 2 * shared_count:
             sys.exit(
                 f"Expected exactly two shared-folder confirmations (add + remove) per journey "
