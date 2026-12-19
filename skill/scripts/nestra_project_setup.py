@@ -185,7 +185,13 @@ class ProjectSetup:
         try:
             with self.registry._locked():
                 _, roots = self.shared.active()
-                return next(iter(roots)) if len(roots) == 1 else ""
+                if len(roots) == 1:
+                    folder = next(iter(roots.values()))
+                    if folder.path == self.default_root and (folder.path.is_symlink() or
+                                                            (folder.path.exists() and not folder.path.is_dir())):
+                        return ""
+                    return folder.name
+                return ""
         except (OSError, ValueError, RuntimeError, SetupError):
             return ""
 

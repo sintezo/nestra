@@ -112,19 +112,25 @@ class SharedFolders:
         self.default_root = self.home / "Projects" if configured is None else None
         self.policy = hashlib.sha256(repr((self.home, configured)).encode()).hexdigest()
         self.base: dict[str, Folder] = {}
-        paths = ([self.default_root] if configured is None else
-                 [Path(p).expanduser() for p in configured.split(os.pathsep) if p])
-        for path in paths:
-            if (not path.is_absolute() or path in (Path("/"), self.home) or ".." in path.parts
-                    or any(part.startswith(".") for part in path.parts)):
+        # Reserve the default alias even while the location is unavailable.
+        # Removing a file or symlink must not change the stored policy on restart.
+        if self.default_root is not None:
+            self.base["Projects"] = Folder(self.default_root, "~/Projects")
+            return
+        for item in configured.split(os.pathsep):
+            if not item:
                 continue
             try:
-                name = _component(path.name)
+                path = Path(item).expanduser()
+                if not path.is_absolute() or ".." in path.parts or any(p.startswith(".") for p in path.parts):
+                    continue
                 na.reject_symlink_chain(path, label="workspace")
-            except (OSError, ValueError, SetupError):
+                path = path.resolve(strict=True)  # includes the system /tmp and /var aliases
+                name = _component(path.name)
+                if path != self.home and path.is_dir() and name not in self.base:
+                    self.base[name] = Folder(path, "@" + name)
+            except (OSError, ValueError, RuntimeError, SetupError):
                 continue
-            if (path.is_dir() or (path == self.default_root and not path.exists())) and name not in self.base:
-                self.base[name] = Folder(path, "~/Projects" if configured is None else "@" + name)
 
     def _custom(self, target: str) -> Folder:
         if self.default_root is None:
@@ -139,7 +145,7 @@ class SharedFolders:
         parts = [_component(part) for part in relative.split("/")]
         if len(parts) > 16 or (parent != self.home and len(parts) < 2):
             raise SetupError("invalid_folder")
-        if _key(parts[0]) in {"library", "applications", "system", "bin", "private", "users"}:
+        if parent == self.home and _key(parts[0]) in {"library", "applications", "system", "bin", "private", "users"}:
             raise SetupError("restricted_folder", 403)
         path = parent.joinpath(*parts)
         return Folder(path, "~/" + relative if parent == self.home else str(path))
@@ -165,8 +171,11 @@ class SharedFolders:
         return state["revision"], folders
 
     def open(self, folder: Folder, path: Path):
-        boundary = folder.path if folder.location.startswith("@") else self.home
-        if folder.location.startswith("/Volumes/"):
+        # Keep the existing default usable on Macs that track home dotfiles in Git.
+        boundary = folder.path
+        if folder.location.startswith("~/"):
+            boundary = self.home / folder.path.relative_to(self.home).parts[0]
+        elif folder.location.startswith("/Volumes/"):
             boundary = Path(*folder.path.parts[:3])
             if not os.path.ismount(boundary):
                 raise SetupError("folder_unavailable", 409)
@@ -224,11 +233,12 @@ class SharedFolders:
     def _resolve(self, action: str, target: str, folders: dict[str, Folder]) -> Folder:
         if not isinstance(target, str) or not target or len(target) > 1024:
             raise SetupError("invalid_folder")
+        target = target.rstrip("/") or "/"
         if action == "remove":
             if target in folders:
                 return folders[target]
             for folder in folders.values():
-                if target == folder.location:
+                if target == folder.location or "~/" + target == folder.location:
                     return folder
             raise SetupError("not_shared", 409)
         if action != "add":
@@ -276,7 +286,7 @@ class SharedFolders:
                     current = self._resolve("add", folder.location, folders)
                 except SetupError:
                     raise SetupError("stale_preview", 409) from None
-                if current != folder:
+                if current != folder or (folder.name not in self.base and folder.pin is None):
                     raise SetupError("stale_preview", 409)
                 folders[folder.name] = self.base.get(folder.name, folder)
             else:
@@ -302,6 +312,8 @@ def parse_shared_request(message: str) -> dict[str, str] | None:
         return dict(action="list", target="")
     if "?" in text or "\n" in text:
         return None
+    text = re.sub(r"^dodaj (?:folder|katalog) (.+?) do udost[eę]pnionych(?: (?:katalog[oó]w|folder[oó]w))?$",
+                  r"udostępnij folder \1", text, flags=re.I)
     patterns = (
         ("remove", r"(?:(?:stop sharing|unshare) (?:the )?folder|"
                    r"przesta[nń] udost[eę]pnia[cć] (?:folder|katalog)|"
@@ -313,6 +325,7 @@ def parse_shared_request(message: str) -> dict[str, str] | None:
         match = re.fullmatch(pattern + r"(?:\s+(.+))?", text, re.I)
         if match:
             target = (match[1] or "").strip().strip('"“”„\'')
+            target = target.rstrip("/")
             if target:
                 try:
                     relative = re.sub(r"^(?:~/|/Volumes/)", "", target)

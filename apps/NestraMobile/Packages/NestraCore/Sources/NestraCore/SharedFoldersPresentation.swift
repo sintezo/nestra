@@ -83,8 +83,8 @@ public enum SharedFoldersPresentation {
 
     public static func overviewSubtitle(polish: Bool) -> String {
         polish
-            ? "Wybierz katalogi na Macu, których podfoldery mogą być projektami. Zmiany dotyczą wszystkich Twoich urządzeń na tym Macu, a zatrzymanie udostępniania nie usuwa plików ani istniejących projektów."
-            : "Choose which folders on your Mac can hold projects. Changes apply to all your devices paired with this Mac, and stopping sharing never deletes files or removes existing projects."
+            ? "Wybierz, gdzie można tworzyć i dodawać projekty. Lista jest wspólna dla urządzeń z uprawnieniami właściciela na tym Macu. Wyłączenie udostępniania zachowuje pliki i projekty."
+            : "Choose where to add or create projects. All devices with owner access to this Mac share this list. Stopping sharing keeps your files and existing projects intact."
     }
 
     public static func unsupportedHostMessage(polish: Bool) -> String {
@@ -98,8 +98,8 @@ public enum SharedFoldersPresentation {
         polish: Bool
     ) -> SharedFoldersPreviewPresentation {
         let globalNote = polish
-            ? "Ta zmiana dotyczy wszystkich Twoich urządzeń sparowanych z tym Maciem."
-            : "This change applies to all your devices paired with this Mac."
+            ? "Zmiana obejmie wszystkie urządzenia z uprawnieniami właściciela na tym Macu."
+            : "This change applies to all devices with owner access to this Mac."
 
         let unavailableTitle = !preview.available
             ? (polish ? "Katalog jest obecnie niedostępny na Macu" : "Folder is currently unavailable on your Mac")
@@ -115,15 +115,15 @@ public enum SharedFoldersPresentation {
             return SharedFoldersPreviewPresentation(
                 badgeTitle: polish ? "Udostępnij katalog" : "Share folder",
                 summary: polish
-                    ? "Nestra udostępni ten katalog jako źródło projektów na Twoim Macu."
-                    : "Nestra will make this folder available as a workspace source on your Mac.",
+                    ? "Ten katalog pojawi się na liście przy dodawaniu projektu."
+                    : "This folder will appear in the project picker.",
                 globalNote: globalNote,
                 impactNote: polish
                     ? "Jako projekty można otwierać lub tworzyć wyłącznie podfoldery wewnątrz tego katalogu."
                     : "Only subfolders inside this folder can be opened or created as projects.",
                 unavailableWarningTitle: unavailableTitle,
                 unavailableWarningBody: unavailableBody,
-                confirmButtonTitle: polish ? "Udostępnij katalog z Face ID" : "Share Folder with Face ID",
+                confirmButtonTitle: polish ? "Udostępnij katalog • Face ID" : "Share Folder with Face ID",
                 tone: preview.available ? .info : .warning
             )
         case .remove:
@@ -132,24 +132,24 @@ public enum SharedFoldersPresentation {
                 : nil
             let lastBody = preview.removesLastFolder
                 ? (polish
-                    ? "Po jego usunięciu nie będziesz mógł przeglądać ani tworzyć nowych projektów z telefonu, dopóki ponownie nie udostępnisz katalogu. Istniejące projekty i pliki na Macu pozostaną nietknięte."
-                    : "After stopping it, you won’t be able to browse or create new projects from your phone until you share a folder again. Existing projects and files on your Mac stay untouched.")
+                    ? "Aby znów dodawać projekty z telefonu, trzeba będzie udostępnić co najmniej jeden katalog."
+                    : "You’ll need to share a folder again before you can add or create projects from your phone.")
                 : nil
 
             return SharedFoldersPreviewPresentation(
                 badgeTitle: polish ? "Przestań udostępniać" : "Stop sharing",
                 summary: polish
-                    ? "Ten katalog zniknie z listy dostępnych źródeł przy wyborze nowych projektów."
+                    ? "Ten katalog zniknie z listy przy dodawaniu projektu."
                     : "This folder will no longer appear when browsing or creating new projects.",
                 globalNote: globalNote,
                 impactNote: polish
-                    ? "Żadne pliki na Macu nie zostaną usunięte, a istniejące dodane projekty pozostaną dostępne."
+                    ? "Pliki na Macu pozostaną bez zmian. Nadal masz dostęp do wcześniej dodanych projektów."
                     : "No files on your Mac will be deleted, and existing registered projects will stay connected.",
                 lastShareWarningTitle: lastTitle,
                 lastShareWarningBody: lastBody,
                 unavailableWarningTitle: unavailableTitle,
                 unavailableWarningBody: unavailableBody,
-                confirmButtonTitle: polish ? "Przestań udostępniać z Face ID" : "Stop Sharing with Face ID",
+                confirmButtonTitle: polish ? "Wyłącz udostępnianie • Face ID" : "Stop Sharing with Face ID",
                 tone: .warning
             )
         }

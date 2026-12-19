@@ -179,6 +179,7 @@ def _extract_code_search_terms(query: str) -> list[str]:
 
 _POLISH_MARKERS = (
     " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
+    " zarzadzaj ", " udostepnionymi ", " cofnij ", " udostepnianie ",
     " udostepnij ", " udostepnione ", " przestan ", " udostepniac ", " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
