@@ -272,7 +272,11 @@ final class SharedFoldersTests: XCTestCase {
     @MainActor
     func testSharedFoldersEndToEndAPIStateBiometricsScopesAndCapabilities() async throws {
         let serverScript = #"""
-        import http.server, json
+        import http.server, json, threading
+
+        applying = threading.Event()
+        refreshed = threading.Event()
+        first_node_request = True
 
         state = {
             "folders": [{"name": "Projects", "location": "~/Projects", "available": True}],
@@ -312,19 +316,25 @@ final class SharedFoldersTests: XCTestCase {
             def do_GET(self):
                 if not self.require_auth(): return
                 if self.path == "/api/v1/node":
+                    global first_node_request
+                    if not first_node_request and not applying.wait(5):
+                        return self.reply(500, {"error": "missing_apply"})
+                    first_node_request = False
                     return self.reply(200, {
                         "node_id": "mac-sf",
                         "version": "0.24.1",
                         "capabilities": state["capabilities"],
                         "device_id": "phone-1",
                         "role": "owner",
-                        "scopes": ["read", "code_read", "chat", "decide"],
-                        "permissions_revision": 1,
+                        "scopes": ["read"] if applying.is_set() else ["read", "code_read", "chat", "decide"],
+                        "permissions_revision": 2 if applying.is_set() else 1,
                         "credential_generation": 1,
                     })
                 if self.path == "/api/v1/projects":
                     return self.reply(200, {"node_id": "mac-sf", "projects": []})
                 if self.path == "/api/v1/runs":
+                    if applying.is_set():
+                        refreshed.set()
                     return self.reply(200, {"node_id": "mac-sf", "runs": []})
                 if self.path == "/api/v1/inbox":
                     return self.reply(200, {"node_id": "mac-sf", "items": []})
@@ -402,6 +412,11 @@ final class SharedFoldersTests: XCTestCase {
 
                 if self.path == "/api/v1/shared-folders/apply":
                     ticket = body.get("ticket", "")
+                    if ticket == "tkt-delayed":
+                        applying.set()
+                        if not refreshed.wait(5):
+                            return self.reply(500, {"error": "missing_refresh"})
+                        return self.reply(200, self.list_payload())
                     if ticket == "tkt-stale":
                         return self.reply(409, {"error": "stale_preview"})
                     if ticket == "tkt-add-work":
@@ -643,6 +658,20 @@ final class SharedFoldersTests: XCTestCase {
             XCTAssertEqual(error, .forbidden("insufficient_scope"))
         }
         XCTAssertEqual(gate.callCount, callsBeforeScopeCheck)
+
+        // A late response cannot repopulate the list after losing owner permissions.
+        let delayed = SharedFolderPreview(
+            nodeId: ownerNode.id, ticket: "tkt-delayed", action: .add, name: "Work",
+            location: "~/Work", available: true, remaining: 2
+        )
+        async let pending = coordinator.applySharedFolderChange(on: ownerNode, preview: delayed)
+        await coordinator.refreshNode(ownerNode)
+        do {
+            _ = try await pending
+            XCTFail("Expected stale response to be discarded")
+        } catch is CancellationError {}
+        XCTAssertEqual(coordinator.currentNode(for: ownerNode)?.canManageSharedFolders, false)
+        XCTAssertNil(coordinator.sharedFoldersByNode[ownerNode.id])
     }
 
     @MainActor

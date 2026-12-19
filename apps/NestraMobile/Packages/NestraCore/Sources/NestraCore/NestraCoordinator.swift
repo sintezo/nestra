@@ -317,7 +317,6 @@ public final class NestraCoordinator {
         if !retainAllowed || !node.hasScope("read") {
             runsByNode[node.id] = nil
             projectsByNode[node.id] = nil
-            sharedFoldersByNode[node.id] = nil
             ideasByProject = ideasByProject.filter { !$0.key.hasPrefix(prefix) }
             ideaCaptureMutedByProject = ideaCaptureMutedByProject.filter { !$0.key.hasPrefix(prefix) }
             ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
@@ -1098,14 +1097,15 @@ public final class NestraCoordinator {
         }
         try await biometricGate.authorize(reason: reason)
 
-        guard let postAuth = currentNode(for: live), isCurrent(postAuth), postAuth.canManageSharedFolders else {
+        guard currentNode(for: live) == live, isCurrent(live) else {
             throw NestraError.permissionsChanged
         }
-        let response = try await client(for: postAuth).applySharedFolderChange(ticket: preview.ticket)
-        guard let postApply = currentNode(for: postAuth), isCurrent(postApply) else {
+        let response = try await client(for: live).applySharedFolderChange(ticket: preview.ticket)
+        // A permission refresh can purge this list while the request is in flight.
+        guard currentNode(for: live) == live, isCurrent(live) else {
             throw CancellationError()
         }
-        sharedFoldersByNode[postApply.id] = response
+        sharedFoldersByNode[live.id] = response
         return response
     }
 
