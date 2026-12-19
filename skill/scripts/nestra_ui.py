@@ -1829,10 +1829,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #shared-folders-content { display:grid; gap:12px; margin-top:20px }
   #shared-folders-content .actions { margin-top:8px; flex-wrap:wrap }
   #shared-folders-status:not(:empty) { margin-top:16px; font-size:14px }
-  .folder-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:12px 0; border-top:1px solid var(--line) }
-  .folder-row svg { color:var(--green); width:21px; height:21px }
-  .folder-row div { flex:1 1 135px; min-width:0 }
-  .folder-row small { display:block; color:var(--muted); white-space:pre-wrap }
+  .shared-folder-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:12px 0; border-top:1px solid var(--line) }
+  .shared-folder-row svg { color:var(--green); width:21px; height:21px }
+  .shared-folder-row div { flex:1 1 135px; min-width:0 }
+  .shared-folder-row small { display:block; color:var(--muted); white-space:pre-wrap }
   #approve-modal [hidden] { display:none }
   #approve-modal fieldset { border:none; margin:0; padding:0; min-width:0 }
   #approve-modal .plain { margin-right:auto }
@@ -3222,11 +3222,17 @@ function initSharedFolders() {
     const refresh = folderAction("Refresh", () => sharedFolderRequest("list"));
     if (!foldersList) { foldersBody.append(refresh); return; }
     const {folders, suggestions, custom_allowed} = foldersList;
-    const rows = [...folders, ...(custom_allowed ? [] : suggestions.filter(f => f.available))];
+    const note = text => {
+      const line = document.createElement("div");
+      line.textContent = text;
+      foldersBody.append(line);
+    };
+    if (!folders.length) note("No folders are shared.");
+    const rows = [...folders, ...suggestions.filter(f => f.available && (!custom_allowed || f.location === "~/Projects"))];
     for (const entry of rows) {
       const active = folders.includes(entry);
       const row = document.createElement("div");
-      row.className = "folder-row";
+      row.className = "shared-folder-row";
       const label = active ? "Stop sharing" : "Share…";
       const action = folderAction(label, () => sharedFolderRequest("preview", {
         action: active ? "remove" : "add", target: active ? entry.name : entry.location
@@ -3237,13 +3243,12 @@ function initSharedFolders() {
       row.append(action);
       foldersBody.append(row);
     }
-    if (!folders.length) foldersBody.append("No folders are shared.");
     const controls = document.createElement("div");
     controls.className = "actions";
     if (custom_allowed) {
       controls.append(folderAction("Choose folder…", () => sharedFolderRequest("choose"), true));
     } else {
-      foldersBody.append("Folder choices are managed on this Mac.");
+      note("Folder choices are managed on this Mac.");
     }
     controls.append(refresh);
     foldersBody.append(controls);
@@ -3254,7 +3259,7 @@ function initSharedFolders() {
     const note = add ? "Devices with project setup access can browse this folder and create projects inside it."
       : (change.remaining === 0 ? "This is the last shared folder. " : "") +
         "Existing projects and files will stay on this Mac.";
-    foldersBody.innerHTML = '<h3>' + title + '</h3><div class="folder-row">' + icon("folder") +
+    foldersBody.innerHTML = '<h3>' + title + '</h3><div class="shared-folder-row">' + icon("folder") +
       '<div><strong>' + esc(change.name) + '</strong><small>' + esc(change.location) +
       '</small></div></div><p>' + note + '</p>';
     const controls = document.createElement("div");
@@ -3281,7 +3286,9 @@ function initSharedFolders() {
         if (route === "apply") foldersStatus.textContent = "Shared folders updated on this Mac.";
       }
     } catch (error) {
-      if (route === "apply" || route === "list") foldersList = null;
+      if (route === "apply" || route === "list" || ["already_shared", "not_shared", "folder_conflict"].includes(error.message)) {
+        foldersList = null;
+      }
       renderFolders();
       foldersStatus.textContent = Object.hasOwn(folderErrors, error.message) ? folderErrors[error.message]
         : "Couldn’t verify sharing on this Mac. Refresh the list to check its current state.";

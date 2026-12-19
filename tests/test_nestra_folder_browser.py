@@ -81,6 +81,38 @@ class FolderBrowserTests(unittest.TestCase):
         for value in ("~/Work", "~/Work/src"):
             self.assertEqual(self.browse(value, 409)["error"], "unsafe_repository")
 
+    def test_protected_packages_are_excluded_from_all_selection_methods(self):
+        for suffix in ("photoslibrary", "photolibrary", "SPARSEBUNDLE", "backupbundle"):
+            package = self.root / ("Archive." + suffix)
+            (package / "Contents").mkdir(parents=True)
+            location = "~/Projects/" + package.name
+            for value in (location, location + "/Contents"):
+                self.browse(value, 403)
+                self.assertEqual(self.change(value, expected=403)["error"], "restricted_folder")
+                self.post("browse", {"folder": value[2:]}, 403)
+            with patch.object(shared, "_choose_directory", return_value=package):
+                self.local(expected=403)
+            self.post("preview", {"mode": "existing", "folder": location[2:], "name": ""}, 403)
+        self.assertFalse(self.post("browse", {"folder": "Projects"})["folders"])
+        self.assertFalse(self.service.file.exists())
+
+    def test_old_package_share_can_only_be_removed(self):
+        package = self.home / "Old.photoslibrary"
+        contents = package / "Contents"
+        contents.mkdir(parents=True)
+        st = contents.stat()
+        shared.na._atomic_write_json_0600(self.service.file, {
+            "version": 1, "policy": self.service.policy, "disabled": [], "revision": "old",
+            "extra": {"~/Old.photoslibrary/Contents": [st.st_dev, st.st_ino]},
+        })
+        self.assertEqual(self.roots(), ["Projects"])
+        self.assertFalse(next(f for f in self.api()["folders"] if f["name"] == "Contents")["available"])
+        self.post("browse", {"folder": "Contents"}, 403)
+        self.commit(self.change("Contents", "remove"))
+        self.assertTrue(contents.is_dir())
+        self.assertEqual(self.api()["folders"][0]["name"], "Projects")
+        self.assertEqual(len(self.api()["folders"]), 1)
+
     def test_volume_root_is_navigation_only(self):
         # Map a synthetic drive into the same descriptor-based enumeration as a real mount.
         drive = self.home / "SSD"
@@ -177,7 +209,8 @@ class FolderBrowserTests(unittest.TestCase):
     def test_chat_navigation_is_non_mutating(self):
         tid = self.thread()
         for prompt in ("Browse Mac folders", "Choose a folder on my Mac", "Wybierz folder na Macu",
-                       "Pokaz foldery na Macu", "Przeglądaj katalogi na Macu"):
+                       "Pokaz foldery na Macu", "Przeglądaj katalogi na Macu", "Wybierz folder",
+                       "Browse folders", "Choose a folder"):
             reply = self.turn(tid, prompt)
             self.assertEqual(reply["shared_folders"], {"action": "browse", "target": ""})
             self.assertFalse(reply.get("project_setup"))
@@ -195,7 +228,7 @@ class FolderBrowserTests(unittest.TestCase):
         sample.mkdir()
         probe = r"""
 const assert = require("node:assert/strict");
-const [pw, url] = process.argv.slice(1);
+const [pw, url, policy] = process.argv.slice(1);
 (async () => {
   const browser = await require(pw).chromium.launch({headless:true});
   try {
@@ -208,9 +241,17 @@ const [pw, url] = process.argv.slice(1);
     assert.deepEqual(errors,[]);
     await page.click("#btn-shared-folders");
     const modal = page.locator("#shared-folders-modal");
+    if (policy === "empty") {
+      await modal.getByText("No folders are shared.", {exact:true}).waitFor();
+      await modal.getByText("Folder choices are managed on this Mac.", {exact:true}).waitFor();
+      assert.equal(await modal.getByText("Choose folder…").count(),0);
+      assert.equal(writes.length,0);
+      return;
+    }
     const click = name => modal.getByRole("button", {name, exact:true}).click();
     await click("Choose folder…");
     await modal.getByText("~/Work & Studio", {exact:true}).waitFor();
+    assert.equal(await modal.locator(".folder-row").count(),0);
     await click("Cancel");
     await click("Choose folder…");
     assert.equal(writes.length,0);
@@ -233,3 +274,7 @@ const [pw, url] = process.argv.slice(1);
             self.assertEqual(picker.call_count, 3)
         self.assertEqual(self.roots(), ["Projects"])
         self.assertTrue(sample.is_dir())
+        self.reload("")
+        proc = subprocess.run(["node", "-e", probe, playwright, self.origin, "empty"],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -21,6 +21,7 @@ import nestra_auth as na
 import nestra_gateway as ng
 
 _BLOCKED = {"node_modules", "__pycache__", "venv", "vendor", "target", "dist", "build", "deriveddata"}
+_PRIVATE_PACKAGES = (".photoslibrary", ".photolibrary", ".sparsebundle", ".backupbundle")
 _FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 _TTL = 600
 
@@ -31,13 +32,15 @@ class SetupError(Exception):
         super().__init__(code)
 
 
-def _component(value: Any, error: str = "invalid_folder") -> str:
+def _component(value: Any, error: str = "invalid_folder", *, stored: bool = False) -> str:
     if (not isinstance(value, str) or not value or value != value.strip()
             or value.startswith((".", "-", "~")) or value.endswith(".")
             or any(c in "/\\:" or unicodedata.category(c).startswith("C") for c in value)
             or len(value.encode()) > 180 or value.casefold() in _BLOCKED
             or value.casefold().endswith((".app", ".bundle", ".framework", ".xcodeproj", ".xcworkspace"))):
         raise SetupError(error)
+    if not stored and value.casefold().endswith(_PRIVATE_PACKAGES):
+        raise SetupError("restricted_folder", 403)
     return value
 
 
@@ -177,7 +180,7 @@ class SharedFolders:
             except (OSError, ValueError, RuntimeError, SetupError):
                 continue
 
-    def _custom(self, target: str) -> Folder:
+    def _custom(self, target: str, *, stored: bool = False) -> Folder:
         if self.default_root is None:
             raise SetupError("restricted_folder", 403)
         if target.startswith("/Volumes/"):
@@ -187,7 +190,7 @@ class SharedFolders:
         else:
             parent = self.home
             relative = target[2:] if target.startswith("~/") else target
-        parts = [_component(part) for part in relative.split("/")]
+        parts = [_component(part, stored=stored) for part in relative.split("/")]
         if len(parts) > 16 or (parent != self.home and len(parts) < 2):
             raise SetupError("invalid_folder")
         if parent == self.home and _key(parts[0]) in {"library", "applications", "system", "bin", "private", "users"}:
@@ -208,7 +211,9 @@ class SharedFolders:
             return self.policy, self.base.copy()
         folders = {k: v for k, v in self.base.items() if k not in state["disabled"]}
         for location, pin in state["extra"].items():
-            folder = self._custom(location)
+            # Older versions could store package locations. Keep these records
+            # removable, but never let them pass open() or a new preview.
+            folder = self._custom(location, stored=True)
             if (folder.name in folders or folder.location != location or not isinstance(pin, list)
                     or len(pin) != 2 or not all(type(n) is int for n in pin)):
                 raise SetupError("folder_unavailable", 409)
@@ -216,6 +221,8 @@ class SharedFolders:
         return state["revision"], folders
 
     def open(self, folder: Folder, path: Path):
+        if any(part.casefold().endswith(_PRIVATE_PACKAGES) for part in path.parts):
+            raise SetupError("restricted_folder", 403)
         # Keep the existing default usable on Macs that track home dotfiles in Git.
         boundary = folder.path
         if folder.location.startswith("~/"):
@@ -287,11 +294,7 @@ class SharedFolders:
             return Folder(mount, location)
         if not location.startswith(("~/", "/Volumes/")):
             raise SetupError("invalid_folder")
-        folder = self._custom(location)
-        if any(part.casefold().endswith((".photoslibrary", ".photolibrary", ".sparsebundle", ".backupbundle"))
-               for part in location.split("/")):
-            raise SetupError("restricted_folder", 403)
-        return folder
+        return self._custom(location)
 
     def browse(self, location: str, offset: int = 0) -> dict[str, Any]:
         """Read a single level. Only return logical names, never file paths or contents."""
@@ -446,8 +449,9 @@ class SharedFolders:
 def parse_shared_request(message: str) -> dict[str, str] | None:
     """Only direct owner commands can open the sheet. No chat command can confirm."""
     text = re.sub(r"^(?:prosz[eę]|please)[, ]+", "", message.strip(), flags=re.I).rstrip(".!")
-    if re.fullmatch(r"(?:(?:poka[zż]|przegl[aą]daj|otw[oó]rz|wybierz) (?:folder(?:y)?|katalogi?)(?: na Macu| Maca)|"
-                    r"(?:browse|show|choose|pick|select|open) (?:a |the |my )?(?:Mac folders?|folders? on (?:my |the )?Mac))", text, re.I):
+    if re.fullmatch(r"(?:(?:poka[zż]|przegl[aą]daj|otw[oó]rz|wybierz) (?:folder(?:y)?|katalogi?)(?: na Macu| Maca)?|"
+                    r"(?:browse|show|choose|pick|select|open) (?:a |the |my )?(?:Mac folders?|folders? on (?:my |the )?Mac)|"
+                    r"(?:browse folders|choose a folder|pick a folder))", text, re.I):
         return dict(action="browse", target="")
     if re.fullmatch(r"(?:(?:show|list|manage|open) (?:my )?shared folders|"
                     r"(?:poka[zż]|otw[oó]rz) udost[eę]pnione (?:katalogi|foldery)|"
