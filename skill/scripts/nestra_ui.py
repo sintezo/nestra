@@ -4910,6 +4910,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     intent=body.get("intent"),
                     action_id=body.get("action_id"),
                     allow_project_setup=bool(principal and all(principal.has_scope(s) for s in setup.SCOPES)),
+                    setup_default_folder=self.server.project_setup.chat_default,
                     targets=self.server.project_registry.chat_targets(),
                     resolve_project=self.server.project_registry.get,
                     project_id=project["project_id"] if project else None,

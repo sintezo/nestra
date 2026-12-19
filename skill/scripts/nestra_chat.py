@@ -176,19 +176,20 @@ def _extract_code_search_terms(query: str) -> list[str]:
     return scored[:5]
 
 
+_POLISH_MARKERS = (
+    " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
+    " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ",
+    " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
+    " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
+    " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
+)
+
+
 def _is_polish_text(text: str) -> bool:
     if any(ch in text for ch in "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"):
         return True
     low = f" {text.lower()} "
-    if any(
-        marker in low
-        for marker in (
-            " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
-            " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
-            " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
-            " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
-        )
-    ):
+    if any(marker in low for marker in _POLISH_MARKERS):
         return True
     return bool(re.match(r"^(tak|spoko|lecimy|dawaj|jasne|pewnie|zgoda|jedziemy)(\b|[\s,!?.]|$)", (text or "").strip(), re.IGNORECASE))
 
@@ -216,13 +217,7 @@ def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
     """Resolve thread-sticky language ('pl' or 'en') so short confirmations never flip an established thread."""
     has_diacritics = any(ch in (text or "") for ch in "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
     low = f" {(text or '').lower()} "
-    pl_markers = (
-        " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
-        " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
-        " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
-        " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
-    )
-    pl_hits = sum(1 for m in pl_markers if m in low)
+    pl_hits = sum(1 for m in _POLISH_MARKERS if m in low)
     if prior_lang == "en":
         # Stay sticky in English on bare short confirmations (e.g. "Tak", "OK"); switch only on clear Polish sentences.
         if has_diacritics or pl_hits >= 2:
@@ -310,7 +305,7 @@ def _owner_command(text: str) -> tuple[str | None, str]:
     if re.match(r"^(?:negocjuj|przenegocjuj|rozpocznij negocjacje|negotiate)\b", text, re.I) and "?" not in text:
         return "negotiate_and_plan", ""
     if re.match(r"^(?:proszę[, ]+|please )?(?:przygotuj|zrób|zrob|stwórz|stworz|rozpisz|popraw|zmień|zmien|"
-                r"zaktualizuj|draft|prepare|create|make|revise|update)\s+(?:(?:mi|ten|z tego|nowy|a|the|this|my) )*plan\b",
+                r"zaktualizuj|draft|prepare|create|make|revise|update)\s+(?:(?:mi|ten|z tego|nowy|a|the|this|my|new) )*(?:project )?plan\b",
                 text, re.I) and "?" not in text:
         return "draft_plan", ""
     return None, ""
@@ -1798,6 +1793,7 @@ class ChatAndDraftStore:
         intent: str | None = None,
         action_id: str | None = None,
         allow_project_setup: bool = False,
+        setup_default_folder: str = "Projects",
         targets: list[dict[str, str]] | None = None,
         resolve_project: Callable[[str], dict[str, Any] | None] | None = None,
         project_id: str | None = None,
@@ -1942,7 +1938,7 @@ class ChatAndDraftStore:
                 current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
                 retry_acknowledged = False
                 if routed_action is None and not norm_intent:
-                    setup_request = setup.parse_request(content)
+                    setup_request = setup.parse_request(content, default_folder=setup_default_folder)
                     if setup_request:
                         routed_action = "project_setup"
                     else:

@@ -62,22 +62,23 @@ def _chat_folder(value: str) -> str:
     return value
 
 
-def parse_request(message: str) -> dict[str, str] | None:
+def parse_request(message: str, *, default_folder: str = "Projects") -> dict[str, str] | None:
     """Parse only direct owner imperatives. A match can open a preview, never mutate."""
     text = message.strip().rstrip(".!").strip()
     if "?" in text or "\n" in text:
         return None
-    text = re.sub(r"^(?:proszę|please)[, ]+", "", text, flags=re.I)
-    if re.fullmatch(r"(?:dodaj|podłącz|otwórz) istniejący projekt|(?:add|open|import) (?:an )?existing project", text, re.I):
+    text = re.sub(r"^(?:prosz[eę]|please)[, ]+", "", text, flags=re.I)
+    if re.fullmatch(r"(?:dodaj|pod[lł][aą]cz|otw[oó]rz) istniej[aą]cy projekt|(?:add|open|import) (?:an )?existing project", text, re.I):
         return {"mode": "existing", "folder": "", "name": ""}
-    if re.match(r"^(?:create|make|start|set up) (?:a )?(?:new )?project plan\b", text, re.I):
+    if re.match(r"^(?:create|make|start|set up|add) (?:a )?(?:new )?project "
+                r"(?:plan|roadmap|review|notes|status|report|documentation|proposal|summary)\b", text, re.I):
         return None
     existing = re.fullmatch(
-        r"(?:(?:dodaj|otwórz|zarejestruj|podłącz|add|open|register|import) (?:an? )?"
-        r"(?:istniejący |existing )?(?:folder|katalog|directory)|"
-        r"(?:dodaj|otwórz|zarejestruj|podłącz|utwórz|załóż|stwórz|add|open|register|import|create) "
+        r"(?:(?:dodaj|otw[oó]rz|zarejestruj|pod[lł][aą]cz|add|open|register|import) (?:an? )?"
+        r"(?:istniej[aą]cy |existing )?(?:folder|katalog|directory)|"
+        r"(?:dodaj|otw[oó]rz|zarejestruj|pod[lł][aą]cz|utw[oó]rz|za[lł][oó][zż]|stw[oó]rz|add|open|register|import|create) "
         r"(?:a )?(?:nowy |new )?(?:projekt z|project from)"
-        r"(?: (?:an? )?(?:istniejącego |existing )?(?:folderu?|katalogu|directory))?)"
+        r"(?: (?:an? )?(?:istniej[aą]cego |existing )?(?:folderu?|katalogu|directory))?)"
         r"(?: (.+?))?(?: jako projekt| as (?:a )?project)?", text, re.I)
     if existing:
         path = _chat_folder(existing[1] or "")
@@ -92,7 +93,7 @@ def parse_request(message: str) -> dict[str, str] | None:
         return None
     body = match[1] or ""
     parts = re.split(r"(?:^|\s+)(?:w (?:folderze|katalogu)|in (?:the )?(?:folder|directory)|in)\s+", body, maxsplit=1, flags=re.I)
-    name, folder = parts if len(parts) == 2 else (parts[0], "Projects")
+    name, folder = parts if len(parts) == 2 else (parts[0], default_folder)
     if not name:
         reversed_parts = re.split(r"\s+(?:o nazwie|pod nazwą|named|called)\s+", folder, maxsplit=1, flags=re.I)
         if len(reversed_parts) == 2:
@@ -149,6 +150,8 @@ def _git(fd: int, *args: str, optional: bool = False) -> str:
         raise SetupError("git_unavailable", 503) from None
     if optional and result.returncode == 1:
         return ""
+    if result.returncode == 128 and args[0] in ("rev-parse", "symbolic-ref"):
+        raise SetupError("unsafe_repository", 409)
     if result.returncode:
         raise SetupError("git_unavailable", 503)
     return os.fsdecode(result.stdout).strip()
@@ -213,6 +216,7 @@ class Ticket:
     owner: tuple[str, int, int]
     expires: float
     preview: Preview
+    requested_name: str
     result: dict[str, Any] | None = None
 
 
@@ -234,8 +238,9 @@ class ProjectSetup:
                 na.reject_symlink_chain(path, label="workspace")
             except (OSError, ValueError, SetupError):
                 continue
-            if (path.is_dir() or path == self.default_root) and name not in self.roots:
+            if (path.is_dir() or (path == self.default_root and not path.exists())) and name not in self.roots:
                 self.roots[name] = path.resolve()
+        self.chat_default = next(iter(self.roots)) if len(self.roots) == 1 else ""
 
     def _path(self, folder: str) -> tuple[Path, Path]:
         if not isinstance(folder, str) or len(folder) > 1024:
@@ -297,7 +302,7 @@ class ProjectSetup:
                 state, head, git_id = _inspect(fd, path)
         if len(name) > 80:
             raise SetupError("invalid_name")
-        label = _component(name or target.name, "invalid_name")[:80]
+        label = _component(name or target.name, "invalid_name")[:80].rstrip()
         pid, uid = _slug(label), ""
         for rec in projects.values():
             repo = self.registry._resolve_repo(rec.get("repo_path"))
@@ -317,7 +322,7 @@ class ProjectSetup:
             if len(self._tickets) >= 512:
                 self._tickets.pop(next(iter(self._tickets)))
             token = secrets.token_urlsafe(32)
-            self._tickets[token] = Ticket(owner, now + _TTL, preview)
+            self._tickets[token] = Ticket(owner, now + _TTL, preview, name)
             return dict(ticket=token, **preview.public())
 
     def apply(self, owner: tuple[str, int, int], ticket: str, *, recheck: Callable[[], None]) -> dict[str, Any]:
@@ -338,7 +343,9 @@ class ProjectSetup:
             create = preview.mode == "create"
             parent = preview.folder.rsplit("/", 1)[0] if create else preview.folder
             try:
-                current = self._preview(projects, preview.mode, parent, path.name if create else preview.label)
+                # The label may come from the registry or a shortened folder name.
+                # Replay the original inputs and compare the entire resolved preview.
+                current = self._preview(projects, preview.mode, parent, entry.requested_name)
             except (OSError, SetupError):
                 raise SetupError("stale_preview", 409) from None
             if preview != current:

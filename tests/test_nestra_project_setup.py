@@ -149,6 +149,73 @@ class ProjectSetupTests(unittest.TestCase):
         self.assertFalse(self.post("browse", {"folder": "Projects/Garden"})["can_create"])
         self.preview("Projects/Garden", "Nested", expected=409)
 
+    def test_reopen_preserves_display_labels_and_rejects_changed_registration(self):
+        repo = self.root / "Billing"
+        _init_repo(repo)
+        registry = self.server.project_registry
+        for label in ("Acme: Billing", "Web / API", "Build", "MyApp.app", "Release v1.", "-internal"):
+            with self.subTest(label=label):
+                record = registry.register(project_id="billing", repo_path=repo, label=label)
+                preview = self.existing("Billing")
+                self.assertEqual(preview["label"], label)
+                result = self.apply(preview)
+                self.assertFalse(result["created"])
+                self.assertEqual(result["project"]["project_uid"], record["project_uid"])
+        stale = self.existing("Billing")
+        registry.register(project_id="billing", repo_path=repo, label="Renamed")
+        self.apply(stale, 409)
+
+    def test_long_folder_uses_original_input_on_confirmation(self):
+        for name in ("a" * 79 + ".x", "b" * 79 + " x", "c" * 76 + ".app.bak"):
+            with self.subTest(name=name):
+                repo = self.root / name
+                repo.mkdir()
+                preview = self.existing(name)
+                result = self.apply(preview)
+                self.assertEqual(result["project"]["label"], preview["label"])
+                self.assertEqual(preview["folder"], "Projects/" + name)
+                self.assertEqual(git(repo, "ls-tree", "HEAD"), "")
+
+    def test_project_plan_stays_in_current_chat(self):
+        self.apply(self.preview())
+        for command in ("Create a project plan", "Create a project plan for Faktury",
+                        "Create a new project plan in Polish"):
+            with self.subTest(command=command):
+                result = self.turn(self.thread("faktury"), command)
+                self.assertNotIn("project_setup", result)
+                self.assertEqual(result["plan_card"]["project_id"], "faktury")
+                self.assertFalse(result["plan_card"]["approved"])
+        self.assertEqual(self.calls, ["plan"] * 3)
+
+    def test_chat_uses_configured_workspaces_and_polish_without_accents(self):
+        work = self.home / "Work"
+        (work / "Moon").mkdir(parents=True)
+        with patch.dict(os.environ, NESTRA_MOBILE_PROJECT_ROOTS=str(work)):
+            self.server.project_setup = ui.setup.ProjectSetup(self.server.project_registry)
+        message = self.turn(self.thread(), "Zaloz nowy projekt Faktury")
+        self.assertIn("Sprawdź folder", message["content"])
+        self.assertEqual(self.post("preview", message["project_setup"])["folder"], "Work/Faktury")
+        tid = self.thread()
+        self.turn(tid, "Show projects")
+        existing = self.turn(tid, "Utworz projekt z folderu Work/Moon")
+        self.assertIn("Sprawdź folder", existing["content"])
+        self.assertEqual(existing["project_setup"], dict(mode="existing", folder="Work/Moon", name=""))
+        with patch.dict(os.environ, NESTRA_MOBILE_PROJECT_ROOTS=os.pathsep.join(map(str, (work, self.root)))):
+            self.server.project_setup = ui.setup.ProjectSetup(self.server.project_registry)
+        self.assertEqual(self.turn(self.thread(), "Create a project named Invoices")["project_setup"]["folder"], "")
+
+    def test_unusable_workspace_and_corrupt_repository(self):
+        repo = self.root / "Broken"
+        _init_repo(repo)
+        (repo / ".git/HEAD").write_text("bad head")
+        self.assertEqual(self.preview("Projects/Broken", "", "existing", 409)["error"], "unsafe_repository")
+        with patch.dict(os.environ, HOME=str(self.home / "other-home")):
+            os.environ.pop("NESTRA_MOBILE_PROJECT_ROOTS", None)
+            Path.home().mkdir()
+            (Path.home() / "Projects").touch()
+            self.server.project_setup = ui.setup.ProjectSetup(self.server.project_registry)
+            self.assertEqual(self.post("browse", {"folder": ""})["folders"], [])
+
     def test_initial_commit_preserves_staging_and_ignores_hooks(self):
         repo = self.root / "Garden"
         repo.mkdir()
@@ -277,7 +344,9 @@ class ProjectSetupTests(unittest.TestCase):
         for text in ("Załóż projekt w folderze ~/Projects o nazwie Faktury",
                      "Create a project in Projects/ named Faktury"):
             self.assertEqual(ui.setup.parse_request(text), dict(folder="Projects", mode="create", name="Faktury"))
-        self.assertIsNone(ui.setup.parse_request("Create a project plan for a new app"))
+        for text in ("Create a project plan for a new app", "Start a project review",
+                     "Make a project roadmap", "Add project notes"):
+            self.assertIsNone(ui.setup.parse_request(text))
         for text in ("Utwórz projekt z folderu Projects/Moon", "Create a project from existing folder Projects/Moon",
                      "Add folder Projects/Moon as a project", "Dodaj folder Projects/Moon jako projekt"):
             self.assertEqual(ui.setup.parse_request(text), dict(folder="Projects/Moon", mode="existing", name=""))
