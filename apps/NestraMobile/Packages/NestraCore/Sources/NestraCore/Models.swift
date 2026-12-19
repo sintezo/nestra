@@ -123,8 +123,12 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
     public var canViewDrafts: Bool { hasScope("chat") || hasScope("decide") }
 
     public static let projectSetupRequiredScopes = ["chat", "code_read", "decide", "read"]
+    public static let sharedFoldersRequiredScopes = projectSetupRequiredScopes
     public var canSetupProjects: Bool {
         Self.projectSetupRequiredScopes.allSatisfy(hasScope)
+    }
+    public var canManageSharedFolders: Bool {
+        Self.sharedFoldersRequiredScopes.allSatisfy(hasScope)
     }
 
     public var roleTitle: String {
@@ -147,6 +151,7 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
 public struct NodeInfo: Decodable, Sendable {
     public let nodeId: String?
     public let version: String?
+    public let capabilities: [String]?
     public let deviceId: String?
     public let role: String?
     public let scopes: [String]?
@@ -154,7 +159,7 @@ public struct NodeInfo: Decodable, Sendable {
     public let credentialGeneration: Int?
 
     enum CodingKeys: String, CodingKey {
-        case version, role, scopes
+        case version, capabilities, role, scopes
         case nodeId = "node_id"
         case deviceId = "device_id"
         case permissionsRevision = "permissions_revision"
@@ -2102,6 +2107,163 @@ public struct ProjectSetupInstruction: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Shared Folders (`v0.24.1`)
+
+public enum SharedFolderAction: String, Codable, Hashable, Sendable {
+    case add
+    case remove
+}
+
+public enum SharedFoldersInstructionAction: String, Codable, Hashable, Sendable {
+    case list
+    case add
+    case remove
+}
+
+public struct SharedFolderEntry: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(name)::\(location)" }
+    public let name: String
+    public let location: String
+    public let available: Bool
+
+    public init(name: String, location: String, available: Bool = true) {
+        self.name = name
+        self.location = location
+        self.available = available
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.requiredText(.name)
+        location = try c.requiredText(.location)
+        available = try c.decode(Bool.self, forKey: .available)
+    }
+}
+
+public struct SharedFoldersListResponse: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let folders: [SharedFolderEntry]
+    public let suggestions: [SharedFolderEntry]
+    public let customAllowed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case folders
+        case suggestions
+        case customAllowed = "custom_allowed"
+    }
+
+    public init(
+        nodeId: String,
+        folders: [SharedFolderEntry],
+        suggestions: [SharedFolderEntry],
+        customAllowed: Bool
+    ) {
+        self.nodeId = nodeId
+        self.folders = folders
+        self.suggestions = suggestions
+        self.customAllowed = customAllowed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        folders = try c.decode([SharedFolderEntry].self, forKey: .folders)
+        suggestions = try c.decode([SharedFolderEntry].self, forKey: .suggestions)
+        customAllowed = try c.decode(Bool.self, forKey: .customAllowed)
+    }
+}
+
+public struct SharedFolderPreview: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let ticket: String
+    public let action: SharedFolderAction
+    public let name: String
+    public let location: String
+    public let available: Bool
+    public let remaining: Int
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case ticket
+        case action
+        case name
+        case location
+        case available
+        case remaining
+    }
+
+    public init(
+        nodeId: String,
+        ticket: String,
+        action: SharedFolderAction,
+        name: String,
+        location: String,
+        available: Bool = true,
+        remaining: Int
+    ) {
+        self.nodeId = nodeId
+        self.ticket = ticket
+        self.action = action
+        self.name = name
+        self.location = location
+        self.available = available
+        self.remaining = remaining
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        ticket = try c.requiredText(.ticket)
+        action = try c.decode(SharedFolderAction.self, forKey: .action)
+        name = try c.requiredText(.name)
+        location = try c.requiredText(.location)
+        available = try c.decode(Bool.self, forKey: .available)
+        let decodedRemaining = try c.decode(Int.self, forKey: .remaining)
+        guard decodedRemaining >= 0 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .remaining,
+                in: c,
+                debugDescription: "Expected non-negative remaining folder count"
+            )
+        }
+        remaining = decodedRemaining
+    }
+
+    public var removesLastFolder: Bool {
+        action == .remove && remaining == 0
+    }
+}
+
+public struct SharedFoldersInstruction: Codable, Hashable, Sendable {
+    public let action: SharedFoldersInstructionAction
+    public let target: String
+
+    public init(action: SharedFoldersInstructionAction, target: String = "") {
+        self.action = action
+        self.target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.decode(SharedFoldersInstructionAction.self, forKey: .action)
+        target = (try c.decodeIfPresent(String.self, forKey: .target) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var previewAction: SharedFolderAction? {
+        switch action {
+        case .add: return .add
+        case .remove: return .remove
+        case .list: return nil
+        }
+    }
+
+    public var canAutoPreview: Bool {
+        previewAction != nil && !target.isEmpty
+    }
+}
+
 public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public enum Role: String, Codable, Sendable { case user, assistant }
     public var id: String { messageId }
@@ -2117,6 +2279,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let negotiateSummary: NegotiateSummary?
     public let draftFailed: DraftFailureInfo?
     public let projectSetup: ProjectSetupInstruction?
+    public let sharedFolders: SharedFoldersInstruction?
 
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
@@ -2125,6 +2288,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case negotiateSummary = "negotiate_summary"
         case draftFailed = "draft_failed"
         case projectSetup = "project_setup"
+        case sharedFolders = "shared_folders"
     }
 
     public init(
@@ -2139,7 +2303,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         suggestedActions: [SuggestedAction]? = nil,
         negotiateSummary: NegotiateSummary? = nil,
         draftFailed: DraftFailureInfo? = nil,
-        projectSetup: ProjectSetupInstruction? = nil
+        projectSetup: ProjectSetupInstruction? = nil,
+        sharedFolders: SharedFoldersInstruction? = nil
     ) {
         self.messageId = messageId
         self.role = role
@@ -2153,6 +2318,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         self.negotiateSummary = negotiateSummary
         self.draftFailed = draftFailed
         self.projectSetup = projectSetup
+        self.sharedFolders = sharedFolders
     }
 
     public init(from decoder: Decoder) throws {
@@ -2169,6 +2335,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         negotiateSummary = try c.decodeIfPresent(NegotiateSummary.self, forKey: .negotiateSummary)
         draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
         projectSetup = role == .assistant ? (try? c.decodeIfPresent(ProjectSetupInstruction.self, forKey: .projectSetup)) : nil
+        sharedFolders = role == .assistant ? (try? c.decodeIfPresent(SharedFoldersInstruction.self, forKey: .sharedFolders)) : nil
     }
 }
 
