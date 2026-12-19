@@ -531,6 +531,8 @@ final class NestraMobileJourneyTests: XCTestCase {
         let reopen = app.buttons["reopen-shared-folders-button"]
         ensureVisible(reopen)
         XCTAssertTrue(generalMenu.exists)
+        let receipt = app.descendants(matching: .any)["shared-folders-chat-result"]
+        XCTAssertFalse(receipt.exists)
         try capture("chat_remove_reopen", "Nestra", "Cancel chat removal preview",
                     "Preserve chat context and offer reopen button on the reply", showing: reopen)
 
@@ -539,8 +541,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(confirm).tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 12))
         ready(generalMenu)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+        XCTAssertTrue(receipt.label.contains("Work"))
+        XCTAssertTrue(ready(reopen).label.contains("Otwórz udostępnione katalogi"))
         try capture("chat_after_remove", "Nestra", "Confirm stopping Work with Face ID",
-                    "Dismiss preview while preserving exact General chat context", showing: generalMenu)
+                    "Confirm the change in General chat and offer to manage folders", showing: reopen)
 
         // 6. Verify clean removal in Macs → Shared Folders (keeps state clean across appearances).
         ready(button(containing: "Mac hosts")).tap()

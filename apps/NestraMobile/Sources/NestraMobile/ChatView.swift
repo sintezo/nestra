@@ -42,6 +42,7 @@ private final class AgentThread {
     var live: LiveTurn?
     var incomingProjectSetup: IncomingProjectSetup?
     var incomingSharedFolders: IncomingSharedFolders?
+    var folderReceipts: [String: String] = [:]
 
     // If the 202 response was lost, retrying this exact request must reuse the
     // host turn. A changed message, thread, intent or attachment is a new send.
@@ -406,7 +407,11 @@ struct ChatView: View {
             ProjectSetupSheet(coordinator: coordinator, request: request, onComplete: completeProjectSetup)
         }
         .sheet(item: $sharedFoldersRequest) { request in
-            SharedFoldersSheet(coordinator: coordinator, request: request, onChanged: nil)
+            SharedFoldersSheet(coordinator: coordinator, request: request) { [chat] applied in
+                guard let id = request.sourceMessageID, chat.canChat, chat.node.canManageSharedFolders,
+                      applied.nodeId == chat.node.id else { return }
+                chat.folderReceipts[id] = SharedFoldersPresentation.appliedNotice(for: applied, polish: request.polish)
+            }
         }
         .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
                             isPresented: $choosingTarget, titleVisibility: .visible) {
@@ -936,22 +941,33 @@ struct ChatView: View {
             threadLanguage: chat.thread?.language,
             messageContent: message.content
         )
-        let title = SharedFoldersPresentation.reopenButtonTitle(for: instruction, polish: polish)
-        return Button {
-            editing = false
-            openSharedFolders(
-                on: chat.node,
-                instruction: instruction,
-                sourceMessageID: message.id,
-                messageContent: message.content
-            )
-        } label: {
-            Label(title, systemImage: "folder.badge.gearshape")
-                .frame(maxWidth: .infinity)
+        let receipt = chat.folderReceipts[message.id]
+        let next = receipt == nil ? instruction : SharedFoldersInstruction(action: .list)
+        let title = SharedFoldersPresentation.reopenButtonTitle(for: next, polish: polish)
+        return VStack(alignment: .leading, spacing: 10) {
+            if let receipt, chat.node.canManageSharedFolders {
+                Label(receipt, systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("shared-folders-chat-result")
+            }
+            Button {
+                editing = false
+                openSharedFolders(
+                    on: chat.node,
+                    instruction: next,
+                    sourceMessageID: message.id,
+                    messageContent: message.content
+                )
+            } label: {
+                Label(title, systemImage: "folder.badge.gearshape")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraSecondaryButtonStyle())
+            .accessibilityIdentifier("reopen-shared-folders-button")
+            .disabled(chat.busy || !chat.canChat || preview != nil)
         }
-        .buttonStyle(NestraSecondaryButtonStyle())
-        .accessibilityIdentifier("reopen-shared-folders-button")
-        .disabled(chat.busy || !chat.canChat || preview != nil)
     }
 
     private func openSharedFolders(

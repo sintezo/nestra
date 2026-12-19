@@ -121,7 +121,7 @@ struct ProjectSetupSheet: View {
                         polish: polish,
                         sourceMessageID: nil
                     ),
-                    onChanged: { sharedFoldersChanged = true }
+                    onChanged: { _ in sharedFoldersChanged = true }
                 )
             }
         }

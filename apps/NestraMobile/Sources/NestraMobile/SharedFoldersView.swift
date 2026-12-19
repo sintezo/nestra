@@ -12,7 +12,7 @@ struct SharedFoldersRequest: Identifiable, Equatable {
 struct SharedFoldersSheet: View {
     let coordinator: NestraCoordinator
     let request: SharedFoldersRequest
-    let onChanged: (() -> Void)?
+    let onChanged: ((SharedFolderPreview) -> Void)?
 
     var body: some View {
         NavigationStack {
@@ -34,7 +34,7 @@ struct SharedFoldersView: View {
     let initialInstruction: SharedFoldersInstruction?
     let polish: Bool
     let isSheet: Bool
-    let onChanged: (() -> Void)?
+    let onChanged: ((SharedFolderPreview) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var customPathFocused: Bool
@@ -916,7 +916,7 @@ struct SharedFoldersView: View {
                 guard !didDismiss, generation == requestGeneration else { return }
                 isApplying = false
                 listState = updated
-                onChanged?()
+                onChanged?(context.preview)
                 NestraHaptics.success()
                 if context.fromAutoPreview && isSheet {
                     dismiss()
