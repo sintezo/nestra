@@ -490,13 +490,18 @@ python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 
 In [Nestra Mobile](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
 
-### Shared folders in v0.24.1
+### Choose shared folders in v0.25.0
 
-Open **Macs → your Mac → Shared Folders** or type **“Udostępnij folder ~/Work”**. Review the location on the iPhone and confirm with Face ID. The project picker on that Mac now includes **Work**. Select a child such as **Work/Invoices** to register it. The setting affects all owner devices on that Mac and survives a restart. No other folder is shared during the upgrade.
+- **On the Mac**, open local Mission Control → **Shared folders → Choose folder…**. Select a parent folder in the system dialog, check the location, then click **Share folder**. Closing either dialog leaves sharing unchanged. Only the local Mac session can open the system dialog.
+- **On the iPhone**, open **Macs → your Mac → Shared Folders** or type **“Wybierz folder na Macu”** in chat. Browse to a parent folder, review sharing and confirm with Face ID. For example, share **Work** to select **Work/Invoices** in **New Project**. You can also reach the browser through **Manage Shared Folders** in the project picker.
+
+With the default settings, paired devices with all four owner scopes can request directory names one level at a time under Home and mounted drives, including locations outside the current project roots. Browsing returns no file names or contents. To limit discovery to specific workspaces, configure `NESTRA_MOBILE_PROJECT_ROOTS` before connecting phones. This disables both the general browser and the Mac system picker. You can still enable or disable the named locations.
+
+You can still type **“Udostępnij folder ~/Work”**. The setting affects all owner devices on that Mac and survives a restart. No other folder is shared during the upgrade.
 
 By default, you can add existing workspace folders under your home directory (for example `~/Work/Clients`) or inside mounted volumes (`/Volumes/SSD/Work`). Use a parent folder with a unique name. Home itself, hidden or protected folders, symbolic links, overlapping workspaces and Git repositories as workspace roots are excluded. If a folder moves or a disk is unavailable, you can remove the unavailable entry and confirm its new location. **Stop Sharing** removes that workspace from project setup. It preserves files, registrations and access to projects already registered.
 
-By default the Mac shares the names of eligible folders under `~/Projects` with paired devices that have all four scopes (`read`, `chat`, `code_read`, `decide`). To replace this default, set `NESTRA_MOBILE_PROJECT_ROOTS` in the host process to a colon-separated list of existing absolute workspace paths with unique final names, then restart the host. With this setting, the phone can only enable or disable the named locations. An empty value disables folder access. The local discovery options `NESTRA_PROJECT_ROOTS` and `--projects-dir` do not expand mobile access.
+By default the Mac offers `~/Projects` for project setup with paired devices that have all four scopes (`read`, `chat`, `code_read`, `decide`). To replace this default, set `NESTRA_MOBILE_PROJECT_ROOTS` in the host process to a colon-separated list of existing absolute workspace paths with unique final names, then restart the host. With this setting, the phone can only enable or disable the named locations. An empty value disables folder access. The local discovery options `NESTRA_PROJECT_ROOTS` and `--projects-dir` do not expand mobile access.
 
 ## Configuration & Environment Overrides
 

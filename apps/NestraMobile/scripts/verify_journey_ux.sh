@@ -6,7 +6,7 @@ set +x
 umask 077
 
 usage() {
-    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7,8] [--appearances light,dark]" >&2
+    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7,8,9] [--appearances light,dark]" >&2
     exit 64
 }
 
@@ -144,6 +144,7 @@ all_journeys=(
     general_plan_recovery
     project_setup
     shared_folders
+    folder_browser
 )
 test_flags=()
 selected_journeys=()
@@ -174,6 +175,9 @@ if [[ "$journeys_arg" != "all" ]]; then
                 ;;
             8|shared_folders)
                 flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testSharedFolders"
+                ;;
+            9|folder_browser)
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testFolderBrowser"
                 ;;
             *)
                 echo "Unknown journey selector: $item" >&2

@@ -961,7 +961,7 @@ struct ChatView: View {
                     messageContent: message.content
                 )
             } label: {
-                Label(title, systemImage: "folder.badge.gearshape")
+                Label(title, systemImage: next.action == .browse ? "folder.fill" : "folder.badge.gearshape")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraSecondaryButtonStyle())

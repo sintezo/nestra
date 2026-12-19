@@ -69,7 +69,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.24.1"
+VERSION = "0.25.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1820,6 +1820,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   input { width:100%; padding:10px; border:1px solid #C8CBC4; border-radius:8px }
   form .actions { justify-content:flex-end; margin-top:24px; flex-wrap:wrap }
   #approve-modal { width:min(94vw,540px) }
+  #btn-shared-folders { margin-bottom:16px }
+  #btn-shared-folders[hidden] { display:none }
+  #shared-folders-modal { width:min(94vw,560px) }
+  #shared-folders-modal .frame-bar { padding:0; height:auto }
+  #shared-folders-modal h2 { margin:0 }
+  #shared-folders-modal p { color:var(--muted); margin:12px 0 }
+  #shared-folders-content { display:grid; gap:12px; margin-top:20px }
+  #shared-folders-content .actions { margin-top:8px; flex-wrap:wrap }
+  #shared-folders-status:not(:empty) { margin-top:16px; font-size:14px }
+  .shared-folder-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:12px 0; border-top:1px solid var(--line) }
+  .shared-folder-row svg { color:var(--green); width:21px; height:21px }
+  .shared-folder-row div { flex:1 1 135px; min-width:0 }
+  .shared-folder-row small { display:block; color:var(--muted); white-space:pre-wrap }
   #approve-modal [hidden] { display:none }
   #approve-modal fieldset { border:none; margin:0; padding:0; min-width:0 }
   #approve-modal .plain { margin-right:auto }
@@ -1916,7 +1929,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .pair-gate { max-width:460px; margin:40px auto; padding:32px }
   .pair-gate input { width:100%; padding:12px; border:1px solid #D6D7CF; border-radius:9px; margin:12px 0; font:inherit }
   @media (max-width:640px) {
-    #btn-nodes, #btn-chat { padding:8px 10px; font-size:13px }
+    .masthead { position:relative; flex-wrap:wrap; padding:12px 0 }
+    .masthead .actions { width:100%; flex-wrap:wrap }
+    .masthead .actions button { white-space:nowrap; padding:8px 10px; font-size:13px; flex:auto }
+    .masthead #btn-refresh { position:absolute; top:12px; right:0 }
   }
   #chat-modal { width:min(620px,95vw); padding:28px }
   #chat-modal textarea, #chat-modal input { width:100%; padding:10px 12px; border:1px solid #D6D7CF; border-radius:9px; background:var(--white); font:inherit }
@@ -1953,6 +1969,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <aside>
     <h2>Projects</h2>
     <div id="nodes-bar" class="node-status-bar" hidden></div>
+    <button id="btn-shared-folders" hidden>Shared folders</button>
     <nav id="runs-list" aria-label="Projects"></nav>
   </aside>
   <section class="stage">
@@ -2003,6 +2020,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <dialog id="lightbox" aria-label="Full screenshot">
   <div class="frame-bar"><h3>Living Eyes</h3><button class="plain" aria-label="Close preview" autofocus>Close ×</button></div>
   <img alt="Full project preview">
+</dialog>
+<dialog id="shared-folders-modal" aria-labelledby="folders-title">
+  <div class="frame-bar">
+    <h2 id="folders-title">Shared folders</h2>
+    <button type="button" class="plain" id="btn-folders-close">Close ×</button>
+  </div>
+  <p>Choose parent folders on this Mac. Each project lives in a subfolder.</p>
+  <div id="shared-folders-content"></div>
+  <div id="shared-folders-status" role="status"></div>
 </dialog>
 <dialog id="nodes-modal" aria-labelledby="nodes-title">
   <div class="frame-bar" style="padding:0;height:auto;margin-bottom:12px">
@@ -3161,6 +3187,129 @@ async function renderNodesModal() {
   }
 }
 
+function initSharedFolders() {
+  const foldersModal = byId("shared-folders-modal");
+  const foldersBody = byId("shared-folders-content");
+  const foldersStatus = byId("shared-folders-status");
+  const foldersButton = byId("btn-shared-folders");
+  let foldersBusy = false;
+  let foldersList = null;
+  const folderErrors = {
+    picker_busy: "Finish choosing a folder in the open Mac window first.",
+    picker_timeout: "The folder window timed out. Choose a folder again.",
+    picker_unavailable: "Open Mission Control in a logged-in Mac desktop session to choose a folder.",
+    restricted_folder: "Choose an allowed folder inside your home folder or on a mounted drive.",
+    invalid_folder: "Choose a regular folder inside your home folder or on a mounted drive.",
+    unsafe_repository: "Choose the parent folder of your projects, outside a Git repository.",
+    folder_not_found: "That folder moved or was removed. Choose it again.",
+    folder_unavailable: "The folder is unavailable. Check the drive and Mac permissions.",
+    folder_conflict: "Choose a folder with a different name that doesn’t overlap a shared location.",
+    already_shared: "This folder is already shared.",
+    too_many_folders: "Stop sharing a folder before adding another.",
+    not_shared: "Sharing has already stopped. Refresh the list.",
+    stale_preview: "The folder or sharing settings changed. Refresh and review again."
+  };
+  function folderAction(text, handler, primary = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.className = primary ? "primary" : "";
+    button.onclick = handler;
+    return button;
+  }
+  function renderFolders() {
+    foldersBody.replaceChildren();
+    const refresh = folderAction("Refresh", () => sharedFolderRequest("list"));
+    if (!foldersList) { foldersBody.append(refresh); return; }
+    const {folders, suggestions, custom_allowed} = foldersList;
+    const note = text => {
+      const line = document.createElement("div");
+      line.textContent = text;
+      foldersBody.append(line);
+    };
+    if (!folders.length) note("No folders are shared.");
+    const rows = [...folders, ...suggestions.filter(f => f.available && (!custom_allowed || f.location === "~/Projects"))];
+    for (const entry of rows) {
+      const active = folders.includes(entry);
+      const row = document.createElement("div");
+      row.className = "shared-folder-row";
+      const label = active ? "Stop sharing" : "Share…";
+      const action = folderAction(label, () => sharedFolderRequest("preview", {
+        action: active ? "remove" : "add", target: active ? entry.name : entry.location
+      }));
+      action.setAttribute("aria-label", label + " " + entry.name);
+      row.innerHTML = icon("folder") + '<div><strong>' + esc(entry.name) + '</strong><small>' +
+        esc(entry.location) + (entry.available ? "" : " · Unavailable") + '</small></div>';
+      row.append(action);
+      foldersBody.append(row);
+    }
+    const controls = document.createElement("div");
+    controls.className = "actions";
+    if (custom_allowed) {
+      controls.append(folderAction("Choose folder…", () => sharedFolderRequest("choose"), true));
+    } else {
+      note("Folder choices are managed on this Mac.");
+    }
+    controls.append(refresh);
+    foldersBody.append(controls);
+  }
+  function reviewFolder(change) {
+    const add = change.action === "add";
+    const title = add ? "Share this folder?" : "Stop sharing this folder?";
+    const note = add ? "Devices with project setup access can browse this folder and create projects inside it."
+      : (change.remaining === 0 ? "This is the last shared folder. " : "") +
+        "Existing projects and files will stay on this Mac.";
+    foldersBody.innerHTML = '<h3>' + title + '</h3><div class="shared-folder-row">' + icon("folder") +
+      '<div><strong>' + esc(change.name) + '</strong><small>' + esc(change.location) +
+      '</small></div></div><p>' + note + '</p>';
+    const controls = document.createElement("div");
+    controls.className = "actions";
+    controls.append(folderAction(add ? "Share folder" : "Stop sharing", () =>
+      sharedFolderRequest("apply", {ticket: change.ticket}), true), folderAction("Cancel", renderFolders));
+    foldersBody.append(controls);
+  }
+  async function sharedFolderRequest(route, body = {}) {
+    if (foldersBusy) return;
+    foldersBusy = true;
+    foldersModal.querySelectorAll("button").forEach(button => button.disabled = true);
+    foldersStatus.textContent = route === "choose" ? "Choose a folder in the Mac window…" : "Checking folders…";
+    try {
+      const result = await apiPost("/api/v1/shared-folders/" + route, body);
+      if (result.node_id !== LOCAL_NODE_ID) throw new Error("node_changed");
+      foldersStatus.textContent = "";
+      if (result.cancelled) return;
+      if (route === "preview" || route === "choose") {
+        reviewFolder(result);
+      } else {
+        foldersList = result;
+        renderFolders();
+        if (route === "apply") foldersStatus.textContent = "Shared folders updated on this Mac.";
+      }
+    } catch (error) {
+      if (route === "apply" || route === "list" || ["already_shared", "not_shared", "folder_conflict"].includes(error.message)) {
+        foldersList = null;
+      }
+      renderFolders();
+      foldersStatus.textContent = Object.hasOwn(folderErrors, error.message) ? folderErrors[error.message]
+        : "Couldn’t verify sharing on this Mac. Refresh the list to check its current state.";
+    } finally {
+      foldersBusy = false;
+      foldersModal.querySelectorAll("button").forEach(button => button.disabled = false);
+    }
+  }
+  foldersButton.hidden = IS_REMOTE_GATEWAY || !csrfToken || Boolean(getLocalToken());
+  foldersButton.innerHTML = icon("folder") + "Shared folders";
+  foldersButton.onclick = () => {
+    foldersList = null;
+    foldersBody.replaceChildren();
+    foldersModal.showModal();
+    sharedFolderRequest("list");
+  };
+  foldersModal.oncancel = event => { if (foldersBusy) event.preventDefault(); };
+  byId("btn-folders-close").onclick = () => foldersModal.close();
+}
+initSharedFolders();
+
 byId("btn-nodes").onclick = () => { nodesModal.showModal(); renderNodesModal(); };
 byId("btn-nodes-close").onclick = () => nodesModal.close();
 byId("btn-pair-create").onclick = async () => {
@@ -4022,7 +4171,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
-                "project_registry", "project_setup", "shared_folders", "pwa", "project_chat", "chat_threads", "plan_drafts",
+                "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate",
             ],
@@ -4677,6 +4826,14 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             recheck()
             if path == "/api/v1/shared-folders/list" and not body:
                 data = service.shared.list()
+            elif path == "/api/v1/shared-folders/choose" and not body:
+                if ctx.is_public_host or not principal.is_loopback_owner:
+                    raise setup.SetupError("local_only", 403)
+                data = service.shared.choose(owner)
+            elif (path == "/api/v1/shared-folders/browse" and "location" in body
+                  and body.keys() <= {"location", "offset"}):
+                data = service.shared.browse(body["location"], body.get("offset", 0))
+                recheck()
             elif path == "/api/v1/shared-folders/preview" and set(body) == {"action", "target"}:
                 data = service.shared.preview(owner, body["action"], body["target"])
             elif path == "/api/v1/shared-folders/apply" and set(body) == {"ticket"}:

@@ -734,11 +734,564 @@ final class SharedFoldersTests: XCTestCase {
         )
         let unknown = NodeRuntimeStatus(node: node, online: true)
         XCTAssertNil(unknown.supportsCapability("shared_folders"))
+        XCTAssertNil(unknown.supportsCapability("shared_folder_browse"))
 
         let oldHost = NodeRuntimeStatus(node: node, online: true, capabilities: ["runs", "project_setup"])
         XCTAssertEqual(oldHost.supportsCapability("shared_folders"), false)
+        XCTAssertEqual(oldHost.supportsCapability("shared_folder_browse"), false)
 
-        let newHost = NodeRuntimeStatus(node: node, online: true, capabilities: ["runs", "project_setup", "shared_folders"])
-        XCTAssertEqual(newHost.supportsCapability("shared_folders"), true)
+        let v024Host = NodeRuntimeStatus(node: node, online: true, capabilities: ["runs", "project_setup", "shared_folders"])
+        XCTAssertEqual(v024Host.supportsCapability("shared_folders"), true)
+        XCTAssertEqual(v024Host.supportsCapability("shared_folder_browse"), false)
+
+        let v025Host = NodeRuntimeStatus(
+            node: node,
+            online: true,
+            capabilities: ["runs", "project_setup", "shared_folders", "shared_folder_browse"]
+        )
+        XCTAssertEqual(v025Host.supportsCapability("shared_folders"), true)
+        XCTAssertEqual(v025Host.supportsCapability("shared_folder_browse"), true)
+    }
+
+    func testSharedFolderBrowseModelsInstructionAndPresentation() throws {
+        let decoder = JSONDecoder()
+
+        // 1. Entry location "" has parent null and shows ~ and /Volumes.
+        let entryJSON = Data(#"""
+        {
+          "node_id": "mac-1",
+          "location": "",
+          "parent": null,
+          "folders": [
+            {"name": "Home", "location": "~"},
+            {"name": "Drives", "location": "/Volumes"}
+          ],
+          "can_share": false,
+          "reason": null,
+          "next_offset": null
+        }
+        """#.utf8)
+        let entry = try decoder.decode(SharedFolderBrowseResponse.self, from: entryJSON)
+        XCTAssertEqual(entry.nodeId, "mac-1")
+        XCTAssertEqual(entry.location, "")
+        XCTAssertNil(entry.parent)
+        XCTAssertEqual(entry.folders.map(\.location), ["~", "/Volumes"])
+        XCTAssertFalse(entry.canShare)
+        XCTAssertNil(entry.reason)
+        XCTAssertNil(entry.nextOffset)
+
+        // 2. ~ has parent "" (empty string, NOT nil) and can_share false with reason null.
+        let homeJSON = Data(#"""
+        {
+          "node_id": "mac-1",
+          "location": "~",
+          "parent": "",
+          "folders": [
+            {"name": "Studio", "location": "~/Studio"},
+            {"name": "Work", "location": "~/Work"}
+          ],
+          "can_share": false,
+          "reason": null,
+          "next_offset": 2
+        }
+        """#.utf8)
+        let home = try decoder.decode(SharedFolderBrowseResponse.self, from: homeJSON)
+        XCTAssertEqual(home.location, "~")
+        XCTAssertEqual(home.parent, "")
+        XCTAssertEqual(home.nextOffset, 2)
+        XCTAssertFalse(home.canShare)
+        XCTAssertNil(home.reason)
+
+        // 3. Nested logical locations on ~ and /Volumes decode with disabled reasons.
+        let nestedJSON = Data(#"""
+        {
+          "node_id": "mac-1",
+          "location": "/Volumes/SSD/Clients",
+          "parent": "/Volumes/SSD",
+          "folders": [
+            {"name": "Sample", "location": "/Volumes/SSD/Clients/Sample"}
+          ],
+          "can_share": false,
+          "reason": "already_shared",
+          "next_offset": null
+        }
+        """#.utf8)
+        let nested = try decoder.decode(SharedFolderBrowseResponse.self, from: nestedJSON)
+        XCTAssertEqual(nested.location, "/Volumes/SSD/Clients")
+        XCTAssertEqual(nested.parent, "/Volumes/SSD")
+        XCTAssertEqual(nested.reason, "already_shared")
+
+        // 4. Reject non-logical paths, traversal, trailing slash, blank names, and non-positive next_offset.
+        for bad in [
+            #"{"node_id":"mac-1","location":"/Users/alice","parent":null,"folders":[],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~/../etc","parent":"~","folders":[],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~/Work/","parent":"~","folders":[],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~","parent":"/etc","folders":[],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~","parent":"","folders":[{"name":"Bad","location":"/etc"}],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~","parent":"","folders":[{"name":"","location":"~/Work"}],"can_share":false,"reason":null,"next_offset":null}"#,
+            #"{"node_id":"mac-1","location":"~","parent":"","folders":[],"can_share":false,"reason":null,"next_offset":0}"#,
+            #"{"node_id":"mac-1","location":"~","parent":"","folders":[],"can_share":false,"reason":null,"next_offset":-5}"#,
+        ] {
+            XCTAssertThrowsError(try decoder.decode(SharedFolderBrowseResponse.self, from: Data(bad.utf8)), "Should reject: \(bad)")
+        }
+
+        // 5. Chat instruction action='browse', target='' opens browser and never auto-previews or auto-shares.
+        let browseMsgJSON = Data(#"""
+        {
+          "message_id": "m-browse",
+          "role": "assistant",
+          "content": "Otwieram przeglądarkę folderów na Macu.",
+          "created_at": "2026-12-19T12:10:00Z",
+          "model_status": "host",
+          "shared_folders": {
+            "action": "browse",
+            "target": ""
+          }
+        }
+        """#.utf8)
+        let browseMsg = try decoder.decode(ChatMessage.self, from: browseMsgJSON)
+        XCTAssertEqual(browseMsg.sharedFolders, SharedFoldersInstruction(action: .browse, target: ""))
+        XCTAssertEqual(browseMsg.sharedFolders?.opensBrowser, true)
+        XCTAssertEqual(browseMsg.sharedFolders?.canAutoPreview, false)
+        XCTAssertNil(browseMsg.sharedFolders?.previewAction)
+        XCTAssertNil(SharedFoldersPresentation.missingTargetPrompt(for: try XCTUnwrap(browseMsg.sharedFolders), polish: true))
+        XCTAssertEqual(
+            SharedFoldersPresentation.reopenButtonTitle(for: try XCTUnwrap(browseMsg.sharedFolders), polish: true),
+            "Przeglądaj foldery na Macu"
+        )
+        XCTAssertEqual(
+            SharedFoldersPresentation.reopenButtonTitle(for: try XCTUnwrap(browseMsg.sharedFolders), polish: false),
+            "Browse Mac folders"
+        )
+
+        // User message cannot inject browse instruction.
+        let userBrowseJSON = Data(#"""
+        {
+          "message_id": "m-user-browse",
+          "role": "user",
+          "content": "Pokaż foldery na Macu",
+          "created_at": "2026-12-19T12:10:00Z",
+          "shared_folders": {"action": "browse", "target": ""}
+        }
+        """#.utf8)
+        XCTAssertNil(try decoder.decode(ChatMessage.self, from: userBrowseJSON).sharedFolders)
+
+        // 6. Localized root entries, symbols, breadcrumbs, parent derivation, and share reasons.
+        XCTAssertEqual(SharedFoldersPresentation.browseEntryTitle(entry.folders[0], polish: true), "Katalog domowy")
+        XCTAssertEqual(SharedFoldersPresentation.browseEntryTitle(entry.folders[0], polish: false), "Home")
+        XCTAssertEqual(SharedFoldersPresentation.browseEntryTitle(entry.folders[1], polish: true), "Dyski")
+        XCTAssertEqual(SharedFoldersPresentation.browseEntryTitle(entry.folders[1], polish: false), "Drives")
+        XCTAssertEqual(SharedFoldersPresentation.browseEntrySymbol(entry.folders[0]), "house.fill")
+        XCTAssertEqual(SharedFoldersPresentation.browseEntrySymbol(entry.folders[1]), "externaldrive.fill")
+        XCTAssertEqual(
+            SharedFoldersPresentation.browseEntrySymbol(SharedFolderBrowseEntry(name: "SSD", location: "/Volumes/SSD")),
+            "externaldrive"
+        )
+        XCTAssertEqual(
+            SharedFoldersPresentation.browseEntrySymbol(SharedFolderBrowseEntry(name: "Clients", location: "/Volumes/SSD/Clients")),
+            "folder.fill"
+        )
+
+        let plCrumbs = SharedFoldersPresentation.browseBreadcrumbs(for: "~/Studio/Clients", polish: true)
+        XCTAssertEqual(plCrumbs.map(\.location), ["", "~", "~/Studio", "~/Studio/Clients"])
+        XCTAssertEqual(plCrumbs.map(\.title), ["Miejsca", "Katalog domowy", "Studio", "Clients"])
+
+        let enVolCrumbs = SharedFoldersPresentation.browseBreadcrumbs(for: "/Volumes/SSD/Clients", polish: false)
+        XCTAssertEqual(enVolCrumbs.map(\.location), ["", "/Volumes", "/Volumes/SSD", "/Volumes/SSD/Clients"])
+        XCTAssertEqual(enVolCrumbs.map(\.title), ["Locations", "Drives", "SSD", "Clients"])
+
+        XCTAssertNil(SharedFoldersPresentation.browseParentLocation(of: ""))
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "~"), "")
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "/Volumes"), "")
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "~/Studio"), "~")
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "~/Studio/Clients"), "~/Studio")
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "/Volumes/SSD"), "/Volumes")
+        XCTAssertEqual(SharedFoldersPresentation.browseParentLocation(of: "/Volumes/SSD/Clients"), "/Volumes/SSD")
+
+        for polish in [false, true] {
+            let rootStatus = SharedFoldersPresentation.browseShareStatus(for: home, polish: polish)
+            XCTAssertFalse(rootStatus.canShare)
+            XCTAssertFalse(rootStatus.showsDisabledButton)
+
+            let volRoot = SharedFolderBrowseResponse(
+                nodeId: "mac-1",
+                location: "/Volumes/SSD",
+                parent: "/Volumes",
+                folders: [],
+                canShare: false,
+                reason: nil
+            )
+            let volStatus = SharedFoldersPresentation.browseShareStatus(for: volRoot, polish: polish)
+            XCTAssertFalse(volStatus.canShare)
+            XCTAssertFalse(volStatus.showsDisabledButton)
+
+            for reason in ["already_shared", "folder_conflict", "too_many_folders", "restricted_folder", "unsafe_repository", "unknown_reason"] {
+                let disabled = SharedFolderBrowseResponse(
+                    nodeId: "mac-1",
+                    location: "~/Studio/Clients",
+                    parent: "~/Studio",
+                    folders: [],
+                    canShare: false,
+                    reason: reason
+                )
+                let status = SharedFoldersPresentation.browseShareStatus(for: disabled, polish: polish)
+                XCTAssertFalse(status.canShare)
+                XCTAssertTrue(status.showsDisabledButton)
+                XCTAssertFalse(status.message.contains("_"), "Raw reason leaked: \(status.message)")
+            }
+
+            let shareable = SharedFolderBrowseResponse(
+                nodeId: "mac-1",
+                location: "~/Studio/Clients",
+                parent: "~/Studio",
+                folders: [],
+                canShare: true,
+                reason: nil
+            )
+            let okStatus = SharedFoldersPresentation.browseShareStatus(for: shareable, polish: polish)
+            XCTAssertTrue(okStatus.canShare)
+            XCTAssertFalse(okStatus.showsDisabledButton)
+
+            let oldBrowseErr = SharedFoldersPresentation.browseErrorPresentation(
+                NestraError.httpError(404, "unknown_endpoint"),
+                polish: polish
+            )
+            XCTAssertEqual(oldBrowseErr?.recovery, .updateMac)
+            XCTAssertEqual(oldBrowseErr?.message, SharedFoldersPresentation.browseUnsupportedMessage(polish: polish))
+
+            let missingErr = SharedFoldersPresentation.browseErrorPresentation(
+                NestraError.httpError(404, "folder_not_found"),
+                polish: polish
+            )
+            XCTAssertEqual(missingErr?.recovery, .editInput)
+        }
+
+        // English message containing "folder" stays English when locale is en-US.
+        XCTAssertFalse(SharedFoldersPresentation.preferPolish(
+            threadLanguage: nil,
+            messageContent: "Choose a folder on your Mac.",
+            preferredLanguages: ["en-US"]
+        ))
+        XCTAssertTrue(SharedFoldersPresentation.preferPolish(
+            threadLanguage: nil,
+            messageContent: "Pokaz foldery na Macu",
+            preferredLanguages: ["en-US"]
+        ))
+    }
+
+    @MainActor
+    func testSharedFolderBrowseEndToEndPagingGuardsAndErrors() async throws {
+        let serverScript = #"""
+        import http.server, json, threading
+
+        browsing = threading.Event()
+        refreshed = threading.Event()
+        first_node_request = True
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+
+            def reply(self, status, payload):
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def require_auth(self):
+                if self.headers.get("Authorization") != "Bearer secret-token":
+                    self.reply(401, {"error": "unauthorized"})
+                    return False
+                if not (self.headers.get("Origin") or "").startswith("http://127.0.0.1:"):
+                    self.reply(403, {"error": "invalid_origin"})
+                    return False
+                return True
+
+            def do_GET(self):
+                if not self.require_auth(): return
+                if self.path == "/api/v1/node":
+                    global first_node_request
+                    if not first_node_request and not browsing.wait(5):
+                        return self.reply(500, {"error": "missing_browse"})
+                    first_node_request = False
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "version": "0.25.0",
+                        "capabilities": ["runs", "project_setup", "shared_folders", "shared_folder_browse"],
+                        "device_id": "phone-1",
+                        "role": "viewer" if browsing.is_set() else "owner",
+                        "scopes": ["read"] if browsing.is_set() else ["read", "code_read", "chat", "decide"],
+                        "permissions_revision": 2 if browsing.is_set() else 1,
+                        "credential_generation": 1,
+                    })
+                if self.path == "/api/v1/projects":
+                    return self.reply(200, {"node_id": "mac-br", "projects": []})
+                if self.path == "/api/v1/runs":
+                    if browsing.is_set():
+                        refreshed.set()
+                    return self.reply(200, {"node_id": "mac-br", "runs": []})
+                if self.path == "/api/v1/inbox":
+                    return self.reply(200, {"node_id": "mac-br", "items": []})
+                if self.path == "/api/v1/drafts":
+                    return self.reply(200, {"node_id": "mac-br", "drafts": []})
+                self.reply(404, {"error": "unknown_endpoint"})
+
+            def do_POST(self):
+                if not self.require_auth(): return
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length)) if length else {}
+
+                if self.path != "/api/v1/shared-folders/browse":
+                    return self.reply(404, {"error": "unknown_endpoint"})
+
+                location = body.get("location", "")
+                offset = body.get("offset", 0)
+
+                if location == "":
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "location": "",
+                        "parent": None,
+                        "folders": [
+                            {"name": "Home", "location": "~"},
+                            {"name": "Drives", "location": "/Volumes"},
+                        ],
+                        "can_share": False,
+                        "reason": None,
+                        "next_offset": None,
+                    })
+                if location == "~":
+                    if offset == 0:
+                        return self.reply(200, {
+                            "node_id": "mac-br",
+                            "location": "~",
+                            "parent": "",
+                            "folders": [
+                                {"name": "Projects", "location": "~/Projects"},
+                                {"name": "Studio", "location": "~/Studio"},
+                            ],
+                            "can_share": False,
+                            "reason": None,
+                            "next_offset": 2,
+                        })
+                    if offset == 2:
+                        return self.reply(200, {
+                            "node_id": "mac-br",
+                            "location": "~",
+                            "parent": "",
+                            "folders": [
+                                {"name": "Work", "location": "~/Work"},
+                            ],
+                            "can_share": False,
+                            "reason": None,
+                            "next_offset": None,
+                        })
+                if location == "~/Studio/Clients":
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "location": "~/Studio/Clients",
+                        "parent": "~/Studio",
+                        "folders": [{"name": "Sample", "location": "~/Studio/Clients/Sample"}],
+                        "can_share": True,
+                        "reason": None,
+                        "next_offset": None,
+                    })
+                if location == "~/WrongNode":
+                    return self.reply(200, {
+                        "node_id": "other-mac",
+                        "location": "~/WrongNode",
+                        "parent": "~",
+                        "folders": [],
+                        "can_share": True,
+                        "reason": None,
+                        "next_offset": None,
+                    })
+                if location == "~/WrongLocation":
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "location": "~/Other",
+                        "parent": "~",
+                        "folders": [],
+                        "can_share": True,
+                        "reason": None,
+                        "next_offset": None,
+                    })
+                if location == "~/StuckPaging":
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "location": "~/StuckPaging",
+                        "parent": "~",
+                        "folders": [],
+                        "can_share": True,
+                        "reason": None,
+                        "next_offset": offset,
+                    })
+                if location == "~/Restricted":
+                    return self.reply(403, {"error": "restricted_folder"})
+                if location == "~/Missing":
+                    return self.reply(404, {"error": "folder_not_found"})
+                if location == "~/OldHost":
+                    return self.reply(404, {"error": "unknown_endpoint"})
+                if location == "~/Delayed":
+                    browsing.set()
+                    if not refreshed.wait(5):
+                        return self.reply(500, {"error": "missing_refresh"})
+                    return self.reply(200, {
+                        "node_id": "mac-br",
+                        "location": "~/Delayed",
+                        "parent": "~",
+                        "folders": [],
+                        "can_share": True,
+                        "reason": None,
+                        "next_offset": None,
+                    })
+                return self.reply(400, {"error": "invalid_folder"})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        print(srv.server_port, flush=True)
+        srv.serve_forever()
+        """#
+
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", serverScript]
+        let outPipe = Pipe()
+        server.standardOutput = outPipe
+        try server.run()
+        defer { server.terminate() }
+
+        let port = String(decoding: outPipe.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = "http://127.0.0.1:\(port)"
+        let ownerNode = PairedNodeConfig(
+            nodeId: "mac-br",
+            origin: origin,
+            displayName: "Studio Mac",
+            deviceId: "phone-1",
+            scopes: ["read", "code_read", "chat", "decide"],
+            role: "owner",
+            permissionsRevision: 1,
+            credentialGeneration: 1
+        )
+        let tokens = InMemoryTokenStore()
+        try tokens.saveToken("secret-token", for: ownerNode.id)
+        let metadata = InMemoryMetadataStore()
+        metadata.saveNodes([ownerNode])
+        let gate = MockBiometricGate(shouldApprove: true)
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let coordinator = NestraCoordinator(
+            tokenStore: tokens,
+            metadataStore: metadata,
+            biometricGate: gate,
+            cache: OfflineSummaryCache(directory: cacheDir)
+        )
+
+        // 1. Refresh node captures shared_folder_browse capability.
+        await coordinator.refreshNode(ownerNode)
+        XCTAssertEqual(coordinator.nodeStatuses[ownerNode.id]?.supportsCapability("shared_folder_browse"), true)
+
+        // 2. Entry "" -> ~ (paged offset 0 -> 2) -> ~/Studio/Clients, zero biometric prompts.
+        let root = try await coordinator.browseSharedFolders(on: ownerNode)
+        XCTAssertEqual(root.location, "")
+        XCTAssertNil(root.parent)
+        XCTAssertEqual(root.folders.map(\.location), ["~", "/Volumes"])
+        XCTAssertFalse(root.canShare)
+
+        let page1 = try await coordinator.browseSharedFolders(on: ownerNode, location: "~", offset: 0)
+        XCTAssertEqual(page1.parent, "")
+        XCTAssertEqual(page1.folders.map(\.name), ["Projects", "Studio"])
+        XCTAssertEqual(page1.nextOffset, 2)
+
+        let page2 = try await coordinator.browseSharedFolders(on: ownerNode, location: "~", offset: 2)
+        XCTAssertEqual(page2.folders.map(\.name), ["Work"])
+        XCTAssertNil(page2.nextOffset)
+
+        let clients = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/Studio/Clients")
+        XCTAssertEqual(clients.parent, "~/Studio")
+        XCTAssertTrue(clients.canShare)
+        XCTAssertEqual(clients.folders.map(\.location), ["~/Studio/Clients/Sample"])
+        XCTAssertEqual(gate.callCount, 0)
+
+        // 3. Guards: node_id mismatch, location mismatch, stuck pagination, invalid client location.
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/WrongNode")
+            XCTFail("Expected nodeMismatch")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .nodeMismatch(expected: "mac-br", actual: "other-mac"))
+        }
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/WrongLocation")
+            XCTFail("Expected decodingFailed on location mismatch")
+        } catch let error as NestraError {
+            guard case .decodingFailed = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/StuckPaging", offset: 4)
+            XCTFail("Expected decodingFailed on non-advancing offset")
+        } catch let error as NestraError {
+            guard case .decodingFailed = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "/Users/alice")
+            XCTFail("Expected client-side invalid_folder")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .httpError(400, "invalid_folder"))
+        }
+
+        // 4. Contract errors map cleanly and 403 restricted_folder never locks host.
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/Restricted")
+            XCTFail("Expected restricted_folder")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .httpError(403, "restricted_folder"))
+        }
+        XCTAssertEqual(coordinator.nodeStatuses[ownerNode.id]?.unauthorized, false)
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/Missing")
+            XCTFail("Expected folder_not_found")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .httpError(404, "folder_not_found"))
+        }
+        do {
+            _ = try await coordinator.browseSharedFolders(on: ownerNode, location: "~/OldHost")
+            XCTFail("Expected unknown_endpoint")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .httpError(404, "unknown_endpoint"))
+        }
+
+        // 5. Scope guard blocks non-owner before network.
+        let advisor = PairedNodeConfig(
+            nodeId: "mac-advisor",
+            origin: origin,
+            displayName: "Advisor Mac",
+            deviceId: "phone-2",
+            scopes: ["read", "chat", "decide"]
+        )
+        try tokens.saveToken("secret-token", for: advisor.id)
+        metadata.saveNodes([ownerNode, advisor])
+        let advisorCoordinator = NestraCoordinator(
+            tokenStore: tokens,
+            metadataStore: metadata,
+            biometricGate: gate,
+            cache: OfflineSummaryCache(directory: cacheDir)
+        )
+        do {
+            _ = try await advisorCoordinator.browseSharedFolders(on: advisor)
+            XCTFail("Expected insufficient_scope")
+        } catch let error as NestraError {
+            XCTAssertEqual(error, .forbidden("insufficient_scope"))
+        }
+
+        // 6. Late browse response discarded when permissions are downgraded mid-flight.
+        async let pending = coordinator.browseSharedFolders(on: ownerNode, location: "~/Delayed")
+        await coordinator.refreshNode(ownerNode)
+        do {
+            _ = try await pending
+            XCTFail("Expected CancellationError when permissions drop during browse")
+        } catch is CancellationError {}
+        XCTAssertEqual(coordinator.currentNode(for: ownerNode)?.canManageSharedFolders, false)
     }
 }

@@ -39,16 +39,29 @@ struct SharedFoldersView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var customPathFocused: Bool
 
+    private enum PreviewOrigin: Equatable {
+        case manage
+        case browse(location: String)
+        case autoPreview
+    }
+
     private struct PreviewContext: Equatable {
         let preview: SharedFolderPreview
         let action: SharedFolderAction
         let requestTarget: String
-        let fromAutoPreview: Bool
+        let origin: PreviewOrigin
     }
 
     @State private var listState: SharedFoldersListResponse?
     @State private var customPath: String = ""
     @State private var previewContext: PreviewContext?
+    @State private var isBrowsing = false
+    @State private var startedInBrowser = false
+    @State private var currentBrowseLocation: String = ""
+    @State private var browseState: SharedFolderBrowseResponse?
+    @State private var browseFolders: [SharedFolderBrowseEntry] = []
+    @State private var isLoadingMore = false
+    @State private var browseUnsupportedByHost = false
     @State private var isLoading = false
     @State private var isApplying = false
     @State private var errorState: SharedFoldersErrorPresentation?
@@ -69,7 +82,11 @@ struct SharedFoldersView: View {
         return liveNode.canManageSharedFolders
     }
     private var hostUnsupported: Bool {
-        nodeStatus?.supportsCapability("shared_folders") == false || errorState?.recovery == .updateMac
+        nodeStatus?.supportsCapability("shared_folders") == false
+            || (!isBrowsing && errorState?.recovery == .updateMac)
+    }
+    private var hostSupportsBrowse: Bool {
+        !browseUnsupportedByHost && nodeStatus?.supportsCapability("shared_folder_browse") != false
     }
 
     private var navigationTitle: String {
@@ -81,10 +98,13 @@ struct SharedFoldersView: View {
                 return polish ? "Przestań udostępniać" : "Stop Sharing"
             }
         }
+        if isBrowsing {
+            return SharedFoldersPresentation.browseNavigationTitle(for: currentBrowseLocation, polish: polish)
+        }
         return polish ? "Udostępnione katalogi" : "Shared Folders"
     }
 
-    var body: some View {
+    private var folderContent: some View {
         Group {
             if liveNode == nil || isLocked {
                 ContentUnavailableView(
@@ -110,47 +130,66 @@ struct SharedFoldersView: View {
                 unsupportedHostView
             } else if let context = previewContext {
                 previewContent(context)
+            } else if isBrowsing {
+                browseContent
             } else {
                 manageContent
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(NestraTheme.canvas.ignoresSafeArea())
-        .navigationTitle(navigationTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(!isSheet && (previewContext != nil || isApplying))
-        .toolbar {
-            if let context = previewContext {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(polish ? "Anuluj" : "Cancel") {
-                        cancelPreview(context)
-                    }
-                    .disabled(isApplying)
-                    .accessibilityIdentifier("shared-folders-cancel-button")
+    }
+
+    @ToolbarContentBuilder
+    private var folderToolbar: some ToolbarContent {
+        if let context = previewContext {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(polish ? "Anuluj" : "Cancel") {
+                    cancelPreview(context)
                 }
-            } else if isSheet {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(polish ? "Gotowe" : "Done") {
-                        cancelAndDismiss()
-                    }
-                    .disabled(isApplying)
-                    .accessibilityIdentifier("shared-folders-done-button")
-                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-cancel-button")
             }
         }
-        .interactiveDismissDisabled(isApplying)
-        .onDisappear {
-            didDismiss = true
-            if !isApplying {
-                activeTask?.cancel()
-                activeTask = nil
+        if previewContext == nil && isBrowsing && !startedInBrowser {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(polish ? "Zamknij" : "Close") {
+                    exitBrowserToManage()
+                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-browse-close-button")
             }
         }
-        .task {
-            guard !didStartInitialLoad else { return }
-            didStartInitialLoad = true
-            startInitialFlow()
+        if previewContext == nil && isSheet {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(polish ? "Gotowe" : "Done") {
+                    cancelAndDismiss()
+                }
+                .disabled(isApplying)
+                .accessibilityIdentifier("shared-folders-done-button")
+            }
         }
+    }
+
+    var body: some View {
+        folderContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(!isSheet && (previewContext != nil || isBrowsing || isApplying))
+            .toolbar { folderToolbar }
+            .interactiveDismissDisabled(isApplying)
+            .onDisappear {
+                didDismiss = true
+                if !isApplying {
+                    activeTask?.cancel()
+                    activeTask = nil
+                }
+            }
+            .task {
+                guard !didStartInitialLoad else { return }
+                didStartInitialLoad = true
+                startInitialFlow()
+            }
     }
 
     // MARK: - Old Host Fallback
@@ -208,6 +247,10 @@ struct SharedFoldersView: View {
                     }
 
                     activeFoldersSection(list.folders)
+
+                    if list.customAllowed && hostSupportsBrowse {
+                        browseMacFoldersCard
+                    }
 
                     if !list.suggestions.isEmpty {
                         suggestionsSection(list.suggestions)
@@ -334,7 +377,7 @@ struct SharedFoldersView: View {
 
                             Button {
                                 customPathFocused = false
-                                requestPreview(action: .remove, target: folder.name, fromAutoPreview: false)
+                                requestPreview(action: .remove, target: folder.name, origin: .manage)
                             } label: {
                                 Text(polish ? "Przestań" : "Stop")
                                     .font(.footnote.weight(.semibold))
@@ -378,7 +421,7 @@ struct SharedFoldersView: View {
                 ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
                     Button {
                         customPathFocused = false
-                        requestPreview(action: .add, target: suggestion.location, fromAutoPreview: false)
+                        requestPreview(action: .add, target: suggestion.location, origin: .manage)
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "folder.badge.plus")
@@ -436,6 +479,42 @@ struct SharedFoldersView: View {
         }
     }
 
+    private var browseMacFoldersCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(
+                    polish ? "Przeglądaj foldery na Macu" : "Browse Mac Folders",
+                    systemImage: "folder.fill"
+                )
+                .font(.headline)
+                .foregroundStyle(NestraTheme.ink)
+                Text(
+                    polish
+                        ? "Wybierz katalog w Katalogu domowym lub na dyskach bez ręcznego wpisywania ścieżki."
+                        : "Navigate your Mac’s Home folder and mounted drives without typing a path."
+                )
+                .font(.footnote)
+                .foregroundStyle(NestraTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button {
+                customPathFocused = false
+                openFolderBrowser(fromInitialInstruction: false)
+            } label: {
+                Label(
+                    polish ? "Przeglądaj foldery na Macu" : "Browse Mac Folders",
+                    systemImage: "folder.badge.plus"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraPrimaryButtonStyle())
+            .disabled(isLoading || !isOnline)
+            .accessibilityIdentifier("shared-folders-browse-button")
+        }
+        .nestraCard()
+    }
+
     @ViewBuilder
     private func customFolderSection(customAllowed: Bool) -> some View {
         if customAllowed {
@@ -443,10 +522,12 @@ struct SharedFoldersView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(
-                        polish ? "Dodaj inny katalog" : "Add another folder",
-                        systemImage: "folder.badge.plus"
+                        hostSupportsBrowse
+                            ? (polish ? "Albo wpisz ścieżkę ręcznie" : "Or enter a path manually")
+                            : (polish ? "Dodaj inny katalog" : "Add another folder"),
+                        systemImage: hostSupportsBrowse ? "keyboard" : "folder.badge.plus"
                     )
-                    .font(.headline)
+                    .font(hostSupportsBrowse ? .subheadline.weight(.semibold) : .headline)
                     .foregroundStyle(NestraTheme.ink)
                     Text(
                         polish
@@ -469,33 +550,47 @@ struct SharedFoldersView: View {
                 .onSubmit {
                     guard !trimmed.isEmpty, !isLoading, isOnline else { return }
                     customPathFocused = false
-                    requestPreview(action: .add, target: trimmed, fromAutoPreview: false)
+                    requestPreview(action: .add, target: trimmed, origin: .manage)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
                 .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityIdentifier("shared-folders-custom-path-field")
 
-                Button {
-                    customPathFocused = false
-                    requestPreview(action: .add, target: trimmed, fromAutoPreview: false)
-                } label: {
-                    Label(
-                        polish ? "Sprawdź katalog" : "Review Folder",
-                        systemImage: "doc.text.magnifyingglass"
-                    )
-                    .frame(maxWidth: .infinity)
+                if hostSupportsBrowse {
+                    Button {
+                        customPathFocused = false
+                        requestPreview(action: .add, target: trimmed, origin: .manage)
+                    } label: {
+                        Label(
+                            polish ? "Sprawdź katalog" : "Review Folder",
+                            systemImage: "doc.text.magnifyingglass"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraSecondaryButtonStyle())
+                    .disabled(trimmed.isEmpty || isLoading || !isOnline)
+                    .accessibilityIdentifier("shared-folders-preview-custom")
+                } else {
+                    Button {
+                        customPathFocused = false
+                        requestPreview(action: .add, target: trimmed, origin: .manage)
+                    } label: {
+                        Label(
+                            polish ? "Sprawdź katalog" : "Review Folder",
+                            systemImage: "doc.text.magnifyingglass"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle())
+                    .disabled(trimmed.isEmpty || isLoading || !isOnline)
+                    .accessibilityIdentifier("shared-folders-preview-custom")
                 }
-                .buttonStyle(NestraPrimaryButtonStyle())
-                .disabled(trimmed.isEmpty || isLoading || !isOnline)
-                .accessibilityIdentifier("shared-folders-preview-custom")
             }
             .nestraCard()
-        } else {
+        } else if missingPrompt != SharedFoldersPresentation.browseDisabledByPolicyMessage(polish: polish) {
             Label(
-                polish
-                    ? "Ten Mac pozwala udostępniać wyłącznie katalogi z listy propozycji."
-                    : "This Mac only allows sharing folders from the suggestions list above.",
+                SharedFoldersPresentation.browseDisabledByPolicyMessage(polish: polish),
                 systemImage: "info.circle"
             )
             .font(.footnote)
@@ -504,6 +599,409 @@ struct SharedFoldersView: View {
             .nestraCard(padding: 14, radius: 16)
             .accessibilityIdentifier("shared-folders-custom-disabled-note")
         }
+    }
+
+    // MARK: - Stage A2: Remote Mac Folder Browser
+
+    private var browseContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                browseHeaderCard
+
+                if let errorState {
+                    browseErrorBanner(errorState)
+                }
+
+                if isLoading && browseState == nil {
+                    loadingCard(polish ? "Ładowanie folderów z Maca…" : "Loading folders from your Mac…")
+                } else if let browse = browseState {
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(polish ? "Sprawdzanie katalogu na Macu…" : "Checking folder on your Mac…")
+                                .font(.footnote)
+                                .foregroundStyle(NestraTheme.muted)
+                        }
+                        .padding(.horizontal, 4)
+                    }
+
+                    browseShareCard(browse)
+
+                    browseFoldersSection(browse)
+
+                    if startedInBrowser && browse.location.isEmpty {
+                        Button {
+                            exitBrowserToManage()
+                        } label: {
+                            Label(
+                                polish ? "Zarządzaj udostępnionymi katalogami" : "Manage Shared Folders",
+                                systemImage: "folder.badge.gearshape"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NestraSecondaryButtonStyle())
+                        .disabled(isLoading || isLoadingMore)
+                        .accessibilityIdentifier("shared-folders-browse-manage-button")
+                    }
+                } else if errorState != nil {
+                    VStack(spacing: 10) {
+                        Button {
+                            loadBrowse(location: currentBrowseLocation, offset: 0, append: false)
+                        } label: {
+                            Label(polish ? "Spróbuj ponownie" : "Try Again", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NestraSecondaryButtonStyle())
+                        .accessibilityIdentifier("shared-folders-browse-retry-button")
+
+                        if !currentBrowseLocation.isEmpty {
+                            Button {
+                                loadBrowse(location: "", offset: 0, append: false)
+                            } label: {
+                                Label(
+                                    polish ? "Wróć do lokalizacji" : "Back to Locations",
+                                    systemImage: "arrow.uturn.backward"
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(NestraSecondaryButtonStyle())
+                            .accessibilityIdentifier("shared-folders-browse-recover-root-button")
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            .padding(16)
+        }
+    }
+
+    private func browsePath(_ crumbs: [SharedFolderBrowseBreadcrumb], compact: Bool) -> some View {
+        let visible = compact ? crumbs.suffix(2) : crumbs[...]
+        return HStack(spacing: 6) {
+            if visible.startIndex > 0 {
+                Menu {
+                    ForEach(crumbs.prefix(visible.startIndex)) { ancestor in
+                        Button(ancestor.title) {
+                            loadBrowse(location: ancestor.location, offset: 0, append: false)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 36, height: 30)
+                        .background(NestraTheme.cyan.opacity(0.10), in: Capsule())
+                }
+                .accessibilityLabel(polish ? "Wcześniejsze katalogi" : "Parent folders")
+                .disabled(isLoading || isLoadingMore)
+            }
+            ForEach(visible) { crumb in
+                if crumb.location != crumbs.first?.location {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(NestraTheme.muted)
+                        .accessibilityHidden(true)
+                }
+                let active = crumb.location == currentBrowseLocation
+                Button {
+                    guard !active else { return }
+                    loadBrowse(location: crumb.location, offset: 0, append: false)
+                } label: {
+                    Text(crumb.title)
+                        .font(.footnote.weight(active ? .semibold : .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(active ? NestraTheme.ink : NestraTheme.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            active ? NestraTheme.secondarySurface : NestraTheme.cyan.opacity(0.10),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoading || isLoadingMore || active)
+                .accessibilityIdentifier("shared-folders-breadcrumb-\(crumb.location)")
+            }
+        }
+    }
+
+    private var browseHeaderCard: some View {
+        let crumbs = SharedFoldersPresentation.browseBreadcrumbs(for: currentBrowseLocation, polish: polish)
+        let parentTarget = browseState?.parent ?? SharedFoldersPresentation.browseParentLocation(of: currentBrowseLocation)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "desktopcomputer")
+                    .foregroundStyle(NestraTheme.cyan)
+                    .accessibilityHidden(true)
+                Text(liveNode?.displayName ?? node.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NestraTheme.ink)
+                Spacer(minLength: 0)
+                if !isOnline {
+                    Text(polish ? "Offline" : "Offline")
+                        .font(NestraTheme.Typography.label)
+                        .foregroundStyle(NestraTheme.amber)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NestraTheme.amber.opacity(0.12), in: Capsule())
+                }
+                if parentTarget != nil {
+                    Button {
+                        navigateBackInBrowser()
+                    } label: {
+                        Label(polish ? "Wstecz" : "Back", systemImage: "chevron.left")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(NestraTheme.cyan)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: 34)
+                            .background(NestraTheme.cyan.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoading || isLoadingMore)
+                    .accessibilityLabel(polish ? "Wróć do katalogu nadrzędnego" : "Back to parent folder")
+                    .accessibilityIdentifier("shared-folders-browse-back-button")
+                }
+            }
+
+            ViewThatFits(in: .horizontal) {
+                browsePath(crumbs, compact: false)
+                    .fixedSize(horizontal: true, vertical: false)
+                browsePath(crumbs, compact: true)
+            }
+
+            if !currentBrowseLocation.isEmpty {
+                Text(currentBrowseLocation)
+                    .font(NestraTheme.Typography.code)
+                    .foregroundStyle(NestraTheme.muted)
+                    .lineLimit(2)
+                    .accessibilityLabel(polish ? "Bieżąca lokalizacja" : "Current location")
+                    .accessibilityValue(currentBrowseLocation)
+                    .accessibilityIdentifier("shared-folders-browse-current-location")
+            }
+        }
+        .nestraCard(padding: 14, radius: 16)
+    }
+
+    @ViewBuilder
+    private func browseShareCard(_ browse: SharedFolderBrowseResponse) -> some View {
+        let status = SharedFoldersPresentation.browseShareStatus(for: browse, polish: polish)
+        let statusTint = tint(for: status.tone)
+
+        if status.canShare {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    requestPreview(
+                        action: .add,
+                        target: browse.location,
+                        origin: .browse(location: browse.location)
+                    )
+                } label: {
+                    Label(status.buttonTitle, systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraPrimaryButtonStyle())
+                .disabled(isLoading || isLoadingMore || !isOnline)
+                .accessibilityLabel(
+                    polish
+                        ? "Udostępnij ten katalog, \(browse.location)"
+                        : "Share this folder, \(browse.location)"
+                )
+                .accessibilityIdentifier("shared-folders-browse-share-button")
+
+                Text(status.message)
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .nestraCard(padding: 14, radius: 16)
+        } else if status.showsDisabledButton {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(
+                    status.message,
+                    systemImage: status.tone == .ready ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(statusTint)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("shared-folders-browse-share-reason")
+
+                Button {} label: {
+                    Label(status.buttonTitle, systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .disabled(true)
+                .accessibilityIdentifier("shared-folders-browse-share-button")
+            }
+            .nestraCard(padding: 14, radius: 16)
+        } else {
+            Label(status.message, systemImage: "info.circle.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(NestraTheme.cyan)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(NestraTheme.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("shared-folders-browse-guidance")
+        }
+    }
+
+    private func browseFoldersSection(_ browse: SharedFolderBrowseResponse) -> some View {
+        let sectionTitle: String
+        switch browse.location {
+        case "":
+            sectionTitle = polish ? "Lokalizacje na Macu" : "Mac Locations"
+        case "/Volumes":
+            sectionTitle = polish ? "Podłączone dyski" : "Mounted Drives"
+        default:
+            sectionTitle = polish ? "Podfoldery" : "Folders"
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(sectionTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted)
+                Spacer()
+                Button {
+                    loadBrowse(location: browse.location, offset: 0, append: false)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+                .disabled(isLoading || isLoadingMore)
+                .accessibilityLabel(polish ? "Odśwież foldery" : "Refresh folders")
+                .accessibilityIdentifier("shared-folders-browse-refresh-button")
+            }
+            .padding(.horizontal, 4)
+
+            if browseFolders.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        SharedFoldersPresentation.browseEmptyMessage(for: browse.location, polish: polish),
+                        systemImage: "folder"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(NestraTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .nestraCard(padding: 14, radius: 16)
+                .accessibilityIdentifier("shared-folders-browse-empty")
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(browseFolders.enumerated()), id: \.element.id) { index, entry in
+                        let displayTitle = SharedFoldersPresentation.browseEntryTitle(entry, polish: polish)
+                        let subtitle = SharedFoldersPresentation.browseEntrySubtitle(entry)
+                        Button {
+                            loadBrowse(location: entry.location, offset: 0, append: false)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: SharedFoldersPresentation.browseEntrySymbol(entry))
+                                    .foregroundStyle(NestraTheme.cyan)
+                                    .frame(width: 22)
+                                    .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayTitle)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(NestraTheme.ink)
+                                        .multilineTextAlignment(.leading)
+                                    if let subtitle {
+                                        Text(subtitle)
+                                            .font(NestraTheme.Typography.code)
+                                            .foregroundStyle(NestraTheme.muted)
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(NestraTheme.muted)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: 52)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isLoading || isLoadingMore || !isOnline)
+                        .accessibilityLabel(subtitle.map { "\(displayTitle), \($0)" } ?? displayTitle)
+                        .accessibilityHint(polish ? "Otwiera folder" : "Opens folder")
+                        .accessibilityIdentifier("shared-folders-browse-item-\(entry.location)")
+
+                        if index < browseFolders.count - 1 {
+                            Divider().padding(.leading, 48)
+                        }
+                    }
+                }
+                .nestraCard(padding: 4, radius: 16)
+            }
+
+            if let nextOffset = browse.nextOffset {
+                Button {
+                    loadBrowse(location: browse.location, offset: nextOffset, append: true)
+                } label: {
+                    if isLoadingMore {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(polish ? "Ładowanie kolejnych folderów…" : "Loading more folders…")
+                        }
+                        .frame(maxWidth: .infinity)
+                    } else {
+                        Label(
+                            polish ? "Załaduj więcej folderów" : "Load More Folders",
+                            systemImage: "ellipsis.circle"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .disabled(isLoading || isLoadingMore || !isOnline)
+                .accessibilityIdentifier("shared-folders-browse-load-more-button")
+            }
+        }
+    }
+
+    private func browseErrorBanner(_ state: SharedFoldersErrorPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(state.message, systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(NestraTheme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 16) {
+                if browseState != nil, state.recovery == .retry || state.recovery == .editInput {
+                    Button {
+                        loadBrowse(location: currentBrowseLocation, offset: 0, append: false)
+                    } label: {
+                        Label(polish ? "Spróbuj ponownie" : "Try Again", systemImage: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .disabled(isLoading || isLoadingMore)
+                    .accessibilityIdentifier("shared-folders-browse-retry-inline-button")
+                }
+
+                if !currentBrowseLocation.isEmpty && (state.recovery == .editInput || state.recovery == .retry) {
+                    Button {
+                        navigateBackInBrowser()
+                    } label: {
+                        Label(polish ? "Wróć" : "Go Back", systemImage: "arrow.uturn.backward")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .disabled(isLoading || isLoadingMore)
+                    .accessibilityIdentifier("shared-folders-browse-error-back-button")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(NestraTheme.amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityIdentifier("shared-folders-error-banner")
     }
 
     // MARK: - Stage B: Review & Confirm Preview
@@ -636,7 +1134,7 @@ struct SharedFoldersView: View {
                 .disabled(isApplying || isLoading || isStalePreview || !isOnline || !canManageSharedFolders)
                 .accessibilityIdentifier("shared-folders-confirm-button")
 
-                if context.fromAutoPreview {
+                if context.origin == .autoPreview {
                     Button {
                         browseAllFromPreview()
                     } label: {
@@ -724,12 +1222,12 @@ struct SharedFoldersView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(NestraTheme.amber)
                 .fixedSize(horizontal: false, vertical: true)
-            if state.recovery == .refreshPreview, let context = previewContext {
+            if let context = previewContext, state.recovery == .refreshPreview || (isStalePreview && state.recovery == .retry) {
                 Button {
                     requestPreview(
                         action: context.action,
                         target: context.requestTarget,
-                        fromAutoPreview: context.fromAutoPreview
+                        origin: context.origin
                     )
                 } label: {
                     Label(polish ? "Odśwież podgląd" : "Refresh Preview", systemImage: "arrow.clockwise")
@@ -759,14 +1257,21 @@ struct SharedFoldersView: View {
     private func startInitialFlow() {
         guard canManageSharedFolders, !hostUnsupported else { return }
         if let instruction = initialInstruction {
-            if let action = instruction.previewAction, instruction.canAutoPreview {
+            if instruction.opensBrowser {
+                if hostSupportsBrowse {
+                    openFolderBrowser(fromInitialInstruction: true)
+                } else {
+                    missingPrompt = SharedFoldersPresentation.browseUnsupportedMessage(polish: polish)
+                    loadList()
+                }
+            } else if let action = instruction.previewAction, instruction.canAutoPreview {
                 if action == .add {
                     customPath = instruction.target
                 }
                 requestPreview(
                     action: action,
                     target: instruction.target,
-                    fromAutoPreview: true,
+                    origin: .autoPreview,
                     loadListOnFailure: true
                 )
             } else {
@@ -775,6 +1280,123 @@ struct SharedFoldersView: View {
             }
         } else {
             loadList()
+        }
+    }
+
+    private func openFolderBrowser(fromInitialInstruction: Bool) {
+        guard !isApplying else { return }
+        activeTask?.cancel()
+        activeTask = nil
+        requestGeneration += 1
+        startedInBrowser = fromInitialInstruction
+        isBrowsing = true
+        previewContext = nil
+        errorState = nil
+        statusNotice = nil
+        missingPrompt = nil
+        currentBrowseLocation = ""
+        browseState = nil
+        browseFolders = []
+        isLoadingMore = false
+        loadBrowse(location: "", offset: 0, append: false)
+    }
+
+    private func exitBrowserToManage() {
+        guard !isApplying else { return }
+        activeTask?.cancel()
+        activeTask = nil
+        requestGeneration += 1
+        isLoading = false
+        isLoadingMore = false
+        isBrowsing = false
+        startedInBrowser = false
+        errorState = nil
+        if listState == nil {
+            loadList()
+        }
+    }
+
+    private func navigateBackInBrowser() {
+        guard !isApplying else { return }
+        let target = browseState?.parent ?? SharedFoldersPresentation.browseParentLocation(of: currentBrowseLocation)
+        guard let target else { return }
+        loadBrowse(location: target, offset: 0, append: false)
+    }
+
+    private func loadBrowse(location: String, offset: Int, append: Bool) {
+        guard !isApplying, let live = liveNode, canManageSharedFolders else { return }
+        activeTask?.cancel()
+        requestGeneration += 1
+        let generation = requestGeneration
+
+        errorState = nil
+        if append {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            isLoadingMore = false
+            if currentBrowseLocation != location {
+                browseState = nil
+                browseFolders = []
+            }
+            currentBrowseLocation = location
+        }
+
+        activeTask = Task {
+            do {
+                let response = try await coordinator.browseSharedFolders(
+                    on: live,
+                    location: location,
+                    offset: offset
+                )
+                guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
+                currentBrowseLocation = response.location
+                browseState = response
+                if append {
+                    var merged = browseFolders
+                    var seen = Set(merged.map(\.location))
+                    for entry in response.folders where seen.insert(entry.location).inserted {
+                        merged.append(entry)
+                    }
+                    browseFolders = merged
+                } else {
+                    browseFolders = response.folders
+                }
+                isLoading = false
+                isLoadingMore = false
+            } catch {
+                guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
+                isLoading = false
+                isLoadingMore = false
+
+                if let nestraError = error as? NestraError {
+                    if case .httpError(404, let code) = nestraError, code.lowercased() != "folder_not_found" {
+                        browseUnsupportedByHost = true
+                        isBrowsing = false
+                        startedInBrowser = false
+                        missingPrompt = SharedFoldersPresentation.browseUnsupportedMessage(polish: polish)
+                        errorState = nil
+                        loadList()
+                        return
+                    }
+                    if location.isEmpty {
+                        switch nestraError {
+                        case .httpError(403, let code) where code.lowercased() == "restricted_folder",
+                             .forbidden(let code) where code.lowercased() == "restricted_folder":
+                            isBrowsing = false
+                            startedInBrowser = false
+                            missingPrompt = SharedFoldersPresentation.browseDisabledByPolicyMessage(polish: polish)
+                            errorState = nil
+                            loadList()
+                            return
+                        default:
+                            break
+                        }
+                    }
+                }
+
+                errorState = SharedFoldersPresentation.browseErrorPresentation(error, polish: polish)
+            }
         }
     }
 
@@ -790,6 +1412,7 @@ struct SharedFoldersView: View {
             _ = await coordinator.refreshNode(live)
             guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
             isLoading = false
+            browseUnsupportedByHost = false
             if nodeStatus?.supportsCapability("shared_folders") != false {
                 startInitialFlow()
             }
@@ -807,7 +1430,7 @@ struct SharedFoldersView: View {
 
     private func cancelPreview(_ context: PreviewContext) {
         guard !isApplying else { return }
-        if context.fromAutoPreview && isSheet {
+        if context.origin == .autoPreview && isSheet {
             cancelAndDismiss()
             return
         }
@@ -815,11 +1438,22 @@ struct SharedFoldersView: View {
         activeTask?.cancel()
         activeTask = nil
         isLoading = false
+        isLoadingMore = false
         previewContext = nil
         errorState = nil
         isStalePreview = false
-        if listState == nil {
-            loadList()
+
+        switch context.origin {
+        case .browse(let location):
+            isBrowsing = true
+            if browseState == nil || browseState?.location != location {
+                loadBrowse(location: location, offset: 0, append: false)
+            }
+        case .manage, .autoPreview:
+            isBrowsing = false
+            if listState == nil {
+                loadList()
+            }
         }
     }
 
@@ -829,6 +1463,8 @@ struct SharedFoldersView: View {
         activeTask?.cancel()
         activeTask = nil
         previewContext = nil
+        isBrowsing = false
+        startedInBrowser = false
         errorState = nil
         isStalePreview = false
         loadList()
@@ -859,7 +1495,7 @@ struct SharedFoldersView: View {
     private func requestPreview(
         action: SharedFolderAction,
         target: String,
-        fromAutoPreview: Bool,
+        origin: PreviewOrigin,
         loadListOnFailure: Bool = false
     ) {
         guard !isApplying, let live = liveNode, canManageSharedFolders else { return }
@@ -869,7 +1505,6 @@ struct SharedFoldersView: View {
         isLoading = true
         errorState = nil
         statusNotice = nil
-        isStalePreview = false
 
         activeTask = Task {
             do {
@@ -879,11 +1514,12 @@ struct SharedFoldersView: View {
                     target: target
                 )
                 guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
+                isStalePreview = false
                 previewContext = PreviewContext(
                     preview: preview,
                     action: action,
                     requestTarget: target,
-                    fromAutoPreview: fromAutoPreview
+                    origin: origin
                 )
                 missingPrompt = nil
                 isLoading = false
@@ -919,10 +1555,21 @@ struct SharedFoldersView: View {
                 listState = updated
                 onChanged?(context.preview)
                 NestraHaptics.success()
-                if context.fromAutoPreview && isSheet {
+                let shouldDismissSheet: Bool
+                switch context.origin {
+                case .autoPreview:
+                    shouldDismissSheet = isSheet
+                case .browse:
+                    shouldDismissSheet = startedInBrowser && isSheet
+                case .manage:
+                    shouldDismissSheet = false
+                }
+                if shouldDismissSheet {
                     dismiss()
                 } else {
                     previewContext = nil
+                    isBrowsing = false
+                    startedInBrowser = false
                     isStalePreview = false
                     if context.action == .add {
                         customPath = ""

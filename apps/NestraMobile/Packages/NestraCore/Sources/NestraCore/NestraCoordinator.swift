@@ -1050,6 +1050,24 @@ public final class NestraCoordinator {
         return response
     }
 
+    public func browseSharedFolders(
+        on node: PairedNodeConfig,
+        location: String = "",
+        offset: Int = 0
+    ) async throws -> SharedFolderBrowseResponse {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canManageSharedFolders else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let response = try await client(for: live).browseSharedFolders(location: location, offset: offset)
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        return response
+    }
+
     public func previewSharedFolderChange(
         on node: PairedNodeConfig,
         action: SharedFolderAction,

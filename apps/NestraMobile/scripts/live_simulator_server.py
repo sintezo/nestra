@@ -158,6 +158,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
         "general_plan_recovery",
         "project_setup",
         "shared_folders",
+        "folder_browser",
     ):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
@@ -298,6 +299,7 @@ def serve(root: Path, journey: bool = False) -> int:
     if journey:
         (root / "Projects" / "Orchard").mkdir(parents=True, exist_ok=True)
         (root / "Work" / "Sample").mkdir(parents=True, exist_ok=True)
+        (root / "Studio" / "Clients" / "Sample").mkdir(parents=True, exist_ok=True)
         os.environ["HOME"] = str(root.resolve())
         os.environ.pop("NESTRA_MOBILE_PROJECT_ROOTS", None)
         os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
@@ -335,7 +337,7 @@ def serve(root: Path, journey: bool = False) -> int:
 
             stack.enter_context(patch.object(nestra_ui._MissionControlHandler, "_handle_chat_threads", flaky_chat))
             # Each synthetic phone cancels its first preview, then encounters
-            # an expired ticket and cancels the refresh while it is in flight.
+            # an expired ticket, a failed refresh, then cancels the next refresh.
             import nestra_shared_folders
             original_preview = nestra_shared_folders.SharedFolders.preview
             work_previews = {}
@@ -350,6 +352,8 @@ def serve(root: Path, journey: bool = False) -> int:
                         with service.registry._locked():
                             service.tickets[result["ticket"]].expires = 0
                     elif count == 3:
+                        raise nestra_shared_folders.SetupError("folder_unavailable", 409)
+                    elif count == 4:
                         time.sleep(4)  # No registry lock held during simulated latency.
                 return result
 
@@ -392,13 +396,16 @@ def check_journey_turns(root: Path) -> None:
     general_count = len(list((root / "raw").glob("*/general_plan_recovery/steps.jsonl")))
     setup_count = len(list((root / "raw").glob("*/project_setup/steps.jsonl")))
     shared_count = len(list((root / "raw").glob("*/shared_folders/steps.jsonl")))
-    expected_threads = chat_count + neg_count + general_count + 2 * setup_count + shared_count
+    browser_count = len(list((root / "raw").glob("*/folder_browser/steps.jsonl")))
+    expected_threads = chat_count + neg_count + general_count + 2 * setup_count + shared_count + browser_count
     if not expected_threads:
         return
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count + shared_count
+    expected_submissions = (
+        2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count + shared_count + browser_count
+    )
     if len(submissions) != expected_submissions or len(set(submissions)) != expected_threads:
         sys.exit(
             f"Expected {expected_threads} fresh threads with {expected_submissions} turns "
@@ -409,10 +416,21 @@ def check_journey_turns(root: Path) -> None:
     verified_neg = 0
     verified_general = 0
     verified_shared = 0
+    verified_browser = 0
     setup_projects, draft_projects = [], []
     for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
         messages = store.get_thread_messages(thread_id)
+        if messages and messages[0]["content"] == "Pokaż foldery na Macu":
+            thread = store.get_thread(thread_id)
+            if [m["role"] for m in messages] != ["user", "assistant"]:
+                sys.exit("Folder browser chat command must complete a single user/assistant exchange.")
+            if messages[1].get("shared_folders") != {"action": "browse", "target": ""}:
+                sys.exit(f"Expected host shared_folders browse instruction on assistant reply: {messages[1]}")
+            if thread.get("project_id") is not None or messages[1].get("plan_card") is not None:
+                sys.exit("Folder browser chat turn must not switch project context or draft a plan.")
+            verified_browser += 1
+            continue
         if messages and messages[0]["content"] == "Przestań udostępniać folder Work":
             thread = store.get_thread(thread_id)
             if [m["role"] for m in messages] != ["user", "assistant"]:
@@ -533,11 +551,12 @@ def check_journey_turns(root: Path) -> None:
         sys.exit("Invoice drafts must belong to the projects created in chat.")
     if (verified_chat != chat_count or verified_neg != neg_count
             or verified_general != general_count or verified_setup != setup_count
-            or verified_shared != shared_count):
+            or verified_shared != shared_count or verified_browser != browser_count):
         sys.exit(
             f"Journey thread count mismatch: verified chat={verified_chat}/{chat_count}, "
             f"negotiate_recovery={verified_neg}/{neg_count}, general_plan_recovery={verified_general}/{general_count}, "
-            f"project_setup={verified_setup}/{setup_count}, shared_folders={verified_shared}/{shared_count}."
+            f"project_setup={verified_setup}/{setup_count}, shared_folders={verified_shared}/{shared_count}, "
+            f"folder_browser={verified_browser}/{browser_count}."
         )
     if setup_count:
         if requests.count([400, "/api/v1/project-setup/browse"]) != setup_count:
@@ -547,18 +566,20 @@ def check_journey_turns(root: Path) -> None:
         for endpoint in ("/api/v1/project-setup/browse", "/api/v1/project-setup/preview", "/api/v1/project-setup/apply"):
             if [200, endpoint] not in requests:
                 sys.exit(f"Missing successful project setup request for {endpoint}.")
-    if shared_count:
-        if not (root / "Work" / "Sample").is_dir():
-            sys.exit("Stopping folder sharing must never delete folders or files on the Mac.")
+    if shared_count or browser_count:
+        expected_applies = 2 * (shared_count + browser_count)
+        expected_min_previews = 4 * shared_count + 3 * browser_count
+        if requests.count([409, "/api/v1/shared-folders/preview"]) != shared_count:
+            sys.exit("Expected one failed shared-folder preview refresh per shared_folders journey.")
         if requests.count([409, "/api/v1/shared-folders/apply"]) != shared_count:
-            sys.exit("Expected one expired shared-folder confirmation per journey.")
-        if requests.count([200, "/api/v1/shared-folders/apply"]) != 2 * shared_count:
+            sys.exit("Expected one expired shared-folder confirmation per shared_folders journey.")
+        if requests.count([200, "/api/v1/shared-folders/apply"]) != expected_applies:
             sys.exit(
-                f"Expected exactly two shared-folder confirmations (add + remove) per journey "
-                f"(observed {requests.count([200, '/api/v1/shared-folders/apply'])} for {shared_count})."
+                f"Expected exactly {expected_applies} shared-folder confirmations (add + remove) "
+                f"(observed {requests.count([200, '/api/v1/shared-folders/apply'])})."
             )
-        if requests.count([200, "/api/v1/shared-folders/preview"]) < 4 * shared_count:
-            sys.exit("Expected cancel + confirm previews for both add and remove in shared_folders journey.")
+        if requests.count([200, "/api/v1/shared-folders/preview"]) < expected_min_previews:
+            sys.exit("Expected cancel + confirm previews for shared folder journeys.")
         for endpoint in (
             "/api/v1/shared-folders/list",
             "/api/v1/shared-folders/preview",
@@ -566,7 +587,14 @@ def check_journey_turns(root: Path) -> None:
             "/api/v1/project-setup/browse",
         ):
             if [200, endpoint] not in requests:
-                sys.exit(f"Missing successful shared_folders journey request for {endpoint}.")
+                sys.exit(f"Missing successful shared-folder journey request for {endpoint}.")
+    if shared_count and not (root / "Work" / "Sample").is_dir():
+        sys.exit("Stopping folder sharing must never delete Work/Sample on the Mac.")
+    if browser_count:
+        if not (root / "Studio" / "Clients" / "Sample").is_dir():
+            sys.exit("Stopping folder sharing must never delete Studio/Clients/Sample on the Mac.")
+        if requests.count([200, "/api/v1/shared-folders/browse"]) < 5 * browser_count:
+            sys.exit("Expected remote folder browse navigation requests in folder_browser journey.")
     if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
         sys.exit("Review-only journeys must never take an approval action.")
     print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")
