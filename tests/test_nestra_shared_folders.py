@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,6 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_nestra_project_setup as base
+import nestra_gateway as gateway
+import nestra_shared_folders as shared
 from nestra_shared_folders import parse_shared_request
 
 
@@ -154,6 +157,56 @@ class SharedFolderTests(unittest.TestCase):
         self.commit(self.change("Work", "remove"))
         self.commit(first, 409)
         self.assertEqual(self.change("Work", "remove", 409)["error"], "not_shared")
+
+    def test_independent_host_instances_serialize_competing_changes(self):
+        (self.home / "Team").mkdir()
+        with patch.dict(os.environ, HOME=str(self.home)):
+            os.environ.pop("NESTRA_MOBILE_PROJECT_ROOTS", None)
+            other = shared.SharedFolders(gateway.ProjectRegistry(self.home / "auth"))
+        barrier = threading.Barrier(2)
+
+        def confirm(service, name):
+            owner = (name, 1, 1)
+            ticket = service.preview(owner, "add", name)["ticket"]
+            barrier.wait(timeout=5)
+            try:
+                service.apply(owner, ticket, recheck=lambda: None)
+                return "applied"
+            except shared.SetupError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(confirm, [self.service, other], ["Work", "Team"]))
+        self.assertCountEqual(outcomes, ["applied", "stale_preview"])
+        self.assertEqual(len(self.roots()), 2)
+
+    def test_external_volume_disconnect_and_reconnect(self):
+        # Map a synthetic mount to a real disposable directory. No real /Volumes access.
+        drive = self.home / "Drive"
+        child = drive / "Clients" / "Invoices"
+        child.mkdir(parents=True)
+        original = shared._directory
+
+        def temporary_drive(path, root, pin=None, *, boundary):
+            if str(path).startswith("/Volumes/External/"):
+                root = drive / "Clients"
+                path = drive / path.relative_to("/Volumes/External")
+                boundary = drive
+            return original(path, root, pin, boundary=boundary)
+
+        with patch.object(shared, "_directory", temporary_drive), patch.object(os.path, "ismount", return_value=True) as mounted:
+            change = self.change("/Volumes/External/Clients")
+            self.assertEqual(change["name"], "Clients")
+            self.commit(change)
+            self.assertEqual(self.post("browse", {"folder": "Clients"})["folders"][0]["name"], "Invoices")
+            mounted.return_value = False
+            self.assertFalse(self.api()["folders"][0]["available"])
+            self.assertEqual(self.roots(), ["Projects"])
+            mounted.return_value = True
+            self.assertIn("Clients", self.roots())
+            mounted.return_value = False
+            self.commit(self.change("Clients", "remove"))
+        self.assertTrue(child.exists())
 
     def test_folder_replaced_before_and_after_confirmation(self):
         first = self.change()
