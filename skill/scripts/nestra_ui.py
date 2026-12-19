@@ -1929,7 +1929,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .pair-gate { max-width:460px; margin:40px auto; padding:32px }
   .pair-gate input { width:100%; padding:12px; border:1px solid #D6D7CF; border-radius:9px; margin:12px 0; font:inherit }
   @media (max-width:640px) {
-    #btn-nodes, #btn-chat { padding:8px 10px; font-size:13px }
+    .masthead { position:relative; flex-wrap:wrap; padding:12px 0 }
+    .masthead .actions { width:100%; flex-wrap:wrap }
+    .masthead .actions button { white-space:nowrap; padding:8px 10px; font-size:13px; flex:auto }
+    .masthead #btn-refresh { position:absolute; top:12px; right:0 }
   }
   #chat-modal { width:min(620px,95vw); padding:28px }
   #chat-modal textarea, #chat-modal input { width:100%; padding:10px 12px; border:1px solid #D6D7CF; border-radius:9px; background:var(--white); font:inherit }
