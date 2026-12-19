@@ -18,6 +18,12 @@ private final class AgentThread {
     var canChat: Bool {
         !invalidated && !locked && coordinator.currentNode(for: pairing) == pairing && pairing.hasScope("chat")
     }
+    struct IncomingProjectSetup: Equatable {
+        let messageID: String
+        let instruction: ProjectSetupInstruction
+        let content: String
+    }
+
     @ObservationIgnored private var turnTask: Task<Void, Never>?
     var projectID: String?
     var thread: ChatThread?
@@ -28,6 +34,7 @@ private final class AgentThread {
     var failure: String?
     var loading = false
     var live: LiveTurn?
+    var incomingProjectSetup: IncomingProjectSetup?
 
     // If the 202 response was lost, retrying this exact request must reuse the
     // host turn. A changed message, thread, intent or attachment is a new send.
@@ -67,6 +74,7 @@ private final class AgentThread {
         intent = nil
         text = ""
         projectID = nil
+        incomingProjectSetup = nil
     }
 
     private func report(_ error: Error) {
@@ -241,9 +249,20 @@ private final class AgentThread {
         }
         guard snapshot.turn.isTerminal else { return false }
         if snapshot.turn.status == "completed" {
+            let existingIDs = Set(messages.map(\.id))
             let history = try await coordinator.listChatMessages(on: pairing, threadId: threadID)
             guard !Task.isCancelled, canChat, thread?.id == threadID else { return true }
             messages = history
+            if let reply = history.last,
+               reply.role == .assistant,
+               !existingIDs.contains(reply.id),
+               let setup = reply.projectSetup {
+                incomingProjectSetup = IncomingProjectSetup(
+                    messageID: reply.id,
+                    instruction: setup,
+                    content: reply.content
+                )
+            }
         } else if snapshot.turn.status == "failed" {
             reportFailure(snapshot.turn.error)
         }
@@ -262,6 +281,13 @@ private final class AgentThread {
         case "completed":
             guard let reply = event.assistantMessage else { return false }
             messages.append(reply)
+            if let setup = reply.projectSetup {
+                incomingProjectSetup = IncomingProjectSetup(
+                    messageID: reply.id,
+                    instruction: setup,
+                    content: reply.content
+                )
+            }
             return true
         case "failed":
             reportFailure(event.error)
@@ -305,6 +331,8 @@ struct ChatView: View {
     @State private var wasBackgrounded = false
     @State private var choosingTarget = false
     @State private var targetAction: SuggestedAction?
+    @State private var projectSetupRequest: ProjectSetupRequest?
+    @State private var autoPresentedSetupMessageIDs: Set<String> = []
     @State private var fixtureLoaded = false
     @FocusState private var editing: Bool
 
@@ -349,6 +377,9 @@ struct ChatView: View {
                     }
             }
         }
+        .sheet(item: $projectSetupRequest) { request in
+            ProjectSetupSheet(coordinator: coordinator, request: request, onComplete: completeProjectSetup)
+        }
         .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
                             isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
@@ -381,6 +412,11 @@ struct ChatView: View {
             }
         }
         .onChange(of: coordinator.nodes) { _, nodes in
+            if let req = projectSetupRequest,
+               coordinator.currentNode(for: req.node) == nil
+                || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
+                projectSetupRequest = nil
+            }
             guard !nodes.contains(chat.pairing) else { return }
             let current = coordinator.currentNode(for: chat.pairing)
             if current == nil { path = NavigationPath() }
@@ -406,6 +442,12 @@ struct ChatView: View {
         .onChange(of: chat.locked) { _, locked in
             if locked { newChat(chat.node, nil) }
         }
+        .onChange(of: chat.incomingProjectSetup) { _, _ in
+            presentIncomingProjectSetupIfReady()
+        }
+        .onChange(of: chat.busy) { _, busy in
+            if !busy { presentIncomingProjectSetupIfReady() }
+        }
         .task {
             guard !fixtureLoaded else { return }
             fixtureLoaded = true
@@ -430,6 +472,12 @@ struct ChatView: View {
                         ForEach(coordinator.projectsByNode[host.id] ?? []) { project in
                             Button(project.name) { newChat(host, project.id) }
                         }
+                        Button {
+                            openProjectSetup(on: host, instruction: nil, sourceMessageID: nil)
+                        } label: {
+                            Label("New Project…", systemImage: "folder.badge.plus")
+                        }
+                        .disabled(coordinator.nodeStatuses[host.id]?.unauthorized == true || preview != nil)
                     }
                 }
             } label: {
@@ -509,6 +557,9 @@ struct ChatView: View {
                         }
                         if message.role == .assistant {
                             turnDetails(message.negotiateSummary, message.draftFailed)
+                            if let setup = message.projectSetup {
+                                projectSetupCard(setup, message: message)
+                            }
                             if let card = message.planCard {
                                 planCard(card)
                             } else if message.id == chat.messages.last?.id, !chat.busy, chat.canChat, preview == nil {
@@ -828,7 +879,79 @@ struct ChatView: View {
         showingThreads = false
         choosingTarget = false
         targetAction = nil
+        projectSetupRequest = nil
         chat = AgentThread(coordinator, node: node, projectID: projectID)
+    }
+
+    private func projectSetupCard(_ instruction: ProjectSetupInstruction, message: ChatMessage) -> some View {
+        let polish = ProjectSetupPresentation.preferPolish(
+            threadLanguage: chat.thread?.language,
+            messageContent: message.content
+        )
+        let title = ProjectSetupPresentation.reopenButtonTitle(for: instruction, polish: polish)
+        return Button {
+            editing = false
+            openProjectSetup(
+                on: chat.node,
+                instruction: instruction,
+                sourceMessageID: message.id,
+                messageContent: message.content
+            )
+        } label: {
+            Label(title, systemImage: "folder.badge.plus")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(NestraSecondaryButtonStyle())
+        .accessibilityIdentifier("reopen-project-setup-button")
+        .disabled(chat.busy || !chat.canChat || preview != nil)
+    }
+
+    private func openProjectSetup(
+        on host: PairedNodeConfig,
+        instruction: ProjectSetupInstruction?,
+        sourceMessageID: String?,
+        messageContent: String? = nil
+    ) {
+        guard preview == nil, !chat.busy else { return }
+        let resolvedHost = coordinator.currentNode(for: host) ?? host
+        let threadLang = resolvedHost == chat.node ? chat.thread?.language : nil
+        let polish = ProjectSetupPresentation.preferPolish(
+            threadLanguage: threadLang,
+            messageContent: messageContent
+        )
+        editing = false
+        projectSetupRequest = ProjectSetupRequest(
+            node: resolvedHost,
+            initialInstruction: instruction,
+            polish: polish,
+            sourceMessageID: sourceMessageID
+        )
+    }
+
+    private func presentIncomingProjectSetupIfReady() {
+        guard preview == nil,
+              !chat.busy,
+              chat.canChat,
+              projectSetupRequest == nil,
+              let incoming = chat.incomingProjectSetup else { return }
+        chat.incomingProjectSetup = nil
+        guard autoPresentedSetupMessageIDs.insert(incoming.messageID).inserted else { return }
+        openProjectSetup(
+            on: chat.node,
+            instruction: incoming.instruction,
+            sourceMessageID: incoming.messageID,
+            messageContent: incoming.content
+        )
+    }
+
+    private func completeProjectSetup(on host: PairedNodeConfig, result: ProjectSetupApplyResponse) {
+        projectSetupRequest = nil
+        guard let currentHost = coordinator.currentNode(for: host),
+              coordinator.nodeStatuses[currentHost.id]?.unauthorized != true,
+              currentHost.hasScope("chat"),
+              !chat.busy else { return }
+        editing = false
+        newChat(currentHost, result.project.id)
     }
 
     private func chooseProject(for action: SuggestedAction?) {

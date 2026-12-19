@@ -927,6 +927,94 @@ public final class NestraCoordinator {
         return res
     }
 
+    // MARK: - Project Setup (`read` + `code_read` + `chat` + `decide` scopes)
+
+    public func browseProjectFolders(
+        on node: PairedNodeConfig,
+        folder: String = ""
+    ) async throws -> ProjectSetupBrowseResponse {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canSetupProjects else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let response = try await client(for: live).browseProjectFolders(folder: folder)
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        return response
+    }
+
+    public func previewProjectSetup(
+        on node: PairedNodeConfig,
+        mode: ProjectSetupMode,
+        folder: String,
+        name: String = ""
+    ) async throws -> ProjectSetupPreview {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canSetupProjects else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let preview = try await client(for: live).previewProjectSetup(mode: mode, folder: folder, name: name)
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        return preview
+    }
+
+    /// Biometric-gated project creation or existing-folder registration. Never creates a mission.
+    public func applyProjectSetup(
+        on node: PairedNodeConfig,
+        preview: ProjectSetupPreview,
+        polish: Bool = false
+    ) async throws -> ProjectSetupApplyResponse {
+        guard preview.nodeId == node.nodeId else {
+            throw NestraError.nodeMismatch(expected: node.nodeId, actual: preview.nodeId)
+        }
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canSetupProjects else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let reason = polish
+            ? "Zatwierdź projekt \(preview.label) na \(live.displayName)"
+            : "Confirm project \(preview.label) on \(live.displayName)"
+        try await biometricGate.authorize(reason: reason)
+
+        guard let postAuth = currentNode(for: live), isCurrent(postAuth), postAuth.canSetupProjects else {
+            throw NestraError.permissionsChanged
+        }
+        let result = try await client(for: postAuth).applyProjectSetup(ticket: preview.ticket)
+        guard result.project.projectId == preview.projectId else {
+            throw NestraError.decodingFailed("Project setup response did not match previewed project")
+        }
+        guard let postApply = currentNode(for: postAuth), isCurrent(postApply) else {
+            throw CancellationError()
+        }
+        mergeRegisteredProject(result.project, on: postApply.id)
+        await refreshNode(postApply)
+        if let refreshed = currentNode(for: postApply), isCurrent(refreshed),
+           !(projectsByNode[refreshed.id] ?? []).contains(where: { $0.id == result.project.id }) {
+            mergeRegisteredProject(result.project, on: refreshed.id)
+        }
+        return result
+    }
+
+    private func mergeRegisteredProject(_ project: RegisteredProject, on nodeId: String) {
+        var list = projectsByNode[nodeId] ?? []
+        if let idx = list.firstIndex(where: { $0.id == project.id }) {
+            list[idx] = project
+        } else {
+            list.append(project)
+        }
+        reconcileProjectIdeaIdentities(nodeId: nodeId, incomingProjects: list)
+        projectsByNode[nodeId] = list
+    }
+
     // MARK: - Host conversations
 
     public func listChatThreads(on node: PairedNodeConfig) async throws -> [ChatThread] {

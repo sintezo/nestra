@@ -122,6 +122,11 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
 
     public var canViewDrafts: Bool { hasScope("chat") || hasScope("decide") }
 
+    public static let projectSetupRequiredScopes = ["chat", "code_read", "decide", "read"]
+    public var canSetupProjects: Bool {
+        Self.projectSetupRequiredScopes.allSatisfy(hasScope)
+    }
+
     public var roleTitle: String {
         switch role {
         case "owner": return "Owner"
@@ -240,6 +245,27 @@ public struct RegisteredProject: Codable, Identifiable, Hashable, Sendable {
         case hasPlan = "has_plan"
         case ideaCaptureMuted = "idea_capture_muted"
         case registeredAt = "registered_at"
+    }
+
+    public init(
+        projectId: String,
+        projectUid: String? = nil,
+        name: String? = nil,
+        label: String? = nil,
+        headSha: String? = nil,
+        hasPlan: Bool = false,
+        ideaCaptureMuted: Bool = false,
+        registeredAt: String? = nil
+    ) {
+        self.projectId = projectId
+        self.projectUid = projectUid
+        let resolvedLabel = label ?? name ?? projectId
+        self.label = resolvedLabel
+        self.name = name ?? resolvedLabel
+        self.headSha = headSha
+        self.hasPlan = hasPlan
+        self.ideaCaptureMuted = ideaCaptureMuted
+        self.registeredAt = registeredAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1849,6 +1875,233 @@ public struct ChatPlanCard: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Project Setup (`v0.24.0`)
+
+private func isValidLogicalFolderPath(_ folder: String, allowEmpty: Bool) -> Bool {
+    if folder.isEmpty { return allowEmpty }
+    guard !folder.hasPrefix("/"), !folder.hasPrefix("~"), !folder.contains("\\") else { return false }
+    let parts = folder.split(separator: "/", omittingEmptySubsequences: false)
+    return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+}
+
+public enum ProjectSetupMode: String, Codable, Hashable, Sendable {
+    case create
+    case existing
+}
+
+public enum ProjectSetupGitState: String, Codable, Hashable, Sendable {
+    case new
+    case empty
+    case untracked
+    case ready
+    case unborn
+
+    public var createsEmptyInitialCommit: Bool {
+        self != .ready
+    }
+
+    public var leavesExistingFilesOutsideGit: Bool {
+        self == .untracked || self == .unborn
+    }
+}
+
+public struct ProjectSetupFolder: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { folder }
+    public let name: String
+    public let folder: String
+
+    public init(name: String, folder: String) {
+        self.name = name
+        self.folder = folder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.requiredText(.name)
+        let decodedFolder = try c.requiredText(.folder)
+        guard isValidLogicalFolderPath(decodedFolder, allowEmpty: false) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .folder,
+                in: c,
+                debugDescription: "Expected logical folder path"
+            )
+        }
+        folder = decodedFolder
+    }
+}
+
+public struct ProjectSetupBrowseResponse: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let folder: String
+    public let folders: [ProjectSetupFolder]
+    public let canSelect: Bool
+    public let canCreate: Bool
+    public let truncated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case folder
+        case folders
+        case canSelect = "can_select"
+        case canCreate = "can_create"
+        case truncated
+    }
+
+    public init(
+        nodeId: String,
+        folder: String,
+        folders: [ProjectSetupFolder],
+        canSelect: Bool,
+        canCreate: Bool,
+        truncated: Bool = false
+    ) {
+        self.nodeId = nodeId
+        self.folder = folder
+        self.folders = folders
+        self.canSelect = canSelect
+        self.canCreate = canCreate
+        self.truncated = truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        let decodedFolder = try c.decode(String.self, forKey: .folder)
+        guard isValidLogicalFolderPath(decodedFolder, allowEmpty: true) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .folder,
+                in: c,
+                debugDescription: "Expected logical folder path"
+            )
+        }
+        folder = decodedFolder
+        folders = try c.decode([ProjectSetupFolder].self, forKey: .folders)
+        canSelect = try c.decode(Bool.self, forKey: .canSelect)
+        canCreate = try c.decode(Bool.self, forKey: .canCreate)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+public struct ProjectSetupPreview: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let ticket: String
+    public let folder: String
+    public let label: String
+    public let projectId: String
+    public let gitState: ProjectSetupGitState
+    public let alreadyRegistered: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case ticket
+        case folder
+        case label
+        case projectId = "project_id"
+        case gitState = "git_state"
+        case alreadyRegistered = "already_registered"
+    }
+
+    public init(
+        nodeId: String,
+        ticket: String,
+        folder: String,
+        label: String,
+        projectId: String,
+        gitState: ProjectSetupGitState,
+        alreadyRegistered: Bool
+    ) {
+        self.nodeId = nodeId
+        self.ticket = ticket
+        self.folder = folder
+        self.label = label
+        self.projectId = projectId
+        self.gitState = gitState
+        self.alreadyRegistered = alreadyRegistered
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        ticket = try c.requiredText(.ticket)
+        let decodedFolder = try c.requiredText(.folder)
+        guard isValidLogicalFolderPath(decodedFolder, allowEmpty: false) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .folder,
+                in: c,
+                debugDescription: "Expected logical folder path"
+            )
+        }
+        folder = decodedFolder
+        label = try c.requiredText(.label)
+        projectId = try c.requiredText(.projectId)
+        gitState = try c.decode(ProjectSetupGitState.self, forKey: .gitState)
+        alreadyRegistered = try c.decode(Bool.self, forKey: .alreadyRegistered)
+    }
+}
+
+public struct ProjectSetupApplyResponse: Codable, Equatable, Sendable {
+    public let nodeId: String
+    public let project: RegisteredProject
+    public let created: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case project
+        case created
+    }
+
+    public init(nodeId: String, project: RegisteredProject, created: Bool) {
+        self.nodeId = nodeId
+        self.project = project
+        self.created = created
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredText(.nodeId)
+        project = try c.decode(RegisteredProject.self, forKey: .project)
+        created = try c.decode(Bool.self, forKey: .created)
+    }
+}
+
+public struct ProjectSetupInstruction: Codable, Hashable, Sendable {
+    public let mode: ProjectSetupMode
+    public let folder: String
+    public let name: String
+
+    public init(mode: ProjectSetupMode, folder: String = "", name: String = "") {
+        self.mode = mode
+        self.folder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(ProjectSetupMode.self, forKey: .mode)
+        let decodedFolder = (try c.decodeIfPresent(String.self, forKey: .folder) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidLogicalFolderPath(decodedFolder, allowEmpty: true) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .folder,
+                in: c,
+                debugDescription: "Expected logical folder path"
+            )
+        }
+        folder = decodedFolder
+        name = (try c.decodeIfPresent(String.self, forKey: .name) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var canAutoPreview: Bool {
+        switch mode {
+        case .create:
+            return !folder.isEmpty && !name.isEmpty
+        case .existing:
+            return !folder.isEmpty
+        }
+    }
+}
+
 public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public enum Role: String, Codable, Sendable { case user, assistant }
     public var id: String { messageId }
@@ -1863,6 +2116,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let suggestedActions: [SuggestedAction]?
     public let negotiateSummary: NegotiateSummary?
     public let draftFailed: DraftFailureInfo?
+    public let projectSetup: ProjectSetupInstruction?
 
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
@@ -1870,6 +2124,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case suggestedActions = "suggested_actions"
         case negotiateSummary = "negotiate_summary"
         case draftFailed = "draft_failed"
+        case projectSetup = "project_setup"
     }
 
     public init(
@@ -1883,7 +2138,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         planCard: ChatPlanCard? = nil,
         suggestedActions: [SuggestedAction]? = nil,
         negotiateSummary: NegotiateSummary? = nil,
-        draftFailed: DraftFailureInfo? = nil
+        draftFailed: DraftFailureInfo? = nil,
+        projectSetup: ProjectSetupInstruction? = nil
     ) {
         self.messageId = messageId
         self.role = role
@@ -1896,6 +2152,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         self.suggestedActions = suggestedActions
         self.negotiateSummary = negotiateSummary
         self.draftFailed = draftFailed
+        self.projectSetup = projectSetup
     }
 
     public init(from decoder: Decoder) throws {
@@ -1911,6 +2168,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         suggestedActions = try c.decodeIfPresent([SuggestedAction].self, forKey: .suggestedActions)
         negotiateSummary = try c.decodeIfPresent(NegotiateSummary.self, forKey: .negotiateSummary)
         draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
+        projectSetup = role == .assistant ? (try? c.decodeIfPresent(ProjectSetupInstruction.self, forKey: .projectSetup)) : nil
     }
 }
 

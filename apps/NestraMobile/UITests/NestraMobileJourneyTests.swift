@@ -22,6 +22,9 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
+            if journey == "project_setup" {
+                app.launchArguments += ["--qa-mock-biometrics"]
+            }
         }
         app.launch()
     }
@@ -311,5 +314,101 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(back.waitForNonExistence(timeout: 5))
         try capture("return_chat", "Nestra", "Dismiss Plan Review",
                     "Restore chat with negotiated plan card", showing: review)
+    }
+
+    func testProjectSetup() throws {
+        try launch("project_setup")
+        let appearance = ProcessInfo.processInfo.environment["NESTRA_JOURNEY_APPEARANCE"] ?? "light"
+        let suffix = appearance == "dark" ? "Dark" : "Light"
+        let newProjectName = "Cedar\(suffix)"
+        let typedProjectName = "Faktury\(suffix)"
+
+        func tapReachable(_ element: XCUIElement) {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: 12), "Missing control: \(element)")
+            for _ in 0..<3 where !element.isHittable {
+                app.swipeUp()
+            }
+            ready(element).tap()
+        }
+
+        try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
+
+        // 1. Browse Mac folders and create a brand new project folder.
+        ready(button(containing: "Project, General")).tap()
+        ready(app.buttons["New Project…"]).tap()
+        let projectsRoot = app.buttons["project-setup-folder-Projects"]
+        try capture("browse_roots", "New Project", "Open New Project from project menu",
+                    "List named project roots on the Mac", showing: projectsRoot)
+        projectsRoot.tap()
+
+        let orchardFolder = app.buttons["project-setup-folder-Projects/Orchard"]
+        let nameField = app.textFields["project-setup-name-field"]
+        ready(nameField)
+        try capture("browse_projects", "New Project", "Open Projects root",
+                    "Show existing Orchard subfolder and new project form", showing: orchardFolder)
+
+        nameField.tap()
+        nameField.typeText(newProjectName)
+        tapReachable(app.buttons["project-setup-preview-create"])
+
+        let confirm = app.buttons["project-setup-confirm-button"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        if !confirm.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts[newProjectName].exists)
+        XCTAssertTrue(app.staticTexts["Projects/\(newProjectName)"].exists)
+        try capture("preview_new", "Project Preview", "Preview new project folder",
+                    "Review logical folder and empty initial commit plan before Face ID", showing: confirm)
+
+        tapReachable(confirm)
+        let newProjectMenu = button(containing: "Project, \(newProjectName)")
+        try capture("created_new_chat", "Nestra", "Confirm new project with Face ID",
+                    "Switch immediately to a clean new chat for the created project", showing: newProjectMenu)
+
+        // 2. Select an existing folder (Projects/Orchard).
+        newProjectMenu.tap()
+        ready(app.buttons["New Project…"]).tap()
+        ready(app.buttons["project-setup-folder-Projects"]).tap()
+        ready(app.buttons["project-setup-folder-Projects/Orchard"]).tap()
+
+        let previewExisting = app.buttons["project-setup-preview-existing"]
+        try capture("browse_existing", "New Project", "Navigate to existing Orchard folder",
+                    "Offer connecting the existing folder", showing: previewExisting)
+        tapReachable(previewExisting)
+
+        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Projects/Orchard"].exists)
+        try capture("preview_existing", "Project Preview", "Preview existing Orchard folder",
+                    "Review existing folder state before Face ID", showing: confirm)
+        tapReachable(confirm)
+
+        let orchardMenu = button(containing: "Project, Orchard")
+        try capture("selected_existing_chat", "Nestra", "Confirm existing Orchard project",
+                    "Switch immediately to a clean new chat for Orchard", showing: orchardMenu)
+
+        // 3. Polish typed project setup command via durable chat turn -> auto-preview -> cancel -> reopen -> apply.
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Załóż nowy projekt o nazwie \(typedProjectName) w folderze Projects")
+        ready(app.buttons["Send message"]).tap()
+
+        XCTAssertTrue(confirm.waitForExistence(timeout: 20), "Expected automatic project setup preview from typed command")
+        XCTAssertTrue(app.staticTexts[typedProjectName].exists)
+        XCTAssertTrue(app.staticTexts["Projects/\(typedProjectName)"].exists)
+        try capture("typed_command_preview", "Podgląd projektu", "Send Polish create-project command in chat",
+                    "Automatically present Polish preview without auto-applying", showing: confirm)
+
+        ready(app.buttons["project-setup-cancel-button"]).tap()
+        let reopen = app.buttons["reopen-project-setup-button"]
+        try capture("cancel_and_reopen", "Nestra", "Cancel preview",
+                    "Preserve thread and offer message button to reopen project setup", showing: reopen)
+        XCTAssertTrue(orchardMenu.exists)
+
+        tapReachable(reopen)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        tapReachable(confirm)
+
+        let typedProjectMenu = button(containing: "Project, \(typedProjectName)")
+        try capture("typed_command_completed", "Nestra", "Reopen and confirm typed project setup",
+                    "Switch immediately to a clean new chat for the newly created project", showing: typedProjectMenu)
     }
 }
