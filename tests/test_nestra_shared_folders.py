@@ -101,16 +101,19 @@ class SharedFolderTests(unittest.TestCase):
 
     def test_unavailable_default_keeps_reserved_alias_and_can_recover(self):
         self.root.rmdir()
-        for kind in ("file", "link"):
+        for kind in ("file", "link", "dangling"):
             with self.subTest(kind=kind):
                 if kind == "file":
                     self.root.write_text("unchanged")
                 else:
-                    self.root.symlink_to(self.work)
+                    self.root.symlink_to(self.work if kind == "link" else self.home / "Missing")
                 self.reload()
                 self.assertEqual(self.roots(), [])
                 self.assertFalse(self.api()["folders"][0]["available"])
                 self.assertEqual(self.server.project_setup.chat_default, "")
+                self.post("browse", {"folder": "Projects"}, 409)
+                self.preview(expected=409)
+                self.assertFalse((self.home / "Missing").exists())
                 (self.work / "Projects").mkdir(exist_ok=True)
                 self.change("Work/Projects", expected=409)
                 self.commit(self.change("Projects", "remove"))
@@ -133,10 +136,14 @@ class SharedFolderTests(unittest.TestCase):
     def test_chat_polish_word_order_and_relative_path(self):
         tid = self.thread()
         for content in ("Dodaj folder ~/Work do udostępnionych", "Dodaj folder do udostepnionych ~/Work/",
-                        "Dodaj katalog ~/Work do udostępnionych katalogów"):
+                        "Dodaj katalog ~/Work do udostępnionych katalogów",
+                        "Dodaj folder do udostępnionych katalogów ~/Work", "Add folder ~/Work to shared folders"):
             message = self.turn(tid, content)
             self.assertEqual(message["shared_folders"], dict(action="add", target="~/Work"))
             self.assertNotIn("project_setup", message)
+        for content in ("Dodaj folder do udostępnionych katalogów", "Dodaj folder do udostępnionych folderów",
+                        "Add a folder to shared folders", "Add folder to shared folders"):
+            self.assertEqual(parse_shared_request(content), dict(action="add", target=""))
         (self.work / "Clients").mkdir()
         self.commit(self.change("Work/Clients/"))
         self.commit(self.change("Work/Clients", "remove"))

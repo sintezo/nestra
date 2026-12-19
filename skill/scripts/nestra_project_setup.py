@@ -220,7 +220,7 @@ class ProjectSetup:
         root, path = self._path(folder)
         rows = []
         can_create = True
-        if not (path == self.default_root and not path.exists()):
+        if not (path == self.default_root and not os.path.lexists(path)):
             with self._open(path, root) as fd:
                 can_create = not _repository(fd)
                 if can_create:
@@ -247,7 +247,7 @@ class ProjectSetup:
             name = _component(name, "invalid_name")
             folder += "/" + name
             _, target = self._path(folder)
-            missing = path == self.default_root and not path.exists()
+            missing = path == self.default_root and not os.path.lexists(path)
             with self._open(path.parent if missing else path, root) as parent:
                 if _repository(parent):
                     raise SetupError("unsafe_repository", 409)
@@ -319,11 +319,11 @@ class ProjectSetup:
             if not preview.head:
                 # Check that Git actually runs before creating a folder or .git.
                 base = path.parent if create else path
-                with self._open(base.parent if base == self.default_root and not base.exists() else base, root) as fd:
+                with self._open(base.parent if base == self.default_root and not os.path.lexists(base) else base, root) as fd:
                     _git(fd, "--version")
             recheck()
             if create:
-                missing = path.parent == self.default_root and not root.exists()
+                missing = path.parent == self.default_root and not os.path.lexists(root)
                 if missing:
                     with self._open(root.parent, root) as home:
                         if _identity(home) != preview.identity:

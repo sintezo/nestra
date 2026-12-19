@@ -182,8 +182,8 @@ public enum SharedFoldersPresentation {
         case .remove:
             if !instruction.target.isEmpty {
                 return polish
-                    ? "Sprawdź usunięcie „\(instruction.target)”"
-                    : "Review stopping “\(instruction.target)”"
+                    ? "Przestań udostępniać „\(instruction.target)”…"
+                    : "Stop sharing “\(instruction.target)”…"
             }
             return polish ? "Zarządzaj udostępnionymi katalogami" : "Manage shared folders"
         }

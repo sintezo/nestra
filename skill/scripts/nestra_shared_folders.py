@@ -314,12 +314,14 @@ def parse_shared_request(message: str) -> dict[str, str] | None:
         return None
     text = re.sub(r"^dodaj (?:folder|katalog) (.+?) do udost[eę]pnionych(?: (?:katalog[oó]w|folder[oó]w))?$",
                   r"udostępnij folder \1", text, flags=re.I)
+    text = re.sub(r"^add (?:the |a )?folder (.+?) to shared folders$", r"share folder \1", text, flags=re.I)
     patterns = (
         ("remove", r"(?:(?:stop sharing|unshare) (?:the )?folder|"
                    r"przesta[nń] udost[eę]pnia[cć] (?:folder|katalog)|"
                    r"cofnij udost[eę]pnianie (?:folderu|katalogu))"),
         ("add", r"(?:share (?:the )?folder|udost[eę]pnij (?:folder|katalog)|"
-                r"dodaj (?:folder|katalog) do udost[eę]pnionych)"),
+                r"add (?:the |a )?folder to shared folders|"
+                r"dodaj (?:folder|katalog) do udost[eę]pnionych(?: (?:katalog[oó]w|folder[oó]w))?)"),
     )
     for action, pattern in patterns:
         match = re.fullmatch(pattern + r"(?:\s+(.+))?", text, re.I)
