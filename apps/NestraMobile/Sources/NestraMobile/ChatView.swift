@@ -733,7 +733,7 @@ struct ChatView: View {
                     .foregroundStyle(gate == "ready" ? NestraTheme.emerald : NestraTheme.amber)
                     .background(NestraTheme.secondarySurface, in: Capsule())
             }.font(.footnote.weight(.medium))
-            if let reason = card.executionGateReason {
+            if gate != "ready", let reason = card.executionGateReason {
                 Text(reason).font(.footnote).foregroundStyle(NestraTheme.muted)
             }
             Button { review(card) } label: {

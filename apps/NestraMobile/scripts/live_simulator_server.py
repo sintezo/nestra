@@ -130,7 +130,18 @@ def make_journey_runner():
 
 def journey_config(root: Path, origin: str, template: Path, destination: Path, output: Path) -> None:
     import nestra_auth
+    import nestra_gateway
     import nestra_qr
+
+    # Each appearance starts with Garden Journal as its only registered project.
+    # Keep the previous appearance's files, threads, drafts and Garden history.
+    registry = nestra_gateway.ProjectRegistry(root / "auth")
+    for previous in (root / "raw").glob("*/project_setup/steps.jsonl"):
+        suffix = previous.parents[1].name.capitalize()
+        for label in ("Cedar" + suffix, "Faktury" + suffix, "Orchard"):
+            project = registry.get(label.lower())
+            if project and Path(project["repo_path"]) == (root / "Projects" / label).resolve():
+                registry.remove(project["project_id"])
 
     store = nestra_auth.DeviceStore(root / "auth")
     config = plistlib.loads(template.read_bytes())
@@ -490,6 +501,8 @@ def check_journey_turns(root: Path) -> None:
             f"project_setup={verified_setup}/{setup_count}."
         )
     if setup_count:
+        if requests.count([200, "/api/v1/project-setup/apply"]) != 3 * setup_count:
+            sys.exit("Expected exactly three confirmations per setup journey, including one after reopening.")
         for endpoint in ("/api/v1/project-setup/browse", "/api/v1/project-setup/preview", "/api/v1/project-setup/apply"):
             if [200, endpoint] not in requests:
                 sys.exit(f"Missing successful project setup request for {endpoint}.")
