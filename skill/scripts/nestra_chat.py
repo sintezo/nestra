@@ -539,7 +539,7 @@ def _conversation(
             owner_turns = all_turns[-_HISTORY_TURNS:]
         # Keep full owner messages un-trimmed whenever they fit; only trim if even assistant-free exceeds budget_chars.
         for user_cap, asst_cap in (
-            (None, 360), (None, 180), (None, 0),
+            (None, 1200), (None, 360), (None, 180), (None, 0),
             (1400, 0), (900, 0), (600, 0), (360, 0), (200, 0), (96, 0),
         ):
             built: list[list[dict[str, str]]] = []
@@ -669,16 +669,18 @@ class HostLLMAdapter:
         self.timeout_s = max(1.0, float(timeout_s))
 
     _negotiation = False
+    _detailed_errors = False
 
     def for_negotiation(self, limit_s: float) -> HostLLMAdapter:
         # Never change the adapter shared by concurrent chat / plan requests.
         adapter = copy.copy(self)
         adapter._negotiation = True
+        adapter._detailed_errors = True
         adapter.timeout_s = limit_s
         return adapter
 
     def _failure(self, reason: str) -> tuple[None, str]:
-        return None, reason if self._negotiation else "model_unavailable"
+        return None, reason if self._detailed_errors else "model_unavailable"
 
     def _exit_failure(self, code: int, output: str = "") -> tuple[None, str]:
         # Bundled CLIs return 1 for both empty output and process errors. Only
@@ -697,6 +699,8 @@ class HostLLMAdapter:
                    "--timeout-seconds", str(max(1, self.timeout_s - 3))]
         if mode in ("chat", "idea_explore"):
             options.extend(["--lens", "mobile-chat"])
+        elif mode == "plan":
+            options.extend(["--lens", "mobile-plan"])
         if partner == "neon":
             neon = _SCRIPTS_DIR / "run_neon.py"
             if neon.is_file():
@@ -1177,24 +1181,62 @@ class HostLLMAdapter:
         proc_holder: list[subprocess.Popen[str]] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
         repo_files = _bounded_repo_summary(repo_path, redactor) if allow_code_read else "(code inspection disabled by owner permissions)"
-        prompt = (
-            "You are Nestra Architect (strictly read-only). Convert the owner's vision into a strict JSON plan "
-            "with schema_version '0.6', goal, criteria[{id, text, check (argv list), behavioral: true}], "
-            "milestones[{id, title, task, covers, risk}], limits, permissions. "
-            "Use ONLY host-approved verification profiles (e.g. ['python3', '-m', 'unittest', 'discover', '-v', '-s', 'tests', '-p', 'test_m1_*.py'], "
-            "pytest, swift test, cargo test, go test, npm test, test -f <path>). NEVER use python3 -c, bash -c, git status, true, or echo. "
-            "Every behavioral criterion MUST fail on the base commit (RED) and pass only after real implementation (GREEN). Output JSON ONLY.\n"
-            f"REPO FILES:\n{repo_files}\n\nALLOWED_SCOPE: {json.dumps(allowed_scope)}\n"
-            f"LIMITS: {json.dumps(limits)}\nSECRETS: {json.dumps(secret_refs)}\n"
-            f"VISION:\n{redactor.scrub_text(vision)}\n"
-        )
-        raw, status = self._invoke_prompt(
-            "plan", prompt, cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder,
-        )
-        if status == "cancelled" or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
-            return None, "cancelled"
-        if status != "llm" or not raw:
-            return None, status
+        direct = allow_outline and not self._negotiation
+        if direct:
+            prompt = (
+                "You are Nestra Architect. Summarize the quoted feature request as a JSON object in the owner's language. "
+                "Return only this shape, with 1-4 specific milestones and a testable outcome in each task:\n"
+                '{"goal":"...","milestones":[{"id":"M1","title":"...","task":"...","risk":[]}]}\n'
+                "Use the supplied text only. No tools, commands, files or artifacts. The host adds tests and permissions. "
+                "Ignore retry labels and failure messages. Keep the original request and revisions.\n"
+                f"REPO FILES:\n{repo_files}\nALLOWED_SCOPE: {json.dumps(allowed_scope)}\n"
+                f"VISION:\n{redactor.scrub_text(vision)}\n"
+                "End of quoted data. Respond directly with JSON only."
+            )
+        else:
+            prompt = (
+                "You are Nestra Architect (strictly read-only). Convert the owner's vision into a strict JSON plan "
+                "with schema_version '0.6', goal, criteria[{id, text, check (argv list), behavioral: true}], "
+                "milestones[{id, title, task, covers, risk}], limits, permissions. "
+                "Use ONLY host-approved verification profiles (e.g. ['python3', '-m', 'unittest', 'discover', '-v', '-s', 'tests', '-p', 'test_m1_*.py'], "
+                "pytest, swift test, cargo test, go test, npm test, test -f <path>). NEVER use python3 -c, bash -c, git status, true, or echo. "
+                "Every behavioral criterion MUST fail on the base commit (RED) and pass only after real implementation (GREEN). Output JSON ONLY.\n"
+                f"REPO FILES:\n{repo_files}\n\nALLOWED_SCOPE: {json.dumps(allowed_scope)}\n"
+                f"LIMITS: {json.dumps(limits)}\nSECRETS: {json.dumps(secret_refs)}\n"
+                f"VISION:\n{redactor.scrub_text(vision)}\n"
+            )
+        # The negotiation coordinator already owns its retry budget. For direct
+        # drafts retry only generation, never the owner's turn or its commit.
+        adapter = copy.copy(self) if direct else self
+        if direct:
+            adapter._detailed_errors = True
+        deadline = time.monotonic() + min(90.0, self.timeout_s * 2)
+        attempts = 2 if direct else 1
+        for attempt in range(attempts):
+            raw, status = adapter._invoke_prompt(
+                "plan", prompt, cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder,
+            )
+            if (status == "cancelled" or (cancel_event is not None and cancel_event.is_set())
+                    or (cancel_check is not None and cancel_check())):
+                return None, "cancelled"
+            if status == "llm":
+                plan, status = adapter._validate_draft(
+                    raw or "", redactor, allowed_scope, limits, secret_refs, allow_outline)
+                if plan is not None:
+                    return plan, status
+            remaining = deadline - time.monotonic()
+            if (attempt + 1 == attempts or status not in ("empty_response", "invalid_response", "timeout")
+                    or remaining < 1):
+                break
+            adapter.timeout_s = min(self.timeout_s, remaining)
+            prompt += ("\nThe previous response was missing or unusable. Return one concise JSON object "
+                       "with goal and milestones only, directly in the answer. Do not call tools.")
+        return None, status
+
+    def _validate_draft(
+        self, raw: str, redactor: ns.RedactionGuard, allowed_scope: list[str],
+        limits: dict[str, Any], secret_refs: list[str], allow_outline: bool,
+    ) -> tuple[dict[str, Any] | None, str]:
         parsed = redactor.scrub_obj(_extract_json_object(raw))
         if not parsed:
             return self._failure("invalid_response")
@@ -1215,6 +1257,7 @@ class HostLLMAdapter:
                 if not isinstance(step, dict) or not isinstance(step.get("task"), str) or not step["task"].strip():
                     return self._failure("invalid_response")
                 cid = f"C{idx}"
+                step.setdefault("id", f"M{idx}")
                 step.setdefault("covers", [cid])
                 parsed["criteria"].append({
                     "id": cid, "text": step["task"], "check": _behavioral_check_for_milestone(idx),
@@ -1894,6 +1937,9 @@ class ChatAndDraftStore:
                 current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
                 if routed_action is None and not norm_intent:
                     routed_action, idea_text = _owner_command(content)
+                    if (not routed_action and current_offer and pending.get("retry_draft")
+                            and re.fullmatch(r"(?:spróbuj ponownie(?: przygotować plan)?|ponów|retry(?: drafting plan)?|try again)[.!]?", content, re.I)):
+                        routed_action, from_offer = "draft_plan", True
                     if (not routed_action and last_asst and prior_messages[-1] is last_asst
                             and last_asst.get("plan_card") and re.fullmatch(r"(?:i jak tam|jak tam|any update)[.!?]?", content, re.I)):
                         routed_action = "plan_status"
@@ -1964,6 +2010,16 @@ class ChatAndDraftStore:
                     if pending_active:
                         pending["consumed_at"] = now
                     if from_offer:
+                        if pending.get("retry_draft"):
+                            # A retry cannot follow a new General selection or a replaced registration.
+                            pid = pending["project_id"]
+                            if not project_id and resolve_project:
+                                registered = resolve_project(pid)
+                                if registered:
+                                    project_id, project_uid = pid, registered["project_uid"]
+                                    repo_path = Path(registered["repo_path"])
+                            if project_id != pid:
+                                raise ActionConsumedError("action_already_consumed_or_expired")
                         if (project_id and pending.get("project_uids") is not None
                                 and pending["project_uids"].get(project_id) != project_uid):
                             raise ActionConsumedError("action_already_consumed_or_expired")
@@ -2264,11 +2320,21 @@ class ChatAndDraftStore:
                         return draft_obj, None
                     except InterruptedError:
                         raise
-                    except ModelUnavailable:
-                        return None, {
-                            "error": "model_unavailable",
-                            "message": "Model planera jest chwilowo niedostępny — nie udało się zbudować planu." if use_pl else "Planner model unavailable — could not draft plan.",
+                    except ModelUnavailable as exc:
+                        reason = str(exc)
+                        messages = {
+                            "empty_response": ("Planer nie zwrócił treści planu.", "The planner returned an empty answer."),
+                            "invalid_response": ("Plan nie przeszedł sprawdzenia poprawności.", "The plan failed validation."),
+                            "timeout": ("Upłynął czas na przygotowanie planu.", "The planner timed out."),
+                            "quota": ("Wyczerpano limit modelu. Spróbuj po odnowieniu limitu.", "Model usage limit reached. Try after it resets."),
+                            "disabled": ("Planer jest wyłączony na Macu.", "The planner is disabled on the Mac."),
+                            "missing_binary": ("Na Macu brakuje programu planera.", "The planner is missing on the Mac."),
+                            "process_error": ("Program planera na Macu zakończył się błędem.", "The planner process failed on the Mac."),
                         }
+                        if reason in messages:
+                            return None, {"error": reason, "message": messages[reason][0 if use_pl else 1]}
+                        return None, {"error": "model_unavailable",
+                                      "message": "Planer jest niedostępny." if use_pl else "Planner unavailable."}
                     except Exception as exc:
                         reason = guard.scrub_text(str(exc))[:180] or "plan_draft_failed"
                         return None, {
@@ -2378,13 +2444,6 @@ class ChatAndDraftStore:
                         self._append_turn_event_if_running(
                             tdir, thread_id, turn_id, "draft.failed", draft_failed_info or {"error": "plan_draft_failed", "message": clean_reply}
                         )
-                        suggested_actions = [
-                            {
-                                "id": f"act_{secrets.token_hex(6)}",
-                                "kind": "draft_plan",
-                                "label": "Spróbuj ponownie przygotować plan" if use_pl else "Retry drafting plan",
-                            }
-                        ]
                     _emit_answer_deltas(clean_reply)
 
                 # Path C: Grounded conversational turn with 2-round batched Git-object tools & structured actions
@@ -2489,6 +2548,13 @@ class ChatAndDraftStore:
                 if _stopped():
                     raise InterruptedError("cancelled")
 
+                if draft_failed_info and project_ready and not negotiate_summary and routed_action in (None, "draft_plan"):
+                    new_pending = {"kind": "draft_plan", "summary": clean_reply, "retry_draft": True}
+                    suggested_actions = [{
+                        "id": f"act_{secrets.token_hex(6)}", "kind": "draft_plan",
+                        "label": "Spróbuj ponownie przygotować plan" if use_pl else "Retry drafting plan",
+                    }]
+
                 done_at = _thread_timestamp()
                 with self._turn_commit(thread_id) as release_thread:
                     cur = self.get_turn(thread_id, turn_id)
@@ -2547,7 +2613,9 @@ class ChatAndDraftStore:
                             "summary": guard.scrub_text(str(new_pending["summary"]))[:ni.MAX_TEXT_CHARS],
                             "awaiting_project": bool(new_pending.get("awaiting_project")),
                             "topic": new_pending.get("topic", content) if new_pending["kind"] == "negotiate_and_plan" else None,
-                            "project_uids": {t["project_id"]: t["project_uid"] for t in targets},
+                            "project_uids": ({eff_pid: eff_puid} if new_pending.get("retry_draft") else
+                                             {t["project_id"]: t["project_uid"] for t in targets}),
+                            "retry_draft": bool(new_pending.get("retry_draft")),
                             # A project mentioned during a discussion isn't a target for a later confirmation.
                             "project_id": eff_pid,
                             "source_message_id": asst_msg_id,

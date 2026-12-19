@@ -58,6 +58,73 @@ class GeneralChatTests(unittest.TestCase):
         _init_repo(repo)
         self.server.project_registry.register(project_id=pid, repo_path=repo, label="My Studio")
 
+    def test_direct_plan_recovers_empty_planner_reply_in_one_turn(self):
+        self.reply = "Ustalmy zakres. " * 30 + "Ukrywać ukończone wpisy. Czy przygotować plan?"
+        self.turn("Co z listą?")
+        prompts = []
+
+        def planner(mode, prompt, timeout):
+            self.assertEqual(mode, "plan")
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return ""
+            return json.dumps({"goal": "Widoczność", "milestones": [
+                {"title": "Filtr", "task": "Ukryć ukończone wpisy"}]})
+
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=planner)
+        answer = self.turn("Przygotuj plan", client_turn_id="plan-1")
+        self.assertEqual(self.turn("Przygotuj plan", client_turn_id="plan-1"), answer)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("Ukrywać ukończone wpisy", prompts[1])
+        self.assertNotIn("python3", prompts[0])
+        self.assertNotIn("draft_failed", answer)
+        card = answer["plan_card"]
+        self.assertFalse(card["approved"])
+        self.assertEqual(card["execution_gate"], "ready")
+        self.assertEqual(self.store.get_thread(self.tid)["linked_draft_ids"], [card["draft_id"]])
+
+    def test_direct_plan_retries_are_bounded_and_explain_the_failure(self):
+        for reply, reason, attempts in [("", "empty_response", 2), ("PRIVATE_LOG", "invalid_response", 2),
+                                        (TimeoutError(), "timeout", 2), (OSError("PRIVATE_LOG"), "process_error", 1)]:
+            with self.subTest(reason=reason):
+                calls = []
+
+                def planner(mode, prompt, timeout):
+                    calls.append(mode)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+
+                self.store.llm_adapter = nc.HostLLMAdapter(runner=planner)
+                answer = self.turn("Przygotuj plan")
+                self.assertEqual(calls, ["plan"] * attempts)
+                self.assertEqual(answer["draft_failed"]["error"], reason)
+                self.assertNotIn("PRIVATE_LOG", json.dumps(answer))
+                self.assertNotIn("plan_card", answer)
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+        self.assertFalse(self.turn("Spróbuj ponownie")["plan_card"]["approved"])
+        self.assertEqual(self.chat_calls, 0)
+
+    def test_retry_uses_the_original_general_project(self):
+        self.another_project()
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
+        self.turn("Przygotuj plan dla projektu studio")
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+        self.assertEqual(self.turn("Spróbuj ponownie")["plan_card"]["project_id"], "studio")
+        self.assertEqual(len(self.plans), 1)
+
+    def test_retry_rejects_replaced_registration(self):
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
+        failure = self.turn("Przygotuj plan")
+        action, = failure["suggested_actions"]
+        self.another_project("garden")
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+        for payload in ({"message": "Spróbuj ponownie"},
+                        {"message": action["label"], "action_id": action["id"], "project_id": "garden"}):
+            status, response = _http_json(self.origin, "POST", self.url, token=self.token, payload=payload)
+            self.assertEqual(status, 409, response)
+        self.assertFalse(self.plans)
+
     def test_tak_in_general_and_replay_without_buttons(self):
         offer = self.turn("Pokaż daty kwitnienia w ogrodzie")
         self.assertEqual(offer["suggested_actions"][0]["kind"], "draft_plan")
