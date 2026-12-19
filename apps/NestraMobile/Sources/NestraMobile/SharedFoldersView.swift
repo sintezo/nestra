@@ -678,6 +678,55 @@ struct SharedFoldersView: View {
         }
     }
 
+    private func browsePath(_ crumbs: [SharedFolderBrowseBreadcrumb], compact: Bool) -> some View {
+        let visible = compact ? crumbs.suffix(2) : crumbs[...]
+        return HStack(spacing: 6) {
+            if visible.startIndex > 0 {
+                Menu {
+                    ForEach(crumbs.prefix(visible.startIndex)) { ancestor in
+                        Button(ancestor.title) {
+                            loadBrowse(location: ancestor.location, offset: 0, append: false)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 36, height: 30)
+                        .background(NestraTheme.cyan.opacity(0.10), in: Capsule())
+                }
+                .accessibilityLabel(polish ? "Wcześniejsze katalogi" : "Parent folders")
+                .disabled(isLoading || isLoadingMore)
+            }
+            ForEach(visible) { crumb in
+                if crumb.location != crumbs.first?.location {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(NestraTheme.muted)
+                        .accessibilityHidden(true)
+                }
+                let active = crumb.location == currentBrowseLocation
+                Button {
+                    guard !active else { return }
+                    loadBrowse(location: crumb.location, offset: 0, append: false)
+                } label: {
+                    Text(crumb.title)
+                        .font(.footnote.weight(active ? .semibold : .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(active ? NestraTheme.ink : NestraTheme.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            active ? NestraTheme.secondarySurface : NestraTheme.cyan.opacity(0.10),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoading || isLoadingMore || active)
+                .accessibilityIdentifier("shared-folders-breadcrumb-\(crumb.location)")
+            }
+        }
+    }
+
     private var browseHeaderCard: some View {
         let crumbs = SharedFoldersPresentation.browseBreadcrumbs(for: currentBrowseLocation, polish: polish)
         let parentTarget = browseState?.parent ?? SharedFoldersPresentation.browseParentLocation(of: currentBrowseLocation)
@@ -718,41 +767,10 @@ struct SharedFoldersView: View {
                 }
             }
 
-            ScrollViewReader { reader in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
-                            if index > 0 {
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(NestraTheme.muted)
-                                    .accessibilityHidden(true)
-                            }
-                            let active = index == crumbs.count - 1
-                            Button {
-                                guard !active else { return }
-                                loadBrowse(location: crumb.location, offset: 0, append: false)
-                            } label: {
-                                Text(crumb.title)
-                                    .font(.footnote.weight(active ? .semibold : .medium))
-                                    .foregroundStyle(active ? NestraTheme.ink : NestraTheme.cyan)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        active ? NestraTheme.secondarySurface : NestraTheme.cyan.opacity(0.10),
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isLoading || isLoadingMore || active)
-                            .id(crumb.location)
-                            .accessibilityIdentifier("shared-folders-breadcrumb-\(crumb.location)")
-                        }
-                    }
-                }
-                .onChange(of: currentBrowseLocation, initial: true) { _, location in
-                    reader.scrollTo(location, anchor: .trailing)
-                }
+            ViewThatFits(in: .horizontal) {
+                browsePath(crumbs, compact: false)
+                    .fixedSize(horizontal: true, vertical: false)
+                browsePath(crumbs, compact: true)
             }
 
             if !currentBrowseLocation.isEmpty {
