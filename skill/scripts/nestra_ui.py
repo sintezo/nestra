@@ -69,7 +69,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.24.0"
+VERSION = "0.24.1"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -4022,7 +4022,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
-                "project_registry", "project_setup", "pwa", "project_chat", "chat_threads", "plan_drafts",
+                "project_registry", "project_setup", "shared_folders", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate",
             ],
@@ -4675,7 +4675,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
         try:
             recheck()
-            if path == "/api/v1/project-setup/browse" and set(body) == {"folder"}:
+            if path == "/api/v1/shared-folders/list" and not body:
+                data = service.shared.list()
+            elif path == "/api/v1/shared-folders/preview" and set(body) == {"action", "target"}:
+                data = service.shared.preview(owner, body["action"], body["target"])
+            elif path == "/api/v1/shared-folders/apply" and set(body) == {"ticket"}:
+                data = service.shared.apply(owner, body["ticket"], recheck=recheck)
+            elif path == "/api/v1/project-setup/browse" and set(body) == {"folder"}:
                 data = service.browse(body["folder"])
             elif (path == "/api/v1/project-setup/preview" and {"mode", "folder"} <= body.keys()
                   and body.keys() <= {"mode", "folder", "name"}):
@@ -4973,7 +4979,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(status_code, payload, ctx=ctx)
                 return
 
-            if path.startswith("/api/v1/project-setup/"):
+            if path.startswith(("/api/v1/project-setup/", "/api/v1/shared-folders/")):
                 self._handle_project_setup(path)
                 return
 

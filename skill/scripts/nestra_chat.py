@@ -46,6 +46,7 @@ import nestra_agent_tools as nat
 import nestra_auth as na
 import nestra_ideas as ni
 import nestra_project_setup as setup
+from nestra_shared_folders import parse_shared_request
 import nestra_run as nr
 import nestra_secrets as ns
 
@@ -178,7 +179,7 @@ def _extract_code_search_terms(query: str) -> list[str]:
 
 _POLISH_MARKERS = (
     " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
-    " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
+    " udostepnij ", " udostepnione ", " przestan ", " udostepniac ", " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
     " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
@@ -220,7 +221,7 @@ def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
     pl_hits = sum(1 for m in _POLISH_MARKERS if m in low)
     if prior_lang == "en":
         # Stay sticky in English on bare short confirmations (e.g. "Tak", "OK"); switch only on clear Polish sentences.
-        if has_diacritics or pl_hits >= 2 or re.match(r"^(podlacz|otworz|zarejestruj|dodaj) (folder|katalog)\b", text.strip(), re.I):
+        if has_diacritics or pl_hits >= 2 or re.match(r"^(podlacz|otworz|zarejestruj|dodaj|udostepnij) (folder|katalog)\b", text.strip(), re.I):
             return "pl"
         return "en"
     if _is_polish_text(text):
@@ -1825,7 +1826,7 @@ class ChatAndDraftStore:
         idea_text = ""
         action_topic = content
         from_offer = False
-        setup_request = None
+        shared_request = setup_request = None
         thread_lang = "en"
         try:
             with self._thread_flock(thread_id, blocking=False), self._locked():
@@ -1938,8 +1939,10 @@ class ChatAndDraftStore:
                 current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
                 retry_acknowledged = False
                 if routed_action is None and not norm_intent:
-                    setup_request = setup.parse_request(content, default_folder=setup_default_folder)
-                    if setup_request:
+                    shared_request = parse_shared_request(content)
+                    if shared_request:
+                        routed_action = "shared_folders"
+                    elif (setup_request := setup.parse_request(content, default_folder=setup_default_folder)):
                         routed_action = "project_setup"
                     else:
                         routed_action, idea_text = _owner_command(content)
@@ -2061,7 +2064,7 @@ class ChatAndDraftStore:
                                 project_id, project_uid = project["project_id"], project["project_uid"]
                                 repo_path = Path(project["repo_path"])
                 code_read_active = bool(allow_code_read and repo_path is not None
-                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea", "project_setup"})
+                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea", "project_setup", "shared_folders"})
 
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -2389,8 +2392,16 @@ class ChatAndDraftStore:
                         return guard.scrub_text(f"{state} ({draft['project_id']}) — {draft['plan']['goal']}")
                     return _trim_cleanly(guard.scrub_text(_read_action(kind, targets, snap, use_pl)), _MAX_MESSAGE_CHARS)
 
-                preserve_choice = routed_action in _READ_ACTIONS
-                if routed_action == "project_setup":
+                preserve_choice = routed_action in _READ_ACTIONS or routed_action == "shared_folders"
+                if routed_action == "shared_folders":
+                    if allow_project_setup:
+                        clean_reply = ("Otwieram udostępnione katalogi na tym Macu. Zmiany wymagają potwierdzenia."
+                                       if use_pl else "Opening shared folders on this Mac. Changes require confirmation.")
+                    else:
+                        clean_reply = ("Ten telefon nie ma uprawnień do zarządzania katalogami na Macu."
+                                       if use_pl else "This device cannot manage shared folders on this Mac.")
+                    _emit_answer_deltas(clean_reply)
+                elif routed_action == "project_setup":
                     if allow_project_setup:
                         clean_reply = ("Sprawdź folder na Macu i potwierdź dodanie projektu. Otworzę dla niego nowy czat."
                                        if use_pl else "Review the folder on your Mac and confirm to open a new project chat.")
@@ -2658,6 +2669,8 @@ class ChatAndDraftStore:
                     if code_read_active:
                         asst_msg["code_read_used"] = True
                         latest_thread["has_code_read_turns"] = True
+                    if shared_request and allow_project_setup:
+                        asst_msg["shared_folders"] = shared_request
                     if setup_request and allow_project_setup:
                         asst_msg["project_setup"] = setup_request
                     if plan_card is not None:

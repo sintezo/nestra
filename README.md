@@ -490,7 +490,13 @@ python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 
 In [Nestra Mobile](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
 
-The Mac shares the names of eligible folders under `~/Projects` with paired devices that have all four scopes (`read`, `chat`, `code_read`, `decide`). To replace this default, set `NESTRA_MOBILE_PROJECT_ROOTS` in the host process to a colon-separated list of existing absolute workspace paths with unique final names, then restart the host. An empty value disables folder access. The local discovery options `NESTRA_PROJECT_ROOTS` and `--projects-dir` do not expand mobile access.
+### Shared folders in v0.24.1
+
+Open **Macs → your Mac → Shared Folders** or type **“Udostępnij folder ~/Work”**. Review the location on the iPhone and confirm with Face ID. The project picker on that Mac now includes **Work**. Select a child such as **Work/Invoices** to register it. The setting affects all owner devices on that Mac and survives a restart. No other folder is shared during the upgrade.
+
+By default, you can add existing workspace folders under your home directory (for example `~/Work/Clients`) or inside mounted volumes (`/Volumes/SSD/Work`). Use a parent folder with a unique name. Home itself, hidden or protected folders, symbolic links, overlapping workspaces and Git repositories as workspace roots are excluded. If a folder moves or a disk is unavailable, you can remove the unavailable entry and confirm its new location. **Stop Sharing** removes that workspace from project setup. It preserves files, registrations and access to projects already registered.
+
+By default the Mac shares the names of eligible folders under `~/Projects` with paired devices that have all four scopes (`read`, `chat`, `code_read`, `decide`). To replace this default, set `NESTRA_MOBILE_PROJECT_ROOTS` in the host process to a colon-separated list of existing absolute workspace paths with unique final names, then restart the host. With this setting, the phone can only enable or disable the named locations. An empty value disables folder access. The local discovery options `NESTRA_PROJECT_ROOTS` and `--projects-dir` do not expand mobile access.
 
 ## Configuration & Environment Overrides
 
@@ -533,6 +539,7 @@ nestra/
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks
 │       ├── nestra_ui.py          # Mission Control loopback Web UI, SSE live worker pulse, Chat, APNs & interventions API
+│       ├── nestra_shared_folders.py # Mac workspace policy and owner confirmations
 │       ├── nestra_project_setup.py # Mobile workspace picker, previews, Git initialization and registration
 │       ├── nestra_interventions.py # v0.15.0 zero-secret User Intervention Registry & owner-vs-friction pattern analyzer
 │       ├── nestra_push.py        # v0.9/v0.13.0 zero-dependency WebPush & native APNs ES256 push delivery
