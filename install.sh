@@ -183,6 +183,7 @@ install_target() {
     cp "$SKILL_SRC/scripts/nestra_common.py" "$skill_dir/scripts/nestra_common.py"
     cp "$SKILL_SRC/scripts/nestra_auth.py" "$skill_dir/scripts/nestra_auth.py"
     cp "$SKILL_SRC/scripts/nestra_gateway.py" "$skill_dir/scripts/nestra_gateway.py"
+    cp "$SKILL_SRC/scripts/nestra_project_setup.py" "$skill_dir/scripts/nestra_project_setup.py"
     cp "$SKILL_SRC/scripts/nestra_secrets.py" "$skill_dir/scripts/nestra_secrets.py"
     cp "$SKILL_SRC/scripts/nestra_push.py" "$skill_dir/scripts/nestra_push.py"
     cp "$SKILL_SRC/scripts/nestra_qr.py" "$skill_dir/scripts/nestra_qr.py"

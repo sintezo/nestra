@@ -6,7 +6,7 @@ set +x
 umask 077
 
 usage() {
-    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6] [--appearances light,dark]" >&2
+    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7] [--appearances light,dark]" >&2
     exit 64
 }
 
@@ -113,7 +113,7 @@ xcodebuild -quiet -project "$mobile/NestraMobile.xcodeproj" -scheme NestraMobile
     -derivedDataPath "$build" \
     COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build-for-testing
 
-xctestrun=$(find "$build/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -n 1)
+xctestrun=$(find "$build/Build/Products" -maxdepth 1 -name 'NestraMobile_*.xctestrun' | head -n 1)
 if [[ -z "$xctestrun" || ! -f "$xctestrun" ]]; then
     echo "Missing .xctestrun bundle after build-for-testing" >&2
     exit 1
@@ -158,6 +158,9 @@ if [[ "$journeys_arg" != "all" ]]; then
             6|general_plan_recovery)
                 test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testGeneralPlanRecovery")
                 ;;
+            7|project_setup)
+                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testProjectSetup")
+                ;;
             *)
                 echo "Unknown journey selector: $item" >&2
                 exit 64
@@ -178,7 +181,7 @@ for style in "${app_list[@]}"; do
     mkdir -p "$style_out"
     run_xctestrun="$build/Build/Products/journey_${style}_$$.xctestrun"
     python3 "$helper" journey-config "$work" "$origin" "$xctestrun" "$run_xctestrun" "$style_out"
-    xcodebuild test-without-building \
+    xcodebuild test-without-building -parallel-testing-enabled NO \
         -xctestrun "$run_xctestrun" \
         -destination "platform=iOS Simulator,id=$udid" \
         ${test_flags[@]+"${test_flags[@]}"} \
@@ -187,6 +190,12 @@ for style in "${app_list[@]}"; do
             tail -n 60 "$work/xcode_${style}.log" >&2
             exit 1
         }
+    expected=${#test_flags[@]}
+    if [[ "$journeys_arg" == "all" ]]; then expected=7; fi
+    if [[ $(find "$style_out" -name steps.jsonl | wc -l) -ne "$expected" ]]; then
+        echo "Missing journey captures in $style mode (expected $expected)." >&2
+        exit 1
+    fi
 done
 
 python3 "$helper" journey-check "$work"

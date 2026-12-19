@@ -310,8 +310,8 @@ def has_hidden_t3_ancestry(path: Path) -> bool:
 class ProjectRegistry:
     """Owner-curated registry mapping safe `project_id`s to local repo paths.
 
-    Remote paired clients reference ONLY registered `project_id`s and can never
-    pass arbitrary host filesystem paths or browse the host filesystem.
+    Remote project operations reference registered IDs. Mobile onboarding
+    uses a separate workspace picker that never accepts raw filesystem paths.
     """
 
     def __init__(self, auth_dir: Path) -> None:

@@ -161,8 +161,17 @@ struct NestraMobileApp: App {
         #if DEBUG && targetEnvironment(simulator)
         if qa != nil || CommandLine.arguments.contains("--qa-unpaired") {
             preview = nil
+            // Synthetic biometric approval is compiled out of Release/device builds and restricted
+            // to explicit loopback XCUITest journeys that opt in with `--qa-journey --qa-mock-biometrics`.
+            let useSyntheticBiometrics = qa != nil
+                && CommandLine.arguments.contains("--qa-journey")
+                && CommandLine.arguments.contains("--qa-mock-biometrics")
+            let gate: any BiometricAuthorizer = useSyntheticBiometrics
+                ? MockBiometricGate(shouldApprove: true)
+                : LocalAuthBiometricGate()
             _coordinator = State(initialValue: NestraCoordinator(
                 tokenStore: InMemoryTokenStore(), metadataStore: LiveQA.EmptyStore(),
+                biometricGate: gate,
                 cache: OfflineSummaryCache(directory: FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString))
             ))

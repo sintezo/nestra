@@ -700,6 +700,68 @@ public final class NestraAPIClient: Sendable {
         return result
     }
 
+    // MARK: - Project Setup (`read` + `code_read` + `chat` + `decide` scopes)
+
+    public func browseProjectFolders(folder: String = "") async throws -> ProjectSetupBrowseResponse {
+        let payload: [String: String] = ["folder": folder]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/project-setup/browse",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let response = try decode(ProjectSetupBrowseResponse.self, from: data)
+        try assertNodeMatches(response.nodeId)
+        return response
+    }
+
+    public func previewProjectSetup(
+        mode: ProjectSetupMode,
+        folder: String,
+        name: String = ""
+    ) async throws -> ProjectSetupPreview {
+        let payload: [String: String] = [
+            "mode": mode.rawValue,
+            "folder": folder,
+            "name": name,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/project-setup/preview",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let preview = try decode(ProjectSetupPreview.self, from: data)
+        try assertNodeMatches(preview.nodeId)
+        return preview
+    }
+
+    /// Apply a previewed project setup ticket. Callers MUST gate with `BiometricAuthorizer` first!
+    public func applyProjectSetup(ticket: String) async throws -> ProjectSetupApplyResponse {
+        let cleanTicket = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTicket.isEmpty else {
+            throw NestraError.httpError(400, "invalid_ticket")
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["ticket": cleanTicket])
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/project-setup/apply",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let result = try decode(ProjectSetupApplyResponse.self, from: data)
+        try assertNodeMatches(result.nodeId)
+        guard let uid = result.project.projectUid,
+              !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let head = result.project.headSha,
+              !head.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NestraError.decodingFailed("Project setup response missing project UID or HEAD commit")
+        }
+        return result
+    }
+
     // MARK: - Authenticated SSE Streaming (`Last-Event-ID` replay, NEVER token in URL!)
 
     public func streamEvents(runKey: String, lastEventId: String? = nil) -> AsyncThrowingStream<SSEEvent, Error> {

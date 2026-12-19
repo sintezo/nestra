@@ -486,6 +486,12 @@ python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 
 ---
 
+## v0.24 — Add a Mac project from iPhone
+
+In [Nestra Mobile](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
+
+The Mac shares the names of eligible folders under `~/Projects` with paired devices that have all four scopes (`read`, `chat`, `code_read`, `decide`). To replace this default, set `NESTRA_MOBILE_PROJECT_ROOTS` in the host process to a colon-separated list of existing absolute workspace paths with unique final names, then restart the host. An empty value disables folder access. The local discovery options `NESTRA_PROJECT_ROOTS` and `--projects-dir` do not expand mobile access.
+
 ## Configuration & Environment Overrides
 
 | Environment Variable | Default | Purpose |
@@ -527,6 +533,7 @@ nestra/
 │       ├── verify_delivery.py    # v0.5/v0.5.2 bounded Working Delivery & Living Eyes verifier (30s budget, Chromium checks)
 │       ├── nestra_run.py         # Autopilot with v0.8 Overnight Mode, Morning Digest & intervention hooks
 │       ├── nestra_ui.py          # Mission Control loopback Web UI, SSE live worker pulse, Chat, APNs & interventions API
+│       ├── nestra_project_setup.py # Mobile workspace picker, previews, Git initialization and registration
 │       ├── nestra_interventions.py # v0.15.0 zero-secret User Intervention Registry & owner-vs-friction pattern analyzer
 │       ├── nestra_push.py        # v0.9/v0.13.0 zero-dependency WebPush & native APNs ES256 push delivery
 │       ├── nestra_ideas.py       # v0.11.0 Idea Hive project memory & observation intake

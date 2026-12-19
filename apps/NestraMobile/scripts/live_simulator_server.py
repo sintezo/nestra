@@ -24,6 +24,13 @@ def journey_reply(prompt: str) -> str:
     # Return only an outline. The real thread endpoint validates and fills in
     # the approved behavioral unittest profile before persisting the draft.
     if prompt.startswith("You are Nestra Architect"):
+        if "listy faktur" in prompt:
+            return json.dumps({
+                "goal": "Dodaj listę faktur",
+                "milestones": [{"id": "M1", "title": "Lista faktur",
+                                "task": "Pokaż numer, datę i kwotę każdej faktury.",
+                                "risk": ["logic"]}],
+            })
         return json.dumps({
             "goal": "Record the first bloom of each spring flower",
             "milestones": [{"id": "M1", "title": "Track first blooms",
@@ -123,14 +130,34 @@ def make_journey_runner():
 
 def journey_config(root: Path, origin: str, template: Path, destination: Path, output: Path) -> None:
     import nestra_auth
+    import nestra_gateway
     import nestra_qr
+
+    # Each appearance starts with Garden Journal as its only registered project.
+    # Keep the previous appearance's files, threads, drafts and Garden history.
+    registry = nestra_gateway.ProjectRegistry(root / "auth")
+    for previous in (root / "raw").glob("*/project_setup/steps.jsonl"):
+        suffix = previous.parents[1].name.capitalize()
+        for label in ("Cedar" + suffix, "Faktury" + suffix, "Orchard"):
+            project = registry.get(label.lower())
+            if project and Path(project["repo_path"]) == (root / "Projects" / label).resolve():
+                registry.remove(project["project_id"])
 
     store = nestra_auth.DeviceStore(root / "auth")
     config = plistlib.loads(template.read_bytes())
     env = config["NestraMobileUITests"]["EnvironmentVariables"]
     env["NESTRA_JOURNEY_ORIGIN"] = origin
     env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
-    for name in ("onboarding_pairing", "chat_plan_review", "mission_detail_hosts", "negotiate_recovery", "intervention_history", "general_plan_recovery"):
+    env["NESTRA_JOURNEY_APPEARANCE"] = output.name
+    for name in (
+        "onboarding_pairing",
+        "chat_plan_review",
+        "mission_detail_hosts",
+        "negotiate_recovery",
+        "intervention_history",
+        "general_plan_recovery",
+        "project_setup",
+    ):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
             env["NESTRA_JOURNEY_URI"] = nestra_qr.build_pairing_uri(
@@ -268,6 +295,9 @@ def serve(root: Path, journey: bool = False) -> int:
         sys.executable, "-c", "print('Start with **tulips and daffodils**. Record when each flower blooms.')"
     ])
     if journey:
+        projects_root = root / "Projects"
+        (projects_root / "Orchard").mkdir(parents=True, exist_ok=True)
+        os.environ["NESTRA_MOBILE_PROJECT_ROOTS"] = str(projects_root)
         os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
             sys.executable, str(Path(__file__).resolve()), "journey-reply", str(root),
         ])
@@ -338,24 +368,49 @@ def check_journey_turns(root: Path) -> None:
         if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in calls):
             sys.exit("Saving an idea must not execute a run or answer an owner question.")
     general_count = len(list((root / "raw").glob("*/general_plan_recovery/steps.jsonl")))
-    expected_threads = chat_count + neg_count + general_count
+    setup_count = len(list((root / "raw").glob("*/project_setup/steps.jsonl")))
+    expected_threads = chat_count + neg_count + general_count + 2 * setup_count
     if not expected_threads:
         return
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    if len(submissions) != 2 * expected_threads + general_count or len(set(submissions)) != expected_threads:
+    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count
+    if len(submissions) != expected_submissions or len(set(submissions)) != expected_threads:
         sys.exit(
-            f"Expected {expected_threads} fresh threads with two turns (three for General) "
+            f"Expected {expected_threads} fresh threads with {expected_submissions} turns "
             f"(observed {len(set(submissions))} threads, {len(submissions)} submissions)."
         )
     store = nestra_chat.ChatDraftStore(root / "auth")
     verified_chat = 0
     verified_neg = 0
     verified_general = 0
+    setup_projects, draft_projects = [], []
     for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
         messages = store.get_thread_messages(thread_id)
+        if messages and messages[0]["content"].startswith("Załóż nowy projekt"):
+            if [m["role"] for m in messages] != ["user", "assistant"]:
+                sys.exit("Project setup typed command must complete a single user/assistant exchange.")
+            setup = messages[1].get("project_setup") or {}
+            if setup.get("mode") != "create" or setup.get("folder") != "Projects" or not setup.get("name"):
+                sys.exit(f"Expected host project_setup instruction on assistant reply: {messages[1]}")
+            setup_projects.append(setup["name"].lower())
+            continue
+        if messages and messages[0]["content"] == "Przygotuj plan dodania listy faktur":
+            thread = store.get_thread(thread_id)
+            if ([m["role"] for m in messages] != ["user", "assistant"] * 2
+                    or messages[2]["content"] != "Utworz projekt w folderze Unknown"
+                    or messages[3].get("project_setup") != dict(mode="create", folder="Unknown", name="")):
+                sys.exit("Expected a second setup request with an unknown workspace and no name.")
+            card = messages[1].get("plan_card") or {}
+            if (not thread.get("project_uid")
+                    or thread.get("project_id") != card.get("project_id")
+                    or card.get("goal") != "Dodaj listę faktur" or card.get("approved") is not False
+                    or card.get("execution_gate") != "ready" or thread["linked_draft_ids"] != [card["draft_id"]]):
+                sys.exit("Expected one ready, unapproved invoice draft in a fresh project thread.")
+            draft_projects.append(thread["project_id"])
+            continue
         if messages and messages[0]["content"] == "Show dates for each flower":
             if [m["role"] for m in messages] != ["user", "assistant"] * 3:
                 sys.exit("General recovery duplicated or lost a message.")
@@ -439,11 +494,24 @@ def check_journey_turns(root: Path) -> None:
             verified_neg += 1
         else:
             sys.exit(f"Unexpected journey thread starting with: {first_content!r}")
-    if verified_chat != chat_count or verified_neg != neg_count or verified_general != general_count:
+    verified_setup = len(setup_projects)
+    if sorted(setup_projects) != sorted(draft_projects):
+        sys.exit("Invoice drafts must belong to the projects created in chat.")
+    if (verified_chat != chat_count or verified_neg != neg_count
+            or verified_general != general_count or verified_setup != setup_count):
         sys.exit(
             f"Journey thread count mismatch: verified chat={verified_chat}/{chat_count}, "
-            f"negotiate_recovery={verified_neg}/{neg_count}, general_plan_recovery={verified_general}/{general_count}."
+            f"negotiate_recovery={verified_neg}/{neg_count}, general_plan_recovery={verified_general}/{general_count}, "
+            f"project_setup={verified_setup}/{setup_count}."
         )
+    if setup_count:
+        if requests.count([400, "/api/v1/project-setup/browse"]) != setup_count:
+            sys.exit("Expected exactly one unknown workspace response per setup journey.")
+        if requests.count([200, "/api/v1/project-setup/apply"]) != 3 * setup_count:
+            sys.exit("Expected exactly three confirmations per setup journey, including one after reopening.")
+        for endpoint in ("/api/v1/project-setup/browse", "/api/v1/project-setup/preview", "/api/v1/project-setup/apply"):
+            if [200, endpoint] not in requests:
+                sys.exit(f"Missing successful project setup request for {endpoint}.")
     if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
         sys.exit("Review-only journeys must never take an approval action.")
     print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")
