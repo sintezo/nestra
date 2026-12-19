@@ -22,7 +22,7 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
-            if journey == "project_setup" {
+            if journey == "project_setup" || journey == "shared_folders" {
                 app.launchArguments += ["--qa-mock-biometrics"]
             }
         }
@@ -439,5 +439,134 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Discard the previous folder’s display name", showing: previewExisting)
         ready(app.buttons["project-setup-cancel-button"]).tap()
         ready(typedProjectMenu)
+    }
+
+    func testSharedFolders() throws {
+        try launch("shared_folders")
+
+        func ensureVisible(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: timeout), "Missing control: \(element)")
+            for _ in 0..<4 where !element.isHittable {
+                app.swipeUp()
+            }
+        }
+
+        func tapReachable(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            ensureVisible(element, timeout: timeout)
+            ready(element).tap()
+        }
+
+        try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
+
+        // 1. Open Macs → host settings → Shared Folders.
+        ready(button(containing: "Mac hosts")).tap()
+        tapReachable(button(containing: "Shared Folders"))
+
+        let workSuggestion = app.buttons["shared-folder-suggestion-Work"]
+        ensureVisible(workSuggestion)
+        XCTAssertTrue(app.descendants(matching: .any)["shared-folder-active-Projects"].exists)
+        try capture("settings_initial", "Shared Folders", "Open Macs → Shared Folders",
+                    "Show Projects active and Work offered as ~/Work suggestion", showing: workSuggestion)
+
+        // 2. Preview adding Work, verify exact name & location, then cancel without applying.
+        tapReachable(workSuggestion)
+        let confirm = app.buttons["shared-folders-confirm-button"]
+        let previewName = app.descendants(matching: .any)["shared-folders-preview-name"]
+        let previewLocation = app.descendants(matching: .any)["shared-folders-preview-location"]
+        ensureVisible(confirm)
+        XCTAssertEqual(previewName.value as? String, "Work")
+        XCTAssertEqual(previewLocation.value as? String, "~/Work")
+        try capture("preview_add_cancel", "Share Folder", "Tap Work suggestion",
+                    "Show exact name, location and global subfolder notice before Face ID", showing: confirm)
+
+        ready(app.buttons["shared-folders-cancel-button"]).tap()
+        ensureVisible(workSuggestion)
+        XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
+
+        // Cancel a delayed refresh after the host expires the second preview.
+        tapReachable(workSuggestion)
+        ready(confirm).tap()
+        tapReachable(button(containing: "Refresh Preview"))
+        XCTAssertTrue(app.staticTexts["Refreshing preview…"].waitForExistence(timeout: 2))
+        ready(app.buttons["shared-folders-cancel-button"]).tap()
+        ready(workSuggestion)
+        XCTAssertTrue(app.buttons["shared-folders-refresh-button"].isEnabled)
+        XCTAssertTrue(app.buttons["shared-folder-remove-Projects"].isEnabled)
+        XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
+
+        // 3. Confirm sharing Work with Face ID.
+        tapReachable(workSuggestion)
+        ensureVisible(confirm)
+        ready(confirm).tap()
+
+        let stopWork = app.buttons["shared-folder-remove-Work"]
+        ensureVisible(stopWork)
+        try capture("added_in_settings", "Shared Folders", "Confirm sharing Work with Face ID",
+                    "List Work as an active shared folder alongside Projects", showing: stopWork)
+
+        // 4. Close Hosts and confirm Work/Sample is immediately visible in the New Project picker.
+        ready(app.navigationBars["Shared Folders"].buttons.firstMatch).tap()
+        ready(app.navigationBars["Hosts & Pairing"].buttons["Done"]).tap()
+
+        let generalMenu = button(containing: "Project, General")
+        ready(generalMenu).tap()
+        ready(app.buttons["New Project…"]).tap()
+
+        let workRoot = app.buttons["project-setup-folder-Work"]
+        ensureVisible(workRoot)
+        XCTAssertTrue(app.buttons["project-setup-manage-shared-folders"].exists)
+        try capture("picker_work_root", "New Project", "Open New Project picker",
+                    "Show newly shared Work workspace immediately without host restart", showing: workRoot)
+
+        workRoot.tap()
+        let sampleFolder = app.buttons["project-setup-folder-Work/Sample"]
+        ensureVisible(sampleFolder)
+        try capture("picker_work_sample", "New Project", "Open Work in project picker",
+                    "Show existing Sample subfolder ready to connect", showing: sampleFolder)
+        ready(app.buttons["project-setup-cancel-button"]).tap()
+        ready(generalMenu)
+
+        // 5. Stop sharing Work via Polish chat -> auto-open preview -> cancel -> reopen -> confirm.
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Przestań udostępniać folder Work")
+        ready(app.buttons["Send message"]).tap()
+
+        ensureVisible(confirm, timeout: 20)
+        XCTAssertEqual(previewName.value as? String, "Work")
+        XCTAssertEqual(previewLocation.value as? String, "~/Work")
+        try capture("chat_remove_preview", "Przestań udostępniać", "Send Polish stop-sharing request in chat",
+                    "Automatically present Polish removal preview without auto-applying", showing: confirm)
+
+        ready(app.buttons["shared-folders-cancel-button"]).tap()
+        let reopen = app.buttons["reopen-shared-folders-button"]
+        ensureVisible(reopen)
+        XCTAssertTrue(generalMenu.exists)
+        let receipt = app.staticTexts["shared-folders-chat-result"]
+        XCTAssertFalse(receipt.exists)
+        try capture("chat_remove_reopen", "Nestra", "Cancel chat removal preview",
+                    "Preserve chat context and offer reopen button on the reply", showing: reopen)
+
+        tapReachable(reopen)
+        ensureVisible(confirm)
+        ready(confirm).tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 12))
+        ready(generalMenu)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+        XCTAssertTrue(receipt.label.contains("Work"))
+        XCTAssertTrue(ready(reopen).label.contains("Otwórz udostępnione katalogi"))
+        try capture("chat_after_remove", "Nestra", "Confirm stopping Work with Face ID",
+                    "Confirm the change in General chat and offer to manage folders", showing: reopen)
+
+        // 6. Verify clean removal in Macs → Shared Folders (keeps state clean across appearances).
+        ready(button(containing: "Mac hosts")).tap()
+        tapReachable(button(containing: "Shared Folders"))
+        ensureVisible(workSuggestion)
+        XCTAssertFalse(app.buttons["shared-folder-remove-Work"].exists)
+        try capture("settings_cleaned", "Shared Folders", "Verify Work stopped in Macs settings",
+                    "Restore Projects as active and Work as a suggestion without deleting files",
+                    showing: workSuggestion)
+        ready(app.navigationBars["Shared Folders"].buttons.firstMatch).tap()
+        ready(app.navigationBars["Hosts & Pairing"].buttons["Done"]).tap()
     }
 }

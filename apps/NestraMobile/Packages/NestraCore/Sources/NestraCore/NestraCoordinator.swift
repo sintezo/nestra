@@ -17,6 +17,7 @@ public struct NodeRuntimeStatus: Identifiable, Sendable {
     public var unauthorized = false
     public var online: Bool
     public var version: String?
+    public var capabilities: Set<String>?
     public var lastUpdated: Date?
     public var usingOfflineCache: Bool
     public var errorMessage: String?
@@ -25,6 +26,7 @@ public struct NodeRuntimeStatus: Identifiable, Sendable {
         node: PairedNodeConfig,
         online: Bool = false,
         version: String? = nil,
+        capabilities: Set<String>? = nil,
         lastUpdated: Date? = nil,
         usingOfflineCache: Bool = false,
         errorMessage: String? = nil
@@ -32,9 +34,14 @@ public struct NodeRuntimeStatus: Identifiable, Sendable {
         self.node = node
         self.online = online
         self.version = version
+        self.capabilities = capabilities
         self.lastUpdated = lastUpdated
         self.usingOfflineCache = usingOfflineCache
         self.errorMessage = errorMessage
+    }
+
+    public func supportsCapability(_ capability: String) -> Bool? {
+        capabilities.map { $0.contains(capability) }
     }
 }
 
@@ -104,6 +111,7 @@ public final class NestraCoordinator {
     public var pendingDecisionCount: Int { submittedDecisions.count }
     public private(set) var recentlyCommittedDecisions: [CommittedDecisionRecord] = []
     public private(set) var projectsByNode: [String: [RegisteredProject]] = [:]
+    public private(set) var sharedFoldersByNode: [String: SharedFoldersListResponse] = [:]
     public private(set) var unavailableDraftNodes: Set<String> = []
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
     public private(set) var ideasByProject: [String: [ProjectIdea]] = [:]
@@ -314,6 +322,9 @@ public final class NestraCoordinator {
             ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
             knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
         }
+        if !retainAllowed || !node.canManageSharedFolders {
+            sharedFoldersByNode[node.id] = nil
+        }
         if !retainAllowed || !node.hasScope("decide") {
             inboxByNode[node.id] = nil
             submittedDecisions = submittedDecisions.filter { $0.value.nodeId != node.id }
@@ -423,6 +434,7 @@ public final class NestraCoordinator {
         do {
             let api = try client(for: node)
             let version: String?
+            let capabilities: Set<String>?
             do {
                 let info = try await api.fetchNodeInfo()
                 guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
@@ -430,6 +442,7 @@ public final class NestraCoordinator {
                     throw NestraError.decodingFailed("Mac returned a different paired device")
                 }
                 version = info.version
+                capabilities = info.capabilities.map(Set.init)
                 let revision = info.permissionsRevision ?? node.permissionsRevision
                 let credential = info.credentialGeneration ?? node.credentialGeneration
                 guard credential >= node.credentialGeneration,
@@ -444,7 +457,9 @@ public final class NestraCoordinator {
                     node = updated
                     nodes[index] = updated
                     metadataStore.saveNodes(nodes)
-                    nodeStatuses[id] = NodeRuntimeStatus(node: updated, online: true, version: version)
+                    nodeStatuses[id] = NodeRuntimeStatus(
+                        node: updated, online: true, version: version, capabilities: capabilities
+                    )
                     if lostAccess {
                         purgeContent(for: updated, retainAllowed: sameCredential)
                         draftGen = draftFetchGeneration[id, default: 0]
@@ -455,6 +470,7 @@ public final class NestraCoordinator {
                 }
             } catch NestraError.httpError(404, _) {
                 version = try await api.fetchHealth().version
+                capabilities = []
             }
             guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
             let fetchInbox = node.hasScope("decide")
@@ -466,7 +482,9 @@ public final class NestraCoordinator {
             let snapshot = try await (runs, inbox, projects, drafts)
             return await applyNodeFetchResult(
                 node: node, api: api,
-                status: NodeRuntimeStatus(node: node, online: true, version: version, lastUpdated: Date()),
+                status: NodeRuntimeStatus(
+                    node: node, online: true, version: version, capabilities: capabilities, lastUpdated: Date()
+                ),
                 runs: snapshot.0, inbox: snapshot.1, projects: snapshot.2, drafts: snapshot.3,
                 refreshGen: generation, draftGen: draftGen
             )
@@ -1013,6 +1031,82 @@ public final class NestraCoordinator {
         }
         reconcileProjectIdeaIdentities(nodeId: nodeId, incomingProjects: list)
         projectsByNode[nodeId] = list
+    }
+
+    // MARK: - Shared Folders (`read` + `code_read` + `chat` + `decide` scopes)
+
+    public func listSharedFolders(on node: PairedNodeConfig) async throws -> SharedFoldersListResponse {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canManageSharedFolders else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let response = try await client(for: live).listSharedFolders()
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        sharedFoldersByNode[live.id] = response
+        return response
+    }
+
+    public func previewSharedFolderChange(
+        on node: PairedNodeConfig,
+        action: SharedFolderAction,
+        target: String
+    ) async throws -> SharedFolderPreview {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canManageSharedFolders else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let preview = try await client(for: live).previewSharedFolderChange(action: action, target: target)
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        return preview
+    }
+
+    /// Biometric-gated addition or removal of a shared Mac folder.
+    /// Applies globally to all owner devices on that Mac; never deletes files or unregisters projects.
+    public func applySharedFolderChange(
+        on node: PairedNodeConfig,
+        preview: SharedFolderPreview,
+        polish: Bool = false
+    ) async throws -> SharedFoldersListResponse {
+        guard preview.nodeId == node.nodeId else {
+            throw NestraError.nodeMismatch(expected: node.nodeId, actual: preview.nodeId)
+        }
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.canManageSharedFolders else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let reason: String
+        switch preview.action {
+        case .add:
+            reason = polish
+                ? "Udostępnij folder \(preview.name) na \(live.displayName)"
+                : "Share folder \(preview.name) on \(live.displayName)"
+        case .remove:
+            reason = polish
+                ? "Przestań udostępniać folder \(preview.name) na \(live.displayName)"
+                : "Stop sharing folder \(preview.name) on \(live.displayName)"
+        }
+        try await biometricGate.authorize(reason: reason)
+
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw NestraError.permissionsChanged
+        }
+        let response = try await client(for: live).applySharedFolderChange(ticket: preview.ticket)
+        // A permission refresh can purge this list while the request is in flight.
+        guard currentNode(for: live) == live, isCurrent(live) else {
+            throw CancellationError()
+        }
+        sharedFoldersByNode[live.id] = response
+        return response
     }
 
     // MARK: - Host conversations

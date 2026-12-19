@@ -301,7 +301,9 @@ private struct LiveQARoot: View {
                     // Pairing also refreshes the node's runs, inbox, projects and drafts.
                     let node = try await coordinator.confirmAndCompletePairing(payload: qa.payload, deviceLabel: "Simulator")
                     guard coordinator.nodeStatuses[node.id]?.online == true,
-                          !coordinator.runs.isEmpty, let project = coordinator.projectsByNode[node.id]?.first,
+                          !coordinator.runs.isEmpty,
+                          // Other journeys may have registered projects before the seeded garden.
+                          let project = coordinator.projectsByNode[node.id]?.first(where: { $0.id == "garden" }),
                           try await !coordinator.refreshIdeas(for: node, projectId: project.id).isEmpty,
                           try await !coordinator.listChatThreads(on: node).isEmpty else {
                         failed = true

@@ -762,6 +762,65 @@ public final class NestraAPIClient: Sendable {
         return result
     }
 
+    // MARK: - Shared Folders (`read` + `code_read` + `chat` + `decide` scopes)
+
+    public func listSharedFolders() async throws -> SharedFoldersListResponse {
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/shared-folders/list",
+            body: Data("{}".utf8),
+            expectedStatuses: [200]
+        )
+        let response = try decode(SharedFoldersListResponse.self, from: data)
+        try assertNodeMatches(response.nodeId)
+        return response
+    }
+
+    public func previewSharedFolderChange(
+        action: SharedFolderAction,
+        target: String
+    ) async throws -> SharedFolderPreview {
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty else {
+            throw NestraError.httpError(400, "invalid_folder")
+        }
+        let payload: [String: String] = [
+            "action": action.rawValue,
+            "target": cleanTarget,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/shared-folders/preview",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let preview = try decode(SharedFolderPreview.self, from: data)
+        try assertNodeMatches(preview.nodeId)
+        guard preview.action == action else {
+            throw NestraError.decodingFailed("Shared folder preview action mismatch")
+        }
+        return preview
+    }
+
+    /// Apply a previewed shared-folder change ticket. Callers MUST gate with `BiometricAuthorizer` first!
+    public func applySharedFolderChange(ticket: String) async throws -> SharedFoldersListResponse {
+        let cleanTicket = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTicket.isEmpty else {
+            throw NestraError.httpError(400, "invalid_ticket")
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["ticket": cleanTicket])
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/shared-folders/apply",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let response = try decode(SharedFoldersListResponse.self, from: data)
+        try assertNodeMatches(response.nodeId)
+        return response
+    }
+
     // MARK: - Authenticated SSE Streaming (`Last-Event-ID` replay, NEVER token in URL!)
 
     public func streamEvents(runKey: String, lastEventId: String? = nil) -> AsyncThrowingStream<SSEEvent, Error> {
@@ -1011,6 +1070,9 @@ public final class NestraAPIClient: Sendable {
             }
             if status == 403, code == "manual_review_required_on_mac" {
                 return .manualReviewRequired(obj["reason"] as? String ?? "")
+            }
+            if status == 403, code == "restricted_folder" {
+                return .httpError(403, code)
             }
             errMsg = code
         }

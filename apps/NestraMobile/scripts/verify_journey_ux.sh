@@ -6,7 +6,7 @@ set +x
 umask 077
 
 usage() {
-    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7] [--appearances light,dark]" >&2
+    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7,8] [--appearances light,dark]" >&2
     exit 64
 }
 
@@ -135,37 +135,62 @@ done
 echo "Synthetic server ready at $origin"
 
 # Resolve selected test filters
+all_journeys=(
+    onboarding_pairing
+    chat_plan_review
+    mission_detail_hosts
+    negotiate_recovery
+    intervention_history
+    general_plan_recovery
+    project_setup
+    shared_folders
+)
 test_flags=()
+selected_journeys=()
 if [[ "$journeys_arg" != "all" ]]; then
     IFS=',' read -r -a j_list <<< "$journeys_arg"
     for item in "${j_list[@]}"; do
         case "$item" in
             1|onboarding_pairing)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testOnboardingPairing")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testOnboardingPairing"
                 ;;
             2|chat_plan_review)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testChatPlanReview")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testChatPlanReview"
                 ;;
             3|mission_detail_hosts)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testMissionDetailHosts")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testMissionDetailHosts"
                 ;;
             4|negotiate_recovery)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testNegotiateRecovery")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testNegotiateRecovery"
                 ;;
             5|intervention_history)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testInterventionHistory")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testInterventionHistory"
                 ;;
             6|general_plan_recovery)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testGeneralPlanRecovery")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testGeneralPlanRecovery"
                 ;;
             7|project_setup)
-                test_flags+=("-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testProjectSetup")
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testProjectSetup"
+                ;;
+            8|shared_folders)
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testSharedFolders"
                 ;;
             *)
                 echo "Unknown journey selector: $item" >&2
                 exit 64
                 ;;
         esac
+        already_selected=0
+        for existing in "${selected_journeys[@]+"${selected_journeys[@]}"}"; do
+            if [[ "$existing" == "$flag" ]]; then
+                already_selected=1
+                break
+            fi
+        done
+        if [[ "$already_selected" -eq 0 ]]; then
+            selected_journeys+=("$flag")
+            test_flags+=("$flag")
+        fi
     done
 fi
 
@@ -190,10 +215,11 @@ for style in "${app_list[@]}"; do
             tail -n 60 "$work/xcode_${style}.log" >&2
             exit 1
         }
-    expected=${#test_flags[@]}
-    if [[ "$journeys_arg" == "all" ]]; then expected=7; fi
-    if [[ $(find "$style_out" -name steps.jsonl | wc -l) -ne "$expected" ]]; then
-        echo "Missing journey captures in $style mode (expected $expected)." >&2
+    expected=${#selected_journeys[@]}
+    if [[ "$journeys_arg" == "all" ]]; then expected=${#all_journeys[@]}; fi
+    observed=$(find "$style_out" -name steps.jsonl | wc -l | tr -d ' ')
+    if [[ "$observed" -ne "$expected" ]]; then
+        echo "Missing journey captures in $style mode (expected $expected, observed $observed)." >&2
         exit 1
     fi
 done

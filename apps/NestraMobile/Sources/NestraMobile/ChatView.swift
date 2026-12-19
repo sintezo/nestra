@@ -24,6 +24,12 @@ private final class AgentThread {
         let content: String
     }
 
+    struct IncomingSharedFolders: Equatable {
+        let messageID: String
+        let instruction: SharedFoldersInstruction
+        let content: String
+    }
+
     @ObservationIgnored private var turnTask: Task<Void, Never>?
     var projectID: String?
     var thread: ChatThread?
@@ -35,6 +41,8 @@ private final class AgentThread {
     var loading = false
     var live: LiveTurn?
     var incomingProjectSetup: IncomingProjectSetup?
+    var incomingSharedFolders: IncomingSharedFolders?
+    var folderReceipts: [String: String] = [:]
 
     // If the 202 response was lost, retrying this exact request must reuse the
     // host turn. A changed message, thread, intent or attachment is a new send.
@@ -75,6 +83,7 @@ private final class AgentThread {
         text = ""
         projectID = nil
         incomingProjectSetup = nil
+        incomingSharedFolders = nil
     }
 
     private func report(_ error: Error) {
@@ -255,13 +264,21 @@ private final class AgentThread {
             messages = history
             if let reply = history.last,
                reply.role == .assistant,
-               !existingIDs.contains(reply.id),
-               let setup = reply.projectSetup {
-                incomingProjectSetup = IncomingProjectSetup(
-                    messageID: reply.id,
-                    instruction: setup,
-                    content: reply.content
-                )
+               !existingIDs.contains(reply.id) {
+                if let setup = reply.projectSetup {
+                    incomingProjectSetup = IncomingProjectSetup(
+                        messageID: reply.id,
+                        instruction: setup,
+                        content: reply.content
+                    )
+                }
+                if let shared = reply.sharedFolders {
+                    incomingSharedFolders = IncomingSharedFolders(
+                        messageID: reply.id,
+                        instruction: shared,
+                        content: reply.content
+                    )
+                }
             }
         } else if snapshot.turn.status == "failed" {
             reportFailure(snapshot.turn.error)
@@ -285,6 +302,13 @@ private final class AgentThread {
                 incomingProjectSetup = IncomingProjectSetup(
                     messageID: reply.id,
                     instruction: setup,
+                    content: reply.content
+                )
+            }
+            if let shared = reply.sharedFolders {
+                incomingSharedFolders = IncomingSharedFolders(
+                    messageID: reply.id,
+                    instruction: shared,
                     content: reply.content
                 )
             }
@@ -333,6 +357,8 @@ struct ChatView: View {
     @State private var targetAction: SuggestedAction?
     @State private var projectSetupRequest: ProjectSetupRequest?
     @State private var autoPresentedSetupMessageIDs: Set<String> = []
+    @State private var sharedFoldersRequest: SharedFoldersRequest?
+    @State private var autoPresentedSharedFoldersMessageIDs: Set<String> = []
     @State private var fixtureLoaded = false
     @FocusState private var editing: Bool
 
@@ -380,6 +406,13 @@ struct ChatView: View {
         .sheet(item: $projectSetupRequest) { request in
             ProjectSetupSheet(coordinator: coordinator, request: request, onComplete: completeProjectSetup)
         }
+        .sheet(item: $sharedFoldersRequest) { request in
+            SharedFoldersSheet(coordinator: coordinator, request: request) { [chat] applied in
+                guard let id = request.sourceMessageID, chat.canChat, chat.node.canManageSharedFolders,
+                      applied.nodeId == chat.node.id else { return }
+                chat.folderReceipts[id] = SharedFoldersPresentation.appliedNotice(for: applied, polish: request.polish)
+            }
+        }
         .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
                             isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
@@ -417,6 +450,11 @@ struct ChatView: View {
                 || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
                 projectSetupRequest = nil
             }
+            if let req = sharedFoldersRequest,
+               coordinator.currentNode(for: req.node) == nil
+                || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
+                sharedFoldersRequest = nil
+            }
             guard !nodes.contains(chat.pairing) else { return }
             let current = coordinator.currentNode(for: chat.pairing)
             if current == nil { path = NavigationPath() }
@@ -445,8 +483,14 @@ struct ChatView: View {
         .onChange(of: chat.incomingProjectSetup) { _, _ in
             presentIncomingProjectSetupIfReady()
         }
+        .onChange(of: chat.incomingSharedFolders) { _, _ in
+            presentIncomingSharedFoldersIfReady()
+        }
         .onChange(of: chat.busy) { _, busy in
-            if !busy { presentIncomingProjectSetupIfReady() }
+            if !busy {
+                presentIncomingProjectSetupIfReady()
+                presentIncomingSharedFoldersIfReady()
+            }
         }
         .task {
             guard !fixtureLoaded else { return }
@@ -559,6 +603,9 @@ struct ChatView: View {
                             turnDetails(message.negotiateSummary, message.draftFailed)
                             if let setup = message.projectSetup {
                                 projectSetupCard(setup, message: message)
+                            }
+                            if let shared = message.sharedFolders {
+                                sharedFoldersCard(shared, message: message)
                             }
                             if let card = message.planCard {
                                 planCard(card)
@@ -885,7 +932,81 @@ struct ChatView: View {
         choosingTarget = false
         targetAction = nil
         projectSetupRequest = nil
+        sharedFoldersRequest = nil
         chat = AgentThread(coordinator, node: node, projectID: projectID)
+    }
+
+    private func sharedFoldersCard(_ instruction: SharedFoldersInstruction, message: ChatMessage) -> some View {
+        let polish = SharedFoldersPresentation.preferPolish(
+            threadLanguage: chat.thread?.language,
+            messageContent: message.content
+        )
+        let receipt = chat.folderReceipts[message.id]
+        let next = receipt == nil ? instruction : SharedFoldersInstruction(action: .list)
+        let title = SharedFoldersPresentation.reopenButtonTitle(for: next, polish: polish)
+        return VStack(alignment: .leading, spacing: 10) {
+            if let receipt, chat.node.canManageSharedFolders {
+                Label(receipt, systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("shared-folders-chat-result")
+            }
+            Button {
+                editing = false
+                openSharedFolders(
+                    on: chat.node,
+                    instruction: next,
+                    sourceMessageID: message.id,
+                    messageContent: message.content
+                )
+            } label: {
+                Label(title, systemImage: "folder.badge.gearshape")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraSecondaryButtonStyle())
+            .accessibilityIdentifier("reopen-shared-folders-button")
+            .disabled(chat.busy || !chat.canChat || preview != nil)
+        }
+    }
+
+    private func openSharedFolders(
+        on host: PairedNodeConfig,
+        instruction: SharedFoldersInstruction?,
+        sourceMessageID: String?,
+        messageContent: String? = nil
+    ) {
+        guard preview == nil, !chat.busy else { return }
+        let resolvedHost = coordinator.currentNode(for: host) ?? host
+        let threadLang = resolvedHost == chat.node ? chat.thread?.language : nil
+        let polish = SharedFoldersPresentation.preferPolish(
+            threadLanguage: threadLang,
+            messageContent: messageContent
+        )
+        editing = false
+        sharedFoldersRequest = SharedFoldersRequest(
+            node: resolvedHost,
+            initialInstruction: instruction,
+            polish: polish,
+            sourceMessageID: sourceMessageID
+        )
+    }
+
+    private func presentIncomingSharedFoldersIfReady() {
+        guard preview == nil,
+              !chat.busy,
+              chat.canChat,
+              projectSetupRequest == nil,
+              sharedFoldersRequest == nil,
+              let incoming = chat.incomingSharedFolders else { return }
+        chat.incomingSharedFolders = nil
+        guard autoPresentedSharedFoldersMessageIDs.insert(incoming.messageID).inserted else { return }
+        openSharedFolders(
+            on: chat.node,
+            instruction: incoming.instruction,
+            sourceMessageID: incoming.messageID,
+            messageContent: incoming.content
+        )
     }
 
     private func projectSetupCard(_ instruction: ProjectSetupInstruction, message: ChatMessage) -> some View {
@@ -938,6 +1059,7 @@ struct ChatView: View {
               !chat.busy,
               chat.canChat,
               projectSetupRequest == nil,
+              sharedFoldersRequest == nil,
               let incoming = chat.incomingProjectSetup else { return }
         chat.incomingProjectSetup = nil
         guard autoPresentedSetupMessageIDs.insert(incoming.messageID).inserted else { return }

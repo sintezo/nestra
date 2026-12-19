@@ -43,6 +43,8 @@ struct ProjectSetupSheet: View {
     @State private var activeTask: Task<Void, Never>?
     @State private var didStartInitialLoad = false
     @State private var didDismiss = false
+    @State private var showingSharedFolders = false
+    @State private var sharedFoldersChanged = false
 
     private var polish: Bool { request.polish }
     private var liveNode: PairedNodeConfig? { coordinator.currentNode(for: request.node) }
@@ -104,6 +106,30 @@ struct ProjectSetupSheet: View {
             }
         }
         .interactiveDismissDisabled(isApplying)
+        .sheet(isPresented: $showingSharedFolders, onDismiss: {
+            if sharedFoldersChanged {
+                sharedFoldersChanged = false
+                loadFolder(currentFolder)
+            }
+        }) {
+            if let target = liveNode {
+                SharedFoldersSheet(
+                    coordinator: coordinator,
+                    request: SharedFoldersRequest(
+                        node: target,
+                        initialInstruction: nil,
+                        polish: polish,
+                        sourceMessageID: nil
+                    ),
+                    onChanged: { _ in sharedFoldersChanged = true }
+                )
+            }
+        }
+        .onChange(of: coordinator.nodes) { _, _ in
+            if liveNode == nil || isLocked {
+                showingSharedFolders = false
+            }
+        }
         .onDisappear {
             didDismiss = true
             if !isApplying {
@@ -431,6 +457,22 @@ struct ProjectSetupSheet: View {
                 .font(.caption)
                 .foregroundStyle(NestraTheme.muted)
                 .padding(.horizontal, 4)
+            }
+
+            if browse.folder.isEmpty {
+                Button {
+                    focusedField = nil
+                    showingSharedFolders = true
+                } label: {
+                    Label(
+                        polish ? "Zarządzaj udostępnionymi katalogami" : "Manage Shared Folders",
+                        systemImage: "folder.badge.gearshape"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .disabled(isLoading || isApplying || !canSetupProjects)
+                .accessibilityIdentifier("project-setup-manage-shared-folders")
             }
         }
     }

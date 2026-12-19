@@ -103,6 +103,7 @@ private struct HostsView: View {
         let status = coordinator.nodeStatuses[node.id]
         let online = status?.online == true
         let locked = status?.unauthorized == true
+        let polish = SharedFoldersPresentation.preferPolish(threadLanguage: nil)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: "desktopcomputer").foregroundStyle(NestraTheme.cyan)
@@ -140,6 +141,49 @@ private struct HostsView: View {
                 pushStatus(node)
                     .font(.footnote.weight(.medium))
                     .task(id: node) { _ = try? await coordinator.fetchPushStatus(on: node) }
+                Divider()
+                NavigationLink {
+                    SharedFoldersView(
+                        coordinator: coordinator,
+                        node: node,
+                        initialInstruction: nil,
+                        polish: polish,
+                        isSheet: false,
+                        onChanged: nil
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "folder.badge.gearshape")
+                            .foregroundStyle(NestraTheme.cyan)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(polish ? "Udostępnione katalogi" : "Shared Folders")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NestraTheme.ink)
+                            Text(
+                                status?.supportsCapability("shared_folders") == false
+                                    ? SharedFoldersPresentation.unsupportedHostMessage(polish: polish)
+                                    : (polish
+                                        ? "Zarządzaj katalogami Maca dostępnymi dla projektów"
+                                        : "Manage Mac folders available for projects")
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(NestraTheme.muted)
+                            .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(NestraTheme.muted)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("host-shared-folders-\(node.id)")
             }
             Divider()
             DisclosureGroup("Diagnostics") {
@@ -199,6 +243,7 @@ func mobileMessage(_ error: Error) -> String? {
     case .unauthorized, .missingToken: "Pair this device with your Mac again."
     case .permissionsChanged: "Your Mac updated this device’s permissions."
     case .manualReviewRequired, .actionUnavailable: error.localizedDescription
+    case .httpError(403, "restricted_folder"): "Your Mac protects that folder and won’t share it."
     case .forbidden: "Your Mac hasn’t granted this device permission for that action."
     case .invalidOrigin, .invalidPairingURI: "Check the Mac address and pairing code."
     case .expiredPairingCode: "This code has expired. Get a fresh code on your Mac."

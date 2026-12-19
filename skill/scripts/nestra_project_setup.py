@@ -11,35 +11,18 @@ import sys
 import threading
 import time
 import unicodedata
-from contextlib import contextmanager
+
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 import nestra_auth as na
 import nestra_gateway as ng
+from nestra_shared_folders import (SharedFolders, SetupError, _component,
+                                   _exists, _identity, _repository, _FLAGS, _TTL)
 
 SCOPES = ("read", "chat", "code_read", "decide")
-_BLOCKED = {"node_modules", "__pycache__", "venv", "vendor", "target", "dist", "build", "deriveddata"}
-_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-_TTL = 600
 _COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-
-
-class SetupError(Exception):
-    def __init__(self, code: str, status: int = 400):
-        self.code, self.status = code, status
-        super().__init__(code)
-
-
-def _component(value: Any, error: str = "invalid_folder") -> str:
-    if (not isinstance(value, str) or not value or value != value.strip()
-            or value.startswith((".", "-", "~")) or value.endswith(".")
-            or any(c in "/\\:" or unicodedata.category(c).startswith("C") for c in value)
-            or len(value.encode()) > 180 or value.casefold() in _BLOCKED
-            or value.casefold().endswith((".app", ".bundle", ".framework", ".xcodeproj", ".xcworkspace"))):
-        raise SetupError(error)
-    return value
 
 
 def _slug(label: str) -> str:
@@ -99,39 +82,6 @@ def parse_request(message: str, *, default_folder: str = "Projects") -> dict[str
         if len(reversed_parts) == 2:
             folder, name = reversed_parts
     return {"mode": "create", "name": name.strip(" \"'„”"), "folder": _chat_folder(folder)}
-
-
-def _exists(fd: int, name: str) -> bool:
-    try:
-        os.stat(name, dir_fd=fd, follow_symlinks=False)
-        return True
-    except FileNotFoundError:
-        return False
-
-
-def _identity(fd: int) -> tuple[int, int]:
-    st = os.fstat(fd)
-    return st.st_dev, st.st_ino
-
-
-def _repository(fd: int) -> bool:
-    return _exists(fd, ".git") or (_exists(fd, "HEAD") and _exists(fd, "objects") and _exists(fd, "refs"))
-
-
-@contextmanager
-def _directory(path: Path, root: Path) -> Iterator[int]:
-    """Never follow a symlink, including in an ancestor. Stop at repo boundaries."""
-    fd = os.open("/", _FLAGS)
-    try:
-        for i, part in enumerate(path.parts[1:], 1):
-            if i >= len(root.parts) and _repository(fd):
-                raise SetupError("unsafe_repository", 409)
-            child = os.open(part, _FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
 
 
 def _git(fd: int, *args: str, optional: bool = False) -> str:
@@ -217,6 +167,7 @@ class Ticket:
     expires: float
     preview: Preview
     requested_name: str
+    revision: str
     result: dict[str, Any] | None = None
 
 
@@ -225,22 +176,27 @@ class ProjectSetup:
         self.registry = registry
         self._lock = threading.Lock()
         self._tickets: dict[str, Ticket] = {}
-        configured = os.environ.get("NESTRA_MOBILE_PROJECT_ROOTS")
-        self.roots: dict[str, Path] = {}
-        self.default_root = Path.home().resolve() / "Projects" if configured is None else None
-        for path in ([self.default_root] if configured is None else
-                     [Path(p).expanduser() for p in configured.split(os.pathsep) if p]):
-            if (not path.is_absolute() or path in (Path("/"), Path.home()) or ".." in path.parts
-                    or any(part.startswith(".") for part in path.parts)):
-                continue
-            try:
-                name = _component(path.name)
-                na.reject_symlink_chain(path, label="workspace")
-            except (OSError, ValueError, SetupError):
-                continue
-            if (path.is_dir() or (path == self.default_root and not path.exists())) and name not in self.roots:
-                self.roots[name] = path.resolve()
-        self.chat_default = next(iter(self.roots)) if len(self.roots) == 1 else ""
+        self.shared = SharedFolders(registry)
+        self.default_root = self.shared.default_root
+
+    @property
+    def chat_default(self) -> str:
+        # Keep unrelated chat available even if local preferences cannot be read.
+        try:
+            with self.registry._locked():
+                _, roots = self.shared.active()
+                if len(roots) == 1:
+                    folder = next(iter(roots.values()))
+                    if folder.path == self.default_root and (folder.path.is_symlink() or
+                                                            (folder.path.exists() and not folder.path.is_dir())):
+                        return ""
+                    return folder.name
+                return ""
+        except (OSError, ValueError, RuntimeError, SetupError):
+            return ""
+
+    def _open(self, path: Path, root: Path):
+        return self.shared.open(self.roots[root.name], path)
 
     def _path(self, folder: str) -> tuple[Path, Path]:
         if not isinstance(folder, str) or len(folder) > 1024:
@@ -248,18 +204,24 @@ class ProjectSetup:
         parts = [_component(s) for s in folder.split("/")]
         if len(parts) > 16 or parts[0] not in self.roots:
             raise SetupError("invalid_folder")
-        root = self.roots[parts[0]]
+        root = self.roots[parts[0]].path
         return root, root.joinpath(*parts[1:])
 
     def browse(self, folder: str) -> dict[str, Any]:
+        with self._lock, self.registry._locked():
+            _, self.roots = self.shared.active()
+            return self._browse(folder)
+
+    def _browse(self, folder: str) -> dict[str, Any]:
         if folder == "":
-            rows = [{"folder": name, "name": name} for name in sorted(self.roots)]
+            rows = [{"folder": name, "name": name} for name in sorted(self.roots)
+                    if self.shared.available(self.roots[name])]
             return dict(folder="", folders=rows, can_select=False, can_create=False, truncated=False)
         root, path = self._path(folder)
         rows = []
         can_create = True
-        if not (path == self.default_root and not path.exists()):
-            with _directory(path, root) as fd:
+        if not (path == self.default_root and not os.path.lexists(path)):
+            with self._open(path, root) as fd:
                 can_create = not _repository(fd)
                 if can_create:
                     with os.scandir(fd) as entries:
@@ -285,8 +247,8 @@ class ProjectSetup:
             name = _component(name, "invalid_name")
             folder += "/" + name
             _, target = self._path(folder)
-            missing = path == self.default_root and not path.exists()
-            with _directory(path.parent if missing else path, root) as parent:
+            missing = path == self.default_root and not os.path.lexists(path)
+            with self._open(path.parent if missing else path, root) as parent:
                 if _repository(parent):
                     raise SetupError("unsafe_repository", 409)
                 if _exists(parent, path.name if missing else name):
@@ -297,7 +259,7 @@ class ProjectSetup:
             if path == root:
                 raise SetupError("invalid_folder")
             target = path
-            with _directory(path, root) as fd:
+            with self._open(path, root) as fd:
                 identity = _identity(fd)
                 state, head, git_id = _inspect(fd, path)
         if len(name) > 80:
@@ -315,6 +277,7 @@ class ProjectSetup:
 
     def preview(self, owner: tuple[str, int, int], mode: str, folder: str, name: str) -> dict[str, Any]:
         with self._lock, self.registry._locked():
+            revision, self.roots = self.shared.active()
             projects = self.registry._load_unlocked()["projects"]
             preview = self._preview(projects, mode, folder, name)
             now = time.monotonic()
@@ -322,13 +285,16 @@ class ProjectSetup:
             if len(self._tickets) >= 512:
                 self._tickets.pop(next(iter(self._tickets)))
             token = secrets.token_urlsafe(32)
-            self._tickets[token] = Ticket(owner, now + _TTL, preview, name)
+            self._tickets[token] = Ticket(owner, now + _TTL, preview, name, revision)
             return dict(ticket=token, **preview.public())
 
     def apply(self, owner: tuple[str, int, int], ticket: str, *, recheck: Callable[[], None]) -> dict[str, Any]:
         with self._lock, self.registry._locked():
             entry = self._tickets.get(ticket) if isinstance(ticket, str) else None
             if not entry or entry.owner != owner or entry.expires <= time.monotonic():
+                raise SetupError("stale_preview", 409)
+            revision, self.roots = self.shared.active()
+            if revision != entry.revision:
                 raise SetupError("stale_preview", 409)
             preview = entry.preview
             root, path = self._path(preview.folder)
@@ -353,17 +319,17 @@ class ProjectSetup:
             if not preview.head:
                 # Check that Git actually runs before creating a folder or .git.
                 base = path.parent if create else path
-                with _directory(base.parent if base == self.default_root and not base.exists() else base, root) as fd:
+                with self._open(base.parent if base == self.default_root and not os.path.lexists(base) else base, root) as fd:
                     _git(fd, "--version")
             recheck()
             if create:
-                missing = path.parent == self.default_root and not root.exists()
+                missing = path.parent == self.default_root and not os.path.lexists(root)
                 if missing:
-                    with _directory(root.parent, root) as home:
+                    with self._open(root.parent, root) as home:
                         if _identity(home) != preview.identity:
                             raise SetupError("stale_preview", 409)
                         os.mkdir(root.name, 0o700, dir_fd=home)
-                with _directory(path.parent, root) as parent_fd:
+                with self._open(path.parent, root) as parent_fd:
                     if not missing and _identity(parent_fd) != preview.identity:
                         raise SetupError("stale_preview", 409)
                     os.mkdir(path.name, 0o700, dir_fd=parent_fd)
@@ -372,14 +338,14 @@ class ProjectSetup:
             else:
                 identity = preview.identity
 
-            with _directory(path, root) as fd:
+            with self._open(path, root) as fd:
                 if _identity(fd) != identity:
                     raise SetupError("stale_preview", 409)
                 expected = ("empty", "", None) if create else (preview.git_state, preview.head, preview.git_identity)
                 if _inspect(fd, path) != expected:
                     raise SetupError("stale_preview", 409)
                 head = preview.head or _prepare(fd, preview.git_state)
-                with _directory(path, root) as check:
+                with self._open(path, root) as check:
                     if (_identity(check) != identity or _inspect(check, path)[1] != head
                             or not _COMMIT_ID.fullmatch(head)):
                         raise SetupError("stale_preview", 409)

@@ -32,6 +32,12 @@ Nestra reuses existing Git history and opens an existing registration for the sa
 
 Requires a v0.24 or newer Mac host and the `read`, `chat`, `code_read` and `decide` scopes. The picker shows up to 250 child folders per level. It skips hidden folders, symbolic links and common build directories, and stops at repository boundaries. Select a folder inside a workspace, not the workspace itself. Linked Git worktrees and bare repositories are unsupported. See [host configuration](../../README.md#v024--add-a-mac-project-from-iphone) for custom workspaces.
 
+### Shared folders
+
+With a v0.24.1 host, open **Macs → your Mac → Shared Folders**. Pick a suggestion or enter an existing location such as `~/Work` or `/Volumes/SSD/Clients`. Confirm with Face ID, then select a child folder in New Project. A Mac with an explicit workspace policy allows changes only within the configured list.
+
+In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/Work”** or **“Przestań udostępniać folder Work”**. You can cancel before confirmation. Changes apply to all owner devices on the Mac. Stopping sharing keeps your files and existing project access intact.
+
 ## Features
 - **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
 - **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
@@ -60,7 +66,7 @@ Requires a v0.24 or newer Mac host and the `read`, `chat`, `code_read` and `deci
 
 ## Agent journeys on the simulator
 
-Run all seven XCUITest journeys on a disposable simulator from the repository root.
+Run all eight XCUITest journeys on a disposable simulator from the repository root.
 
 ```bash
 bash apps/NestraMobile/scripts/verify_journey_ux.sh --output-dir apps/NestraMobile/.build/journeys --appearances light,dark
@@ -77,8 +83,9 @@ from the original conversation on a single-project Mac. “Show ideas” then
 retrieves a saved idea in the same chat. Neither step uses an action button.
 Journey 7 (`--journeys project_setup`) creates a folder, connects an existing one,
 cancels and reopens a Polish chat request, then drafts a plan in the new chat.
+Journey 8 (`--journeys shared_folders`) manages workspaces from the Mac settings and chat.
 Only the debug simulator uses a simulated biometric confirmation for setup.
-The tests leave mission approvals untouched. Inspect the fourteen storyboard PNGs,
+The tests leave mission approvals untouched. Inspect the sixteen storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA
