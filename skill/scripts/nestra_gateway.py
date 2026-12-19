@@ -448,6 +448,12 @@ class ProjectRegistry:
             rec = state["projects"].get(pid)
             return dict(rec) if isinstance(rec, dict) else None
 
+    def chat_targets(self) -> list[dict[str, str]]:
+        """Project identities only. No Git probes or filesystem paths in chat choices."""
+        with self._locked():
+            return [{key: row[key] for key in ("project_id", "project_uid", "label")}
+                    for row in self._load_unlocked()["projects"].values()]
+
     def list_public(self) -> list[dict[str, Any]]:
         """List registered projects without exposing raw host filesystem paths to remote clients."""
         with self._locked():

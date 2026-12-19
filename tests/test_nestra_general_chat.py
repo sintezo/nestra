@@ -1,4 +1,4 @@
-"""General chat needs an explicit target before creating a plan."""
+"""Conversational actions in General use registered projects and durable turns."""
 import json
 import sys
 import tempfile
@@ -20,6 +20,8 @@ class GeneralChatTests(unittest.TestCase):
         server, self.origin = ui.start_ui_server(runs_root=root / "runs", auth_dir=root / "auth", port=0)
         self.origin = self.origin.rstrip("/")
         server.project_registry.register(project_id="garden", repo_path=repo, label="Garden")
+        self.server = server
+        self.root = root
         self.store = server.chat_store
         self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
         challenge = server.device_store.create_pairing_challenge(scopes=["read", "chat"], label="Phone")
@@ -51,33 +53,140 @@ class GeneralChatTests(unittest.TestCase):
         self.assertEqual(result["turn"]["status"], "completed", result)
         return result["events"][-1]["assistant_message"]
 
-    def test_tak_in_general_select_project_and_replay(self):
+    def another_project(self, pid="studio"):
+        repo = self.root / "other"
+        _init_repo(repo)
+        self.server.project_registry.register(project_id=pid, repo_path=repo, label="My Studio")
+
+    def test_tak_in_general_and_replay_without_buttons(self):
         offer = self.turn("Pokaż daty kwitnienia w ogrodzie")
         self.assertEqual(offer["suggested_actions"][0]["kind"], "draft_plan")
-        ask = self.turn("Tak")
+        card = self.turn("Tak", client_turn_id="confirm-1")["plan_card"]
         self.assertEqual(self.chat_calls, 1)
-        self.assertIn("Wybierz projekt", ask["content"])
-        self.assertNotIn("draft_failed", ask)
-        self.assertEqual(self.plans, [])
-        action, = ask["suggested_actions"]
-        choice = dict(project_id="garden", action_id=action["id"], intent="draft_plan", client_turn_id="select-1")
-        card = self.turn("Przygotuj plan", **choice)["plan_card"]
         self.assertEqual(card["project_id"], "garden")
         self.assertFalse(card["approved"])
-        self.assertEqual(self.turn("Przygotuj plan", **choice)["plan_card"], card)
+        self.assertEqual(self.turn("Tak", client_turn_id="confirm-1")["plan_card"], card)
         self.assertEqual(len(self.plans), 1)
         self.assertIn("daty kwitnienia", self.plans[0])
         self.assertEqual(self.store.get_thread(self.tid)["linked_draft_ids"], [card["draft_id"]])
+
+    def test_ambiguous_target_can_be_named_in_chat_or_chosen(self):
+        self.another_project()
+        self.turn("Pokaż daty kwitnienia w ogrodzie")
+        ask = self.turn("Tak")
+        self.assertIn("studio", ask["content"])
+        self.assertFalse(self.plans)
+        self.assertEqual(self.turn("My Studio")["plan_card"]["project_id"], "studio")
+        ask = self.turn("Przygotuj plan")
+        action, = ask["suggested_actions"]
+        card = self.turn("Przygotuj plan", project_id="garden", action_id=action["id"], intent="draft_plan")["plan_card"]
+        self.assertEqual(card["project_id"], "garden")
+        self.assertEqual(len(self.plans), 2)
+        self.assertEqual(self.chat_calls, 1)
+
+    def test_direct_and_revised_plans_without_menu(self):
+        self.another_project()
+        for request in ("Zrób mi plan dla projektu garden", "Popraw ten plan dla projektu garden"):
+            card = self.turn(request)["plan_card"]
+            self.assertEqual(card["project_id"], "garden")
+            self.assertFalse(card["approved"])
+        self.assertEqual(len(self.plans), 2)
+        self.assertEqual(self.chat_calls, 0)
+
+    def test_explicit_missing_or_replaced_project_never_defaults(self):
+        self.assertNotIn("plan_card", self.turn("Przygotuj plan dla projektu unknown"))
+        self.another_project("garden")
+        self.assertNotIn("plan_card", self.turn("garden"))
+        self.assertFalse(self.plans)
+
+    def test_capture_and_check_ideas_in_chat(self):
+        for _ in range(2):
+            saved = self.turn("Zapisz pomysł – podlewanie róż", client_turn_id="idea-1")
+            self.assertIn("podlewanie róż", saved["content"])
+        self.assertIn("podlewanie róż", self.turn("Pokaż pomysły")["content"])
+        self.assertIn("garden", self.turn("Pokaż projekty")["content"])
+        self.assertIn("Aktywne", self.turn("Pokaż status")["content"])
+        self.assertEqual(self.chat_calls, 0)
+        uid = self.server.project_registry.get("garden")["project_uid"]
+        self.assertEqual(self.server.idea_store.list_ideas(project_uid=uid)[0]["occurrences"], 1)
+
+    def test_model_can_read_and_propose_but_cannot_silently_save(self):
+        uid = self.server.project_registry.get("garden")["project_uid"]
+        self.reply = json.dumps({"reply": "Fake success", "host_action": "save_idea",
+                                 "pending_action": {"kind": "save_idea", "summary": "Ogród na dachu"}})
+        self.assertIn("Ogród na dachu", self.turn("Co jeszcze można zrobić?")["content"])
+        self.assertFalse(self.server.idea_store.list_ideas(project_uid=uid))
+        self.assertIn("Zapisano", self.turn("Tak")["content"])
+        self.reply = json.dumps({"reply": "Fake list", "host_action": "list_ideas"})
+        items = self.turn("Co mamy na liście?")["content"]
+        self.assertIn("Ogród na dachu", items)
+        self.assertNotIn("Fake", items)
+        self.assertFalse(self.plans)
+
+    def test_capture_waits_for_exact_target(self):
+        self.another_project()
+        self.turn("Zapisz pomysł: spotkania zespołu")
+        self.assertIn("studio", self.turn("studio")["content"])
+        for pid, count in (("garden", 0), ("studio", 1)):
+            uid = self.server.project_registry.get(pid)["project_uid"]
+            self.assertEqual(len(self.server.idea_store.list_ideas(project_uid=uid)), count)
+
+    def test_status_uses_current_draft_record(self):
+        self.assertIn("nie powstał", self.turn("Co z planem?")["content"])
+        card = self.turn("Przygotuj plan")["plan_card"]
+        self.assertIn("Czeka na zatwierdzenie", self.turn("I jak tam?")["content"])
+        self.store.mark_draft_approved(card["draft_id"], "test-run")
+        self.reply = json.dumps({"host_action": "plan_status"})
+        self.assertIn("Zatwierdzony", self.turn("Na czym stanęło?")["content"])
+        self.assertEqual(len(self.plans), 1)
+
+    def test_project_qualifier_and_literal_idea_text(self):
+        self.another_project()
+        self.turn("Zapisz pomysł w projekcie studio: zmień kolory")
+        self.assertIn("garden", self.turn("Zapisz pomysł: w projekcie studio: dodaj blog")["content"])
+        self.turn("garden")
+        self.turn("Zapisz pomysł w projekcie studio: nie ten projekt", project_id="garden")
+        self.turn("Zapisz pomysł: " + "x" * 1025)
+        for pid, expected in (("studio", "zmień kolory"), ("garden", "w projekcie studio: dodaj blog")):
+            uid = self.server.project_registry.get(pid)["project_uid"]
+            idea, = self.server.idea_store.list_ideas(project_uid=uid)
+            self.assertEqual(idea["text"], expected)
+
+    def test_mention_does_not_confirm_a_proposed_idea(self):
+        self.reply = json.dumps({"pending_action": {"kind": "save_idea", "summary": "New idea"}})
+        self.turn("What should we do?")
+        self.reply = "OK"
+        self.turn("Tell me about project garden")
+        self.turn("Yes")
+        uid = self.server.project_registry.get("garden")["project_uid"]
+        self.assertFalse(self.server.idea_store.list_ideas(project_uid=uid))
+
+    def test_no_accidental_save_when_changing_topic(self):
+        self.another_project()
+        self.turn("Save idea: combine plant lists")
+        self.reply = "OK"
+        self.turn("What about project garden?")
+        self.turn("garden")
+        uid = self.server.project_registry.get("garden")["project_uid"]
+        self.assertFalse(self.server.idea_store.list_ideas(project_uid=uid))
 
     def test_no_phantom_action_or_arbitrary_binding(self):
         for reply in ("Jasne — przygotowuję już plan wdrożenia.",
                       json.dumps({"reply": "Drafting now", "host_action": "draft_plan"})):
             self.reply = reply
             answer = self.turn("Co z tą zmianą?")
-            self.assertIn("Wybierz projekt", answer["content"])
+            self.assertIn("Przygotować plan dla projektu garden?", answer["content"])
             self.assertNotIn("przygotowuję", answer["content"])
             self.assertNotIn("plan_card", answer)
         self.assertFalse(self.plans)
+        self.assertEqual(self.turn("Tak")["plan_card"]["project_id"], "garden")
+
+    def test_suggested_action_only_offer_accepts_typed_confirmation(self):
+        self.reply = json.dumps({"reply": "Shall I prepare a plan?",
+                                 "suggested_actions": [{"kind": "draft_plan", "label": "Prepare plan"}]})
+        self.turn("Show the garden")
+        self.assertEqual(self.turn("Yes")["plan_card"]["project_id"], "garden")
+        self.assertEqual(self.chat_calls, 1)
 
     def test_no_action_on_decline_or_unrelated_tak(self):
         self.turn("Pokaż daty kwitnienia")
@@ -91,8 +200,8 @@ class GeneralChatTests(unittest.TestCase):
         self.reply = "Mogę od razu ponownie przygotować ten plan tutaj w czacie. Potwierdź („Tak”)."
         self.store.send_thread_message(self.tid, "Pokaż kwiaty", snapshot={})
         self.reply = "OK"
-        self.assertIn("Wybierz projekt", self.turn("Tak")["content"])
-        self.assertFalse(self.plans)
+        self.assertEqual(self.turn("Tak")["plan_card"]["project_id"], "garden")
+        self.assertEqual(len(self.plans), 1)
 
     def test_refusal_or_declined_offer_does_not_prompt(self):
         self.reply = "Nie mogę przygotować planu. Czy to jasne?"
@@ -106,6 +215,7 @@ class GeneralChatTests(unittest.TestCase):
         self.assertFalse(self.plans)
 
     def test_general_negotiation_requires_selection_and_preserves_kind(self):
+        self.another_project()
         result = self.turn("$nestra Dodaj daty kwitnienia w ogrodzie")
         action, = result["suggested_actions"]
         self.assertEqual(action["kind"], "negotiate_and_plan")

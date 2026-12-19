@@ -363,12 +363,13 @@ def check_journey_turns(root: Path) -> None:
             if not all([code, endpoint] in requests for code, endpoint in
                        [(503, first + "/stream"), (503, first), (200, first)]):
                 sys.exit("Missing recovery evidence for interrupted stream and status read.")
-            card = messages[-1].get("plan_card", {})
-            if (messages[2]["content"] != "Tak" or messages[3].get("plan_card")
-                    or messages[4].get("action_id") != messages[3]["suggested_actions"][0]["id"]
+            card = messages[3].get("plan_card", {})
+            if (messages[2]["content"] != "Tak" or any(m.get("action_id") for m in messages[::2])
+                    or messages[4]["content"] != "Show ideas" or "Track the first bloom date" not in messages[5]["content"]
+                    or messages[5].get("plan_card")
                     or card.get("project_id") != "garden" or card.get("approved") is not False
                     or store.get_thread(thread_id)["linked_draft_ids"] != [card["draft_id"]]):
-                sys.exit("General chat must draft exactly once after project selection.")
+                sys.exit("General chat must draft once on confirmation and retrieve ideas without button actions.")
             verified_general += 1
             continue
         if [m["role"] for m in messages] != ["user", "assistant", "user", "assistant"]:

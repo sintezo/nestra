@@ -147,17 +147,16 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(composer).tap()
         composer.typeText("Tak")
         ready(app.buttons["Send message"]).tap()
-        let choose = app.buttons["Choose project"]
-        try capture("target", "General", "Confirm in the original conversation",
-                    "Require an explicit target before drafting", showing: choose)
-        XCTAssertFalse(app.buttons["Review & Launch"].exists)
-        choose.tap()
-        let garden = app.buttons["Garden Journal"]
-        try capture("picker", "General", "Select the plan target", "Offer registered projects", showing: garden)
-        garden.tap()
-        try capture("draft", "Garden Journal", "Draft from the original history",
+        try capture("draft", "General", "Confirm in the original conversation",
                     "Show exactly one unapproved plan", showing: app.buttons["Review & Launch"])
+        XCTAssertFalse(app.buttons["Choose project"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "Review & Launch").count, 1)
+        XCTAssertTrue(app.staticTexts["Garden Journal"].exists)
+        ready(composer).tap()
+        composer.typeText("Show ideas")
+        ready(app.buttons["Send message"]).tap()
+        let idea = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Track the first bloom date")).firstMatch
+        try capture("ideas", "General", "Ask for ideas in chat", "Show the saved idea in the reply", showing: idea)
     }
 
     func testMissionDetailHosts() throws {

@@ -527,7 +527,7 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             tid = th["thread_id"]
             sub = store_a.submit_turn(
                 tid,
-                "Prepare a plan for blooms",
+                "Review the garden and prepare a plan for blooms",
                 project_id="demo",
                 project_uid="proj_0123456789ab",
                 repo_path=repo,

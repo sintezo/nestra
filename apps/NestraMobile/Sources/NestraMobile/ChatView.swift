@@ -671,6 +671,9 @@ struct ChatView: View {
         let gate = card.executionGate ?? "manual_review_required"
         return VStack(alignment: .leading, spacing: 12) {
             Label("Plan draft", systemImage: "doc.text").font(.subheadline.bold()).foregroundStyle(NestraTheme.muted)
+            if chat.projectID != card.projectId {
+                Text(name(card.projectId)).font(.subheadline.weight(.medium))
+            }
             Text(card.goal).font(.title3.bold())
             HStack {
                 Text(card.milestoneCount == 1 ? "1 milestone" : "\(card.milestoneCount) milestones")

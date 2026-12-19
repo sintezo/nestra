@@ -572,11 +572,13 @@ def parse_agent_envelope(raw_text: str) -> dict[str, Any]:
     tool_calls = [tc for tc in tool_calls if isinstance(tc, dict)][:MAX_FIRST_BATCH_OPS]
 
     raw_host_action = parsed.get("host_action")
-    host_action = raw_host_action if raw_host_action in ("draft_plan", "negotiate_and_plan") else None
+    host_action = raw_host_action if raw_host_action in (
+        "draft_plan", "negotiate_and_plan", "list_projects", "list_ideas", "project_status", "plan_status",
+    ) else None
 
     raw_pending = parsed.get("pending_action")
     pending_action: dict[str, Any] | None = None
-    if isinstance(raw_pending, dict) and raw_pending.get("kind") in ("draft_plan", "negotiate_and_plan"):
+    if isinstance(raw_pending, dict) and raw_pending.get("kind") in ("draft_plan", "negotiate_and_plan", "save_idea"):
         summary = " ".join(str(raw_pending.get("summary") or "").split())[:240]
         if summary:
             pending_action = {
