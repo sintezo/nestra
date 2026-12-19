@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skill" / "scripts"
@@ -338,6 +339,36 @@ class TestV020DurableTurnsAndRepoTools(unittest.TestCase):
             self.assertEqual(store.list_drafts(), [])
             # Thread must NOT have an assistant message committed for the cancelled turn.
             self.assertEqual(len(store.get_thread_messages(tid)), 1)
+
+    def test_completed_event_allows_immediate_followup_before_metadata_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = nc.ChatAndDraftStore(Path(td) / "auth", llm_adapter=nc.HostLLMAdapter(
+                runner=lambda *_: "Done"))
+            tid = store.create_thread()["thread_id"]
+            published, release = threading.Event(), threading.Event()
+            append = store._append_turn_event_unlocked
+
+            def gate(tdir, event_type, payload=None):
+                result = append(tdir, event_type, payload)
+                if event_type == "completed":
+                    published.set()
+                    release.wait(timeout=5)
+                return result
+
+            with patch.object(store, "_append_turn_event_unlocked", side_effect=gate):
+                turn_id = store.submit_turn(tid, "First message")["turn"]["turn_id"]
+                self.assertTrue(published.wait(timeout=5))
+                worker = store._turn_controls[f"{tid}::{turn_id}"]["worker"]
+                try:
+                    self.assertEqual(store.get_turn(tid, turn_id)["status"], "completed")
+                    # This is the nonblocking admission check used by the next POST.
+                    with store._thread_flock(tid, blocking=False):
+                        pass
+                finally:
+                    release.set()
+                    worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(store.get_thread_messages(tid)), 2)
 
     def test_p1_legacy_messages_and_durable_turns_share_thread_lock(self) -> None:
         with tempfile.TemporaryDirectory() as td:

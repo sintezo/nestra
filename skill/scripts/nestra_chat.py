@@ -37,7 +37,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -1642,6 +1642,14 @@ class ChatAndDraftStore:
         finally:
             os.close(fd)
 
+    @contextmanager
+    def _turn_commit(self, thread_id: str) -> Iterator[Callable[[], None]]:
+        """Take locks in the usual order, allowing early release of the thread lock."""
+        with ExitStack() as thread_lock:
+            thread_lock.enter_context(self._thread_flock(thread_id))
+            with self._locked():
+                yield thread_lock.close
+
     def get_turn(self, thread_id: str, turn_id: str) -> dict[str, Any]:
         tdir = self._turn_dir(thread_id, turn_id)
         meta_path = tdir / "turn.json"
@@ -2482,7 +2490,7 @@ class ChatAndDraftStore:
                     raise InterruptedError("cancelled")
 
                 done_at = _thread_timestamp()
-                with self._thread_flock(thread_id, blocking=True), self._locked():
+                with self._turn_commit(thread_id) as release_thread:
                     cur = self.get_turn(thread_id, turn_id)
                     if cancel_ev.is_set() or cur.get("status") in ("completed", "failed", "cancelled"):
                         return
@@ -2588,6 +2596,10 @@ class ChatAndDraftStore:
                     cur["negotiate_summary"] = negotiate_summary
                     cur["draft_failed"] = draft_failed_info
                     cur["updated_at"] = done_at
+                    # Readers can see completion as soon as the event is written.
+                    # Admit the next POST now. It still waits on the store lock
+                    # until both the terminal event and turn metadata are durable.
+                    release_thread()
                     self._append_turn_event_unlocked(
                         tdir,
                         "completed",
