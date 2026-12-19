@@ -531,7 +531,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         let reopen = app.buttons["reopen-shared-folders-button"]
         ensureVisible(reopen)
         XCTAssertTrue(generalMenu.exists)
-        let receipt = app.descendants(matching: .any)["shared-folders-chat-result"]
+        let receipt = app.staticTexts["shared-folders-chat-result"]
         XCTAssertFalse(receipt.exists)
         try capture("chat_remove_reopen", "Nestra", "Cancel chat removal preview",
                     "Preserve chat context and offer reopen button on the reply", showing: reopen)
