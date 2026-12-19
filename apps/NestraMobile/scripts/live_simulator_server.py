@@ -279,7 +279,7 @@ def serve(root: Path, journey: bool = False) -> int:
     if journey:
         projects_root = root / "Projects"
         (projects_root / "Orchard").mkdir(parents=True, exist_ok=True)
-        os.environ["NESTRA_PROJECT_ROOTS"] = str(projects_root)
+        os.environ["NESTRA_MOBILE_PROJECT_ROOTS"] = str(projects_root)
         os.environ["NESTRA_CHAT_LLM_ARGV"] = json.dumps([
             sys.executable, str(Path(__file__).resolve()), "journey-reply", str(root),
         ])
