@@ -321,7 +321,7 @@ def _matching_project(value: str, targets: list[dict[str, str]], *, allow_topic:
     matches = []
     for project in targets:
         for name in {project["project_id"].casefold(), project["label"].casefold()}:
-            if value == name or (allow_topic and value.startswith(name + " ")):
+            if value == name or (allow_topic and value.startswith((name + " ", name + ":", name + ","))):
                 matches.append((len(name), project))
     longest = max((length for length, _ in matches), default=0)
     winners = [project for length, project in matches if length == longest]
@@ -1857,12 +1857,11 @@ class ChatAndDraftStore:
                                 msg_fresh = (datetime.now(timezone.utc) - msg_dt) <= timedelta(hours=24)
                             except ValueError:
                                 msg_fresh = False
-                        pending_for_msg_dead = (
+                        same_offer = (
                             isinstance(pending, dict)
                             and pending.get("source_message_id") == last_asst.get("message_id")
-                            and not pending_active
                         )
-                        if msg_fresh and not pending_for_msg_dead:
+                        if msg_fresh and (not same_offer or pending_active):
                             for sa in last_asst.get("suggested_actions") or []:
                                 if (
                                     isinstance(sa, dict)
@@ -1871,6 +1870,7 @@ class ChatAndDraftStore:
                                     and sa.get("kind") in ("draft_plan", "negotiate_and_plan", "resume_negotiate")
                                 ):
                                     matched_kind = str(sa["kind"])
+                                    from_offer = same_offer
                                     break
                     if matched_kind is None:
                         raise ActionConsumedError("action_already_consumed_or_expired")
@@ -1921,6 +1921,34 @@ class ChatAndDraftStore:
                             # Older General chats saved the offer only as prose.
                             routed_action = "draft_plan"
 
+                progress_file = self._turns_dir / thread_id / "negotiation.json"
+
+                def _read_checkpoint() -> dict[str, Any] | None:
+                    try:
+                        data = na._read_json_nofollow(progress_file)
+                        if not data or data.pop("checksum") != nr._canonical_hash(data):
+                            return None
+                        ctx = data["context"]
+                        if (data["expires"] <= time.time() or not isinstance(ctx, dict)
+                                or ctx["thread"] != thread_id or ctx["node"] != node_id
+                                or not isinstance(ctx["project"], str) or not isinstance(ctx["uid"], str)):
+                            return None
+                        return data
+                    except (ValueError, KeyError, TypeError, OSError):
+                        return None
+
+                # General has no bound project. Only the live registration supplies the
+                # repo path. The worker rechecks the full context before replaying work.
+                if (routed_action in ("negotiation_status", "resume_negotiate") and resolve_project
+                        and not project_id and not thread.get("project_id")):
+                    checkpoint = _read_checkpoint()
+                    if checkpoint:
+                        ctx = checkpoint["context"]
+                        project = resolve_project(ctx["project"])
+                        if project and project["project_uid"] == ctx["uid"]:
+                            project_id, project_uid = project["project_id"], project["project_uid"]
+                            repo_path = Path(project["repo_path"])
+
                 target_conflict = False
                 if routed_action in _PROJECT_ACTIONS:
                     routed_from_pending = True
@@ -1928,7 +1956,7 @@ class ChatAndDraftStore:
                     if pending_active:
                         pending["consumed_at"] = now
                     if from_offer:
-                        if (project_id and pending.get("project_uids")
+                        if (project_id and pending.get("project_uids") is not None
                                 and pending["project_uids"].get(project_id) != project_uid):
                             raise ActionConsumedError("action_already_consumed_or_expired")
                         action_topic = pending.get("topic") or content
@@ -1949,7 +1977,7 @@ class ChatAndDraftStore:
                         # In a scoped thread "for project onboarding" may be the topic.
                         # Reject known cross-project requests and unresolved write targets.
                         target_conflict = (target["project_id"] != bound if target else routed_action == "save_idea")
-                    if not bound and resolve_project:
+                    if not bound and resolve_project and routed_action != "resume_negotiate":
                         if not named and len(targets) == 1 and not (from_offer and (
                                 pending.get("awaiting_project") or len(pending.get("project_uids", {})) > 1)):
                             target = targets[0]
@@ -2070,8 +2098,6 @@ class ChatAndDraftStore:
                 clean_reply = ""
                 model_status = "llm"
 
-                progress_file = tdir.parent / "negotiation.json"
-
                 def _recovery_actions(resume: bool) -> list[dict[str, str]]:
                     primary = ("resume_negotiate", "Wznów negocjacje", "Resume negotiation") if resume else (
                         "negotiate_and_plan", "Rozkmiń z Nestrą (Neon × Astra)", "Negotiate (Neon × Astra)")
@@ -2088,10 +2114,8 @@ class ChatAndDraftStore:
                     if not (eff_pid and eff_puid and repo_path):
                         return None
                     try:
-                        data = na._read_json_nofollow(progress_file)
-                        if not data or data.pop("checksum") != nr._canonical_hash(data):
-                            return None
-                        if data["expires"] <= time.time() or data["context"] != _progress_context():
+                        data = _read_checkpoint()
+                        if not data or data["context"] != _progress_context():
                             return None
                         draft = data["results"].get("plan:planner")
                         if draft and (draft["plan_sha256"] != nr._canonical_hash(draft["plan"])
@@ -2105,11 +2129,11 @@ class ChatAndDraftStore:
 
                 def _run_negotiate_flow(topic_text: str) -> None:
                     nonlocal staged_draft, negotiate_summary, clean_reply, suggested_actions, draft_failed_info
-                    if not (eff_pid and eff_puid and repo_path is not None):
+                    resume = routed_action == "resume_negotiate"
+                    if not resume and not project_ready:
                         clean_reply = ("Wybierz projekt przed uruchomieniem negocjacji." if use_pl
                                        else "Select a project before starting negotiations.")
                         return
-                    resume = routed_action == "resume_negotiate"
                     data = _load_progress() if resume else None
                     if not resume:
                         data = dict(context=_progress_context(), expires=time.time() + 86400,
@@ -2300,7 +2324,7 @@ class ChatAndDraftStore:
                         snapshot(thread_summary) if callable(snapshot) else (snapshot or {}))
                     clean_reply = _read_reply(routed_action, snap)
                     _emit_answer_deltas(clean_reply)
-                elif not project_ready and routed_action in _PROJECT_ACTIONS:
+                elif not project_ready and routed_action in _PROJECT_ACTIONS and routed_action != "resume_negotiate":
                     _request_project(routed_action)
                 elif routed_action == "save_idea":
                     # Commit at the same cancellation boundary as a staged draft.
@@ -2463,9 +2487,12 @@ class ChatAndDraftStore:
                     if cancel_ev.is_set() or cur.get("status") in ("completed", "failed", "cancelled"):
                         return
                     latest_thread = self._read_thread(thread_id)
-                    if project_ready and not target_conflict and (staged_draft or routed_action in ("draft_plan", "resume_negotiate") or negotiate_summary) and not (
-                        negotiate_summary or {}
-                    ).get("resumable"):
+                    # A mismatched project must not erase a valid checkpoint for another project.
+                    discard_invalid = routed_action == "resume_negotiate" and not negotiate_summary and not _read_checkpoint()
+                    finished = (project_ready and not target_conflict
+                                and (staged_draft or routed_action == "draft_plan" or negotiate_summary)
+                                and not (negotiate_summary or {}).get("resumable"))
+                    if discard_invalid or finished:
                         progress_file.unlink(missing_ok=True)
                     asst_msg_id = f"msg_{secrets.token_hex(8)}"
 

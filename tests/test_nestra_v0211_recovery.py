@@ -88,6 +88,53 @@ class TestNegotiationRecovery(unittest.TestCase):
         self.assertIn("Astra · R1", self.post("Czemu Astra unavailable?")["content"])
         self.assertEqual(self.counts, before)
 
+    def general_thread(self):
+        self.tid = _http_json(self.origin, "POST", "/api/v1/chat/threads", token=self.token,
+                              payload={})[1]["thread"]["thread_id"]
+        self.url = f"/api/v1/chat/threads/{self.tid}/turns"
+        self.file = self.auth / "chat_turns" / self.tid / "negotiation.json"
+
+    def test_general_status_and_button_resume_keep_original_project(self):
+        self.general_thread()
+        self.resume_payload(self.post())
+        other = self.repo.parent / "other"
+        _init_repo(other)
+        self.server.project_registry.register(project_id="studio", repo_path=other, label="Studio")
+        before = self.counts.copy()
+        answer = self.post("Co się stało?")
+        self.assertEqual(before, self.counts)
+        done = self.post(**self.resume_payload(answer))
+        self.assertTrue(done["negotiate_summary"]["resumed"])
+        self.assertEqual(done["plan_card"]["project_id"], "nestra")
+        self.assertFalse(done["plan_card"]["approved"])
+        self.assertEqual(self.counts["negotiate_r0:astra"], 1)
+
+    def test_general_typed_resume_in_multi_project_chat(self):
+        self.general_thread()
+        other = self.repo.parent / "other"
+        _init_repo(other)
+        self.server.project_registry.register(project_id="studio", repo_path=other, label="Studio")
+        self.resume_payload(self.post("$nestra dla projektu studio: dodaj alerty"))
+        before = self.counts.copy()
+        wrong = self.post("Resume negotiation", project_id="nestra")
+        self.assertEqual(wrong["draft_failed"]["error"], "stale_context")
+        self.assertEqual(before, self.counts)
+        done = self.post("Wznów negocjacje")
+        self.assertEqual(done["plan_card"]["project_id"], "studio")
+        self.assertTrue(done["negotiate_summary"]["resumed"])
+
+    def test_general_recovery_rejects_replaced_project(self):
+        self.general_thread()
+        self.resume_payload(self.post())
+        other = self.repo.parent / "other"
+        _init_repo(other)
+        self.server.project_registry.register(project_id="nestra", repo_path=other, label="New")
+        before = self.counts.copy()
+        status = self.post("What happened?")
+        self.assertNotIn("resume_negotiate", [a["kind"] for a in status["suggested_actions"]])
+        self.assertEqual(self.post("Resume negotiation")["draft_failed"]["error"], "stale_context")
+        self.assertEqual(before, self.counts)
+
     def test_mobile_timeout_question_restart_resume(self):
         interrupted = self.post()
         summary = interrupted["negotiate_summary"]

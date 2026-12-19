@@ -70,6 +70,20 @@ class GeneralChatTests(unittest.TestCase):
         self.assertIn("daty kwitnienia", self.plans[0])
         self.assertEqual(self.store.get_thread(self.tid)["linked_draft_ids"], [card["draft_id"]])
 
+    def test_both_offer_buttons_reject_replaced_registration(self):
+        offer = self.turn("Pokaż daty kwitnienia w ogrodzie")
+        actions = offer["suggested_actions"]
+        self.assertEqual([a["kind"] for a in actions], ["draft_plan", "negotiate_and_plan"])
+        self.another_project("garden")
+        for action in actions:
+            with self.subTest(kind=action["kind"]):
+                status, response = _http_json(self.origin, "POST", self.url, token=self.token,
+                                              payload={"project_id": "garden", "action_id": action["id"],
+                                                       "intent": action["kind"], "message": action["label"]})
+                self.assertEqual(status, 409)
+                self.assertEqual(response["error"], "action_already_consumed")
+        self.assertFalse(self.store.get_thread(self.tid)["linked_draft_ids"])
+
     def test_ambiguous_target_can_be_named_in_chat_or_chosen(self):
         self.another_project()
         self.turn("Pokaż daty kwitnienia w ogrodzie")
