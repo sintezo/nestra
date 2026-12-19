@@ -344,7 +344,9 @@ def _named_target(text: str, targets: list[dict[str, str]], *, reply: bool = Fal
 
 def _accept_offer(pending: dict[str, Any], text: str, choice: dict[str, str] | None) -> bool:
     """A project mention in a new question or a qualified yes is not consent."""
-    if nat.is_negated_request(text) or "?" in text:
+    # A failure notice is not a yes/no question. Retry buttons and explicit
+    # retry requests are handled separately in submit_turn.
+    if pending.get("retry_draft") or nat.is_negated_request(text) or "?" in text:
         return False
     if pending.get("awaiting_project"):
         return choice is not None
@@ -1935,6 +1937,7 @@ class ChatAndDraftStore:
                     raise ActionConsumedError("resume_requires_action_id")
                 immediate = bool(last_asst and prior_messages[-1] is last_asst)
                 current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
+                retry_acknowledged = False
                 if routed_action is None and not norm_intent:
                     routed_action, idea_text = _owner_command(content)
                     if (not routed_action and current_offer and pending.get("retry_draft")
@@ -1960,6 +1963,8 @@ class ChatAndDraftStore:
                         routed_action = "draft_plan"
                     else:
                         cls = nat.classify_owner_confirmation(content, has_pending=pending_active)
+                        retry_acknowledged = (current_offer and pending.get("retry_draft") and cls == "confirm"
+                                              and not _wants_plan_card(content, intent))
                         if cls == "negotiate":
                             routed_action = "negotiate_and_plan"
                         elif cls == "decline" and pending_active:
@@ -2480,7 +2485,7 @@ class ChatAndDraftStore:
                         else:
                             clean_reply = "Czy przygotować plan?" if use_pl else "Shall I prepare a plan?"
                     # Owner negation ALWAYS overrides untrusted model-returned host_action!
-                    if declined:
+                    if declined or retry_acknowledged:
                         host_action = None
                     else:
                         host_action = env_res.get("host_action")
@@ -2488,7 +2493,7 @@ class ChatAndDraftStore:
                             host_action = "draft_plan"
 
                     promised = bool(_PLAN_PROMISE.search(clean_reply))
-                    if promised and declined:
+                    if promised and (declined or retry_acknowledged):
                         clean_reply = "Nie tworzę planu." if use_pl else "I’m not creating a plan."
                         promised = False
                     if host_action in _READ_ACTIONS:

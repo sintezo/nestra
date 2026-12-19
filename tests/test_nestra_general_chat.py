@@ -105,6 +105,39 @@ class GeneralChatTests(unittest.TestCase):
         self.assertFalse(self.turn("Spróbuj ponownie")["plan_card"]["approved"])
         self.assertEqual(self.chat_calls, 0)
 
+    def test_acknowledgements_after_failed_plan_stay_in_chat(self):
+        self.another_project()
+        self.reply = "Rozumiem."
+        for text in ("OK, I'll check the Mac", "Spoko, sprawdzę później", "Tak, dla projektu studio"):
+            with self.subTest(text=text):
+                self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
+                failure = self.turn("Przygotuj plan dla projektu garden")
+                self.assertEqual(failure["draft_failed"]["error"], "empty_response")
+                self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+                self.assertEqual(self.turn(text)["content"], self.reply)
+        self.assertEqual(self.chat_calls, 3)
+        self.assertFalse(self.plans)
+        self.assertFalse(self.store.get_thread(self.tid)["linked_draft_ids"])
+
+    def test_acknowledgement_after_replaced_registration_is_not_a_retry(self):
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
+        self.turn("Przygotuj plan")
+        self.another_project("garden")
+        self.reply = "Understood."
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+        self.assertEqual(self.turn("OK, thanks")["content"], self.reply)
+        self.assertFalse(self.plans)
+
+    def test_model_cannot_convert_retry_acknowledgement_into_a_draft(self):
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
+        self.turn("Przygotuj plan", project_id="garden")
+        self.reply = json.dumps({"reply": "Rozumiem.", "host_action": "draft_plan"})
+        self.store.llm_adapter = nc.HostLLMAdapter(runner=self.runner)
+        answer = self.turn("Spoko, sprawdzę później", project_id="garden")
+        self.assertEqual(answer["content"], "Rozumiem.")
+        self.assertEqual(self.chat_calls, 1)
+        self.assertFalse(self.plans)
+
     def test_retry_uses_the_original_general_project(self):
         self.another_project()
         self.store.llm_adapter = nc.HostLLMAdapter(runner=lambda *_: "")
