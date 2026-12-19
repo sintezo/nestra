@@ -271,6 +271,13 @@ class ProjectSetupTests(unittest.TestCase):
         self.assertFalse(self.server.project_registry.list_public())
 
     def test_project_request_variants(self):
+        for text in ("Dodaj folder jako projekt", "Dodaj istniejący projekt", "Add folder as a project",
+                     "Add folder /Users/local/Pictures", "Dodaj folder Projects/../Pictures"):
+            self.assertEqual(ui.setup.parse_request(text), dict(folder="", mode="existing", name=""))
+        for text in ("Załóż projekt w folderze ~/Projects o nazwie Faktury",
+                     "Create a project in Projects/ named Faktury"):
+            self.assertEqual(ui.setup.parse_request(text), dict(folder="Projects", mode="create", name="Faktury"))
+        self.assertIsNone(ui.setup.parse_request("Create a project plan for a new app"))
         for text in ("Utwórz projekt z folderu Projects/Moon", "Create a project from existing folder Projects/Moon",
                      "Add folder Projects/Moon as a project", "Dodaj folder Projects/Moon jako projekt"):
             self.assertEqual(ui.setup.parse_request(text), dict(folder="Projects/Moon", mode="existing", name=""))

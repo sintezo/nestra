@@ -215,6 +215,18 @@ final class ProjectSetupTests: XCTestCase {
             "Otwórz projekt z Face ID"
         )
 
+        let unfinished = ProjectSetupPreview(
+            nodeId: "mac-1", ticket: "ticket", folder: "Projects/Orchard",
+            label: "Orchard", projectId: "orchard", gitState: .unborn, alreadyRegistered: true
+        )
+        let info = ProjectSetupPresentation.gitPresentation(for: unfinished, polish: false)
+        XCTAssertTrue(info.summary.contains("empty initial commit"))
+        XCTAssertNotNil(info.untrackedWarningBody)
+        XCTAssertEqual(
+            ProjectSetupPresentation.confirmButtonTitle(for: unfinished, mode: .existing, polish: false),
+            "Set Up Git with Face ID"
+        )
+
         // All contract error codes map to clean PL/EN messages without leaking snake_case identifiers.
         let contractErrors: [(NestraError, ProjectSetupErrorRecovery)] = [
             (.httpError(400, "invalid_name"), .editInput),

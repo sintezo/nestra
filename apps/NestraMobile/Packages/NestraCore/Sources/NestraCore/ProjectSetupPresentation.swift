@@ -67,20 +67,18 @@ public enum ProjectSetupPresentation {
 
     public static func gitPresentation(for preview: ProjectSetupPreview, polish: Bool) -> ProjectSetupGitPresentation {
         let warningTitle = polish
-            ? "Istniejące pliki pozostaną poza Gitem"
-            : "Existing files remain outside Git"
+            ? "Pierwszy commit nie obejmie Twoich plików"
+            : "The first commit will contain no files"
         let warningBody = polish
-            ? "Nestra utworzy tylko pusty lokalny commit początkowy i nigdy nie doda ani nie zacommituje istniejących plików automatycznie."
-            : "Nestra creates an empty local initial commit only and never stages or commits existing files automatically."
+            ? "Nestra zachowa pliki i zmiany przygotowane do commita. Aby misja mogła z nich korzystać, dodaj je do historii Git na Macu."
+            : "Your files and staged changes stay intact. Commit the files you want a mission to use on your Mac."
 
-        if preview.alreadyRegistered {
+        if preview.alreadyRegistered && preview.gitState == .ready {
             return ProjectSetupGitPresentation(
                 badgeTitle: polish ? "Już dodany" : "Already registered",
                 summary: polish
                     ? "Ten projekt jest już dodany na tym Macu. Zatwierdzenie otworzy dla niego nowy czat bez zmian w repozytorium."
                     : "This project is already registered on your Mac. Confirming opens a clean new chat without changing the repository.",
-                untrackedWarningTitle: preview.gitState.leavesExistingFilesOutsideGit ? warningTitle : nil,
-                untrackedWarningBody: preview.gitState.leavesExistingFilesOutsideGit ? warningBody : nil,
                 tone: .ready
             )
         }
@@ -116,8 +114,8 @@ public enum ProjectSetupPresentation {
             return ProjectSetupGitPresentation(
                 badgeTitle: polish ? "Git bez commitów" : "Git without commits",
                 summary: polish
-                    ? "To repozytorium Git nie ma jeszcze żadnego commitu. Mac utworzy pusty pierwszy commit i zostawi obecne pliki poza Gitem."
-                    : "This Git repository has no commits yet. Your Mac will create an empty initial commit and leave current files outside Git.",
+                    ? "To repozytorium Git nie ma jeszcze historii. Mac utworzy pusty pierwszy commit."
+                    : "This Git repository has no commits yet. Your Mac will create an empty initial commit.",
                 untrackedWarningTitle: warningTitle,
                 untrackedWarningBody: warningBody,
                 tone: .warning
@@ -139,6 +137,9 @@ public enum ProjectSetupPresentation {
         polish: Bool
     ) -> String {
         if preview.alreadyRegistered {
+            if preview.gitState.createsEmptyInitialCommit {
+                return polish ? "Przygotuj Git z Face ID" : "Set Up Git with Face ID"
+            }
             return polish ? "Otwórz projekt z Face ID" : "Open Project with Face ID"
         }
         switch mode {

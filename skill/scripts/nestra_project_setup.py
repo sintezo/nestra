@@ -48,12 +48,30 @@ def _slug(label: str) -> str:
     return slug or "project-" + hashlib.sha256(label.encode()).hexdigest()[:12]
 
 
+def _chat_folder(value: str) -> str:
+    # A phone can only resolve named workspaces. Open the picker for physical
+    # paths or malformed input instead of sending an undecodable instruction.
+    value = value.strip(" \"'„”").removeprefix("~/").rstrip("/")
+    if not value:
+        return ""
+    try:
+        for part in value.split("/"):
+            _component(part)
+    except SetupError:
+        return ""
+    return value
+
+
 def parse_request(message: str) -> dict[str, str] | None:
     """Parse only direct owner imperatives. A match can open a preview, never mutate."""
     text = message.strip().rstrip(".!").strip()
     if "?" in text or "\n" in text:
         return None
     text = re.sub(r"^(?:proszę|please)[, ]+", "", text, flags=re.I)
+    if re.fullmatch(r"(?:dodaj|podłącz|otwórz) istniejący projekt|(?:add|open|import) (?:an )?existing project", text, re.I):
+        return {"mode": "existing", "folder": "", "name": ""}
+    if re.match(r"^(?:create|make|start|set up) (?:a )?(?:new )?project plan\b", text, re.I):
+        return None
     existing = re.fullmatch(
         r"(?:(?:dodaj|otwórz|zarejestruj|podłącz|add|open|register|import) (?:an? )?"
         r"(?:istniejący |existing )?(?:folder|katalog|directory)|"
@@ -62,7 +80,9 @@ def parse_request(message: str) -> dict[str, str] | None:
         r"(?: (?:an? )?(?:istniejącego |existing )?(?:folderu?|katalogu|directory))?)"
         r"(?: (.+?))?(?: jako projekt| as (?:a )?project)?", text, re.I)
     if existing:
-        path = (existing[1] or "").strip(" \"'„”")
+        path = _chat_folder(existing[1] or "")
+        if path.casefold() in ("jako projekt", "as a project", "as project"):
+            path = ""
         return {"mode": "existing", "folder": path, "name": ""}
     match = re.fullmatch(
         r"(?:załóż|zaloz|utwórz|utworz|stwórz|stworz|dodaj|create|start|add|make|set up) "
@@ -72,8 +92,12 @@ def parse_request(message: str) -> dict[str, str] | None:
         return None
     body = match[1] or ""
     parts = re.split(r"(?:^|\s+)(?:w (?:folderze|katalogu)|in (?:the )?(?:folder|directory)|in)\s+", body, maxsplit=1, flags=re.I)
-    return {"mode": "create", "name": parts[0].strip(" \"'„”"),
-            "folder": parts[1].strip(" \"'„”") if len(parts) == 2 else "Projects"}
+    name, folder = parts if len(parts) == 2 else (parts[0], "Projects")
+    if not name:
+        reversed_parts = re.split(r"\s+(?:o nazwie|pod nazwą|named|called)\s+", folder, maxsplit=1, flags=re.I)
+        if len(reversed_parts) == 2:
+            folder, name = reversed_parts
+    return {"mode": "create", "name": name.strip(" \"'„”"), "folder": _chat_folder(folder)}
 
 
 def _exists(fd: int, name: str) -> bool:

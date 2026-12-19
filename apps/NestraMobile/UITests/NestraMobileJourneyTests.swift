@@ -416,7 +416,8 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["Send message"]).tap()
         try capture("project_draft", "Nestra", "Ask for an invoice plan without naming the project",
                     "Show an unapproved draft for the new project", showing: app.buttons["Review & Launch"])
-        XCTAssertTrue(app.staticTexts[typedProjectName].exists)
+        XCTAssertTrue(typedProjectMenu.exists)
+        XCTAssertTrue(app.staticTexts["Dodaj listę faktur"].exists)
         XCTAssertFalse(app.buttons["Choose project"].exists)
     }
 }
