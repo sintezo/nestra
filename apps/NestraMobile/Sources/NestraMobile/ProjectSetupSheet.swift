@@ -648,7 +648,7 @@ struct ProjectSetupSheet: View {
                 }
                 .disabled(isLoading || isApplying)
                 .accessibilityIdentifier("project-setup-refresh-preview-button")
-            } else if state.recovery == .retry, previewContext == nil {
+            } else if state.recovery == .retry, previewContext == nil, browseState != nil {
                 Button {
                     loadFolder(currentFolder)
                 } label: {
@@ -721,15 +721,19 @@ struct ProjectSetupSheet: View {
         }
     }
 
-    private func loadFolder(_ folder: String) {
+    private func loadFolder(_ folder: String, notice: ProjectSetupErrorPresentation? = nil) {
         guard !isApplying, let node = liveNode, canSetupProjects else { return }
         activeTask?.cancel()
         requestGeneration += 1
         let generation = requestGeneration
+        if currentFolder != folder {
+            existingLabel = ""
+            missingPrompt = nil
+        }
         if browseState?.folder != folder { browseState = nil }
         currentFolder = folder
         isLoading = true
-        errorState = nil
+        errorState = notice
 
         activeTask = Task {
             do {
@@ -742,11 +746,13 @@ struct ProjectSetupSheet: View {
                 guard !Task.isCancelled, !didDismiss, generation == requestGeneration else { return }
                 isLoading = false
                 errorState = ProjectSetupPresentation.errorPresentation(error, polish: polish)
-                if case NestraError.httpError(404, let code) = error,
-                   code.lowercased() == "folder_not_found",
-                   !folder.isEmpty {
-                    // Fall back to roots so the user can still pick a valid folder.
-                    currentFolder = ""
+                guard !folder.isEmpty else { return }
+                switch error {
+                case NestraError.httpError(400, "invalid_folder"),
+                     NestraError.httpError(404, "folder_not_found"):
+                    loadFolder("", notice: errorState)
+                default:
+                    break
                 }
             }
         }
@@ -792,14 +798,7 @@ struct ProjectSetupSheet: View {
                     let fallbackFolder = mode == .create
                         ? folder
                         : ProjectSetupPresentation.parentFolder(of: folder)
-                    var fallbackBrowse = try? await coordinator.browseProjectFolders(on: node, folder: fallbackFolder)
-                    if fallbackBrowse == nil, !fallbackFolder.isEmpty {
-                        fallbackBrowse = try? await coordinator.browseProjectFolders(on: node, folder: "")
-                    }
-                    if let fallbackBrowse, !Task.isCancelled, !didDismiss, generation == requestGeneration {
-                        browseState = fallbackBrowse
-                        currentFolder = fallbackBrowse.folder
-                    }
+                    loadFolder(fallbackFolder, notice: presentedError)
                 }
             }
         }

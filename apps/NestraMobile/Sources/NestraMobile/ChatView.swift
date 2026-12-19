@@ -720,15 +720,20 @@ struct ChatView: View {
 
     private func draftCard(_ card: ChatPlanCard) -> some View {
         let gate = card.executionGate ?? "manual_review_required"
+        let polish = chat.thread?.language == "pl"
+        let count = card.milestoneCount
+        let steps = polish ? "Liczba etapów: \(count)" : (count == 1 ? "1 milestone" : "\(count) milestones")
+        let status = polish ? (gate == "ready" ? "Gotowy" : "Do sprawdzenia")
+            : gate.replacingOccurrences(of: "_", with: " ").capitalized
         return VStack(alignment: .leading, spacing: 12) {
-            Label("Plan draft", systemImage: "doc.text").font(.subheadline.bold()).foregroundStyle(NestraTheme.muted)
+            Label(polish ? "Szkic planu" : "Plan draft", systemImage: "doc.text").font(.subheadline.bold()).foregroundStyle(NestraTheme.muted)
             if chat.projectID != card.projectId {
                 Text(name(card.projectId)).font(.subheadline.weight(.medium))
             }
             Text(card.goal).font(.title3.bold())
             HStack {
-                Text(card.milestoneCount == 1 ? "1 milestone" : "\(card.milestoneCount) milestones")
-                Text(gate.replacingOccurrences(of: "_", with: " ").capitalized)
+                Text(steps)
+                Text(status)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .foregroundStyle(gate == "ready" ? NestraTheme.emerald : NestraTheme.amber)
                     .background(NestraTheme.secondarySurface, in: Capsule())
@@ -737,9 +742,9 @@ struct ChatView: View {
                 Text(reason).font(.footnote).foregroundStyle(NestraTheme.muted)
             }
             Button { review(card) } label: {
-                Label("Review & Launch", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity)
+                Label(polish ? "Sprawdź i uruchom" : "Review & Launch", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity)
             }.buttonStyle(NestraPrimaryButtonStyle())
-            Button("Revise in chat") {
+            Button(polish ? "Popraw w czacie" : "Revise in chat") {
                 chat.intent = "revise_plan"
                 chat.projectID = card.projectId
                 chat.context = TurnContext(title: card.goal)

@@ -375,7 +375,7 @@ def check_journey_turns(root: Path) -> None:
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
-    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + 2 * setup_count
+    expected_submissions = 2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count
     if len(submissions) != expected_submissions or len(set(submissions)) != expected_threads:
         sys.exit(
             f"Expected {expected_threads} fresh threads with {expected_submissions} turns "
@@ -399,8 +399,12 @@ def check_journey_turns(root: Path) -> None:
             continue
         if messages and messages[0]["content"] == "Przygotuj plan dodania listy faktur":
             thread = store.get_thread(thread_id)
-            card = messages[-1].get("plan_card") or {}
-            if (len(messages) != 2 or not thread.get("project_uid")
+            if ([m["role"] for m in messages] != ["user", "assistant"] * 2
+                    or messages[2]["content"] != "Utworz projekt w folderze Unknown"
+                    or messages[3].get("project_setup") != dict(mode="create", folder="Unknown", name="")):
+                sys.exit("Expected a second setup request with an unknown workspace and no name.")
+            card = messages[1].get("plan_card") or {}
+            if (not thread.get("project_uid")
                     or thread.get("project_id") != card.get("project_id")
                     or card.get("goal") != "Dodaj listę faktur" or card.get("approved") is not False
                     or card.get("execution_gate") != "ready" or thread["linked_draft_ids"] != [card["draft_id"]]):
@@ -501,6 +505,8 @@ def check_journey_turns(root: Path) -> None:
             f"project_setup={verified_setup}/{setup_count}."
         )
     if setup_count:
+        if requests.count([400, "/api/v1/project-setup/browse"]) != setup_count:
+            sys.exit("Expected exactly one unknown workspace response per setup journey.")
         if requests.count([200, "/api/v1/project-setup/apply"]) != 3 * setup_count:
             sys.exit("Expected exactly three confirmations per setup journey, including one after reopening.")
         for endpoint in ("/api/v1/project-setup/browse", "/api/v1/project-setup/preview", "/api/v1/project-setup/apply"):

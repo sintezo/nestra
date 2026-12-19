@@ -178,7 +178,7 @@ def _extract_code_search_terms(query: str) -> list[str]:
 
 _POLISH_MARKERS = (
     " sprawdz ", " napraw ", " zrob ", " czemu ", " dlaczego ",
-    " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ",
+    " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
     " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
@@ -220,7 +220,7 @@ def _detect_thread_language(text: str, prior_lang: str | None = None) -> str:
     pl_hits = sum(1 for m in _POLISH_MARKERS if m in low)
     if prior_lang == "en":
         # Stay sticky in English on bare short confirmations (e.g. "Tak", "OK"); switch only on clear Polish sentences.
-        if has_diacritics or pl_hits >= 2:
+        if has_diacritics or pl_hits >= 2 or re.match(r"^(podlacz|otworz|zarejestruj|dodaj) (folder|katalog)\b", text.strip(), re.I):
             return "pl"
         return "en"
     if _is_polish_text(text):

@@ -88,14 +88,14 @@ def parse_request(message: str, *, default_folder: str = "Projects") -> dict[str
     match = re.fullmatch(
         r"(?:załóż|zaloz|utwórz|utworz|stwórz|stworz|dodaj|create|start|add|make|set up) "
         r"(?:(?:mi|a|an) )?(?:(?:nowy|new) )?(?:projekt|project)"
-        r"(?: (?:o nazwie|pod nazwą|named|called))?(?:[ :]+(.+))?", text, re.I)
+        r"(?: (?:o nazwie|pod nazw[aą]|named|called))?(?:[ :]+(.+))?", text, re.I)
     if not match:
         return None
     body = match[1] or ""
-    parts = re.split(r"(?:^|\s+)(?:w (?:folderze|katalogu)|in (?:the )?(?:folder|directory)|in)\s+", body, maxsplit=1, flags=re.I)
+    parts = re.split(r"(?:^|\s+)(?:w (?:folderze|katalogu)|in (?:the )?(?:folder|directory)|in)(?:\s+|$)", body, maxsplit=1, flags=re.I)
     name, folder = parts if len(parts) == 2 else (parts[0], default_folder)
     if not name:
-        reversed_parts = re.split(r"\s+(?:o nazwie|pod nazwą|named|called)\s+", folder, maxsplit=1, flags=re.I)
+        reversed_parts = re.split(r"\s+(?:o nazwie|pod nazw[aą]|named|called)\s+", folder, maxsplit=1, flags=re.I)
         if len(reversed_parts) == 2:
             folder, name = reversed_parts
     return {"mode": "create", "name": name.strip(" \"'„”"), "folder": _chat_folder(folder)}

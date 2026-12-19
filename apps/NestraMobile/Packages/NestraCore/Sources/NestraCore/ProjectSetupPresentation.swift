@@ -244,8 +244,8 @@ public enum ProjectSetupPresentation {
         case .httpError(400, let code) where code.lowercased() == "invalid_folder":
             return ProjectSetupErrorPresentation(
                 message: polish
-                    ? "Wybrany folder jest poza dozwolonymi katalogami projektów na Macu."
-                    : "That folder isn’t inside the allowed project roots on your Mac.",
+                    ? "Nie można użyć tego folderu. Wybierz podfolder w jednym z dostępnych katalogów na Macu."
+                    : "This folder can’t be used. Choose a subfolder in one of the available workspaces on your Mac.",
                 recovery: .editInput
             )
         case .httpError(400, _):

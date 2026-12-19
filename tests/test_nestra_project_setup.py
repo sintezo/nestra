@@ -342,8 +342,13 @@ class ProjectSetupTests(unittest.TestCase):
                      "Add folder /Users/local/Pictures", "Dodaj folder Projects/../Pictures"):
             self.assertEqual(ui.setup.parse_request(text), dict(folder="", mode="existing", name=""))
         for text in ("Załóż projekt w folderze ~/Projects o nazwie Faktury",
+                     "Zaloz projekt pod nazwa Faktury", "Zaloz projekt w folderze Projects pod nazwa Faktury",
                      "Create a project in Projects/ named Faktury"):
             self.assertEqual(ui.setup.parse_request(text), dict(folder="Projects", mode="create", name="Faktury"))
+        for text in ("Załóż projekt w folderze", "Create a project in folder"):
+            self.assertEqual(ui.setup.parse_request(text), dict(folder="", mode="create", name=""))
+        for text in ("Zarejestruj folder Projects/Moon", "Podlacz folder Projects/Moon"):
+            self.assertEqual(nc._detect_thread_language(text, "en"), "pl")
         for text in ("Create a project plan for a new app", "Start a project review",
                      "Make a project roadmap", "Add project notes"):
             self.assertIsNone(ui.setup.parse_request(text))

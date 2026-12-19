@@ -415,9 +415,29 @@ final class NestraMobileJourneyTests: XCTestCase {
         composer.typeText("Przygotuj plan dodania listy faktur")
         ready(app.buttons["Send message"]).tap()
         try capture("project_draft", "Nestra", "Ask for an invoice plan without naming the project",
-                    "Show an unapproved draft for the new project", showing: app.buttons["Review & Launch"])
+                    "Show an unapproved draft for the new project", showing: app.buttons["Sprawdź i uruchom"])
         XCTAssertTrue(typedProjectMenu.exists)
         XCTAssertTrue(app.staticTexts["Dodaj listę faktur"].exists)
         XCTAssertFalse(app.buttons["Choose project"].exists)
+
+        // A bad location and no name should open the actual picker, without a retry loop.
+        ready(composer).tap()
+        composer.typeText("Utworz projekt w folderze Unknown")
+        ready(app.buttons["Send message"]).tap()
+        try capture("unknown_folder", "Nowy projekt", "Request a project in an unknown workspace",
+                    "Recover to the workspace picker automatically", showing: projectsRoot)
+        XCTAssertFalse(app.buttons["project-setup-retry-button"].exists)
+        projectsRoot.tap()
+        ready(orchardFolder).tap()
+        let label = app.textFields["project-setup-label-field"]
+        ready(label).tap()
+        label.typeText("Temporary")
+        ready(app.buttons["project-setup-up-button"]).tap()
+        ready(app.buttons["project-setup-folder-Projects/\(newProjectName)"]).tap()
+        XCTAssertNotEqual(ready(label).value as? String, "Temporary")
+        try capture("recovered_folder", "Nowy projekt", "Switch from Orchard to another folder",
+                    "Discard the previous folder’s display name", showing: previewExisting)
+        ready(app.buttons["project-setup-cancel-button"]).tap()
+        ready(typedProjectMenu)
     }
 }
