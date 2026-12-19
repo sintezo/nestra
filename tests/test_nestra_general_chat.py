@@ -221,3 +221,94 @@ class GeneralChatTests(unittest.TestCase):
         self.assertEqual(action["kind"], "negotiate_and_plan")
         self.assertEqual(self.chat_calls, 0)
         self.assertFalse(self.plans)
+
+    def ideas(self, pid="garden"):
+        uid = self.server.project_registry.get(pid)["project_uid"]
+        return [idea["text"] for idea in self.server.idea_store.list_ideas(project_uid=uid)]
+
+    def test_polite_save_confirms_the_proposed_text(self):
+        for phrase in ("Zapisz ten pomysł proszę", "Save this idea please"):
+            with self.subTest(phrase=phrase):
+                self.reply = json.dumps({"pending_action": {"kind": "save_idea", "summary": "Ogród na dachu"}})
+                self.turn("Co proponujesz?")
+                self.assertIn("Ogród na dachu", self.turn(phrase)["content"])
+                self.assertEqual(self.ideas(), ["Ogród na dachu"])
+        self.turn("Zapisz pomysł: proszę")
+        self.assertIn("proszę", self.ideas())
+
+    def test_save_with_project_reference_uses_original_idea(self):
+        self.another_project()
+        self.turn("Zapisz pomysł: spotkania zespołu")
+        self.turn("Zapisz pomysł w projekcie studio")
+        self.assertEqual(self.ideas("studio"), ["spotkania zespołu"])
+        self.assertFalse(self.ideas())
+
+    def test_comparison_does_not_pin_a_hidden_project(self):
+        self.another_project()
+        for kind in ("save_idea", "draft_plan"):
+            with self.subTest(kind=kind):
+                self.reply = json.dumps({"reply": "Zrobić to?", "pending_action": {
+                    "kind": kind, "summary": "Podlewanie róż w garden"}})
+                self.turn("Porównaj garden z układem w projekcie studio")
+                self.assertIn("Dla którego projektu", self.turn("Tak")["content"])
+                self.assertFalse(self.ideas("studio"))
+                self.assertFalse(self.plans)
+                self.turn("garden")
+        self.assertEqual(self.ideas(), ["Podlewanie róż w garden"])
+        self.assertEqual(len(self.plans), 1)
+
+    def test_project_choice_normalizes_confirmation_and_prefix_together(self):
+        self.another_project()
+        for choice in ("Tak, projekt studio", "Yes, project studio"):
+            with self.subTest(choice=choice):
+                self.turn("Zapisz pomysł: nocny tryb")
+                self.assertIn("nocny tryb", self.turn(choice)["content"])
+                self.assertEqual(self.ideas("studio"), ["nocny tryb"])
+
+    def test_explicit_negotiation_has_priority_over_plan_verb(self):
+        self.another_project()
+        for request in ("Prepare a plan with $nestra", "Przygotuj plan — niech Nestra to rozkmini"):
+            with self.subTest(request=request):
+                answer = self.turn(request)
+                self.assertEqual(answer["suggested_actions"][0]["kind"], "negotiate_and_plan")
+        self.assertFalse(self.plans)
+
+    def test_scoped_plan_accepts_topic_but_rejects_another_registered_project(self):
+        self.another_project()
+        self.tid = _http_json(self.origin, "POST", "/api/v1/chat/threads", token=self.token,
+                              payload={"project_id": "garden"})[1]["thread"]["thread_id"]
+        self.url = f"/api/v1/chat/threads/{self.tid}/turns"
+        for text in ("Prepare a plan for project garden to add bloom dates", "Prepare a plan for project onboarding"):
+            with self.subTest(text=text):
+                self.assertEqual(self.turn(text)["plan_card"]["project_id"], "garden")
+        for text in ("Prepare a plan for project studio", "Prepare a plan for project My Studio to add dates"):
+            self.assertNotIn("plan_card", self.turn(text))
+        self.assertEqual(len(self.plans), 2)
+
+    def test_read_actions_preserve_choice_and_expiry(self):
+        self.another_project()
+        self.turn("Zapisz pomysł: harmonogram")
+        before = self.store.get_thread(self.tid)["pending_action"]
+        for request in ("Pokaż projekty", "Pokaż pomysły"):
+            result = self.turn(request)
+            pending = self.store.get_thread(self.tid)["pending_action"]
+            self.assertIsNotNone(pending)
+            self.assertEqual(pending["expires_at"], before["expires_at"])
+            self.assertEqual(pending["source_message_id"], result["message_id"])
+        self.turn("studio")
+        self.assertEqual(self.ideas("studio"), ["harmonogram"])
+
+    def test_declined_empty_reply_does_not_offer_plan(self):
+        self.reply = json.dumps({"reply": "", "host_action": "draft_plan"})
+        answer = self.turn("Nie twórz planu")
+        self.assertNotIn("?", answer["content"])
+        self.assertNotIn("suggested_actions", answer)
+        self.assertFalse(self.plans)
+
+    def test_committed_idea_streams_confirmation_once(self):
+        text = "Zapisz pomysł: " + "róże " * 40
+        result = self.turn(text, client_turn_id="save-once")
+        self.assertEqual(self.turn(text, client_turn_id="save-once"), result)
+        events = self.store.read_turn_events(self.tid, result["turn_id"])
+        self.assertEqual(events[-1]["event"], "completed")
+        self.assertEqual("".join(e["delta"] for e in events if e["event"] == "answer.delta"), result["content"])

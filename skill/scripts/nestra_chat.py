@@ -271,13 +271,21 @@ _PROJECT_ACTIONS = {"draft_plan", "negotiate_and_plan", "resume_negotiate", "sav
 _READ_ACTIONS = {"list_projects", "list_ideas", "project_status", "plan_status"}
 
 
+_SAVE_VERB = r"(?:zapisz|dodaj|zachowaj|save|add|capture) (?:ten |tę |an? |this )?(?:pomysł|pomysl|ideę|idee|idea)"
+_PROJECT_PREFIX = r"(?:dla projektu|w projekcie|for project|in project)"
+
+
 def _owner_command(text: str) -> tuple[str | None, str]:
     """Fast paths for explicit requests. Questions about the commands stay conversational."""
     if nat.is_negated_request(text):
         return None, ""
-    capture = re.fullmatch(
-        r"(?:zapisz|dodaj|zachowaj|save|add|capture) (?:ten |tę |an? |this )?"
-        r"(?:pomysł|pomysl|ideę|idee|idea)(?:\s*[:–—-]\s*|\s+)(.+)", text, re.I | re.S)
+    # Resolve references before extracting literal idea text. A separator explicitly
+    # starts new text, even when the text itself is "please" or a project phrase.
+    reference = re.fullmatch(
+        rf"{_SAVE_VERB}(?: {_PROJECT_PREFIX} ([^:?!\n]+?))?(?:,? (?:proszę|prosze|please))?[.!]?", text, re.I)
+    if reference:
+        return "confirm_idea", (reference[1] or "").strip()
+    capture = re.fullmatch(rf"{_SAVE_VERB}(?:\s*[:–—-]\s*|\s+)(.+)", text, re.I | re.S)
     if capture and capture[1].strip() and not text.endswith("?"):
         return "save_idea", capture[1].strip()
     if re.fullmatch(r"(?:pokaż|pokaz|wyświetl|wypisz|list|show) (?:mi |my |the )?(?:projekty|projects)[.!?]?", text, re.I):
@@ -290,6 +298,8 @@ def _owner_command(text: str) -> tuple[str | None, str]:
         return "project_status", ""
     if re.fullmatch(r"(?:wzn[oó]w (?:negocjacje|rozmowy)|resume negotiation[s]?)[.!]?", text, re.I):
         return "resume_negotiate", ""
+    if nat.classify_owner_confirmation(text, has_pending=False) == "negotiate":
+        return "negotiate_and_plan", ""
     if re.match(r"^(?:negocjuj|przenegocjuj|rozpocznij negocjacje|negotiate)\b", text, re.I) and "?" not in text:
         return "negotiate_and_plan", ""
     if re.match(r"^(?:proszę[, ]+|please )?(?:przygotuj|zrób|zrob|stwórz|stworz|rozpisz|popraw|zmień|zmien|"
@@ -299,27 +309,39 @@ def _owner_command(text: str) -> tuple[str | None, str]:
     return None, ""
 
 
-def _named_target(text: str, targets: list[dict[str, str]], *, exact: bool = False) -> tuple[bool, dict[str, str] | None]:
-    """Resolve an exact reply or explicit project phrase. Never consult model-generated text."""
-    value = text.strip().rstrip(".!").strip()
-    phrase = None if exact else re.search(r"(?:\b(?:dla projektu|w projekcie|for project|in project)|^(?:projekt|project))\s+(.+)$", value, re.I)
+def _matching_project(value: str, targets: list[dict[str, str]], *, allow_topic: bool = False) -> dict[str, str] | None:
+    """Match registered identities only. An exact choice must be unambiguous."""
+    value = value.strip().rstrip(".!").strip(" '`\"").casefold()
+    matches = []
+    for project in targets:
+        for name in {project["project_id"].casefold(), project["label"].casefold()}:
+            if value == name or (allow_topic and value.startswith(name + " ")):
+                matches.append((len(name), project))
+    longest = max((length for length, _ in matches), default=0)
+    winners = [project for length, project in matches if length == longest]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _named_target(text: str, targets: list[dict[str, str]], *, reply: bool = False) -> tuple[bool, dict[str, str] | None]:
+    """Normalize once for both confirmation and execution. Only commands may include a trailing topic."""
+    value = re.sub(r"^(?:tak|yes|ok)[, ]+", "", text.strip(), flags=re.I)
+    if reply:
+        value = re.sub(rf"^(?:{_PROJECT_PREFIX}|projekt|project)\s+", "", value, flags=re.I)
+        choice = _matching_project(value, targets)
+        return bool(choice), choice
+    phrase = re.search(rf"(?:\b{_PROJECT_PREFIX}|^(?:projekt|project))\s+(.+)$", value, re.I)
     if phrase:
-        value = phrase[1]
-    if not exact:
-        value = re.sub(r"^(?:tak|yes|ok)[, ]+", "", value, flags=re.I)
-    value = value.strip(" `'\"").casefold()
-    matches = [t for t in targets if value in (t["project_id"].casefold(), t["label"].casefold())]
-    return bool(phrase or matches), matches[0] if len(matches) == 1 else None
+        return True, _matching_project(phrase[1], targets, allow_topic=True)
+    choice = _matching_project(value, targets)
+    return bool(choice), choice
 
 
-def _accept_offer(pending: dict[str, Any], text: str, targets: list[dict[str, str]]) -> bool:
+def _accept_offer(pending: dict[str, Any], text: str, choice: dict[str, str] | None) -> bool:
     """A project mention in a new question or a qualified yes is not consent."""
     if nat.is_negated_request(text) or "?" in text:
         return False
     if pending.get("awaiting_project"):
-        value = re.sub(r"^(?:tak|yes|ok)[, ]+", "", text, flags=re.I)
-        value = re.sub(r"^(?:dla projektu|w projekcie|for project|in project|projekt|project) ", "", value, flags=re.I)
-        return bool(_named_target(value, targets, exact=True)[1])
+        return choice is not None
     if pending["kind"] == "save_idea":
         return bool(re.fullmatch(r"(?:tak|yes|ok|okay|zapisz|save it|jasne|tak[, ]+zapisz)[.!]?", text, re.I))
     return nat.classify_owner_confirmation(text, has_pending=True) == "confirm" and not re.search(
@@ -329,7 +351,7 @@ def _accept_offer(pending: dict[str, Any], text: str, targets: list[dict[str, st
 def _project_prompt(targets: list[dict[str, str]], polish: bool) -> str:
     if not targets:
         return "Na tym Macu nie ma zarejestrowanych projektów." if polish else "This Mac has no registered projects."
-    names = ", ".join(t["project_id"] for t in targets[:20])
+    names = ", ".join(f'{t["label"]} ({t["project_id"]})' for t in targets[:20])
     return (f"Dla którego projektu? Napisz jego nazwę lub identyfikator. Dostępne projekty — {names}."
             if polish else f"Which project? Reply with its name or ID. Available projects — {names}.")
 
@@ -1854,7 +1876,8 @@ class ChatAndDraftStore:
                 previous_neg = next((m for m in reversed(prior_messages) if m.get("negotiate_summary")), None)
                 if routed_action is None and norm_intent == "resume_negotiate":
                     raise ActionConsumedError("resume_requires_action_id")
-                named, target = _named_target(content, targets)
+                immediate = bool(last_asst and prior_messages[-1] is last_asst)
+                current_offer = pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
                 if routed_action is None and not norm_intent:
                     routed_action, idea_text = _owner_command(content)
                     if (not routed_action and last_asst and prior_messages[-1] is last_asst
@@ -1864,6 +1887,12 @@ class ChatAndDraftStore:
                         content, immediate_followup=prior_messages[-1] is previous_neg
                     ):
                         routed_action = "negotiation_status"
+                if routed_action == "confirm_idea" and current_offer and pending["kind"] == "save_idea":
+                    named, target = bool(idea_text), _matching_project(idea_text, targets) if idea_text else None
+                    routed_action, from_offer = "save_idea", True
+                else:
+                    choosing = routed_action is None and current_offer and pending.get("awaiting_project")
+                    named, target = _named_target(content, targets, reply=bool(choosing))
                 if routed_action is None:
                     if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
                         routed_action = "negotiate_and_plan"
@@ -1871,14 +1900,12 @@ class ChatAndDraftStore:
                         routed_action = "draft_plan"
                     else:
                         cls = nat.classify_owner_confirmation(content, has_pending=pending_active)
-                        immediate = bool(last_asst and prior_messages[-1] is last_asst)
                         if cls == "negotiate":
                             routed_action = "negotiate_and_plan"
                         elif cls == "decline" and pending_active:
                             thread["pending_action"] = None
                             _consume_last_asst_actions(last_asst)
-                        elif (pending_active and immediate and pending.get("source_message_id") == last_asst["message_id"]
-                              and _accept_offer(pending, content, targets)):
+                        elif current_offer and _accept_offer(pending, content, target):
                             routed_action = pending["kind"]
                             from_offer = True
                         elif (not project_id and not thread.get("project_id") and not pending and immediate
@@ -1899,23 +1926,23 @@ class ChatAndDraftStore:
                                 and pending["project_uids"].get(project_id) != project_uid):
                             raise ActionConsumedError("action_already_consumed_or_expired")
                         action_topic = pending.get("topic") or content
-                        if not named and pending.get("project_id"):
-                            named, target = _named_target(pending["project_id"], targets, exact=True)
                         if routed_action == "save_idea":
                             idea_text = pending["summary"]
                     if routed_action == "save_idea" and not from_offer:
                         # Only a project qualifier before the colon selects a project.
                         # Everything following the separator is literal owner text.
                         qualifier = re.fullmatch(
-                            r"(?:dla projektu|w projekcie|for project|in project) ([^:\n]+):\s*(.+)", idea_text, re.I | re.S)
+                            rf"{_PROJECT_PREFIX} ([^:\n]+):\s*(.+)", idea_text, re.I | re.S)
                         if qualifier and not content.removesuffix(idea_text).rstrip().endswith((":", "-", "–", "—")):
-                            _, target = _named_target(qualifier[1], targets, exact=True)
+                            target = _matching_project(qualifier[1], targets)
                             named, idea_text = True, qualifier[2].strip()
                         else:
                             named, target = False, None
                     bound = project_id or thread.get("project_id")
                     if bound and named and not clean_action_id and not norm_intent:
-                        target_conflict = not target or target["project_id"] != bound
+                        # In a scoped thread "for project onboarding" may be the topic.
+                        # Reject known cross-project requests and unresolved write targets.
+                        target_conflict = (target["project_id"] != bound if target else routed_action == "save_idea")
                     if not bound and resolve_project:
                         if not named and len(targets) == 1 and not (from_offer and (
                                 pending.get("awaiting_project") or len(pending.get("project_uids", {})) > 1)):
@@ -1928,7 +1955,7 @@ class ChatAndDraftStore:
                                 project_id, project_uid = project["project_id"], project["project_uid"]
                                 repo_path = Path(project["repo_path"])
                 code_read_active = bool(allow_code_read and repo_path is not None
-                                        and routed_action not in _READ_ACTIONS | {"save_idea"})
+                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea"})
 
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -2215,7 +2242,7 @@ class ChatAndDraftStore:
 
                 def _request_project(kind: str) -> None:
                     nonlocal clean_reply, suggested_actions, new_pending
-                    clean_reply = _project_prompt(targets, use_pl)
+                    clean_reply = guard.scrub_text(_project_prompt(targets, use_pl))
                     if targets:
                         confirm_only = routed_action is None and len(targets) == 1 and not named
                         if confirm_only:
@@ -2250,7 +2277,11 @@ class ChatAndDraftStore:
                         return guard.scrub_text(f"{state} ({draft['project_id']}) — {draft['plan']['goal']}")
                     return _trim_cleanly(guard.scrub_text(_read_action(kind, targets, snap, use_pl)), _MAX_MESSAGE_CHARS)
 
-                if target_conflict:
+                preserve_choice = routed_action in _READ_ACTIONS
+                if routed_action == "confirm_idea":
+                    clean_reply = ("Jaki pomysł zapisać? Podaj jego treść." if use_pl else "Which idea should I save? Send the text.")
+                    _emit_answer_deltas(clean_reply)
+                elif target_conflict:
                     clean_reply = (f"Ta rozmowa dotyczy projektu {eff_pid}. Nie wykonano akcji dla innego projektu."
                                    if use_pl else f"This conversation is for {eff_pid}. No action was taken for another project.")
                     _emit_answer_deltas(clean_reply)
@@ -2343,13 +2374,15 @@ class ChatAndDraftStore:
                         return
 
                     clean_reply = _trim_cleanly(guard.scrub_text(str(env_res.get("reply") or "")), _MAX_MESSAGE_CHARS)
+                    declined = nat.is_negated_request(content)
                     if not clean_reply:
-                        if (env_res.get("pending_action") or {}).get("kind") == "negotiate_and_plan":
+                        if declined:
+                            clean_reply = "Nie wykonuję tej akcji." if use_pl else "I won’t do that."
+                        elif (env_res.get("pending_action") or {}).get("kind") == "negotiate_and_plan":
                             clean_reply = "Rozpocząć negocjacje?" if use_pl else "Start negotiating?"
                         else:
                             clean_reply = "Czy przygotować plan?" if use_pl else "Shall I prepare a plan?"
                     # Owner negation ALWAYS overrides untrusted model-returned host_action!
-                    declined = nat.is_negated_request(content)
                     if declined:
                         host_action = None
                     else:
@@ -2362,6 +2395,7 @@ class ChatAndDraftStore:
                         clean_reply = "Nie tworzę planu." if use_pl else "I’m not creating a plan."
                         promised = False
                     if host_action in _READ_ACTIONS:
+                        preserve_choice = True
                         clean_reply = _read_reply(host_action, snap_obj)
                         _emit_answer_deltas(clean_reply)
                     elif not project_ready and (host_action or promised):
@@ -2437,7 +2471,10 @@ class ChatAndDraftStore:
                             project_uid=eff_puid, text=staged_idea, redactor=guard, event_id=turn_id)
                         label = (("Zapisano pomysł" if created else "Pomysł jest już na liście") if use_pl
                                  else ("Idea saved" if created else "Idea already on the list"))
-                        clean_reply = f"{label} ({eff_pid}) — {idea_text}"
+                        clean_reply = f"{label} ({eff_pid}) — {staged_idea}"
+                        # The idea is durable now and we already hold the turn lock.
+                        for start in range(0, len(clean_reply), 90):
+                            self._append_turn_event_unlocked(tdir, "answer.delta", {"delta": clean_reply[start:start + 90]})
                         latest_thread["pending_action"] = None
                     elif staged_draft is not None:
                         self._persist_draft_unlocked(staged_draft)
@@ -2470,15 +2507,20 @@ class ChatAndDraftStore:
                             "awaiting_project": bool(new_pending.get("awaiting_project")),
                             "topic": new_pending.get("topic", content) if new_pending["kind"] == "negotiate_and_plan" else None,
                             "project_uids": {t["project_id"]: t["project_uid"] for t in targets},
-                            "project_id": eff_pid or (target["project_id"] if target and not new_pending.get("awaiting_project") else None),
+                            # A project mentioned during a discussion isn't a target for a later confirmation.
+                            "project_id": eff_pid,
                             "source_message_id": asst_msg_id,
                             "created_at": done_at,
                             "expires_at": exp_at,
                             "consumed_at": None,
                         }
                     elif not routed_from_pending and self._is_pending_action_active(latest_thread.get("pending_action")):
-                        # Clear stale pending action once owner moves on to a new unrelated question.
-                        latest_thread["pending_action"] = None
+                        previous = latest_thread["pending_action"]
+                        if preserve_choice and current_offer and previous.get("awaiting_project"):
+                            # Keep the original payload, registration pins and expiry across a read-only detour.
+                            previous["source_message_id"] = asst_msg_id
+                        else:
+                            latest_thread["pending_action"] = None
 
                     asst_msg: dict[str, Any] = {
                         "message_id": asst_msg_id,
