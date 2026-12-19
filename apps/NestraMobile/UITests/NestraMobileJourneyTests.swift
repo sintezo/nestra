@@ -486,7 +486,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         // A failed refresh must keep the expired ticket disabled and offer another refresh.
         tapReachable(workSuggestion)
         ready(confirm).tap()
-        let refreshPreview = app.buttons["shared-folders-refresh-preview-button"]
+        let refreshPreview = button(containing: "Refresh Preview")
         tapReachable(refreshPreview)
         let unavailable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "drive is connected")).firstMatch
         XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
