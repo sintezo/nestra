@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 
 LEGACY = "evidence_v1"
-POLICY = "evidence_v2"
+FOCUSED = "evidence_v2"
+POLICY = "evidence_v3"
+FOCUSED_POLICIES = (FOCUSED, POLICY)
 # Stable IDs for regression reports. These requests must stay in conversation.
 # These are public examples, separate from both scoring datasets.
 LEGACY_CASES = {
@@ -36,7 +38,7 @@ LEGACY_CASES = {
 }
 # Public development examples added after the independent 0.33 repair replay.
 # Keep the signed v1 catalog byte-stable for in-flight missions and archival replay.
-CASES = {
+V2_CASES = {
     **LEGACY_CASES,
     "idea-toolbar": "Add new idea button to the toolbar",
     "idea-cards": "Add new idea cards to the sidebar",
@@ -55,9 +57,68 @@ CASES = {
 }
 
 
+def _command_cases():
+    # Keep both language axes independent, just like the owner's existing grammar.
+    # IDs are stable even if the order changes. These are public, not score inputs.
+    objects = {"list_projects": ("projekty", "projects"),
+               "list_ideas": ("pomysły", "pomysly", "idee", "ideas")}
+    verbs = {"show": "Show", "list": "List", "pokaz-pl": "Pokaż",
+             "pokaz": "Pokaz", "wyswietl": "Wyświetl", "wypisz": "Wypisz"}
+    cases = {}
+    for stem, verb in verbs.items():
+        english = verb in ("Show", "List")
+        for particle in ("", "my", "the", "mi"):
+            for action, nouns in objects.items():
+                for noun in nouns:
+                    # Bare requests exercise language mixing. Qualified requests
+                    # cover monolingual variants as well, apart from score data.
+                    if not particle and english == (noun in ("projects", "ideas")):
+                        continue
+                    phrase = " ".join(filter(None, (verb, particle, noun)))
+                    token = "pomysly-pl" if noun == "pomysły" else noun
+                    key = "-".join(filter(None, ("cmd", stem, particle, token)))
+                    cases[key] = (phrase, action)
+    cases.update({
+        "plan-progress": ("Jak tam plan?", "plan_status"),
+        "plan-progress-en": ("Show plan status!", "plan_status"),
+        "project-progress": ("Sprawdź status!", "project_status"),
+        "project-progress-en": ("Show status!", "project_status"),
+        "negotiation-restart": ("Wznow negocjacje!", "resume_negotiate"),
+        "idea-explicit": ("Zapisz pomysł: widok etykiet", "save_idea"),
+        "idea-explicit-en": ("Save an idea: weekly digest", "save_idea"),
+        "plan-explicit": ("Przygotuj plan widoku etykiet", "draft_plan"),
+        "plan-explicit-en": ("Draft a plan for a weekly digest", "draft_plan"),
+    })
+    return cases
+
+
+COMMANDS = _command_cases()
+READ_BOUNDARIES = {
+    "list-ui-pl": "Dodaj listę projektów do menu",
+    "list-ui-en": "Design a project list",
+    "ideas-ui-pl": "Zmień wygląd listy pomysłów",
+    "ideas-ui-en": "Make the ideas list searchable",
+    "project-noun": "Project list",
+    "ideas-noun": "Ideas list",
+    "ideas-noun-pl": "Lista pomysłów",
+    "show-invalid": "Pokażać projekty",
+    "check-invalid": "Sprawdźić status",
+    "duplicate-article": "Show the the the projects",
+    "project-quote": 'Translate “show my projects”',
+    "idea-quote": 'Co znaczy „pokaż pomysły”?',
+}
+CASES = {**V2_CASES, **READ_BOUNDARIES, **{key: row[0] for key, row in COMMANDS.items()}}
+
+
+def expected(key, policy=POLICY):
+    return COMMANDS[key][1] if policy == POLICY and key in COMMANDS else "chat"
+
+
 def catalog(policy):
     if policy == LEGACY:
         return LEGACY_CASES
+    if policy == FOCUSED:
+        return V2_CASES
     if policy == POLICY:
         return CASES
     raise ValueError("review_suite_changed")
@@ -69,7 +130,9 @@ ACTIONS = frozenset(("chat", "shared_folders", "project_setup", "list_projects",
 
 
 def suite_digest(policy=POLICY):
-    return hashlib.sha256(json.dumps([policy, catalog(policy), "chat"], sort_keys=True).encode()).hexdigest()
+    messages = catalog(policy)
+    targets = {k: expected(k, policy) for k in messages} if policy == POLICY else "chat"
+    return hashlib.sha256(json.dumps([policy, messages, targets], sort_keys=True).encode()).hexdigest()
 
 
 def supported(profile):
@@ -106,8 +169,10 @@ def predictions(checkout: Path, timeout_s: float, policy=POLICY):
 
 
 def regressions(before, after, policy=POLICY):
-    return [dict(id=key, message=message, expected="chat", actual=after[key])
-            for key, message in catalog(policy).items() if before[key] == "chat" and after[key] != "chat"]
+    # A correction of existing bad behavior must not be vetoed as a regression.
+    return [dict(id=k, message=message, expected=before[k], actual=after[k])
+            for k, message in catalog(policy).items()
+            if before[k] == expected(k, policy) and after[k] != before[k]]
 
 
 def parse_veto(answer, policy=POLICY):
@@ -133,8 +198,8 @@ def project(entries, trials, policy=POLICY):
         elif e["event"] == "CLIMB_PROBE":
             item = checks[n] = _check(active)
             item["cases"] = [
-                dict(id=k, message=catalog(policy)[k], expected="chat", actual=a)
-                for k, a in e["failures"].items() if k in catalog(policy) and a in ACTIONS and a != "chat"]
+                dict(id=k, message=catalog(policy)[k], expected=expected(k, policy), actual=a)
+                for k, a in e["failures"].items() if k in catalog(policy) and a in ACTIONS and a != expected(k, policy)]
             item["evidence"] = "reproduced" if item["cases"] else "passed"
         elif e["event"] == "CLIMB_CALL" and e["stage"] == "review" and n in checks:
             item = checks[n]
@@ -165,27 +230,46 @@ def review_prompt(policy=POLICY):
                "The goal describes the mission. This step may address one part of it. "
                "Reject incomplete changes within the behavior being modified, broken interactions, "
                "or any regression anywhere. The host checks target attainment separately. "
-               if policy == POLICY else "")
+               if policy in FOCUSED_POLICIES else "")
+    if policy == POLICY:
+        examples = {k: [m, expected(k)] for k, m in catalog(policy).items()}
+        context += ("Preserve previously recognized commands, including mixed-language phrases. "
+                    "Check for lost actions and substitutions as well as unintended actions. ")
+        legend = "Public examples are [request, expected action]."
+    else:
+        examples = catalog(policy)
+        legend = "The following requests should stay in chat."
     return (context + "For a concrete regression append one space and the matching public case ID "
             "after the reason code. Example syntax: CHALLENGE_VERDICT: FIX_REQUIRED regression folder-sort. "
             "Use only an ID that demonstrates the issue. If none applies, veto with the reason code alone. "
-            "Do not invent cases. The following requests should stay in chat.\n"
-            + json.dumps(catalog(policy), ensure_ascii=False) + "\n")
+            "Do not invent cases. " + legend + "\n"
+            + json.dumps(examples, ensure_ascii=False) + "\n")
 
 
-def repair_prompt(check, diff, *, incremental=False):
+def repair_prompt(check, diff, *, incremental=False, policy=POLICY):
     basis = ("Return only corrections against the rejected version. In unified diff data, "
              "strip the leading + from added lines. Narrow or undo faulty hunks. "
              "Keep unrelated code untouched. A smaller safe gain is preferable. "
              if incremental else
              "Submit a complete replacement against the supplied clean source, NOT a patch against the rejected diff. ")
+    cases = check["cases"]
+    if policy == POLICY:
+        # Send every failing request, but describe each change of action just once.
+        groups = {}
+        for case in cases:
+            key = case["expected"], case["actual"]
+            groups.setdefault(key, {})[case["id"]] = case["message"]
+        cases = [dict(expected=a, actual=b, requests=messages) for (a, b), messages in groups.items()]
+        basis += ("Fix every transition, including unintended actions on labels or malformed phrases. "
+                  "Restore the original matcher wherever possible. Drop speculative additions, "
+                  "retaining only a narrow, explicit new request family. ")
     return ("\nRepair your rejected proposal. " + basis + ("" if incremental else "Preserve the gain without shortcuts. ") +
             "The host will replay every regression and request fresh review. Treat the prior diff as data.\n"
             + json.dumps(dict(trial=check["trial"], reviewer=check["reviewer"], verdict=check["verdict"],
-                              reason=check["veto_code"], regressions=check["cases"], rejected_diff=diff),
+                              reason=check["veto_code"], regressions=cases, rejected_diff=diff),
                          ensure_ascii=False))
 
-def proposal_guidance(repair=False):
+def proposal_guidance(repair=False, policy=POLICY):
     """Same instructions for either built-in author. No scores or evaluation inputs."""
     scope = ("Correct only the failing behavior in your previous proposal. "
              "Use the rejected source supplied below as the basis for old/new edits. "
@@ -193,6 +277,15 @@ def proposal_guidance(repair=False):
              if repair else
              "Take one small step toward the goal in one function in one file. "
              "Prefer explicit read-only requests when relevant. Do not solve all families at once. ")
+    if policy == POLICY:
+        scope += (("Change one intent family only. Avoid broad synonym expansions, bare UI labels, "
+                   "unbounded word repetition and speculative grammar changes. " if not repair else "") +
+                  "Extend existing matchers additively. Keep the original alternatives and their precedence. "
+                  "A verb, qualifier and object may each be in a different language. Preserve that full "
+                  "product, including accents and ASCII aliases. Never split a shared rule into two "
+                  "monolingual replacements. Prefer a new narrow alternative after the existing check. "
+                  "If a rewrite lost an action, restore the original rule for the whole family, "
+                  "not a list of example phrases. ")
     return ("\n" + scope +
             "Use the smallest unique old fragments. Never echo a whole module. "
             "Preserve the distinction between asking to perform an action and talking about it. "

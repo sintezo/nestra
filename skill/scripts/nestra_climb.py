@@ -101,7 +101,7 @@ def validate(plan):
     _require(spec.get("context_policy", "balanced") in ("compact", "balanced", "full"))
     _require(spec["objective_sha256"] == _spec_hash(spec))
     if "review_policy" in spec or "review_suite_sha256" in spec:
-        _require(spec.get("review_policy") in (checks.LEGACY, checks.POLICY) and checks.supported(spec)
+        _require(spec.get("review_policy") in (checks.LEGACY, *checks.FOCUSED_POLICIES) and checks.supported(spec)
                  and spec.get("review_suite_sha256") == checks.suite_digest(spec["review_policy"]), "review_suite_changed")
     for k in ("project_id", "project_uid", "node_id", "profile", "metric"):
         _require(isinstance(spec[k], str) and re.fullmatch(r"[\w.:-]{1,128}", spec[k]))
@@ -249,7 +249,7 @@ def _review_evidence(approval, entries):
                 prior = proposed.get(previous, {})
                 basis = rejected.get(previous, {})
                 original_session = prior.get("workspace_id")
-                complete = bool(complete and screened == checks.POLICY
+                complete = bool(complete and screened in checks.FOCUSED_POLICIES
                                 and basis.get("candidate_sha") == call["edit_base_sha"]
                                 and basis.get("parent") == prior.get("source_sha") == head
                                 and prior.get("author") == basis.get("result", {}).get("author") == author
@@ -411,7 +411,7 @@ def _fold(approval, entries):
     return view, sha, active, misses
 
 
-def replay(state_dir, trial):
+def replay(state_dir, trial, *, current_suite=False):
     """Run only the public checks on a recorded parent and candidate. Never change the ledger."""
     state, approval = nr._load_and_verify_approval(state_dir)
     plan = approval["plan_snapshot"]
@@ -428,7 +428,8 @@ def replay(state_dir, trial):
     _require(all(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", ref) for ref in (parent, sha))
              and nr._git(repo, ["rev-parse", sha+"^"], read_only=True).stdout.strip() == parent,
              "candidate_changed")
-    policy = plan["climb"].get("review_policy", checks.LEGACY)
+    signed = plan["climb"].get("review_policy", checks.LEGACY)
+    policy = checks.POLICY if current_suite else signed
     results = []
     for ref in (parent, sha):
         check_approval_owner(approval)
@@ -436,6 +437,7 @@ def replay(state_dir, trial):
             results.append(checks.predictions(tree, min(60, plan["limits"]["session_s"]), policy))
     check_approval_owner(approval)
     return dict(trial=trial, parent=parent, candidate=sha, suite=checks.suite_digest(policy),
+                **(dict(diagnostic_only=True, recorded_policy=signed, review_policy=policy) if current_suite else {}),
                 checked=len(checks.catalog(policy)), cases=checks.regressions(*results, policy))
 
 
@@ -555,7 +557,7 @@ def _sources(repo, commit, spec):
     return files
 
 
-def _proposal_context(sources, goal, limit=64 * 1024):
+def _proposal_context(sources, goal, limit=64 * 1024, *, priority=()):
     """Same byte-bounded, complete definitions for both authors. Never inspect fixtures."""
     def words(value):
         return {word.rstrip("s") for word in re.findall(r"[^\W_]{4,}", value.casefold())}
@@ -580,7 +582,8 @@ def _proposal_context(sources, goal, limit=64 * 1024):
                 candidates.append((-rank, path, start, block))
     rows = []
     used = 2
-    for _, path, start, block in sorted(candidates):
+    preferred = {(path, start) for path, start, _ in priority}
+    for _, path, start, block in sorted(candidates, key=lambda row: (row[1:3] not in preferred, row)):
         row = json.dumps([path, start, block], ensure_ascii=False)
         size = len(row.encode()) + bool(rows)
         if used + size <= limit:
@@ -615,7 +618,7 @@ def _proposal_prompt(plan, best, trials, misses, custom, repair):
     context = [{k: t[k] for k in ("hypothesis", "outcome", "gain")} for t in trials[-5:]]
     access = ("Do not modify files. " if not custom
               else "Do not run commands other than reading files. ")
-    focused = not custom and s.get("review_policy") == checks.POLICY
+    focused = not custom and s.get("review_policy") in checks.FOCUSED_POLICIES
     prompt = (("Correct the previous proposal. " if repair and focused
                else "Propose ONE concrete improvement to the current best version. ")
               + access + "Return ONLY JSON, no markdown. "
@@ -627,7 +630,7 @@ def _proposal_prompt(plan, best, trials, misses, custom, repair):
                                 direction=s["direction"], target=s["target"], recent=context,
                                 **({"guards": s["guards"]} if focused else {}))))
     if focused:
-        prompt += checks.proposal_guidance(bool(repair))
+        prompt += checks.proposal_guidance(bool(repair), s["review_policy"])
     return prompt
 
 
@@ -669,18 +672,21 @@ def _author_payload(sources, goal, spec, trial):
     policy = spec.get("context_policy", "balanced")
     # Start with one coherent surface. Subsequent independent trials can explore
     # other areas. Full-context plans always receive the complete source.
-    if trial == 1 and spec.get("review_policy") == checks.POLICY and policy != "full":
+    version = spec.get("review_policy")
+    if (trial == 1 or version == checks.POLICY) and version in checks.FOCUSED_POLICIES and policy != "full":
         focus = _routing_dispatch(sources, goal)
         excerpt = json.dumps(focus, ensure_ascii=False)
         if focus and len(excerpt.encode()) <= _CONTEXT_LIMITS[policy]:
-            return excerpt, "excerpts", "Focus for this trial [path, first line, exact source]"
+            if trial == 1:
+                return excerpt, "excerpts", "Focus for this trial [path, first line, exact source]"
+            return _proposal_payload(sources, goal, policy, priority=focus)
     return _proposal_payload(sources, goal, policy)
 
 
 _CONTEXT_LIMITS = {"balanced": 64 * 1024, "compact": 16 * 1024, "full": 512 * 1024}
 
 
-def _proposal_payload(sources, goal, policy="balanced"):
+def _proposal_payload(sources, goal, policy="balanced", *, priority=()):
     # These are initial context sizes, never execution or progress deadlines.
     limit = _CONTEXT_LIMITS[policy]
     payload = json.dumps(sources, ensure_ascii=False)
@@ -688,7 +694,7 @@ def _proposal_payload(sources, goal, policy="balanced"):
         return payload, "inline", "Scoped files (JSON path to content)"
     if policy == "full":
         return "", "workspace", "Use native read-only file tools on the complete scoped workspace."
-    excerpts = _proposal_context(sources, goal, limit)
+    excerpts = _proposal_context(sources, goal, limit, priority=priority)
     if excerpts == "[]":
         return "", "workspace", "Use native read-only file tools on the scoped workspace."
     return excerpts, "excerpts", "Selected excerpts only [path, first line, exact source]."
@@ -1067,7 +1073,7 @@ class _Run:
                   "from: " + ", ".join(_VETO_CODES) + ".\n"
                   + (checks.review_prompt(self.spec["review_policy"]) if self.spec.get("review_policy") else "")
                   + (json.dumps({"guards": self.spec["guards"]}) + "\n"
-                     if self.spec.get("review_policy") == checks.POLICY else "")
+                     if self.spec.get("review_policy") in checks.FOCUSED_POLICIES else "")
                   + ns.RedactionGuard().scrub_text(self.plan["goal"] + "\n" + diff))
         answer = self.invoke(author, sha, prompt, review=True, measurement=measurement, review_base=parent)
         if answer == "CHALLENGE_VERDICT: FIX_REQUIRED":
@@ -1143,6 +1149,16 @@ class _Run:
         if last["verdict"] == "veto" or (last["verdict"] == "approved" and last["cases"]):
             if last["evidence"] != "reproduced":
                 raise _Halt("veto_unconfirmed")
+            # At the search boundary only a reproduced, candidate-specific
+            # regression can be discarded. verify() must still prove the
+            # earlier gain's exact cumulative approval and clean origin diff.
+            if (self.spec["review_policy"] == checks.POLICY
+                    and (self.final or last["trial"] >= self.spec["max_trials"])
+                    and (last["verdict"] == "approved" or last["veto_code"] == "regression")
+                    and last["outcome"] in ("challenge", "guard")
+                    and self.sha != self.approval["base_sha"]
+                    and _last(self.entries, "CLIMB_TRIAL").get("parent") == self.sha):
+                return None
             if last["trial"] >= self.spec["max_trials"]:
                 raise _Halt("repair_limit")
             return last
@@ -1157,7 +1173,7 @@ class _Run:
         self.log("START", attempt=n, author=author, parent=parent,
                  **({"repair_of": repair["trial"]} if repair else {}))
         files = _sources(self.repo, parent, s)
-        focused = self.worker is None and s.get("review_policy") == checks.POLICY
+        focused = self.worker is None and s.get("review_policy") in checks.FOCUSED_POLICIES
         prompt = _proposal_prompt(self.plan, self.view["best"], self.view["trials"], self.misses,
                                   self.worker is not None, bool(repair))
         repair_files = edit_base = None
@@ -1173,7 +1189,7 @@ class _Run:
             diff = nr._git(self.repo, ["diff", "--no-ext-diff", "--no-textconv", parent,
                                       rejected["candidate_sha"], "--"]).stdout
             _require(0 < len(diff) <= 120000, "review_diff_limit")
-            prompt += checks.repair_prompt(repair, diff, incremental=focused)
+            prompt += checks.repair_prompt(repair, diff, incremental=focused, policy=s["review_policy"])
         raw = self.invoke(author, parent, prompt, files=repair_files or files,
                           **({"edit_base": edit_base, "parent_files": files} if edit_base else {}))
         result = _candidate(self.repo, parent, s, files, raw, self.approval["run_id"], n,
@@ -1317,7 +1333,7 @@ class _Run:
             approved = self.review(reviewer, origin, self.sha)
         if not approved:
             raise _Halt("review")
-        self.log("CLIMB_HOLDOUT", reviewer=reviewer)
+        self.log("CLIMB_HOLDOUT", reviewer=reviewer, head=self.sha, baseline_sha=origin)
         outcome, score, baseline, _, _ = self.compare(origin, self.sha, None, holdout=True)
         if outcome != "kept":
             return self.end_run("BLOCKED", "holdout", holdout=score, holdout_baseline=baseline)
@@ -1570,7 +1586,7 @@ def call_lines(view):
         yield (f'#{check["trial"]}{link} · {check["author"]} → {check["reviewer"]} · '
                f'{check["verdict"]} · {check["veto_code"] or "—"} · {check["evidence"]} · {check["outcome"]}')
         for case in check["cases"]:
-            yield f'  {case["id"]} · {case["message"]} · expected chat, got {case["actual"]}'
+            yield f'  {case["id"]} · {case["message"]} · expected {case["expected"]}, got {case["actual"]}'
     proof = view.get("cross_review")
     if proof:
         route = "Separate author and reviewer sessions" if proof["separated"] else "Reviewer separation unconfirmed"

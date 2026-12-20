@@ -1002,12 +1002,29 @@ final class HillClimbTests: XCTestCase {
         XCTAssertEqual(roundTripped.crossReview, snap.crossReview)
     }
 
+    func testGroupExamplesByBothSidesOfTransition() {
+        let cases = [
+            ClimbReviewCase(id: "a", message: "Show projekty", expected: "list_projects", actual: "chat"),
+            ClimbReviewCase(id: "b", message: "Show idee", expected: "list_ideas", actual: "chat"),
+            ClimbReviewCase(id: "c", message: "List projekty", expected: "list_projects", actual: "chat"),
+            ClimbReviewCase(id: "d", message: "Pokaż projects", expected: "list_projects", actual: "list_ideas")
+        ]
+        let groups = ReviewCaseGroup.grouped(cases)
+        XCTAssertEqual(groups.map { $0.first.id }, ["a", "b", "d"])
+        XCTAssertEqual(groups.map { $0.others.map { $0.id } }, [["c"], [], []])
+    }
+
     func testReviewEvidencePresentationPLAndEN() throws {
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true), "Weryfikacja weta i poprawka")
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: false), "Evidence-backed review & repair")
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v2", polish: true),
                        HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true))
         XCTAssertNotNil(HillClimbPresentation.reviewPolicySummary("evidence_v2", polish: false))
+        XCTAssertNotNil(HillClimbPresentation.reviewPolicySummary("evidence_v3", polish: true))
+        let lost = try JSONDecoder().decode(ClimbReviewCase.self, from: Data(
+            #"{"id":"cmd-show-projekty","message":"Show projekty","expected":"list_projects","actual":"chat"}"#.utf8))
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel(lost.expected, polish: true), "lista projektów")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel(lost.actual, polish: true), "czat")
         let policyNotePL = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: true))
         let policyNoteEN = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: false))
         XCTAssertEqual(HillClimbPresentation.routingActionLabel("shared_folders", polish: true), "udostępnione foldery")

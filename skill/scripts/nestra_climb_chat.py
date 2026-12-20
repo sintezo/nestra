@@ -727,7 +727,7 @@ def _review_note(item, polish):
     if case_list:
         example = case_list[0]
         parts.append((f'Odtworzone błędy ({len(case_list)})' if polish else f'Regressions ({len(case_list)})')
-                     + f' · “{example["message"]}” · chat → {example["actual"]}')
+                     + f' · “{example["message"]}” · {example.get("expected", "chat")} → {example["actual"]}')
     if item.get("repair_of") and item.get("outcome") == "kept":
         parts.append("Przyjęto po ponownej recenzji" if polish else "Accepted after fresh review")
     return " · ".join(parts)

@@ -4539,6 +4539,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     replay = sub.add_parser("climb-replay", help="Replay public routing checks on a recorded trial.")
     replay.add_argument("--state-dir", type=Path, required=True)
     replay.add_argument("--trial", type=int, required=True)
+    replay.add_argument("--current-suite", action="store_true",
+                        help="Diagnose with today's public checks without changing the recorded decision.")
     ctrl = sub.add_parser("climb-control", help="Confirm an action against an observed climb revision.")
     ctrl.add_argument("--state-dir", required=True, type=Path)
     ctrl.add_argument("--seq", required=True, type=int)
@@ -4599,7 +4601,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "climb-replay":
             import nestra_climb as hc
-            print(json.dumps(hc.replay(args.state_dir, args.trial), ensure_ascii=False, indent=2))
+            print(json.dumps(hc.replay(args.state_dir, args.trial, current_suite=args.current_suite), ensure_ascii=False, indent=2))
             return EXIT_OK
 
         if args.command == "climb-control":

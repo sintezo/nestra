@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.35.0"
+VERSION = "0.36.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -3113,14 +3113,24 @@ function renderReviewChecks(climb, selected) {
   const who = actor => actor === "astra" ? "Astra" : actor === "neon" ? "Neon" : "Unknown";
   const verdict = {veto:"Veto", approved:"Approved", unavailable:"No verdict"}[item.verdict] || "No verdict";
   const nav = (n, title) => n ? `<button type="button" data-climb-trial="${esc(n)}">${title} #${esc(n)}</button>` : "";
-  const line = c => `<li>“${esc(c.message)}”<br><small>Expected conversation · Got ${esc(String(c.actual).replaceAll("_"," "))}</small></li>`;
+  const action = value => value === "chat" ? "conversation" : String(value).replaceAll("_"," ");
+  const line = c => `<li>“${esc(c.message)}”<br><small>Expected ${esc(action(c.expected))} · Got ${esc(action(c.actual))}</small></li>`;
+  const groups = new Map();
+  for (const c of cases) {
+    const key = JSON.stringify([c.expected, c.actual]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  const examples = Array.from(groups.values(), ([first, ...others]) =>
+    `<ul>${line(first)}</ul>` + (others.length
+      ? `<details><summary>More examples (${others.length})</summary><ul>${others.map(line).join("")}</ul></details>`
+      : "")).join("");
   return `<section class="review-check" aria-label="Review and repair">
     <div class="climb-head"><strong>Review · #${esc(item.trial)}</strong>
     <span>${who(item.author)} → ${who(item.reviewer)} · ${esc(verdict)}</span></div>
     <strong>${esc(evidence)}</strong>${item.veto_code && !(item.veto_code === "regression" && item.evidence === "reproduced") ? " · " + esc(item.veto_code.replaceAll("_"," ")) : ""}
     ${previous && passed && item.outcome === "kept" ? `<p>Repair accepted after a fresh review of the revised code.</p>` : ""}
-    ${cases.length ? `<ul>${line(cases[0])}</ul>` : ""}
-    ${cases.length > 1 ? `<details><summary>All ${cases.length} examples</summary><ul>${cases.map(line).join("")}</ul></details>` : ""}
+    ${examples}
     ${item.evidence === "unconfirmed" ? "<p>The change is blocked. Inspect the objection on the Mac.</p>" : ""}
     ${!next && item.outcome !== "kept" && climb.status === "BLOCKED" && climb.reason === "repair_limit" ? "<p>No approved trial or time left for a repair.</p>" : ""}
     ${(previous || next) && climb.status === "BLOCKED" && climb.reason === "repair_failed" ? "<p>The repair failed verification. The previous best is unchanged.</p>" : ""}

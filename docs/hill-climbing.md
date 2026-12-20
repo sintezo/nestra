@@ -91,9 +91,30 @@ The local ledger binds each call to the source revision, the base of the review,
 
 A reviewer may append one of `regression`, `scope`, `weakened_check`, `shortcut`, or `incomplete` after `CHALLENGE_VERDICT: FIX_REQUIRED`. A category records an objection. It requires separate evidence to count as a justified veto in a reliability study. Approval still requires the exact approval line. Vetoes and unparseable answers stop the run before the holdout.
 
+## Command preservation in 0.36
+
+New built-in routing plans sign `evidence_v3`. Its digest covers both the request and its expected action. The 182 public checks include the 37 earlier conversation examples, mixed Polish and English commands, explicit requests for a plan or status, and malformed or ambiguous requests. They are separate from both scoring datasets.
+
+In the 0.35 pilot, Astra vetoed five changes by Neon with the category `regression` and no example ID. One earlier proposal by Neon had passed. Each vetoed change split a shared command matcher into separate language branches. For example, “Show projekty” stopped listing projects. All five changes lost the same 100 previously recognized requests in the expanded catalog. They also treated some bare labels or malformed phrases as commands. None of the five accepted changes reproduced those failures. These are retrospective findings on one task. The precise motivation for each veto and the effect on unseen examples are unknown.
+
+The Mac checks three kinds of change. A working command can disappear, trigger a different action, or an ordinary message can trigger an action. A case counts only if the parent produced the expected result and the proposal changed it. Existing errors can still be corrected. Both authors are asked for a small additive change to one intent family. On later trials, the dispatcher remains visible alongside related definitions whenever it fits the approved excerpt budget.
+
+After a reproduced regression, the author gets all failing requests grouped by expected and observed action. The Mac rechecks the full correction and requires fresh independent review. An agent's approval cannot override a failing check. No extra trials, provider retries or extensions are granted.
+
+If a speculative change introduces a reproduced regression at the search boundary, the host may verify an earlier accepted gain. It discards the rejected revision, checks the exact earlier cumulative approval and replays the public suite from the origin. The single holdout records both revision IDs. An unconfirmed veto, a failed repair, or a scope objection still blocks verification. Existing v1 and v2 plans retain their original behavior.
+
+### Compare an archived trial
+
+```sh
+nestra climb-replay --state-dir "$STATE" --trial 1
+nestra climb-replay --state-dir "$STATE" --trial 1 --current-suite
+```
+
+The first command uses the recorded suite. The second reports `diagnostic_only`, the recorded and current policies and the new differences. Neither command changes the original decision, contacts a model or opens the holdout. The CLI, chat, web view and iPhone report expected and actual actions. On the web and iPhone each distinct transition shows one example with the rest available on expansion.
+
 ## Focused routing trials in 0.35
 
-New built-in routing plans sign `evidence_v2` and the digest of 37 public examples. The additional examples cover software features and documentation that mention commands. For instance, “Add new idea button to the toolbar” describes a UI change. It must not save an idea. Both the original 23 cases and the expanded catalog remain available for replay. Existing v1 approvals continue using exactly their original catalog.
+Built-in routing plans approved in 0.35 sign `evidence_v2` and the digest of 37 public examples. The additional examples cover software features and documentation that mention commands. For instance, “Add new idea button to the toolbar” describes a UI change. It must not save an idea. Both the original 23 cases and the expanded catalog remain available for replay. Existing v1 approvals continue using exactly their original catalog.
 
 The two built-in authors follow the same rules.
 
