@@ -1414,9 +1414,38 @@ class _AutonomousDeliveryJourneyFixture:
             "pipeline": self._initial_pipeline(now),
         }
 
+    @staticmethod
+    def _observer(node, now, live=False):
+        goal = "Wydanie Nestry · weryfikacja i dostawa"
+        return dict(node_id=node, run_key="observer-qa", host_name="Garden Mac",
+                    run_id="observer-qa", status="OBSERVING", persisted_status="OBSERVING",
+                    is_running=False, goal=goal, reason="read_only", approved_at=now,
+                    sessions_used=0, sessions_limit=0, milestones_done=0, milestones_total=0,
+                    milestones=[], journal=[], wall_used_s=0, wall_limit_s=0,
+                    evidence=dict(images=[], challenges=[], worker_logs=[], has_final_report=False, has_digest=False),
+                    pipeline=dict(pipeline_id="observer-qa", status="observing", phase="observe", goal=goal,
+                                  next_action="read_only", elapsed_s=0, wall_s=0, verified=False,
+                                  calls=0, reported=0, tokens=None, criteria=[],
+                                  activity=dict(source="T3", actor="Astra", phase="running", connected=True,
+                                                updated_at=now, background_count=2, open_pr_count=0,
+                                                brief=dict(goal=goal, recorded_at=now,
+                                                           current="Sprawdzam poprawkę Neona po wecie Astry.",
+                                                           result="Mac odtworzył 14 błędnych akcji. Zmiana została odrzucona.",
+                                                           next="Ponowna recenzja i test końcowy.",
+                                                           done=4 if live else 3, total=5))))
+
     def install(self, stack: ExitStack, handler_cls) -> None:
         fixture = self
         orig_do_get = handler_cls.do_GET
+
+        def observer_sample(key, node, now, live=False):
+            entry = fixture._observer(node, now, live)
+            if key == "observer-stale":
+                entry.update(run_id=key, run_key=key, goal="T3 · dostawa aplikacji")
+                entry["pipeline"].update(pipeline_id="dostawa aplikacji", goal=entry["goal"])
+                entry["pipeline"]["activity"] = dict(source="T3", actor="Neon", phase="running",
+                                                     connected=False, updated_at=now)
+            return entry
 
         def patched_do_get(handler) -> None:
             path = urlsplit(handler.path).path
@@ -1431,6 +1460,8 @@ class _AutonomousDeliveryJourneyFixture:
                         runs = list(payload["runs"])
                         if not any(r.get("run_key") == fixture.RUN_KEY for r in runs):
                             runs.append(fixture._summary(handler.server.node_id, now))
+                        runs.append(fixture._observer(handler.server.node_id, now))
+                        runs.append(observer_sample("observer-stale", handler.server.node_id, now))
                         payload = {**payload, "runs": runs}
                     return orig_send(code, payload, ctx=ctx)
 
@@ -1440,11 +1471,13 @@ class _AutonomousDeliveryJourneyFixture:
                 finally:
                     handler._send_json = orig_send
 
-            if len(parts) == 4 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY:
+            if len(parts) == 4 and parts[:3] == ["api", "v1", "runs"] and parts[3] in (fixture.RUN_KEY, "observer-qa", "observer-stale"):
                 ctx = handler._authorize(method="GET", path=path, required_scope="read")
                 if ctx is None:
                     return
-                handler._send_json(200, fixture._detail(handler.server.node_id, now), ctx=ctx)
+                detail = (fixture._detail(handler.server.node_id, now) if parts[3] == fixture.RUN_KEY
+                          else observer_sample(parts[3], handler.server.node_id, now))
+                handler._send_json(200, detail, ctx=ctx)
                 return
 
             if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY and parts[4] == "changes":
@@ -1469,7 +1502,7 @@ class _AutonomousDeliveryJourneyFixture:
                 )
                 return
 
-            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY and parts[4] == "events":
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[3] in (fixture.RUN_KEY, "observer-qa", "observer-stale") and parts[4] == "events":
                 ctx = handler._authorize(method="GET", path=path, required_scope="read")
                 if ctx is None:
                     return
@@ -1483,8 +1516,9 @@ class _AutonomousDeliveryJourneyFixture:
                     payload = json.dumps(
                         {
                             "node_id": handler.server.node_id,
-                            "run_key": fixture.RUN_KEY,
-                            "pipeline": fixture._sse_pipeline(live_now),
+                            "run_key": parts[3],
+                            "pipeline": (observer_sample(parts[3], handler.server.node_id, live_now, True)["pipeline"]
+                                         if parts[3] != fixture.RUN_KEY else fixture._sse_pipeline(live_now)),
                         },
                         ensure_ascii=False,
                     )

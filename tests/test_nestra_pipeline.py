@@ -120,6 +120,51 @@ class Outcome(unittest.TestCase):
         self.assertTrue(ui.get_run_detail(self.state.parent,key)["archived"])
         self.assertEqual(ui.archive_run(self.state.parent,key,undo=True)[0],200)
 
+    def test_observer_public_report_follows_one_run_only(self):
+        with self.assertRaisesRegex(ValueError, "standalone_observer_required"):
+            p.report(self.repo, None)
+        self.assertFalse((self.repo / ".report.lock").exists())
+        record = dict(threadId="id", status="running", model="astra", title="private title",
+                      latestRunId="private run", pendingBackgroundTasks=[{"name":"private task"}],
+                      openPullRequestCount=1, updatedAt="2026-03-04T00:00:00Z")
+        def update():
+            with patch.object(p.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps([record]))):
+                p.mirror(self.repo, "id", self.state, once=True)
+        update()
+        note = dict(goal="Wydanie Nestry", current="Sprawdzam poprawkę", result="14 błędów",
+                    next="Recenzja", done=3, total=5)
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(note))), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(p.main(["report", "--state-dir", str(self.state)]), 0)
+        card = p.snapshot(self.state)
+        self.assertEqual(card["goal"], note["goal"])
+        activity = card["activity"]
+        self.assertEqual(activity["background_count"], 1)
+        self.assertEqual(activity["open_pr_count"], 1)
+        self.assertEqual(activity["brief"]["done"], 3)
+        key = ui.discover_runs(self.state.parent)[0]["run_key"]
+        self.assertEqual(ui.get_run_detail(self.state.parent, key)["pipeline"]["activity"]["brief"]["next"], "Recenzja")
+        with patch.dict(os.environ, NESTRA_SECRET_TEST="never-public"):
+            with self.assertRaisesRegex(ValueError, "invalid_public_text"):
+                p.report(self.state, dict(note, current="Summary never-public"))
+        self.assertEqual(p.snapshot(self.state)["activity"]["brief"], activity["brief"])
+        self.assertNotIn("private", json.dumps(card))
+        self.assertNotIn("private", (self.state / "t3.json").read_text())
+        for err in [dict(done=6), dict(done=True), dict(total=0), dict(next="/Users/example"),
+                    dict(goal="line\nbreak"), dict(extra="private")]:
+            with self.assertRaises(ValueError):
+                p.report(self.state, dict(note, **err))
+        with patch.object(p.time, "time", return_value=2**34):
+            with self.assertRaisesRegex(ValueError, "live_observer_required"):
+                p.report(self.state, note)
+            self.assertFalse(p.snapshot(self.state)["activity"]["connected"])
+        record.update(latestRunId="second run", blockedOnThreadWait=True)
+        update()
+        self.assertNotIn("brief", p.snapshot(self.state)["activity"])
+        self.assertTrue(p.snapshot(self.state)["activity"]["waiting_on_work"])
+        p.report(self.state, note)
+        p.report(self.state, None)
+        self.assertNotIn("brief", p.snapshot(self.state)["activity"])
+
     def test_remote_view_and_stream(self):
         import urllib.request
         t = http.RoundTrip()

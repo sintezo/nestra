@@ -86,6 +86,70 @@ def _account(calls):
                 tokens=sum(values) if values and len(values) == len(calls) else None)
 
 
+def _public_update(raw):
+    """Only explicit, user-facing summaries supplied locally. Never parse a conversation."""
+    import nestra_secrets as ns
+    required = {"goal", "current"}
+    _require(isinstance(raw, dict) and required <= set(raw) <= required | {"result", "next", "done", "total"},
+             "invalid_public_update")
+    guard = ns.RedactionGuard(value for key, value in os.environ.items()
+                              if key.startswith("NESTRA_SECRET_") and
+                              key not in {"NESTRA_SECRET_BACKEND", "NESTRA_SECRET_FD", "NESTRA_SECRET_REFS"})
+    fields = {}
+    for key in ("goal", "current", "result", "next"):
+        if key not in raw:
+            continue
+        value = raw[key]
+        _require(isinstance(value, str) and 0 < len(value.strip()) <= 180 and value.isprintable()
+                 and guard.scrub_text(value) == value and not any(x in value for x in ("/", "\\", "://")),
+                 "invalid_public_text")
+        fields[key] = value.strip()
+    if "done" in raw or "total" in raw:
+        done, total = raw.get("done"), raw.get("total")
+        _require(type(done) is int and type(total) is int and 0 <= done <= total <= 1000000 and total > 0,
+                 "invalid_public_progress")
+        fields.update(done=done, total=total)
+    return fields
+
+
+def report(state, payload):
+    """Bind a standalone observer update to the current T3 run. Null clears it."""
+    state = state.expanduser()
+    nr._reject_symlink(state)
+    _require(is_mirror(state), "standalone_observer_required")
+    with _lock(state, "report"):
+        _require(is_mirror(state), "standalone_observer_required")
+        path = state / "report.json"
+        nr._reject_symlink(path)
+        if payload is None:
+            path.unlink(missing_ok=True)
+            return {"cleared": True}
+        info = _read(state / "t3.json")
+        _require(info.get("run") and _activity(state)["connected"], "live_observer_required")
+        nr._atomic_write_json(path, dict(run=info["run"], at=nr._utc_now(), fields=_public_update(payload)))
+        return {"updated": True}
+
+
+def _observer_context(state, data):
+    fields = {}
+    for key in ("background_count", "open_pr_count"):
+        value = data.get(key)
+        if type(value) is int and value >= 0:
+            fields[key] = value
+    if data.get("waiting_on_work") is True:
+        fields["waiting_on_work"] = True
+    path = state / "report.json"
+    if data.get("run") and is_mirror(state) and path.is_file():
+        try:
+            item = _read(path)
+            if isinstance(item, dict) and item.get("run") == data["run"]:
+                timestamp = datetime.fromisoformat(item["at"].replace("Z", "+00:00"))
+                fields["brief"] = dict(**_public_update(item["fields"]), recorded_at=timestamp.isoformat())
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass  # A damaged optional note cannot break the read-only observer.
+    return fields
+
+
 def _activity(state):
     path = state / "t3.json"
     if not path.is_file():
@@ -94,7 +158,7 @@ def _activity(state):
     if data["phase"] not in ("running", "waiting", "idle", "unknown"):
         raise ValueError("invalid_activity")
     _require(data["actor"] in ("Astra", "Neon", "T3"), "invalid_actor")
-    return dict(source="T3", actor=data["actor"], phase=data["phase"],
+    return dict(source="T3", actor=data["actor"], phase=data["phase"], **_observer_context(state, data),
                 updated_at=datetime.fromtimestamp(data["updated"], timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 connected=bool(data["connected"] and 0 <= time.time()-data["seen"] < data["fresh_s"]))
 
@@ -110,7 +174,16 @@ def _observe(repo, thread):
     phase = "waiting" if row.get("waitingForInput") else row.get("status")
     if phase not in ("running", "waiting", "idle"):
         phase = "unknown"
-    return dict(actor=actor, phase=phase, updated=at)
+    info = dict(actor=actor, phase=phase, updated=at)
+    if row.get("latestRunId"):
+        info["run"] = nr._canonical_hash([thread, row["latestRunId"]])
+    if isinstance(row.get("pendingBackgroundTasks"), list):
+        info["background_count"] = len(row["pendingBackgroundTasks"])
+    if type(row.get("openPullRequestCount")) is int:
+        info["open_pr_count"] = row["openPullRequestCount"]
+    if row.get("blockedOnThreadWait") is True:
+        info["waiting_on_work"] = True
+    return info
 
 
 def mirror(repo, thread, state, *, once=False, interval=0.6):
@@ -218,9 +291,11 @@ def _project(state):
 def snapshot(state):
     state = Path(state)
     if is_mirror(state):
-        return dict(pipeline_id=state.name, goal="T3 · " + state.name, phase="observe", status="observing",
+        activity = _activity(state)
+        goal = (activity or {}).get("brief", {}).get("goal") or "T3 · " + state.name
+        return dict(pipeline_id=state.name, goal=goal, phase="observe", status="observing",
                     verified=False, next_action="read_only", elapsed_s=0, wall_s=0, criteria=[],
-                    activity=_activity(state), **_account([]))
+                    activity=activity, **_account([]))
     if (state / "pipeline.json").exists():
         from nestra_delivery import snapshot as read_pipeline
         return read_pipeline(state)
@@ -238,6 +313,9 @@ def main(argv=None):
     sub = cli.add_subparsers(dest="action", required=True)
     status = sub.add_parser("status")
     status.add_argument("--state-dir", type=Path, required=True)
+    note = sub.add_parser("report", help="Share a public progress summary from stdin with paired readers")
+    note.add_argument("--state-dir", type=Path, required=True)
+    note.add_argument("--clear", action="store_true")
     watch = sub.add_parser("mirror", help="Observe an explicitly linked T3 thread, read only")
     watch.add_argument("--repo", type=Path, required=True)
     watch.add_argument("--thread", required=True)
@@ -277,6 +355,10 @@ def main(argv=None):
                 if not args.follow or data["status"] != "waiting" or data["phase"] != "ship":
                     break
                 time.sleep(min(15, max(0,data["wall_s"]-data["elapsed_s"])))
+        elif args.action == "report":
+            payload = None if args.clear else json.load(sys.stdin)
+            _require(args.clear or isinstance(payload, dict), "invalid_public_update")
+            data = report(args.state_dir, payload)
         elif args.action == "mirror":
             data = mirror(args.repo, args.thread, args.state_dir, once=args.once, interval=args.interval)
         else:

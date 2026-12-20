@@ -64,6 +64,8 @@ Use whichever backend matches your current runtime.
 
 Call `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
+If the owner opts into sharing progress on a specific standalone T3 observer, update it at meaningful stage changes. Send a concise public JSON object on stdin to `nestra pipeline report --state-dir "$OBSERVER"` with `goal`, `current`, optional `result` and `next`, plus `done` and `total` only for measured steps. Every paired reader with run access can see it. Use only public task facts. Never copy chats, reasoning, paths, credentials, or tool output. Without opt-in, keep the metadata-only feed.
+
 - **Default Flagship Preset — Lead Neon (Antigravity) invoking Partner Astra:**
   ```json
   {

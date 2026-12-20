@@ -3,6 +3,26 @@ import XCTest
 @testable import NestraCore
 
 final class PipelineTests: XCTestCase {
+    func testObserverProgressRequiresAReportedTotal() throws {
+        func activity(_ extra: [String: Any]) throws -> PipelineActivity {
+            var object: [String: Any] = ["source": "T3", "actor": "Astra", "phase": "running", "connected": true]
+            object.merge(extra, uniquingKeysWith: { _, latest in latest })
+            return try JSONDecoder().decode(PipelineActivity.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let legacy = try activity([:])
+        XCTAssertNil(legacy.brief)
+        XCTAssertNil(legacy.backgroundCount)
+        XCTAssertFalse(legacy.waitingOnWork)
+        var report: [String: Any] = ["goal": "Release", "current": "Testing", "recorded_at": "2026-12-20T13:00:00Z", "done": 4, "total": 5]
+        let live = try activity(["brief": report, "background_count": 2, "waiting_on_work": true])
+        XCTAssertEqual(live.brief?.progress, 0.8)
+        XCTAssertEqual(live.backgroundCount, 2)
+        XCTAssertTrue(live.waitingOnWork)
+        report["total"] = 0
+        XCTAssertNil(try activity(["brief": report]).brief?.progress)
+        XCTAssertNil(try activity(["brief": ["unexpected": true]]).brief)
+    }
+
     func testHostStatusAndActionLabels() {
         let cases: [(String, String, PipelineTone)] = [
             ("waiting", "answer_question", .blocked), ("expired", "renew_budget", .warning),

@@ -1069,5 +1069,30 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(diffFile)
         try capture("linked_diff", "Mission · Diff", "Tap Diff link on mission card",
                     "Jump directly to mission changes panel", showing: diffFile)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let observer = button(containing: "Wydanie Nestry")
+        ensureVisible(observer)
+        ready(observer).tap()
+        let count = app.staticTexts["4 z 5"]
+        ready(count)
+        XCTAssertTrue(app.staticTexts["Sprawdzam poprawkę Neona po wecie Astry."].exists)
+        XCTAssertTrue(app.staticTexts["Ponowna recenzja i test końcowy."].exists)
+        XCTAssertFalse(app.buttons["Consult"].exists)
+        XCTAssertFalse(app.buttons["Resume"].exists)
+        try capture("observer_progress", "T3", "Open a live T3 observer after SSE update",
+                    "Show task, stage, result and plan without mission controls", showing: count)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let stale = button(containing: "dostawa aplikacji")
+        ensureVisible(stale)
+        ready(stale).tap()
+        let offline = app.staticTexts["To ostatni znany stan. Praca na Macu może nadal trwać."]
+        ready(offline)
+        XCTAssertFalse(app.staticTexts["4 z 5"].exists)
+        XCTAssertFalse(app.staticTexts["Sprawdzam poprawkę Neona po wecie Astry."].exists)
+        XCTAssertFalse(app.buttons["Consult"].exists)
+        try capture("observer_offline", "T3", "Open a disconnected observer without a report",
+                    "Disclose stale state and keep the previous task private", showing: offline)
     }
 }
