@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -175,6 +176,66 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.assertEqual(len(result["climb"]["calls"]),2)
         self.assertEqual(result["sessions_used"],2)
         self.assertIsNone(result["climb"]["holdout"])
+
+    def test_non_gains_and_crash_keep_prior_gain_and_author_rotation(self):
+        self.plan["climb"]["target"] = 98
+        self.approve(3)
+        crash = dict(self.bad[-1], new=self.bad[-1]["old"] + "\n    raise RuntimeError()")
+        worker = f"""
+import os,json,sys
+n=int(os.environ["NESTRA_CLIMB_TRIAL"])
+assert "rejected_diff" not in sys.stdin.read()
+print(json.dumps(dict(strategy="matching", edits={[self.good, self.bad[-1:], [crash]]!r}[n-1])))
+"""
+        with patch.object(nr, "_notify_run_event"):
+            code, result = nr.execute_run(state_dir=self.state, is_resume=False,
+                    worker_argv=[sys.executable, "-c", worker],
+                    challenge_argv=[sys.executable, "-c", f"print({APPROVE!r})"])
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        self.assertEqual([(t["author"], t["outcome"]) for t in view["trials"]],
+                         [("neon", "kept"), ("astra", "noise"), ("neon", "guard")])
+        self.assertEqual([x["trial"] for x in view["review_checks"]], [1])
+        self.assertTrue(view["verified"])
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
+
+    def test_crash_specific_to_public_case_rejects_candidate_without_review(self):
+        self.bad[-1]["new"] = self.bad[-1]["new"].split("return {")[0] + "raise RuntimeError()"
+        self.approve(1)
+        code, result = self.execute()
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        self.assertEqual(view["trials"][0]["outcome"], "guard")
+        self.assertGreater(view["trials"][0]["score"], view["baseline"])
+        self.assertEqual(view["best"], view["baseline"])
+        self.assertEqual(view["review_checks"], [])
+        self.assertEqual([c["stage"] for c in view["calls"]], ["propose"])
+        self.assertIsNone(view["holdout"])
+
+    def test_real_wire_snapshots_through_swift(self):
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0, result)
+        state, approval = nr._load_and_verify_approval(self.state)
+        events = self.events()
+        frames = [hc._fold(approval, events[:i])[0] for i in range(1, len(events) + 1)]
+        source = (Path(__file__).resolve().parents[1] / "apps/NestraMobile/Packages/NestraCore"
+                  / "Sources/NestraCore/HillClimbModels.swift")
+        main = self.root / "main.swift"
+        main.write_text("""
+import Foundation
+let frames = try JSONDecoder().decode([ClimbSnapshot].self, from: FileHandle.standardInput.readDataToEndOfFile())
+precondition(frames.allSatisfy { $0.objective.usesEvidenceReview })
+precondition(frames.contains { $0.repairs(ofTrial: 1).first?.isPending == true })
+let last = frames.last!
+precondition(last.reviewCheck(forTrial: 1)?.isReproduced == true)
+precondition(last.reproducedReviewCaseIds == ["folder-sort"])
+precondition(last.repairs(ofTrial: 1).first?.isKept == true)
+precondition(last.crossReview?.independent == false)
+""", encoding="utf-8")
+        probe = self.root / "check-wire"
+        subprocess.run(["swiftc", source, main, "-o", probe], check=True, timeout=90)
+        subprocess.run([probe], input=json.dumps(frames), text=True, check=True, timeout=10, cwd=self.root)
 
     def test_changed_suite_fails_closed(self):
         self.approve()

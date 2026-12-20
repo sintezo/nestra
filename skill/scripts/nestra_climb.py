@@ -1012,7 +1012,7 @@ class _Run:
         last = history[-1]
         if last["repair_of"] and last["outcome"] != "kept":
             raise _Halt("repair_failed")
-        if last["verdict"] == "veto" or last["cases"]:
+        if last["verdict"] == "veto" or (last["verdict"] == "approved" and last["cases"]):
             if last["evidence"] != "reproduced":
                 raise _Halt("veto_unconfirmed")
             if last["trial"] >= self.spec["max_trials"]:
@@ -1069,9 +1069,18 @@ class _Run:
         reviewer = None
         screened = self.spec.get("review_policy")
         failures = {}
-        if screened:
+        # A dev rejection already consumed this attempt. Only a gain eligible
+        # for review can reserve the next slot for a correction.
+        if screened and outcome == "kept":
             before = self.probe(parent)
-            after = self.probe(sha)
+            try:
+                after = self.probe(sha)
+            except ValueError as exc:
+                if str(exc) != "review_probe":
+                    raise
+                # The same suite just ran successfully on the control. Reject
+                # this candidate without losing a previously validated gain.
+                return self.record("guard", score, label, sha, count, samples=samples, controls=controls)
             failures = {c["id"]: c["actual"] for c in checks.regressions(before, after)}
             self.log("CLIMB_PROBE", attempt=n, parent=parent, candidate_sha=sha,
                      suite=self.spec["review_suite_sha256"], failures=failures)

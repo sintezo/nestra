@@ -3105,6 +3105,7 @@ function renderReviewChecks(climb, selected) {
   if (!item) return "";
   const previous = checks.find(c => c.trial === item.repair_of);
   const next = checks.find(c => c.repair_of === item.trial);
+  const pending = next && !climb.trials?.some(t => t.trial === next.trial);
   const cases = Array.isArray(item.cases) ? item.cases : [];
   const passed = item.evidence === "passed";
   const evidence = {passed:"Public checks passed", reproduced:"Regression reproduced",
@@ -3122,7 +3123,9 @@ function renderReviewChecks(climb, selected) {
     ${cases.length > 1 ? `<details><summary>All ${cases.length} examples</summary><ul>${cases.map(line).join("")}</ul></details>` : ""}
     ${item.evidence === "unconfirmed" ? "<p>The change is blocked. Inspect the objection on the Mac.</p>" : ""}
     ${!next && item.outcome !== "kept" && climb.status === "BLOCKED" && climb.reason === "repair_limit" ? "<p>No approved trial or time left for a repair.</p>" : ""}
-    ${previous || next ? `<div class="climb-tags">${nav(previous?.trial,"Original trial")}${nav(next?.trial,"Repair")}</div>` : ""}
+    ${(previous || next) && climb.status === "BLOCKED" && climb.reason === "repair_failed" ? "<p>The repair failed verification. The previous best is unchanged.</p>" : ""}
+    ${pending ? `<p>Repair #${esc(next.trial)} in progress</p>` : ""}
+    ${previous || (next && !pending) ? `<div class="climb-tags">${nav(previous?.trial,"Original trial")}${nav(next?.trial,"Repair")}</div>` : ""}
   </section>`;
 }
 
