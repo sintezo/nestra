@@ -39,11 +39,14 @@ def configured_seconds(name: str, fallback: float | None = None) -> float | None
     return timeout_seconds(configured) if configured else fallback
 
 
-def idle_window(explicit: float | None = None) -> float:
+def idle_window(explicit: float | None = None, *, approved_session_s: float | None = None) -> float:
     """One configurable silence interval for every agent. Zero explicitly opts out."""
     if explicit is not None:
         return timeout_seconds(explicit)
-    return configured_seconds("NESTRA_IDLE_TIMEOUT_S", DEFAULT_IDLE_TIMEOUT_SECONDS)
+    # Providers can batch usage until return. A quiet stream alone should not
+    # shorten a signed session. The independent wall deadline always applies.
+    default = DEFAULT_IDLE_TIMEOUT_SECONDS if approved_session_s is None else timeout_seconds(approved_session_s)
+    return configured_seconds("NESTRA_IDLE_TIMEOUT_S", default)
 
 
 def timeout_seconds(value: str | float) -> float:

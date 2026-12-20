@@ -3044,7 +3044,8 @@ def execute_run(
             if os.path.lexists(resolved_state / "archived.json"):
                 raise ValueError("run_is_archived: restore with nestra archive --undo --state-dir <DIR>")
             entries, truncated_tail = _read_journal(journal_path)
-            idle_timeout_seconds = idle_window(idle_timeout_seconds)
+            idle_timeout_seconds = idle_window(
+                idle_timeout_seconds, approved_session_s=approval["plan_snapshot"]["limits"]["session_s"])
             if "climb" in approval["plan_snapshot"]:
                 import nestra_climb as hc
                 return hc.execute(resolved_state, approval, is_resume, worker_argv, challenge_argv,

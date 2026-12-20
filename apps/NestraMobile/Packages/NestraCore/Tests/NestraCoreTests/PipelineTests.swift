@@ -3,6 +3,26 @@ import XCTest
 @testable import NestraCore
 
 final class PipelineTests: XCTestCase {
+    func testHostStatusAndActionLabels() {
+        let cases: [(String, String, PipelineTone)] = [
+            ("waiting", "answer_question", .blocked), ("expired", "renew_budget", .warning),
+            ("ready", "start", .neutral), ("interrupted", "resume", .neutral)
+        ]
+        for (status, action, tone) in cases {
+            let item = PipelineSnapshot(pipelineId: "id", goal: "goal", phase: "build", status: status,
+                verified: false, nextAction: action, elapsedS: 1, wallS: 10, calls: 0, reported: 0, tokens: nil)
+            for polish in [true, false] {
+                let verdict = PipelinePresentation.verdict(for: item, polish: polish)
+                XCTAssertEqual(verdict.tone, tone)
+                XCTAssertEqual(verdict.detail, PipelinePresentation.actionLabel(action, polish: polish))
+                XCTAssertNotEqual(verdict.detail, action)
+                XCTAssertNotEqual(PipelinePresentation.statusLabel(status, polish: polish),
+                                  PipelinePresentation.statusLabel("unknown", polish: polish))
+            }
+        }
+    }
+
+
     private static let sampleRunDetailWithPipelineJSON = #"""
     {
       "node_id": "mac-1",

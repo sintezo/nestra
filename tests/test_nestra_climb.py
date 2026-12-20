@@ -144,7 +144,8 @@ print("invalid")
         self.assertIn("Planning", str(steps))
         self.assertIn("1 tool events", steps[-1]["summary"])
         self.assertNotIn("PRIVATE_CONTENT", (self.state / "evidence/events_climb.jsonl").read_text())
-        self.assertEqual(invoke.call_args_list[0].kwargs["idle_timeout_seconds"], nr.idle_window())
+        self.assertEqual(invoke.call_args_list[0].kwargs["idle_timeout_seconds"], nr.idle_window(approved_session_s=json.loads(
+            (self.state / "approval.json").read_text())["plan_snapshot"]["limits"]["session_s"]))
 
     def test_trial_history_and_final_holdout(self):
         self.approve()

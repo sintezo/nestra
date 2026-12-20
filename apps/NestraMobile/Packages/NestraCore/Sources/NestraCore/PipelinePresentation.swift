@@ -110,11 +110,11 @@ public enum PipelinePresentation {
         case "COMPLETED", "DONE": polish ? "Zakończono" : "Completed"
         case "PARTIAL", "PARTIAL_DELIVERY": polish ? "Wynik częściowy" : "Partial result"
         case "PAUSED", "INTERRUPTED": polish ? "Wstrzymano" : "Paused"
-        case "WAITING_FOR_OWNER", "NEEDS_DECISION": polish ? "Wymaga decyzji" : "Needs decision"
+        case "WAITING", "WAITING_FOR_OWNER", "NEEDS_DECISION": polish ? "Wymaga decyzji" : "Needs decision"
         case "BLOCKED", "STALLED": polish ? "Zablokowano" : "Blocked"
         case "FAILED", "ERROR": polish ? "Niepowodzenie" : "Failed"
         case "CANCELLED", "CANCELED", "STOPPED": polish ? "Zatrzymano" : "Stopped"
-        case "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": polish ? "Wyczerpano limit" : "Budget reached"
+        case "EXPIRED", "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": polish ? "Wyczerpano limit" : "Budget reached"
         case "OBSERVING": polish ? "Podgląd" : "Observing"
         case "READY": polish ? "Gotowa" : "Ready"
         default: polish ? "Stan niedostępny" : "Status unavailable"
@@ -136,7 +136,7 @@ public enum PipelinePresentation {
                 tone: .verified
             )
         }
-        if status == "BLOCKED" || status == "WAITING_FOR_OWNER" || status == "NEEDS_DECISION" || status == "STALLED" {
+        if status == "BLOCKED" || status == "WAITING" || status == "WAITING_FOR_OWNER" || status == "NEEDS_DECISION" || status == "STALLED" {
             return PipelineVerdictPresentation(
                 title: polish ? "Wymagana decyzja lub odblokowanie" : "Decision or unblock needed",
                 detail: pipeline.nextAction.isEmpty
@@ -145,10 +145,10 @@ public enum PipelinePresentation {
                 tone: .blocked
             )
         }
-        if status == "FAILED" || status == "ERROR" || status == "BUDGET_EXHAUSTED" || status == "BUDGET_EXCEEDED" {
+        if status == "FAILED" || status == "ERROR" || status == "EXPIRED" || status == "BUDGET_EXHAUSTED" || status == "BUDGET_EXCEEDED" {
             return PipelineVerdictPresentation(
                 title: statusLabel(status, polish: polish),
-                detail: polish
+                detail: pipeline.nextAction == "renew_budget" ? actionLabel(pipeline.nextAction, polish: polish) : polish
                     ? "Cel nie został potwierdzony. Sprawdź zachowane dowody i następny krok."
                     : "Goal not verified. Inspect preserved evidence and the next step.",
                 tone: .warning
@@ -176,7 +176,7 @@ public enum PipelinePresentation {
             title: statusLabel(status, polish: polish),
             detail: pipeline.nextAction.isEmpty
                 ? (polish ? "Brak potwierdzenia końcowego." : "Final verification has not been completed.")
-                : pipeline.nextAction,
+                : actionLabel(pipeline.nextAction, polish: polish),
             tone: .neutral
         )
     }

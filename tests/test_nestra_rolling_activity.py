@@ -20,6 +20,17 @@ def update(kind="planning", **fields):
 
 
 class RollingActivity(unittest.TestCase):
+    def test_silent_provider_inherits_signed_session_unless_explicit(self):
+        for value in ("", "  ", "72", "0"):
+            with patch.dict(os.environ, NESTRA_IDLE_TIMEOUT_S=value):
+                expected = float(value) if value.strip() else 600
+                self.assertEqual(common.idle_window(approved_session_s=600), expected)
+                self.assertEqual(common.idle_window(20, approved_session_s=600), 20)
+                self.assertEqual(common.idle_window(0, approved_session_s=600), 0)
+                if not value.strip():
+                    self.assertEqual(common.idle_window(), common.DEFAULT_IDLE_TIMEOUT_SECONDS)
+
+
     @patch("nestra_common.time.monotonic")
     def test_only_real_work_moves_deadline(self, now):
         for vendor in ("agy", "codex"):
