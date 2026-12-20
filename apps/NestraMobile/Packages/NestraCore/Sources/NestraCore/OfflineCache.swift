@@ -7,6 +7,8 @@ public actor OfflineSummaryCache {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var lastSavedGeneration: [String: Int] = [:]
+    private var memoryCache: [String: CachedNodeSnapshot] = [:]
+    private var diskPersistedContent: [String: (runs: [RunSummary], inbox: [InboxItem], projects: [RegisteredProject], savedAt: Date)] = [:]
 
     public init(directory: URL? = nil) {
         if let directory {
@@ -28,8 +30,21 @@ public actor OfflineSummaryCache {
         if let generation, let last = lastSavedGeneration[snapshot.nodeId], generation < last {
             return
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = fileURL(for: snapshot.nodeId)
+        func remember() {
+            memoryCache[snapshot.nodeId] = snapshot
+            if let generation { lastSavedGeneration[snapshot.nodeId] = generation }
+        }
+        if let previous = diskPersistedContent[snapshot.nodeId],
+           previous.runs == snapshot.runs,
+           previous.inbox == snapshot.inbox,
+           previous.projects == snapshot.projects,
+           abs(snapshot.updatedAt.timeIntervalSince(previous.savedAt)) < 60,
+           FileManager.default.fileExists(atPath: file.path) {
+            remember()
+            return
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try encoder.encode(snapshot)
         #if os(iOS)
         try data.write(to: file, options: [.atomic, .completeFileProtection])
@@ -37,15 +52,22 @@ public actor OfflineSummaryCache {
         try data.write(to: file, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         #endif
-        if let generation {
-            lastSavedGeneration[snapshot.nodeId] = generation
-        }
+        diskPersistedContent[snapshot.nodeId] = (snapshot.runs, snapshot.inbox, snapshot.projects, snapshot.updatedAt)
+        remember()
     }
 
     public func load(nodeId: String) -> CachedNodeSnapshot? {
+        if let cached = memoryCache[nodeId] {
+            return cached
+        }
         let file = fileURL(for: nodeId)
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return try? decoder.decode(CachedNodeSnapshot.self, from: data)
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? decoder.decode(CachedNodeSnapshot.self, from: data) else {
+            return nil
+        }
+        memoryCache[nodeId] = decoded
+        diskPersistedContent[nodeId] = (decoded.runs, decoded.inbox, decoded.projects, decoded.updatedAt)
+        return decoded
     }
 
     /// Keep unrelated summaries and their original freshness date. Older polls cannot undo the eviction.
@@ -54,6 +76,8 @@ public actor OfflineSummaryCache {
         lastSavedGeneration[nodeId] = generation
         let file = fileURL(for: nodeId)
         guard let old = load(nodeId: nodeId), old.nodeId == nodeId else {
+            memoryCache.removeValue(forKey: nodeId)
+            diskPersistedContent.removeValue(forKey: nodeId)
             try? FileManager.default.removeItem(at: file)
             return
         }
@@ -63,9 +87,12 @@ public actor OfflineSummaryCache {
             inbox: old.inbox.filter { $0.runKey != runKey },
             projects: old.projects
         )
+        diskPersistedContent.removeValue(forKey: nodeId)
         do {
             try save(filtered, generation: generation)
         } catch {
+            memoryCache.removeValue(forKey: nodeId)
+            diskPersistedContent.removeValue(forKey: nodeId)
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -73,6 +100,8 @@ public actor OfflineSummaryCache {
     public func clear(nodeId: String, generation: Int? = nil) {
         if let generation, generation < lastSavedGeneration[nodeId, default: 0] { return }
         lastSavedGeneration[nodeId] = generation
+        memoryCache.removeValue(forKey: nodeId)
+        diskPersistedContent.removeValue(forKey: nodeId)
         try? FileManager.default.removeItem(at: fileURL(for: nodeId))
     }
 

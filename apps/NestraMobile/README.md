@@ -1,5 +1,9 @@
 # Nestra Mobile for iPhone and iPad
 
+## App performance in 0.27.0 (30)
+
+Ask **Przyspiesz otwieranie czatu do 25 ms przez 30 minut** in a selected Nestra project. Check the scenario, target, scope and budget before approval. Inspect the p50 and p95 measurements, phase times and source in the mission chart. The built-in chat profile measures the Mac's conversation processing. Startup and chart profiles require calibration on your project. [Measurement guide](../../docs/app-performance.md).
+
 ## Experimental optimization in 0.26.0 (29)
 
 Use an updated Mac with a registered profile. From the selected project ask **Optymalizuj routing czatu do 98% przez 30 minut**. Check the metric, budget and protected behavior in the plan before Face ID. The live chart in mission details distinguishes measured attempts from the best version retained. The final owner decision leaves integration under your control. See the [owner guide](../../docs/hill-climbing.md).

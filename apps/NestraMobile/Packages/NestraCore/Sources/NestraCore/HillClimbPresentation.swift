@@ -204,11 +204,68 @@ public enum HillClimbPresentation {
     }
 
     public static func metricLabel(_ metric: String, polish: Bool) -> String {
-        switch metric {
+        switch metric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "accuracy": polish ? "Trafność" : "Accuracy"
         case "latency", "latency_ms": polish ? "Czas odpowiedzi" : "Latency"
+        case "p95", "p95_ms": polish ? "Czas p95" : "p95 latency"
+        case "p50", "p50_ms": polish ? "Czas p50" : "p50 latency"
         default: metric.replacingOccurrences(of: "_", with: " ")
         }
+    }
+
+    public static func profileLabel(_ profile: String, polish: Bool) -> String {
+        switch profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "app_start": polish ? "Zimny start" : "Cold start"
+        case "app_chat": polish ? "Długi czat" : "Long chat"
+        case "app_chart": polish ? "Wykres misji" : "Mission chart"
+        case "app_latency": polish ? "Czas reakcji aplikacji" : "App latency"
+        case "routing": polish ? "Routing czatu" : "Chat routing"
+        default: profile.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    public static func scenarioLabel(_ scenario: String, polish: Bool) -> String {
+        let key = scenario.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return switch key {
+        case "app_start", "cold_start": polish ? "Zimny start do pola wpisywania" : "Cold start to active composer"
+        case "app_chat", "chat_10k", "long_chat": polish ? "Otwarcie długiego czatu (10 000 wiadomości)" : "Long chat open (10,000 messages)"
+        case "app_chart", "chart_100", "mission_chart": polish ? "Wykres misji (100 prób)" : "Mission chart (100 trials)"
+        case "app_latency": polish ? "Czas reakcji aplikacji" : "App latency"
+        default: key.isEmpty ? (polish ? "Wydajność aplikacji" : "App performance") : key.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    public static func phaseLabel(_ phase: String, polish: Bool) -> String {
+        switch phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "network", "net": polish ? "Sieć" : "Network"
+        case "host", "server": polish ? "Host" : "Host"
+        case "decode", "decoding", "parse": polish ? "Dekodowanie" : "Decode"
+        case "render", "rendering", "draw": polish ? "Renderowanie" : "Render"
+        case "cache", "storage": polish ? "Pamięć podręczna" : "Cache"
+        case "layout": polish ? "Układ" : "Layout"
+        case "startup", "boot": polish ? "Start" : "Startup"
+        default: phase.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    public static func sourceLabel(_ source: String, polish: Bool) -> String {
+        switch source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "device", "physical_device", "iphone": polish ? "Fizyczny iPhone" : "Physical iPhone"
+        case "simulator", "ios_simulator": polish ? "Symulator (zachowanie UI)" : "Simulator (UI behavior)"
+        case "host_sandbox": polish ? "Izolowane środowisko Maca" : "Mac sandbox"
+        case "mac", "host": polish ? "Mac" : "Mac"
+        case "unit_test", "benchmark": polish ? "Test pomiarowy" : "Instrumented test"
+        case "synthetic": polish ? "Dane testowe" : "Synthetic fixture"
+        case "": polish ? "Nieznane źródło" : "Unknown source"
+        default: source.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    public static func performanceVerificationLabel(_ perf: ClimbAppPerformance, polish: Bool) -> String {
+        if perf.deviceVerified {
+            return polish ? "Zweryfikowane na urządzeniu" : "Device verified"
+        }
+        return polish ? "Niezweryfikowane · wymaga fizycznego iPhone’a" : "Unverified · requires physical iPhone"
     }
 
     public static func directionLabel(_ direction: ClimbDirection, polish: Bool) -> String {
@@ -588,27 +645,46 @@ public enum HillClimbPresentation {
 
     /// Builds chart series separating valid numeric scores from missing metrics (`score == nil`),
     /// placing missing metrics beyond the worse end of the numeric scale so they are never plotted as `0`.
+    /// Single-pass min/max and sorted-check avoid unnecessary allocations on 100+ trial missions.
     public static func buildChartSeries(for snapshot: ClimbSnapshot) -> ClimbChartSeries {
-        let sortedTrials = snapshot.trials.sorted { $0.trial < $1.trial }
+        let rawTrials = snapshot.trials
+        var isSorted = true
+        if rawTrials.count > 1 {
+            for idx in 1..<rawTrials.count where rawTrials[idx].trial < rawTrials[idx - 1].trial {
+                isSorted = false
+                break
+            }
+        }
+        let sortedTrials = isSorted ? rawTrials : rawTrials.sorted { $0.trial < $1.trial }
         let baseline = snapshot.baseline ?? sortedTrials.first?.before
 
-        var numericValues: [Double] = [snapshot.objective.target]
-        if let baseline, baseline.isFinite { numericValues.append(baseline) }
-        if let best = snapshot.best, best.isFinite { numericValues.append(best) }
-        if let holdout = snapshot.holdout, holdout.isFinite { numericValues.append(holdout) }
+        var rawMin = snapshot.objective.target
+        var rawMax = snapshot.objective.target
+        @inline(__always)
+        func include(_ candidate: Double?) {
+            guard let v = candidate, v.isFinite else { return }
+            if v < rawMin { rawMin = v }
+            if v > rawMax { rawMax = v }
+        }
+        include(baseline)
+        include(snapshot.best)
+        include(snapshot.holdout)
+
+        var hasMissing = false
         for trial in sortedTrials {
-            if let s = trial.score, s.isFinite { numericValues.append(s) }
-            if let a = trial.after, a.isFinite { numericValues.append(a) }
+            if let s = trial.score, s.isFinite {
+                include(s)
+            } else {
+                hasMissing = true
+            }
+            include(trial.after)
         }
 
-        let rawMin = numericValues.min() ?? 0
-        let rawMax = numericValues.max() ?? 100
         let span = max(abs(rawMax - rawMin), max(abs(snapshot.objective.minDelta) * 2, 1.0))
         let pad = span * 0.14
         let validLower = rawMin - pad
         let validUpper = rawMax + pad
 
-        let hasMissing = sortedTrials.contains { $0.score == nil }
         let minimize = snapshot.objective.direction == .min
         let edge = minimize ? validUpper : validLower
         let step = minimize ? span : -span
@@ -618,6 +694,7 @@ public enum HillClimbPresentation {
         let yMax = hasMissing && minimize ? edge + step * 0.48 : validUpper
 
         var stepPoints: [ClimbChartStepPoint] = []
+        stepPoints.reserveCapacity(sortedTrials.count + 1)
         var runningBest = baseline
         var cumulativeSeconds: Double = 0
         if let startBest = runningBest {
@@ -625,6 +702,7 @@ public enum HillClimbPresentation {
         }
 
         var trialPoints: [ClimbChartTrialPoint] = []
+        trialPoints.reserveCapacity(sortedTrials.count)
         for trial in sortedTrials {
             cumulativeSeconds += max(0, trial.elapsedS)
             let minutes = cumulativeSeconds / 60.0
@@ -658,5 +736,133 @@ public enum HillClimbPresentation {
             missingSeparatorY: missingSeparatorY,
             hasMissingMetrics: hasMissing
         )
+    }
+
+    /// O(log n) nearest trial lookup on sorted trial points for responsive chart tap selection.
+    public static func trialSelection(
+        current: Int?, requested: Int?, trials: [Int: ClimbTrial], latest: Int?
+    ) -> Int? {
+        if let current, trials[current] != nil { return current }
+        if let requested, trials[requested] != nil { return requested }
+        return latest
+    }
+
+    public static func nearestTrial(in series: ClimbChartSeries, to xValue: Double, byTime: Bool) -> Int? {
+        let points = series.trialPoints
+        guard !points.isEmpty else { return nil }
+        @inline(__always)
+        func xCoord(_ point: ClimbChartTrialPoint) -> Double {
+            byTime ? point.cumulativeElapsedMinutes : Double(point.trial.trial)
+        }
+        var low = 0
+        var high = points.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if xCoord(points[mid]) < xValue {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 {
+            return points[0].trial.trial
+        }
+        let prev = points[low - 1]
+        let curr = points[low]
+        return abs(xCoord(prev) - xValue) <= abs(xCoord(curr) - xValue) ? prev.trial.trial : curr.trial.trial
+    }
+
+    public static func distinctAuthors(for snapshot: ClimbSnapshot) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in snapshot.objective.authors + snapshot.agents.map(\.author) + snapshot.trials.map(\.author) {
+            let key = raw.lowercased()
+            if !key.isEmpty, seen.insert(key).inserted {
+                result.append(authorDisplayName(raw))
+            }
+        }
+        return result
+    }
+
+    public static func sortedPhases(for perf: ClimbAppPerformance, polish: Bool) -> [ClimbPerformancePhaseItem] {
+        let total = perf.totalPhaseMs
+        return perf.phasesMs
+            .sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key < rhs.key
+            }
+            .map { key, ms in
+                ClimbPerformancePhaseItem(
+                    key: key,
+                    label: phaseLabel(key, polish: polish),
+                    milliseconds: ms,
+                    share: total > 0 ? min(1.0, max(0.0, ms / total)) : 0
+                )
+            }
+    }
+
+    public static func buildAppPerformancePoints(for snapshot: ClimbSnapshot) -> [ClimbPerformanceTrialPoint] {
+        var points: [ClimbPerformanceTrialPoint] = []
+        points.reserveCapacity(snapshot.trials.count)
+        for trial in snapshot.trials {
+            points.append(
+                ClimbPerformanceTrialPoint(
+                    trial: trial.trial,
+                    author: trial.author,
+                    outcome: trial.outcome,
+                    p50Ms: trial.appPerformance?.p50Ms,
+                    p95Ms: trial.appPerformance?.p95Ms,
+                    memoryMb: trial.appPerformance?.memoryMb,
+                    hitchesMsPerMin: trial.appPerformance?.hitchesMsPerMin
+                )
+            )
+        }
+        return points
+    }
+}
+
+public struct ClimbPerformancePhaseItem: Identifiable, Hashable, Sendable {
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let milliseconds: Double
+    public let share: Double
+
+    public init(key: String, label: String, milliseconds: Double, share: Double) {
+        self.key = key
+        self.label = label
+        self.milliseconds = milliseconds
+        self.share = share
+    }
+}
+
+public struct ClimbPerformanceTrialPoint: Identifiable, Hashable, Sendable {
+    public var id: Int { trial }
+    public let trial: Int
+    public let author: String
+    public let outcome: ClimbTrialOutcome
+    public let p50Ms: Double?
+    public let p95Ms: Double?
+    public let memoryMb: Double?
+    public let hitchesMsPerMin: Double?
+
+    public var hasMeasurement: Bool { p50Ms != nil && p95Ms != nil }
+
+    public init(
+        trial: Int,
+        author: String,
+        outcome: ClimbTrialOutcome,
+        p50Ms: Double?,
+        p95Ms: Double?,
+        memoryMb: Double?,
+        hitchesMsPerMin: Double?
+    ) {
+        self.trial = trial
+        self.author = author
+        self.outcome = outcome
+        self.p50Ms = p50Ms
+        self.p95Ms = p95Ms
+        self.memoryMb = memoryMb
+        self.hitchesMsPerMin = hitchesMsPerMin
     }
 }

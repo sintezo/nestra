@@ -73,6 +73,25 @@ print(json.dumps({'strategy':['parsing','matching','ordering','algorithm'][n-1],
             return nr.execute_run(state_dir=self.state, worker_argv=self.worker,
                                   challenge_argv=self.critic, is_resume=resume)
 
+    def test_performance_evidence_is_tied_to_its_score_and_verification(self):
+        orig = self.measure
+        def read(*args, **kwargs):
+            result = orig(*args, **kwargs)
+            result["app_performance"] = dict(scenario="app_chat", source="host_sandbox", samples=20,
+                p50_ms=1, p95_ms=result["score"], phases_ms={"host":1,"private":2}, verified=True)
+            return result
+        self.evaluator.measure = read
+        self.approve()
+        self.assertEqual(self.execute()[0], 0)
+        snap = hc.snapshot(self.state)
+        for key in ("app_baseline", "app_performance", "app_holdout"):
+            self.assertFalse(snap[key]["verified"])
+            self.assertEqual(snap[key]["phases_ms"], {"host": 1})
+        self.assertEqual(snap["app_performance"]["p95_ms"], snap["best"])
+        for bad in (dict(samples=0), dict(p50_ms=99), dict(p95_ms=999), dict(source="/private/path")):
+            with self.assertRaises(RuntimeError):
+                hc._app_sample({**snap["app_performance"], **bad}, snap["best"])
+
     def test_missing_worker_reports_stopped(self):
         self.approve()
         self.worker = [str(self.root / "no-such-worker")]

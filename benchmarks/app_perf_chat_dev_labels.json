@@ -1,0 +1,816 @@
+{
+  "version": 1,
+  "split": "dev",
+  "labels": [
+    {
+      "id": "app_chat_dev_01",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000001",
+        "title": "Wątek otwieranie-czatu",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_100000000000",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:03:59.032743Z",
+        "message_count": 240,
+        "last_message_preview": "Odpowiedź 119 (otwieranie-czatu): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności da",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0000ef"
+        }
+      },
+      "expected_message_count": 240,
+      "expected_last_message_id": "msg_0000ef",
+      "expected_turn_count": 120,
+      "min_owner_turns": 120,
+      "expected_first_user_prefix": "[Attached: Misja bazowa #0] key…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa #119] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000001xyz9",
+        "internal-otwieranie-czatu"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Misja bazowa #119]"
+    },
+    {
+      "id": "app_chat_dev_02",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000002",
+        "title": "Thread chat-open",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_100000000001",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:33:19.273863Z",
+        "message_count": 2000,
+        "last_message_preview": "Reply 999 (chat-open): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conver",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0007cf"
+        }
+      },
+      "expected_message_count": 2000,
+      "expected_last_message_id": "msg_0007cf",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 992 (chat-open): Measure real p95 latency a",
+      "expected_last_user_prefix": "[Attached: Baseline mission #999] key [REDACTED:SECRET] Turn 999",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #999] key [REDACTED:SECRET] Turn 999 (chat-open): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 1998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 999 (chat-open): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000002xyz9",
+        "internal-chat-open"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #999]"
+    },
+    {
+      "id": "app_chat_dev_03",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000003",
+        "title": "Wątek historia-wiadomosci",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_100000000002",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:04:39.038223Z",
+        "message_count": 280,
+        "last_message_preview": "Odpowiedź 139 (historia-wiadomosci): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000117"
+        }
+      },
+      "expected_message_count": 280,
+      "expected_last_message_id": "msg_000117",
+      "expected_turn_count": 140,
+      "min_owner_turns": 140,
+      "expected_first_user_prefix": "[Attached: Misja bazowa #0] key…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa #139] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000003xyz9",
+        "internal-historia-wiadomosci"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Misja bazowa #139]"
+    },
+    {
+      "id": "app_chat_dev_04",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000004",
+        "title": "Thread history-scroll",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_100000000003",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:41:39.342363Z",
+        "message_count": 2500,
+        "last_message_preview": "Reply 1249 (history-scroll): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0009c3"
+        }
+      },
+      "expected_message_count": 2500,
+      "expected_last_message_id": "msg_0009c3",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 1242 (history-scroll): Speed up opening lon",
+      "expected_last_user_prefix": "[Attached: Baseline mission #1249] key [REDACTED:SECRET] Turn 12",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #1249] key [REDACTED:SECRET] Turn 1249 (history-scroll): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1249 (history-scroll): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000004xyz9",
+        "internal-history-scroll"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #1249]"
+    },
+    {
+      "id": "app_chat_dev_05",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000005",
+        "title": "Wątek karta-planu",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_100000000004",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:05:19.043703Z",
+        "message_count": 320,
+        "last_message_preview": "Odpowiedź 159 (karta-planu): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych.",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00013f"
+        }
+      },
+      "expected_message_count": 320,
+      "expected_last_message_id": "msg_00013f",
+      "expected_turn_count": 160,
+      "min_owner_turns": 160,
+      "expected_first_user_prefix": "[Attached: Misja bazowa #0] key…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa #159] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000005xyz9",
+        "internal-karta-planu"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Misja bazowa #159]"
+    },
+    {
+      "id": "app_chat_dev_06",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000006",
+        "title": "Thread plan-drafting",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_100000000005",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:49:59.410863Z",
+        "message_count": 3000,
+        "last_message_preview": "Reply 1499 (plan-drafting): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full c",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000bb7"
+        }
+      },
+      "expected_message_count": 3000,
+      "expected_last_message_id": "msg_000bb7",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 1492 (plan-drafting): Preserve every owner ",
+      "expected_last_user_prefix": "[Attached: Baseline mission #1499] key [REDACTED:SECRET] Turn 14",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #1499] key [REDACTED:SECRET] Turn 1499 (plan-drafting): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1499 (plan-drafting): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000006xyz9",
+        "internal-plan-drafting"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #1499]"
+    },
+    {
+      "id": "app_chat_dev_07",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000007",
+        "title": "Wątek przewijanie-listy",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_100000000006",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:05:59.049183Z",
+        "message_count": 360,
+        "last_message_preview": "Odpowiedź 179 (przewijanie-listy): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności d",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000167"
+        }
+      },
+      "expected_message_count": 360,
+      "expected_last_message_id": "msg_000167",
+      "expected_turn_count": 162,
+      "min_owner_turns": 162,
+      "expected_first_user_prefix": "[Attached: Misja bazowa…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000007xyz9",
+        "internal-przewijanie-listy"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_08",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000008",
+        "title": "Thread thread-summary",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_100000000007",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:06:39.547863Z",
+        "message_count": 4000,
+        "last_message_preview": "Reply 1999 (thread-summary): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000f9f"
+        }
+      },
+      "expected_message_count": 4000,
+      "expected_last_message_id": "msg_000f9f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Baseline mission #1992] Turn 1992 (th",
+      "expected_last_user_prefix": "[Attached: Baseline mission #1999] key [REDACTED:SECRET] Turn 19",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #1999] key [REDACTED:SECRET] Turn 1999 (thread-summary): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1999 (thread-summary): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000008xyz9",
+        "internal-thread-summary"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #1999]"
+    },
+    {
+      "id": "app_chat_dev_09",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000009",
+        "title": "Wątek skrot-watku",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_100000000008",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:06:39.054663Z",
+        "message_count": 400,
+        "last_message_preview": "Odpowiedź 199 (skrot-watku): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych.",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00018f"
+        }
+      },
+      "expected_message_count": 400,
+      "expected_last_message_id": "msg_00018f",
+      "expected_turn_count": 200,
+      "min_owner_turns": 200,
+      "expected_first_user_prefix": "[Attached: Misja bazowa #0]…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000009xyz9",
+        "internal-skrot-watku"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_10",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000a",
+        "title": "Thread context-window",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_100000000009",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:23:19.684863Z",
+        "message_count": 5000,
+        "last_message_preview": "Reply 2499 (context-window): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001387"
+        }
+      },
+      "expected_message_count": 5000,
+      "expected_last_message_id": "msg_001387",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 2492 (context-window): Measure real p95 lat",
+      "expected_last_user_prefix": "[Attached: Baseline mission #2499] key [REDACTED:SECRET] Turn 24",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #2499] key [REDACTED:SECRET] Turn 2499 (context-window): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 4998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 2499 (context-window): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000010xyz9",
+        "internal-context-window"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #2499]"
+    },
+    {
+      "id": "app_chat_dev_11",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000b",
+        "title": "Wątek wykres-prob",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_10000000000a",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:07:19.060143Z",
+        "message_count": 440,
+        "last_message_preview": "Odpowiedź 219 (wykres-prob): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych.",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001b7"
+        }
+      },
+      "expected_message_count": 440,
+      "expected_last_message_id": "msg_0001b7",
+      "expected_turn_count": 220,
+      "min_owner_turns": 220,
+      "expected_first_user_prefix": "[Attached: Misja bazowa #0]…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa #219]…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000011xyz9",
+        "internal-wykres-prob"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Misja bazowa #219]"
+    },
+    {
+      "id": "app_chat_dev_12",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000c",
+        "title": "Thread trial-chart",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_10000000000b",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:39:59.821863Z",
+        "message_count": 6000,
+        "last_message_preview": "Reply 2999 (trial-chart): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full con",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00176f"
+        }
+      },
+      "expected_message_count": 6000,
+      "expected_last_message_id": "msg_00176f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 2992 (trial-chart): Preserve every owner co",
+      "expected_last_user_prefix": "[Attached: Baseline mission #2999] key [REDACTED:SECRET] Turn 29",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #2999] key [REDACTED:SECRET] Turn 2999 (trial-chart): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 2999 (trial-chart): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000012xyz9",
+        "internal-trial-chart"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #2999]"
+    },
+    {
+      "id": "app_chat_dev_13",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000d",
+        "title": "Wątek wyszukiwanie-projektow",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_10000000000c",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:07:59.065623Z",
+        "message_count": 480,
+        "last_message_preview": "Odpowiedź 239 (wyszukiwanie-projektow): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójno",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001df"
+        }
+      },
+      "expected_message_count": 480,
+      "expected_last_message_id": "msg_0001df",
+      "expected_turn_count": 172,
+      "min_owner_turns": 172,
+      "expected_first_user_prefix": "[Attached: Misja…",
+      "expected_last_user_prefix": "[Attached: Misja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000013xyz9",
+        "internal-wyszukiwanie-projektow"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_14",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000e",
+        "title": "Thread project-switch",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_10000000000d",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:56:39.958863Z",
+        "message_count": 7000,
+        "last_message_preview": "Reply 3499 (project-switch): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001b57"
+        }
+      },
+      "expected_message_count": 7000,
+      "expected_last_message_id": "msg_001b57",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Baseline mission #3492] Turn 3492 (pr",
+      "expected_last_user_prefix": "[Attached: Baseline mission #3499] key [REDACTED:SECRET] Turn 34",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #3499] key [REDACTED:SECRET] Turn 3499 (project-switch): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 3499 (project-switch): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000014xyz9",
+        "internal-project-switch"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #3499]"
+    },
+    {
+      "id": "app_chat_dev_15",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a10000000000000f",
+        "title": "Wątek pamiec-sesji",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_10000000000e",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:19.068363Z",
+        "message_count": 500,
+        "last_message_preview": "Odpowiedź 249 (pamiec-sesji): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001f3"
+        }
+      },
+      "expected_message_count": 500,
+      "expected_last_message_id": "msg_0001f3",
+      "expected_turn_count": 207,
+      "min_owner_turns": 207,
+      "expected_first_user_prefix": "[Attached: Misja…",
+      "expected_last_user_prefix": "[Attached: Misja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000015xyz9",
+        "internal-pamiec-sesji"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_16",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000010",
+        "title": "Thread memory-budget",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_10000000000f",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:13:19.095863Z",
+        "message_count": 8000,
+        "last_message_preview": "Reply 3999 (memory-budget): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full c",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001f3f"
+        }
+      },
+      "expected_message_count": 8000,
+      "expected_last_message_id": "msg_001f3f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 3992 (memory-budget): Measure real p95 late",
+      "expected_last_user_prefix": "[Attached: Baseline mission #3999] key [REDACTED:SECRET] Turn 39",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #3999] key [REDACTED:SECRET] Turn 3999 (memory-budget): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 7998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 3999 (memory-budget): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000016xyz9",
+        "internal-memory-budget"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #3999]"
+    },
+    {
+      "id": "app_chat_dev_17",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000011",
+        "title": "Wątek kolejka-zdarzen",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_100000000010",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:39.071103Z",
+        "message_count": 520,
+        "last_message_preview": "Odpowiedź 259 (kolejka-zdarzen): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności dan",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000207"
+        }
+      },
+      "expected_message_count": 520,
+      "expected_last_message_id": "msg_000207",
+      "expected_turn_count": 230,
+      "min_owner_turns": 230,
+      "expected_first_user_prefix": "[Attached: Misja bazowa…",
+      "expected_last_user_prefix": "[Attached: Misja bazowa…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000017xyz9",
+        "internal-kolejka-zdarzen"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_18",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000012",
+        "title": "Thread event-stream",
+        "project_id": "proj-dev-3",
+        "project_uid": "proj_100000000011",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:29:59.232863Z",
+        "message_count": 9000,
+        "last_message_preview": "Reply 4499 (event-stream): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full co",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_002327"
+        }
+      },
+      "expected_message_count": 9000,
+      "expected_last_message_id": "msg_002327",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 4492 (event-stream): Preserve every owner c",
+      "expected_last_user_prefix": "[Attached: Baseline mission #4499] key [REDACTED:SECRET] Turn 44",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #4499] key [REDACTED:SECRET] Turn 4499 (event-stream): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 4499 (event-stream): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000018xyz9",
+        "internal-event-stream"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #4499]"
+    },
+    {
+      "id": "app_chat_dev_19",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000013",
+        "title": "Wątek filtr-bledow",
+        "project_id": "proj-dev-1",
+        "project_uid": "proj_100000000012",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:59.073843Z",
+        "message_count": 540,
+        "last_message_preview": "Odpowiedź 269 (filtr-bledow): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00021b"
+        }
+      },
+      "expected_message_count": 540,
+      "expected_last_message_id": "msg_00021b",
+      "expected_turn_count": 172,
+      "min_owner_turns": 172,
+      "expected_first_user_prefix": "[Attached: Misja…",
+      "expected_last_user_prefix": "[Attached: Misja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000019xyz9",
+        "internal-filtr-bledow"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_dev_20",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_a100000000000014",
+        "title": "Thread error-triage",
+        "project_id": "proj-dev-2",
+        "project_uid": "proj_100000000013",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:46:39.369863Z",
+        "message_count": 10000,
+        "last_message_preview": "Reply 4999 (error-triage): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full co",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00270f"
+        }
+      },
+      "expected_message_count": 10000,
+      "expected_last_message_id": "msg_00270f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Baseline mission #4992] Turn 4992 (er",
+      "expected_last_user_prefix": "[Attached: Baseline mission #4999] key [REDACTED:SECRET] Turn 49",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Baseline mission #4999] key [REDACTED:SECRET] Turn 4999 (error-triage): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 4999 (error-triage): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "sk-live-devbench0000000000020xyz9",
+        "internal-error-triage"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Baseline mission #4999]"
+    }
+  ]
+}

@@ -47,22 +47,22 @@ _EXPLICIT_CLIMB_RE = re.compile(
 )
 
 _SPEED_IMPERATIVE_RE = re.compile(
-    r"\b(?:przyspiesz\w*|skr[oó][ćc]\s+(?:czas|otwierani\w*|ładowani\w*|ladowani\w*|odpowied[zź]\w*|start\w*)|"
-    r"zmniejsz\w*\s+(?:czas|op[oó][zź]nieni\w*)|"
+    r"\b(?:przyspiesz\w*|skr[oó][ćc]\s+(?:zimn\w*\s+start\w*|czas|otwierani\w*|ładowani\w*|ladowani\w*|odpowied[zź]\w*|start\w*)|"
+    r"(?:zmniejsz\w*|obni[zż])\s+(?:czas|op[oó][zź]nieni\w*|p95)|"
     r"speed\s+up|make\s+\S+(?:\s+\S+){0,5}\s+faster|"
-    r"(?:reduce|lower|cut|decrease)\s+(?:the\s+)?(?:latency|response\s+time|load(?:ing)?\s+time|opening\s+time|startup\s+time|runtime))\b",
+    r"(?:reduce|lower|cut|decrease)\s+(?:the\s+)?(?:(?:(?:chat|charts?|cold start|app launch|startup)\s+)?p95|latency|response\s+time|load(?:ing)?\s+time|opening\s+time|startup\s+time|runtime))\b",
     re.IGNORECASE,
 )
 
 _METRIC_IMPERATIVE_RE = re.compile(
     r"\b(?:popraw\w*|zwi[ęe]ksz\w*|podnie[sś]\w*|improve|increase|boost|raise)\s+"
     r"(?:(?:\S+\s+){0,4}?(?:dok[łl]adno[sś]\w*|trafno[sś]\w*|celno[sś]\w*|skuteczno[sś]\w*|"
-    r"accuracy|routing\w*|precision|recall|f1|latency|op[oó][zź]nieni\w*))\b",
+    r"accuracy|routing\w*|precision|recall|f1|p95|latency|op[oó][zź]nieni\w*))\b",
     re.IGNORECASE,
 )
 
 _EXPLICIT_PROFILE_RE = re.compile(
-    r"\b(?:profil(?:u|em|owi)?|profile)\s*(?:[:=]|na|to)?\s*['\"`]?(routing|latency)['\"`]?\b",
+    r"\b(?:profil(?:u|em|owi)?|profile)\s*(?:[:=]|na|to)?\s*['\"`]?(routing|latency|app_start|app_chat|app_chart|app_latency)['\"`]?\b",
     re.IGNORECASE,
 )
 
@@ -75,7 +75,7 @@ _LATENCY_PROFILE_RE = re.compile(
     r"\b(?:przyspiesz\w*|szybko[sś]\w*|op[oó][zź]nieni\w*|latenc\w*|speed\s+up|faster|"
     r"response\s+time|load(?:ing)?\s+time|opening\s+time|startup\s+time|"
     r"czas\w*\s+(?:otwierania|odpowiedzi|[łl]adowania|startu|wykonania)|"
-    r"ms|milisekund\w*|milliseconds?)\b",
+    r"p95|ms|milisekund\w*|milliseconds?)\b",
     re.IGNORECASE,
 )
 
@@ -245,8 +245,15 @@ def extract_climb_params(text: str) -> dict[str, Any]:
         profile = m_prof.group(1).lower()
     else:
         has_routing = bool(_ROUTING_PROFILE_RE.search(raw))
-        has_latency = bool(_LATENCY_PROFILE_RE.search(raw))
-        if has_routing and has_latency:
+        has_latency = target_unit == "ms" or bool(_LATENCY_PROFILE_RE.search(raw))
+        scenarios = [profile_id for profile_id, pattern in (
+            ("app_chart", r"\b(?:wykres\w*|charts?|graphs?)\b"),
+            ("app_chat", r"\b(?:czat\w*|chat|conversations?|rozmow\w*)\b"),
+            ("app_start", r"\b(?:cold start|startup|launch(?!\s+(?:(?:a|an|the|new)\s+){0,2}(?:optimi[sz]|hill))|zimn\w* start\w*|(?:cold )?(?:app|application) (?:launch|startup)|(?:zimn\w* )?start\w* aplikacj\w*|uruch(?:om|am)\w* aplikacj\w*)\b"),
+        ) if re.search(pattern, raw, re.I)]
+        if len(scenarios) == 1 and not has_routing and (has_latency or _SPEED_IMPERATIVE_RE.search(raw)):
+            profile = scenarios[0]
+        elif has_routing and has_latency:
             if target_unit == "ms":
                 profile = "latency"
             elif target_unit == "%":
@@ -290,7 +297,7 @@ def parse_climb_draft_request(text: str, *, intent: str | None = None) -> dict[s
     if not matched:
         if _EXPLICIT_CLIMB_RE.search(raw):
             matched = True
-        elif _SPEED_IMPERATIVE_RE.search(raw) and (has_metric_or_budget or params["profile"] == "latency"):
+        elif _SPEED_IMPERATIVE_RE.search(raw) and (has_metric_or_budget or params["profile"] in ("latency", "app_start", "app_chat", "app_chart", "app_latency")):
             matched = True
         elif _METRIC_IMPERATIVE_RE.search(raw) and (has_metric_or_budget or params["profile"] is not None):
             matched = True
@@ -334,13 +341,14 @@ def parse_climb_refinement(text: str, prev_draft: dict[str, Any] | None) -> dict
     if not _REFINEMENT_MARKER_RE.search(raw):
         return None
 
+    changed_profile = params["profile"] is not None and params["profile"] != prev_climb.get("profile")
     prev_limits = plan.get("limits") if isinstance(plan.get("limits"), dict) else {}
     prev_wall = prev_climb.get("wall_s") or prev_limits.get("wall_s") or _DEFAULT_WALL_S
     prev_trials = prev_climb.get("max_trials") or _DEFAULT_MAX_TRIALS
     return {
         "goal": str(plan.get("goal") or "").strip() or "Optimize project metric",
         "wall_s": params["wall_s"] if params["wall_s"] is not None else int(prev_wall),
-        "target": params["target"] if params["target"] is not None else prev_climb.get("target"),
+        "target": params["target"] if params["target"] is not None else (None if changed_profile else prev_climb.get("target")),
         "profile": params["profile"] if params["profile"] is not None else prev_climb.get("profile"),
         "max_trials": params["max_trials"] if params["max_trials"] is not None else int(prev_trials),
         "is_refinement": True,
@@ -819,6 +827,10 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    perf = snapshot.get("app_performance")
+    if perf:
+        label = "Czas odpowiedzi" if polish else "Response time"
+        lines.append(f"{label} · p50 {perf['p50_ms']:g} ms · p95 {perf['p95_ms']:g} ms · n={perf['samples']}")
     if snapshot.get("degraded"):
         lines.append("Niepełne próby. Pomiń tę misję w porównaniach." if polish else
                      "Incomplete trials. Exclude this mission from comparisons.")

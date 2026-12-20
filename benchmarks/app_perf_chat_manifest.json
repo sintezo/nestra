@@ -1,0 +1,20 @@
+{
+  "profile": "app_chat",
+  "evaluator_version": "0.27.0",
+  "dev_inputs_file": "app_perf_chat_dev_inputs.json",
+  "dev_labels_file": "app_perf_chat_dev_labels.json",
+  "holdout_inputs_file": "app_perf_chat_holdout_inputs.json",
+  "holdout_labels_file": "app_perf_chat_holdout_labels.json",
+  "dev_inputs_sha256": "6c27b3812fb525326feed2cbd76161237f6087bd1a26fbd5535e4be4c36a7684",
+  "dev_labels_sha256": "2be75d45cb21d3d88150b5094420f59e710269b7476c90bc957e0cb1e5b01c54",
+  "holdout_inputs_sha256": "cd3dbf6a7c87491f2979a814bce3b146a65cbfc4fa885f52d1087c2e6cd93960",
+  "holdout_labels_sha256": "8c724b1c30037f14f9dbaefdd9696b5c85be86b4a6f9c26fe8958ea9e9cda8e0",
+  "dev_case_count": 20,
+  "holdout_case_count": 20,
+  "dev_pl_count": 10,
+  "dev_en_count": 10,
+  "holdout_pl_count": 10,
+  "holdout_en_count": 10,
+  "disjoint_families": true,
+  "frozen_manifest_sha256": "4ece0a9ca773129e9f4a75d338f9e8a48a7cb54815b3c79ccf4961f7fa713471"
+}

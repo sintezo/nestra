@@ -532,47 +532,53 @@ def _conversation(
     if not messages:
         return "[]"
     budget_chars = max(512, int(max_chars))
-    all_turns = _pair_chronological_turns(messages)
     if preserve_all_owner_reqs:
-        # Preserve EVERY owner requirement in chronological order; compact assistant replies first.
-        owner_turns = [t for t in all_turns if any(str(m.get("role") or "") == "user" for m in t)]
-        if not owner_turns:
-            owner_turns = all_turns[-_HISTORY_TURNS:]
-        # Keep full owner messages un-trimmed whenever they fit; only trim if even assistant-free exceeds budget_chars.
-        for user_cap, asst_cap in (
-            (None, 1200), (None, 360), (None, 180), (None, 0),
-            (1400, 0), (900, 0), (600, 0), (360, 0), (200, 0), (96, 0),
-        ):
-            built: list[list[dict[str, str]]] = []
-            for idx, turn in enumerate(owner_turns):
-                is_latest = idx == len(owner_turns) - 1
-                pair: list[dict[str, str]] = []
-                for m in turn:
-                    role = str(m.get("role") or "user")
-                    if role == "user":
-                        full_u = _message_user_text(m, guard)
-                        u_txt = full_u if user_cap is None else _trim_cleanly(full_u, user_cap)
-                        pair.append({"role": "user", "content": u_txt})
-                    elif asst_cap > 0 or (is_latest and user_cap is None and asst_cap > 0):
-                        cap = max(asst_cap, 240) if is_latest else asst_cap
-                        if cap > 0:
-                            pair.append({"role": "assistant", "content": _trim_cleanly(guard.scrub_text(str(m.get("content") or "")), cap)})
-                if pair:
-                    built.append(pair)
-            encoded = _quoted_json(built)
+        turns = _pair_chronological_turns(messages)
+        owners = [turn for turn in turns if turn[0].get("role") == "user"]
+        selected = owners or turns[-_HISTORY_TURNS:]
+        # Sanitize each message once per call. Never cache conversation text across turns.
+        users = [_message_user_text(turn[0], guard) for turn in owners]
+        user_only = [[{"role": "user", "content": text}] for text in users]
+        full = _quoted_json(user_only)
+        # Replies cannot make the owner-only representation smaller.
+        if len(full) <= budget_chars:
+            replies = [guard.scrub_text(str(turn[-1].get("content") or ""))
+                       if turn[-1].get("role") != "user" else None for turn in selected]
+            for cap in (1200, 360, 180):
+                built = []
+                for i, reply in enumerate(replies):
+                    pair = list(user_only[i]) if owners else []
+                    if reply is not None:
+                        limit = max(cap, 240) if i == len(selected) - 1 else cap
+                        pair.append({"role": "assistant", "content": _trim_cleanly(reply, limit)})
+                    if pair:
+                        built.append(pair)
+                encoded = _quoted_json(built)
+                if len(encoded) <= budget_chars:
+                    return encoded
+            return full
+
+        for cap in (1400, 900, 600, 360, 200, 96):
+            encoded = _quoted_json([[{"role": "user", "content": _trim_cleanly(t, cap)}] for t in users])
             if len(encoded) <= budget_chars:
                 return encoded
-        # Extreme fallback: evenly allocate remaining budget across all owner messages.
-        user_texts = [_message_user_text(m, guard) for m in messages if str(m.get("role") or "") == "user"]
-        per = max(24, (budget_chars - 256) // max(1, len(user_texts) * 2))
-        built = [[{"role": "user", "content": _trim_cleanly(t, per)}] for t in user_texts]
-        encoded = _quoted_json(built)
-        while len(encoded) > budget_chars and len(built) > 1:
-            built.pop(len(built) // 2)
-            encoded = _quoted_json(built)
-        return encoded
 
-    window_turns = all_turns[-_HISTORY_TURNS:]
+        # Removing the middle repeatedly leaves alternating prefix and suffix items.
+        # Count their encoded sizes once instead of serializing the entire list per removal.
+        per = max(24, (budget_chars - 256) // (len(users) * 2))
+        left, right, size = [], [], 0
+        for index in range(len(users)):
+            text = users[index // 2] if index % 2 == 0 else users[-1 - index // 2]
+            part = _quoted_json([{"role": "user", "content": _trim_cleanly(text, per)}])
+            size += len(part) + 2
+            if index and size > budget_chars:
+                break
+            (right if index % 2 else left).append(part)
+        return "[" + ", ".join(left + right[::-1]) + "]"
+
+    # The extra pair protects a turn crossing the left boundary of this slice.
+    tail = messages[-(2 * _HISTORY_TURNS + 2):]
+    window_turns = _pair_chronological_turns(tail)[-_HISTORY_TURNS:]
     turns_raw: list[list[dict[str, str]]] = []
     for idx in range(len(window_turns) - 1, -1, -1):
         turn = window_turns[idx]

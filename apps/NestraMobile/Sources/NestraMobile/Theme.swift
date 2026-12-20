@@ -1,3 +1,4 @@
+import NestraCore
 import SwiftUI
 import UIKit
 
@@ -249,21 +250,15 @@ enum NestraHaptics {
 }
 
 /// Inline formatting only. Model responses must never turn into interactive links.
-struct NestraMarkdownText: View {
-    private let content: AttributedString
+/// Uses `NestraMarkdownCache` (plain-text fast path + bounded NSCache) to keep scrolling and typing jitter-free.
+struct NestraMarkdownText: View, Equatable {
+    private let source: String
 
     init(_ source: String) {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var parsed = try? AttributedString(markdown: source, options: options),
-              parsed.characters.contains(where: { !$0.isWhitespace }) else {
-            content = AttributedString(source)
-            return
-        }
-        parsed.link = nil
-        content = parsed
+        self.source = source
     }
 
     var body: some View {
-        Text(content)
+        Text(NestraMarkdownCache.shared.attributedString(for: source))
     }
 }

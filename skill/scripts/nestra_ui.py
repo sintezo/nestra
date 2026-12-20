@@ -72,7 +72,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1998,6 +1998,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .climb-chart text { fill:var(--muted); font-size:11px; stroke:none }
   .climb-chart .climb-hit { cursor:pointer; fill:transparent; stroke:none }
   .climb-detail { margin:10px 0 16px; background:var(--paper); border:1px solid var(--line); padding:14px 16px; border-radius:12px }
+  .perf-row { display:grid; grid-template-columns: minmax(68px, auto) 1fr; gap:4px 12px; align-items:center; font-size:12px; margin:14px 0; font-variant-numeric:tabular-nums }
+  .perf-row > span { grid-column:2 }
+  .perf-track { height:16px; position:relative }
+  .perf-track i,.perf-track b { display:block; height:7px; background:var(--green); border-radius:2px }
+  .perf-track b { margin-top:2px; background:var(--muted) }
+  .perf-track span { position:absolute; border-left:2px dashed currentColor; top:-2px; bottom:-2px }
   .climb-detail p { font-size:13px; margin:6px 0 }
   .climb-slider { width:100%; margin:8px 0 0; padding:0; border:none; accent-color:var(--green) }
   .climb-stat { display:grid; grid-template-columns:84px 1fr 78px; gap:8px 12px; align-items:center; margin-top:12px }
@@ -2933,6 +2939,39 @@ function buildClimbSvg(climb, state) {
   const dirLabel = direction === "min" ? "Lower is better." : "Higher is better.";
   return `<svg class="climb-chart" viewBox="0 0 ${W} 226" role="img" aria-label="Optimization trajectory in ${esc(unit || obj.metric || "units")}. ${dirLabel} Full values are in the table below.">${html}</svg>`;
 }
+function renderAppPerformance(climb, trial) {
+  const best = climb.app_performance;
+  if (!best) return "";
+  const sample = trial ? trial.app_performance : best;
+  const rows = [["Baseline", climb.app_baseline], ["Best", best],
+                ...(trial ? [["Trial " + trial.trial, sample]] : []), ["Holdout", climb.app_holdout]]
+    .filter(([, p]) => p);
+  const target = climb.objective?.target;
+  const scale = Math.max(1, Number(target) || 0, ...rows.map(([, p]) => p.p95_ms));
+  const pct = x => Math.max(0, Math.min(100, 100 * x / scale));
+  const ms = x => esc(fmtClimbMetric(x, "ms"));
+  const value = (x, unit) => Number.isFinite(x) ? esc(fmtClimbMetric(x, unit)) : "No data";
+  const bars = rows.map(([name, p]) => `<div class="perf-row">
+    <strong>${esc(name)}</strong>
+    <div class="perf-track" aria-hidden="true">
+      <i style="width:${pct(p.p95_ms)}%"></i><b style="width:${pct(p.p50_ms)}%"></b>
+      ${Number.isFinite(target) ? `<span style="left:${pct(target)}%"></span>` : ""}
+    </div>
+    <span>p50 ${ms(p.p50_ms)} · p95 ${ms(p.p95_ms)}</span>
+  </div>`).join("");
+  const names = {app_chat:"Chat", app_chart:"Charts", app_start:"Startup", app_latency:"Response time"};
+  const sources = {host_sandbox:"Mac sandbox", physical_device:"Physical device", simulator:"Simulator"};
+  return `<section class="climb-detail" aria-label="App performance">
+    <h4>App performance · ${esc(names[best.scenario] || "Latency")}</h4>
+    <p class="meta">Median and p95 · Lower is better${Number.isFinite(target) ? " · Target " + ms(target) : ""}</p>
+    ${bars}
+    ${sample ? `<p><strong>${esc(sources[sample.source] || "Measurement")}</strong> · ${esc(sample.samples)} samples · ${sample.verified && sample.source === "physical_device" ? "Verified on device" : "Device verification pending"}</p>
+    <p>${Object.entries(sample.phases_ms || {}).map(([k,v]) => esc(k) + " " + ms(v)).join(" · ")}</p>
+    <p class="meta">Memory ${value(sample.memory_mb, "MB")} · Hitches ${value(sample.hitches_ms_per_min,"ms/min")} · Energy ${value(sample.energy,"")}</p>` : "<p>Selected trial has no measurements.</p>"}
+    ${climb.app_holdout ? `<small>${esc(sources[climb.app_holdout.source] || "Measurement")} holdout · ${ms(climb.app_holdout.p95_ms)} · ${climb.verified ? "Objective verified" : "Unverified"}</small>` : ""}
+  </section>`;
+}
+
 function renderClimbSection() {
   const box = root.querySelector(".climb-panel");
   if (!box) return;
@@ -3114,6 +3153,7 @@ function renderClimbSection() {
       }).join("")}
     </div>
     ${inspectorHtml}
+    ${renderAppPerformance(climb, selTrial)}
     <h4>Agent contributions</h4>
     <small class="meta" style="display:block">Total kept gain in this mission (order and task difficulty influence attribution; no global winner).</small>
     ${agentsHtml}
@@ -6957,6 +6997,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--runs-root", default="", help="Runs root for staged observation import (default: ~/.nestra/runs).")
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
     # Delegate core Autopilot commands seamlessly
     for name in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
         p_del = sub.add_parser(name, add_help=False, help=f"Forward `{name}` directly to nestra_run.py.")
@@ -6973,6 +7014,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "app-perf":
+        import nestra_app_perf
+        return nestra_app_perf.main(raw_argv[1:])
     # Forward Autopilot and v0.18 Product Baseline subcommands verbatim
     if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
         return nr.main(raw_argv)

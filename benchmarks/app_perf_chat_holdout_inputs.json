@@ -1,0 +1,566 @@
+{
+  "version": 1,
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "app_chat_holdout_01",
+      "family": "holdout_synchronizacja-klastra",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_b200000000000001",
+      "title": "Wątek synchronizacja-klastra",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_600000000000",
+      "topic": "synchronizacja-klastra",
+      "message_count": 240,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000001xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_02",
+      "family": "holdout_cluster-sync",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000002",
+      "title": "Thread cluster-sync",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_600000000001",
+      "topic": "cluster-sync",
+      "message_count": 2000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000002xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_03",
+      "family": "holdout_archiwum-rozmow",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000003",
+      "title": "Wątek archiwum-rozmow",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_600000000002",
+      "topic": "archiwum-rozmow",
+      "message_count": 280,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000003xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_04",
+      "family": "holdout_archive-replay",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000004",
+      "title": "Thread archive-replay",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_600000000003",
+      "topic": "archive-replay",
+      "message_count": 2500,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000004xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_05",
+      "family": "holdout_podglad-zmian",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_b200000000000005",
+      "title": "Wątek podglad-zmian",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_600000000004",
+      "topic": "podglad-zmian",
+      "message_count": 320,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000005xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_06",
+      "family": "holdout_diff-preview",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000006",
+      "title": "Thread diff-preview",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_600000000005",
+      "topic": "diff-preview",
+      "message_count": 3000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000006xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_07",
+      "family": "holdout_powiadomienia-push",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_b200000000000007",
+      "title": "Wątek powiadomienia-push",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_600000000006",
+      "topic": "powiadomienia-push",
+      "message_count": 360,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000007xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_08",
+      "family": "holdout_push-alerts",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000008",
+      "title": "Thread push-alerts",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_600000000007",
+      "topic": "push-alerts",
+      "message_count": 4000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000008xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_09",
+      "family": "holdout_nawigacja-kart",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000009",
+      "title": "Wątek nawigacja-kart",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_600000000008",
+      "topic": "nawigacja-kart",
+      "message_count": 400,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000009xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_10",
+      "family": "holdout_tab-navigation",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b20000000000000a",
+      "title": "Thread tab-navigation",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_600000000009",
+      "topic": "tab-navigation",
+      "message_count": 5000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000010xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_11",
+      "family": "holdout_tryb-ciemny",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_b20000000000000b",
+      "title": "Wątek tryb-ciemny",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_60000000000a",
+      "topic": "tryb-ciemny",
+      "message_count": 440,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000011xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_12",
+      "family": "holdout_dark-palette",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b20000000000000c",
+      "title": "Thread dark-palette",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_60000000000b",
+      "topic": "dark-palette",
+      "message_count": 6000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000012xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_13",
+      "family": "holdout_dostepnosc-glosowa",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_b20000000000000d",
+      "title": "Wątek dostepnosc-glosowa",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_60000000000c",
+      "topic": "dostepnosc-glosowa",
+      "message_count": 480,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000013xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_14",
+      "family": "holdout_voiceover-tree",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b20000000000000e",
+      "title": "Thread voiceover-tree",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_60000000000d",
+      "topic": "voiceover-tree",
+      "message_count": 7000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000014xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_15",
+      "family": "holdout_bufor-obrazow",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_b20000000000000f",
+      "title": "Wątek bufor-obrazow",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_60000000000e",
+      "topic": "bufor-obrazow",
+      "message_count": 500,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000015xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_16",
+      "family": "holdout_image-cache",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000010",
+      "title": "Thread image-cache",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_60000000000f",
+      "topic": "image-cache",
+      "message_count": 8000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000016xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_17",
+      "family": "holdout_odtwarzanie-stanu",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_b200000000000011",
+      "title": "Wątek odtwarzanie-stanu",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_600000000010",
+      "topic": "odtwarzanie-stanu",
+      "message_count": 520,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000017xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_18",
+      "family": "holdout_state-recovery",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000012",
+      "title": "Thread state-recovery",
+      "project_id": "proj-holdout-3",
+      "project_uid": "proj_600000000011",
+      "topic": "state-recovery",
+      "message_count": 9000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000018xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_19",
+      "family": "holdout_raport-kosztow",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_b200000000000013",
+      "title": "Wątek raport-kosztow",
+      "project_id": "proj-holdout-1",
+      "project_uid": "proj_600000000012",
+      "topic": "raport-kosztow",
+      "message_count": 540,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000019xyz9",
+      "attached_title": "Walidacja holdout",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_holdout_20",
+      "family": "holdout_cost-ledger",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_b200000000000014",
+      "title": "Thread cost-ledger",
+      "project_id": "proj-holdout-2",
+      "project_uid": "proj_600000000013",
+      "topic": "cost-ledger",
+      "message_count": 10000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "ghp_holdoutbench000000000020xyz9",
+      "attached_title": "Holdout check",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    }
+  ]
+}

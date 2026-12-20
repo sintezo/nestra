@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## App performance in v0.27.0
+
+Ask **Przyspiesz otwieranie czatu do 25 ms przez 30 minut** in a selected Nestra project. Check the scenario, target, scope and budget before approval. Inspect the p50 and p95 measurements, phase times and source in the mission chart. The built-in chat profile measures the Mac's conversation processing. Startup and chart profiles require calibration on your project. [Measurement guide](docs/app-performance.md).
+
 ## Experimental AI hill climbing in v0.26.0
 
 Set a measurable goal from a selected project in chat. Review a bounded plan, follow individual trials and agent contributions on iPhone or in Mission Control, then inspect the verified branch. See the [owner guide and CLI example](docs/hill-climbing.md).

@@ -725,9 +725,23 @@ final class NestraMobileJourneyTests: XCTestCase {
 
         func ensureVisible(_ element: XCUIElement, timeout: TimeInterval = 12) {
             XCTAssertTrue(element.exists || element.waitForExistence(timeout: timeout), "Missing control: \(element)")
-            for _ in 0..<5 where !element.isHittable {
-                app.swipeUp()
+            if element.identifier == "plan-approve-launch-button" {
+                for _ in 0..<10 where !element.isHittable { app.swipeUp() }
+                return
             }
+            // Static text and chart groups have no activation point. Scroll until their
+            // content is visible between the navigation bar and bottom safe area.
+            let viewport = app.frame.insetBy(dx: 0, dy: app.frame.height * (element.elementType == .button ? 0.055 : 0.14))
+            for _ in 0..<12 {
+                let frame = element.frame
+                let visible = frame.intersection(viewport)
+                if !visible.isEmpty, visible.height >= min(frame.height, viewport.height) * 0.65 {
+                    return
+                }
+                if frame.midY < viewport.midY { app.swipeDown(velocity: .slow) }
+                else { app.swipeUp(velocity: .slow) }
+            }
+            XCTFail("Could not bring into view: \(element.identifier)")
         }
 
         func tapReachable(_ element: XCUIElement, timeout: TimeInterval = 12) {
@@ -744,7 +758,7 @@ final class NestraMobileJourneyTests: XCTestCase {
 
         let composer = app.descendants(matching: .any)["agent-composer"]
         ready(composer).tap()
-        composer.typeText("Optymalizuj routing czatu do 98% przez 30 minut")
+        composer.typeText("Przyspiesz otwieranie czatu do 200 ms przez 30 minut")
         let send = app.buttons["Send message"]
         try capture("compose", "Garden Journal", "Select Garden Journal and enter Polish optimization prompt",
                     "Prepare selected-project hill climbing request", showing: send)
@@ -755,7 +769,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(reviewClimb, timeout: 20)
         XCTAssertTrue(app.buttons["climb-revise-chat-button"].exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Optymalizacja")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "98%")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "200 ms")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "30 min")).firstMatch.exists)
         try capture("draft_card", "Garden Journal", "Wait for climb card",
                     "Render native Polish Optymalizacja card with target, bounds, and guards", showing: reviewClimb)
@@ -805,6 +819,17 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(axisTrial).tap()
         XCTAssertTrue(axisTrial.wait(for: \.isSelected, toEqual: true, timeout: 3))
         tapReachable(app.buttons["climb-filter-all"])
+
+        // Verify 0.27 app performance drill-down, p50/p95 breakdown, phases, and regression guards.
+        let trialPerf = app.descendants(matching: .any)["climb-trial-app-performance"]
+        ensureVisible(trialPerf)
+        let appPerfCard = app.descendants(matching: .any)["climb-app-performance-card"]
+        ensureVisible(appPerfCard)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-app-performance-phases"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-app-performance-guards"].exists)
+        try capture("app_performance", "Mission · Wykres", "Inspect app performance p50/p95 and phases",
+                    "Show native PL p50/p95 metrics, phase breakdown, memory/hitches, guards, and Mac sandbox and unverified device status",
+                    showing: appPerfCard)
 
         let agentsCard = app.descendants(matching: .any)["climb-agents-card"]
         ensureVisible(agentsCard)
@@ -862,7 +887,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(inlineCard, timeout: 15)
         let holdout = app.staticTexts["climb-inline-holdout"]
         XCTAssertTrue(holdout.waitForExistence(timeout: 8))
-        XCTAssertTrue(holdout.label.contains("98,4"))
+        XCTAssertTrue(holdout.label.contains("197"))
         try capture("inline_chat_card", "Garden Journal", "Return to Garden Journal chat",
                     "Display live inline climb card with Swift Chart in the conversation", showing: inlineCard)
     }

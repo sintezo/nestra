@@ -101,8 +101,12 @@ private final class AgentThread {
         failure = nil
         defer { loading = false }
         do {
-            let history = try await coordinator.listChatMessages(on: node, threadId: item.id)
+            let fetchStart = ContinuousClock.now
+            let (history, networkDecodeMs) = try await AppPerformanceMonitor.shared.measureAsync("ChatThreadOpenFetch") {
+                try await coordinator.listChatMessages(on: node, threadId: item.id)
+            }
             guard pairing == node, canChat else { return }
+            let applyStart = ContinuousClock.now
             if thread?.id != item.id {
                 text = ""
                 context = nil
@@ -112,6 +116,12 @@ private final class AgentThread {
             thread = item
             projectID = item.projectId
             messages = history
+            let applyMs = AppPerformanceMonitor.milliseconds(from: applyStart.duration(to: ContinuousClock.now))
+            let totalMs = AppPerformanceMonitor.milliseconds(from: fetchStart.duration(to: ContinuousClock.now))
+            AppPerformanceMonitor.shared.record(
+                PerformanceSample(totalMs: totalMs, phasesMs: ["network": networkDecodeMs, "render": applyMs]),
+                for: .appChat
+            )
             if let last = history.last, let id = last.turnId, last.role == .user || pending != nil {
                 let snapshot = try await coordinator.fetchTurn(on: node, threadId: item.id, turnId: id)
                 guard pairing == node, canChat else { return }
@@ -360,6 +370,7 @@ struct ChatView: View {
     @State private var sharedFoldersRequest: SharedFoldersRequest?
     @State private var autoPresentedSharedFoldersMessageIDs: Set<String> = []
     @State private var fixtureLoaded = false
+    @State private var visibleMessageLimit = ChatMessageWindow.defaultPageSize
     @FocusState private var editing: Bool
 
     init(coordinator: NestraCoordinator, node: PairedNodeConfig, path: Binding<NavigationPath>,
@@ -388,7 +399,21 @@ struct ChatView: View {
                                       : "Open Work to view missions, or ask the Mac owner for chat access."))
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { if chat.canChat { composer } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if chat.canChat {
+                ChatComposerBar(
+                    chat: chat,
+                    editing: $editing,
+                    isPreview: preview != nil,
+                    onAttachIdea: { path.append(Workspace.ideas(attaching: true)) },
+                    onDraftPlan: {
+                        if let id = chat.projectID { draftPlan(id) }
+                        else { chooseProject(for: nil) }
+                    },
+                    onNewChat: { newChat(chat.node, chat.projectID) }
+                )
+            }
+        }
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Nestra").navigationBarTitleDisplayMode(.inline)
         .toolbar { navigation }
@@ -582,7 +607,11 @@ struct ChatView: View {
     }
 
     private var transcript: some View {
-        ScrollViewReader { reader in
+        let window = ChatMessageWindow(totalCount: chat.messages.count, visibleLimit: visibleMessageLimit)
+        let visibleMessages = window.slice(chat.messages)
+        let polishThread = chat.thread?.language == "pl"
+
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 16) {
                     if chat.messages.isEmpty && !chat.busy {
@@ -594,7 +623,26 @@ struct ChatView: View {
                             Text(chat.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
                         }.padding(.horizontal, 24).padding(.top, 72)
                     }
-                    ForEach(chat.messages) { message in
+                    if window.hiddenCount > 0 {
+                        Button {
+                            visibleMessageLimit = ChatMessageWindow.expandedLimit(
+                                current: visibleMessageLimit,
+                                totalCount: chat.messages.count
+                            )
+                        } label: {
+                            Label(
+                                polishThread
+                                    ? "Wczytaj wcześniejsze wiadomości (\(window.hiddenCount))"
+                                    : "Load earlier messages (\(window.hiddenCount))",
+                                systemImage: "arrow.up.circle"
+                            )
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NestraSecondaryButtonStyle())
+                        .accessibilityIdentifier("chat-load-earlier-button")
+                    }
+                    ForEach(visibleMessages) { message in
                         if message.role == .user
                             || NegotiatePresentation.shouldShowAssistantBubble(
                                 content: message.content,
@@ -602,6 +650,7 @@ struct ChatView: View {
                                 draftFailed: message.draftFailed
                             ) {
                             ChatBubble(content: message.content, user: message.role == .user, tag: message.context?.title)
+                                .equatable()
                         }
                         if message.role == .assistant {
                             turnDetails(message.negotiateSummary, message.draftFailed)
@@ -638,6 +687,7 @@ struct ChatView: View {
                             draftFailed: live.draftFailure
                         ) {
                             ChatBubble(content: live.answer, user: false)
+                                .equatable()
                         }
                         turnDetails(live.summary, live.draftFailure)
                         TurnProgress(live: live)
@@ -653,6 +703,9 @@ struct ChatView: View {
                 guard preview == nil, !chat.busy else { return }
                 if let thread = chat.thread { await chat.open(thread) }
                 await coordinator.refreshAndNotify()
+            }
+            .onChange(of: chat.thread?.id) { _, _ in
+                visibleMessageLimit = ChatMessageWindow.defaultPageSize
             }
             .onChange(of: editing) { _, focused in
                 if focused { reader.scrollTo("end", anchor: .bottom) }
@@ -879,60 +932,6 @@ struct ChatView: View {
         }
     }
 
-    private var composer: some View {
-        @Bindable var session = chat
-        return VStack(spacing: 6) {
-            if let failure = chat.failure { MessageFailureBanner(message: failure) }
-            if chat.input.unicodeScalars.count > 4000 {
-                Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
-            }
-            if let title = chat.context?.title {
-                HStack {
-                    Button { chat.context = nil; chat.intent = nil } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "paperclip")
-                            Text(title).lineLimit(1)
-                            Image(systemName: "xmark")
-                        }
-                        .font(.footnote.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 9)
-                        .background(NestraTheme.secondarySurface, in: Capsule())
-                    }.accessibilityLabel("Remove attachment, \(title)")
-                    Spacer(minLength: 0)
-                }
-            }
-            HStack(alignment: .bottom, spacing: 4) {
-                Menu {
-                    Button("Attach Idea", systemImage: "paperclip") { path.append(Workspace.ideas(attaching: true)) }
-                    Button("Draft Plan", systemImage: "doc.badge.plus") {
-                        if let id = chat.projectID { draftPlan(id) }
-                        else { chooseProject(for: nil) }
-                    }
-                    .disabled(!chat.canChat)
-                    Button("New chat", systemImage: "square.and.pencil") { newChat(chat.node, chat.projectID) }
-                } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                .accessibilityLabel("Attachments and actions").disabled(chat.busy || !chat.canChat || preview != nil)
-                TextField("What should Nestra do?", text: $session.text, axis: .vertical)
-                    .lineLimit(1...5).focused($editing).padding(.vertical, 11)
-                    .accessibilityIdentifier("agent-composer")
-                    .disabled(!chat.canChat || chat.loading || preview != nil)
-                if let live = chat.live {
-                    Button { chat.stop() } label: {
-                        Image(systemName: "stop.fill").frame(width: 44, height: 44)
-                            .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Circle())
-                    }.accessibilityLabel("Stop").disabled(live.stopping)
-                } else {
-                    Button { editing = false; chat.send() } label: {
-                        Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 44, height: 44)
-                            .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
-                            .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
-                    }.accessibilityLabel("Send message").disabled(!chat.canSend || preview != nil)
-                }
-            }.nestraCard(padding: 6, radius: 28)
-        }
-        .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 6)
-        .background(NestraTheme.canvas)
-    }
-
     private var threadPicker: some View {
         NavigationStack {
             List {
@@ -977,6 +976,7 @@ struct ChatView: View {
 
     private func newChat(_ node: PairedNodeConfig, _ projectID: String?) {
         chat.invalidate()
+        visibleMessageLimit = ChatMessageWindow.defaultPageSize
         reviewing = nil
         threads = []
         showingThreads = false
@@ -1333,7 +1333,7 @@ struct MessageFailureBanner: View {
     }
 }
 
-struct ChatBubble: View {
+struct ChatBubble: View, Equatable {
     let content: String
     let user: Bool
     var tag: String? = nil
@@ -1352,6 +1352,7 @@ struct ChatBubble: View {
                 Label(tag, systemImage: "paperclip").font(.caption).lineLimit(1).foregroundStyle(NestraTheme.muted)
             }
             NestraMarkdownText(content)
+                .equatable()
                 .lineSpacing(3).textSelection(.enabled)
                 .foregroundStyle(user ? NestraTheme.onSignal : NestraTheme.ink)
                 .padding(.horizontal, 15).padding(.vertical, 12)
@@ -1362,5 +1363,65 @@ struct ChatBubble: View {
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
         .accessibilityElement(children: .combine)
         .accessibilityHint(user ? "Your message" : "Nestra’s reply")
+    }
+}
+
+/// Isolated composer subview so keystrokes (`chat.text`) never invalidate `ChatView.transcript`.
+private struct ChatComposerBar: View {
+    @Bindable var chat: AgentThread
+    var editing: FocusState<Bool>.Binding
+    let isPreview: Bool
+    let onAttachIdea: () -> Void
+    let onDraftPlan: () -> Void
+    let onNewChat: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let failure = chat.failure { MessageFailureBanner(message: failure) }
+            if chat.input.unicodeScalars.count > 4000 {
+                Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
+            }
+            if let title = chat.context?.title {
+                HStack {
+                    Button { chat.context = nil; chat.intent = nil } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "paperclip")
+                            Text(title).lineLimit(1)
+                            Image(systemName: "xmark")
+                        }
+                        .font(.footnote.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(NestraTheme.secondarySurface, in: Capsule())
+                    }.accessibilityLabel("Remove attachment, \(title)")
+                    Spacer(minLength: 0)
+                }
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                Menu {
+                    Button("Attach Idea", systemImage: "paperclip", action: onAttachIdea)
+                    Button("Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
+                        .disabled(!chat.canChat)
+                    Button("New chat", systemImage: "square.and.pencil", action: onNewChat)
+                } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+                .accessibilityLabel("Attachments and actions").disabled(chat.busy || !chat.canChat || isPreview)
+                TextField("What should Nestra do?", text: $chat.text, axis: .vertical)
+                    .lineLimit(1...5).focused(editing).padding(.vertical, 11)
+                    .accessibilityIdentifier("agent-composer")
+                    .disabled(!chat.canChat || chat.loading || isPreview)
+                if let live = chat.live {
+                    Button { chat.stop() } label: {
+                        Image(systemName: "stop.fill").frame(width: 44, height: 44)
+                            .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Circle())
+                    }.accessibilityLabel("Stop").disabled(live.stopping)
+                } else {
+                    Button { editing.wrappedValue = false; chat.send() } label: {
+                        Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 44, height: 44)
+                            .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
+                            .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
+                    }.accessibilityLabel("Send message").disabled(!chat.canSend || isPreview)
+                }
+            }.nestraCard(padding: 6, radius: 28)
+        }
+        .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 6)
+        .background(NestraTheme.canvas)
     }
 }
