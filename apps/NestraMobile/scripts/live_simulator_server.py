@@ -446,12 +446,14 @@ class _HillClimbJourneyFixture:
                 "Zestaw bezpieczeństwa PL/EN 100%",
             ],
             "sampling": "paired_ab",
+            "context_policy": "balanced",
             "objective_sha256": "c1a2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
         }
 
     @classmethod
     def _initial_running_snapshot(cls) -> dict:
-        return {
+        from nestra_efficiency import efficiency_snapshot
+        snapshot = {
             "objective": cls._objective(),
             "seq": 6,
             "status": "IN_PROGRESS",
@@ -642,7 +644,20 @@ class _HillClimbJourneyFixture:
                     "elapsed_s": 430,
                 },
             ],
+            "calls": [
+                {"attempt": 1, "stage": "propose", "author": "astra", "elapsed_s": 92.0, "tokens": 7400, "failure": None},
+                {"attempt": 1, "stage": "review", "author": "neon", "elapsed_s": 28.0, "tokens": 2600, "failure": None},
+                {"attempt": 2, "stage": "propose", "author": "neon", "elapsed_s": 88.0, "tokens": 6900, "failure": None},
+                {"attempt": 3, "stage": "propose", "author": "astra", "elapsed_s": 84.0, "tokens": 7100, "failure": None},
+                {"attempt": 4, "stage": "propose", "author": "neon", "elapsed_s": 110.0, "tokens": None, "failure": "idle_timeout"},
+                {"attempt": 5, "stage": "propose", "author": "neon", "elapsed_s": 96.0, "tokens": 7600, "failure": None},
+                {"attempt": 5, "stage": "review", "author": "astra", "elapsed_s": 24.0, "tokens": 2400, "failure": None},
+                {"attempt": 6, "stage": "propose", "author": "astra", "elapsed_s": 102.0, "tokens": 8200, "failure": None},
+                {"attempt": 6, "stage": "review", "author": "neon", "elapsed_s": 26.0, "tokens": 2600, "failure": None},
+            ],
         }
+        snapshot["efficiency"] = efficiency_snapshot(snapshot["calls"], snapshot["trials"], False)
+        return snapshot
 
     def install(self, stack: ExitStack, handler_cls) -> None:
         fixture = self
@@ -1091,7 +1106,11 @@ class _HillClimbJourneyFixture:
                         elif action == "finish":
                             snap["status"] = "COMPLETED"
                             snap["reason"] = "owner_finish"
+                            from nestra_efficiency import efficiency_snapshot
                             snap["verified"] = True
+                            snap["calls"].append({"attempt": 0, "stage": "final", "author": "neon",
+                                                  "elapsed_s": 18.0, "tokens": 1900, "failure": None})
+                            snap["efficiency"] = efficiency_snapshot(snap["calls"], snap["trials"], True)
                             snap["holdout"] = 197.0
                             snap["holdout_baseline"] = 429.0
                             snap["active_author"] = None

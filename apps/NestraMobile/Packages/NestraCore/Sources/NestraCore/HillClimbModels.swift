@@ -97,6 +97,7 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
     public let guards: [String]
     public let sampling: ClimbSampling
     public let objectiveSha256: String
+    public let contextPolicy: String?
 
     enum CodingKeys: String, CodingKey {
         case profile, metric, unit, direction, target
@@ -106,6 +107,7 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         case wallS = "wall_s"
         case authors, guards, sampling
         case objectiveSha256 = "objective_sha256"
+        case contextPolicy = "context_policy"
     }
 
     public init(
@@ -121,7 +123,8 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         authors: [String] = [],
         guards: [String] = [],
         sampling: ClimbSampling = .fixedBaseline,
-        objectiveSha256: String
+        objectiveSha256: String,
+        contextPolicy: String? = nil
     ) {
         self.profile = profile
         self.metric = metric
@@ -136,6 +139,8 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         self.guards = guards
         self.sampling = sampling
         self.objectiveSha256 = objectiveSha256
+        let trimmedPolicy = contextPolicy?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.contextPolicy = trimmedPolicy?.isEmpty == false ? trimmedPolicy : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -157,6 +162,12 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
             .filter { !$0.isEmpty }
         sampling = (try? c.decodeIfPresent(ClimbSampling.self, forKey: .sampling)) ?? .fixedBaseline
         objectiveSha256 = try c.requiredClimbText(.objectiveSha256)
+        if let rawPolicy = try c.decodeIfPresent(String.self, forKey: .contextPolicy) {
+            let trimmed = rawPolicy.trimmingCharacters(in: .whitespacesAndNewlines)
+            contextPolicy = trimmed.isEmpty ? nil : trimmed
+        } else {
+            contextPolicy = nil
+        }
     }
 }
 
@@ -420,6 +431,224 @@ public struct ClimbAgentStats: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct ClimbCallRecord: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { "\(attempt)-\(stage)-\(author)-\(elapsedS)-\(failure ?? "ok")" }
+    public let stage: String
+    public let author: String
+    public let attempt: Int
+    public let elapsedS: Double
+    public let tokens: Int?
+    public let failure: String?
+    public let transport: String?
+    public let promptBytes: Int?
+    public let progress: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case stage, author, attempt, tokens, failure, transport, progress
+        case elapsedS = "elapsed_s"
+        case promptBytes = "prompt_bytes"
+    }
+
+    public init(
+        stage: String,
+        author: String,
+        attempt: Int,
+        elapsedS: Double,
+        tokens: Int? = nil,
+        failure: String? = nil,
+        transport: String? = nil,
+        promptBytes: Int? = nil,
+        progress: Int? = nil
+    ) {
+        self.stage = stage.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.attempt = max(0, attempt)
+        self.elapsedS = max(0, elapsedS.isFinite ? elapsedS : 0)
+        self.tokens = tokens.flatMap { $0 >= 0 ? $0 : nil }
+        let trimmedFailure = failure?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.failure = trimmedFailure?.isEmpty == false ? trimmedFailure : nil
+        let trimmedTransport = transport?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.transport = trimmedTransport?.isEmpty == false ? trimmedTransport : nil
+        self.promptBytes = promptBytes.flatMap { $0 >= 0 ? $0 : nil }
+        self.progress = progress.flatMap { $0 >= 0 ? $0 : nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage = (try c.decodeIfPresent(String.self, forKey: .stage) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        author = (try c.decodeIfPresent(String.self, forKey: .author) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        attempt = max(0, try c.decodeIfPresent(Int.self, forKey: .attempt) ?? 0)
+        elapsedS = max(0, try c.decodeOptionalFiniteDouble(.elapsedS) ?? 0)
+        tokens = (try c.decodeIfPresent(Int.self, forKey: .tokens)).flatMap { $0 >= 0 ? $0 : nil }
+        if let rawFailure = try c.decodeIfPresent(String.self, forKey: .failure) {
+            let trimmed = rawFailure.trimmingCharacters(in: .whitespacesAndNewlines)
+            failure = trimmed.isEmpty ? nil : trimmed
+        } else {
+            failure = nil
+        }
+        if let rawTransport = try c.decodeIfPresent(String.self, forKey: .transport) {
+            let trimmed = rawTransport.trimmingCharacters(in: .whitespacesAndNewlines)
+            transport = trimmed.isEmpty ? nil : trimmed
+        } else {
+            transport = nil
+        }
+        promptBytes = (try c.decodeIfPresent(Int.self, forKey: .promptBytes)).flatMap { $0 >= 0 ? $0 : nil }
+        progress = (try c.decodeIfPresent(Int.self, forKey: .progress)).flatMap { $0 >= 0 ? $0 : nil }
+    }
+}
+
+public struct ClimbEfficiencyRole: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { "\(role.lowercased())::\(author.lowercased())" }
+    public let role: String
+    public let author: String
+    public let calls: Int
+    public let reported: Int
+    public let tokens: Int?
+
+    public init(role: String, author: String, calls: Int, reported: Int, tokens: Int?) {
+        self.role = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.calls = max(0, calls)
+        self.reported = max(0, reported)
+        self.tokens = tokens.flatMap { $0 >= 0 ? $0 : nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.requiredClimbText(.role)
+        author = try c.requiredClimbText(.author)
+        calls = max(0, try c.decodeIfPresent(Int.self, forKey: .calls) ?? 0)
+        reported = max(0, try c.decodeIfPresent(Int.self, forKey: .reported) ?? 0)
+        tokens = (try c.decodeIfPresent(Int.self, forKey: .tokens)).flatMap { $0 >= 0 ? $0 : nil }
+    }
+
+    public var hasCompleteCoverage: Bool {
+        calls > 0 && reported >= calls && tokens != nil
+    }
+}
+
+public struct ClimbEfficiencyPoint: Codable, Hashable, Identifiable, Sendable {
+    public var id: Int { trial }
+    public let trial: Int
+    public let tokens: Int?
+    public let score: Double?
+    public let outcome: String
+    public let author: String
+
+    public init(trial: Int, tokens: Int?, score: Double?, outcome: String, author: String) {
+        self.trial = max(1, trial)
+        self.tokens = tokens.flatMap { $0 >= 0 ? $0 : nil }
+        self.score = score?.isFinite == true ? score : nil
+        self.outcome = outcome.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedTrial = try c.decode(Int.self, forKey: .trial)
+        guard decodedTrial >= 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .trial, in: c, debugDescription: "Trial must be >= 1")
+        }
+        trial = decodedTrial
+        tokens = (try c.decodeIfPresent(Int.self, forKey: .tokens)).flatMap { $0 >= 0 ? $0 : nil }
+        score = try c.decodeOptionalFiniteDouble(.score)
+        outcome = (try c.decodeIfPresent(String.self, forKey: .outcome) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        author = try c.requiredClimbText(.author)
+    }
+
+    public var parsedOutcome: ClimbTrialOutcome {
+        ClimbTrialOutcome(rawValue: outcome.lowercased()) ?? .noise
+    }
+}
+
+public struct ClimbEfficiency: Codable, Hashable, Sendable {
+    public let policy: String
+    public let calls: Int
+    public let reported: Int
+    public let tokens: Int?
+    public let knownTokens: Int
+    public let costUsd: Double?
+    public let tokensPerSuccess: Double?
+    public let verifiedSuccesses: Int
+    public let byRole: [ClimbEfficiencyRole]
+    public let points: [ClimbEfficiencyPoint]
+
+    enum CodingKeys: String, CodingKey {
+        case policy, calls, reported, tokens
+        case knownTokens = "known_tokens"
+        case costUsd = "cost_usd"
+        case tokensPerSuccess = "tokens_per_success"
+        case verifiedSuccesses = "verified_successes"
+        case byRole = "by_role"
+        case points
+    }
+
+    public init(
+        policy: String,
+        calls: Int,
+        reported: Int,
+        tokens: Int?,
+        knownTokens: Int,
+        costUsd: Double? = nil,
+        tokensPerSuccess: Double? = nil,
+        verifiedSuccesses: Int = 0,
+        byRole: [ClimbEfficiencyRole] = [],
+        points: [ClimbEfficiencyPoint] = []
+    ) {
+        self.policy = policy.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.calls = max(0, calls)
+        self.reported = max(0, reported)
+        self.tokens = tokens.flatMap { $0 >= 0 ? $0 : nil }
+        self.knownTokens = max(0, knownTokens)
+        self.costUsd = costUsd.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.tokensPerSuccess = tokensPerSuccess.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.verifiedSuccesses = max(0, verifiedSuccesses)
+        self.byRole = byRole
+        self.points = points.sorted { $0.trial < $1.trial }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        policy = (try c.decodeIfPresent(String.self, forKey: .policy) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        calls = max(0, try c.decodeIfPresent(Int.self, forKey: .calls) ?? 0)
+        reported = max(0, try c.decodeIfPresent(Int.self, forKey: .reported) ?? 0)
+        tokens = (try c.decodeIfPresent(Int.self, forKey: .tokens)).flatMap { $0 >= 0 ? $0 : nil }
+        knownTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .knownTokens) ?? 0)
+        costUsd = (try c.decodeOptionalFiniteDouble(.costUsd)).flatMap { $0 >= 0 ? $0 : nil }
+        tokensPerSuccess = (try c.decodeOptionalFiniteDouble(.tokensPerSuccess)).flatMap { $0 >= 0 ? $0 : nil }
+        verifiedSuccesses = max(0, try c.decodeIfPresent(Int.self, forKey: .verifiedSuccesses) ?? 0)
+        byRole = try c.decodeIfPresent([ClimbEfficiencyRole].self, forKey: .byRole) ?? []
+        points = (try c.decodeIfPresent([ClimbEfficiencyPoint].self, forKey: .points) ?? []).sorted { $0.trial < $1.trial }
+    }
+
+    public var missingTelemetryCalls: Int {
+        max(0, calls - reported)
+    }
+
+    public var telemetryCoverageFraction: Double? {
+        guard calls > 0 else { return nil }
+        return min(1.0, max(0.0, Double(reported) / Double(calls)))
+    }
+
+    public var hasCompleteTelemetry: Bool {
+        calls > 0 && reported >= calls && tokens != nil
+    }
+
+    public var hasMissingCoverage: Bool {
+        !hasCompleteTelemetry || points.contains { $0.tokens == nil }
+    }
+
+    /// Tokens per verified success may only be reported when telemetry is complete and at least one success is verified.
+    public var canReportTokensPerSuccess: Bool {
+        hasCompleteTelemetry && verifiedSuccesses > 0 && tokensPerSuccess != nil
+    }
+
+    /// Monetary cost may only be reported when telemetry is complete and billing data is present.
+    public var canReportCostUsd: Bool {
+        hasCompleteTelemetry && costUsd != nil
+    }
+}
+
 public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let objective: ClimbObjective
     public let seq: Int
@@ -436,14 +665,17 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let holdout: Double?
     public let trials: [ClimbTrial]
     public let agents: [ClimbAgentStats]
+    public let calls: [ClimbCallRecord]
     public let appPerformance: ClimbAppPerformance?
+    public let efficiency: ClimbEfficiency?
 
     enum CodingKeys: String, CodingKey {
         case objective, seq, status, reason, baseline, best
         case elapsedS = "elapsed_s"
         case activeAuthor = "active_author"
-        case verifying, verified, holdout, trials, agents, decision, pending
+        case verifying, verified, holdout, trials, agents, decision, pending, calls
         case appPerformance = "app_performance"
+        case efficiency
     }
 
     public init(
@@ -459,7 +691,9 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         holdout: Double? = nil,
         trials: [ClimbTrial] = [],
         agents: [ClimbAgentStats] = [],
-        appPerformance: ClimbAppPerformance? = nil
+        calls: [ClimbCallRecord] = [],
+        appPerformance: ClimbAppPerformance? = nil,
+        efficiency: ClimbEfficiency? = nil
     ) {
         self.objective = objective
         self.seq = max(0, seq)
@@ -477,7 +711,9 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         self.holdout = holdout?.isFinite == true ? holdout : nil
         self.trials = trials.sorted { $0.trial < $1.trial }
         self.agents = agents
+        self.calls = calls
         self.appPerformance = appPerformance
+        self.efficiency = efficiency
     }
 
     public init(from decoder: Decoder) throws {
@@ -506,7 +742,9 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         holdout = try c.decodeOptionalFiniteDouble(.holdout)
         trials = (try c.decodeIfPresent([ClimbTrial].self, forKey: .trials) ?? []).sorted { $0.trial < $1.trial }
         agents = try c.decodeIfPresent([ClimbAgentStats].self, forKey: .agents) ?? []
+        calls = (try? c.decodeIfPresent([ClimbCallRecord].self, forKey: .calls)) ?? []
         appPerformance = try? c.decodeIfPresent(ClimbAppPerformance.self, forKey: .appPerformance)
+        efficiency = try? c.decodeIfPresent(ClimbEfficiency.self, forKey: .efficiency)
     }
 
     public var normalizedStatus: String {

@@ -1,5 +1,9 @@
 # Nestra Mobile for iPhone and iPad
 
+## Agent quality and token use in 0.28.0 (31)
+
+Ask **Optymalizuj routing czatu do 98% przez 30 minut, zwięzły kontekst** in a selected project. Change the draft with **Pełny kontekst** or **Balanced context** before approval. The mission chart shows trial scores, token counts, and coverage by role. Missing measurements stay separate. See the [policy comparison guide](../../docs/efficiency.md) to compare matched tasks and inspect the evidence required for a savings claim.
+
 ## App performance in 0.27.0 (30)
 
 Ask **Przyspiesz otwieranie czatu do 25 ms przez 30 minut** in a selected Nestra project. Check the scenario, target, scope and budget before approval. Inspect the p50 and p95 measurements, phase times and source in the mission chart. The built-in chat profile measures the Mac's conversation processing. Startup and chart profiles require calibration on your project. [Measurement guide](../../docs/app-performance.md).

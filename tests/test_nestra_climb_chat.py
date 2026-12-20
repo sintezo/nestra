@@ -85,6 +85,7 @@ def _build_mock_climb_module(
         target: float | None = None,
         profile: str | None = None,
         max_trials: int = 8,
+        context_policy: str = "balanced",
     ) -> dict[str, Any]:
         calls["make_plan"].append(
             {
@@ -102,7 +103,7 @@ def _build_mock_climb_module(
         if profile in cal_set or ("__all__" in cal_set):
             raise ValueError("calibration_required")
         return real_make_plan(repo, project_id, project_uid, node_id, goal, wall_s=wall_s,
-                              target=target, profile=profile, max_trials=max_trials)
+                              target=target, profile=profile, max_trials=max_trials, context_policy=context_policy)
 
     real_make_plan = engine.make_plan
 
@@ -332,6 +333,16 @@ class TestClimbHostCompiler(unittest.TestCase):
         snap["agents"][0].update(valid=0, kept=0)
         self.assertNotIn("0/0", ncc.format_climb_status_reply(snap, polish=True, author="astra"))
 
+
+    def test_context_is_explicit_and_never_revises_approved_work(self):
+        spec = ncc.parse_climb_draft_request("Optymalizuj routing czatu do 98% przez 30 minut, zwięzły kontekst")
+        self.assertEqual(spec["context_policy"], "compact")
+        draft = {"plan": {"plan_kind": "hill_climb", "climb": spec}}
+        for text, mode in [("Pełny kontekst", "full"), ("Balanced context", "balanced"),
+                           ("Give them 10 minutes", "compact")]:
+            change = ncc.parse_climb_refinement(text, draft)
+            self.assertEqual((change["context_policy"], change["target"]), (mode, 98))
+        self.assertIsNone(ncc.parse_climb_refinement("Full context", dict(draft, approved=True)))
 
     def test_app_latency_scenarios(self):
         for text, profile, target in (
@@ -1060,6 +1071,20 @@ const minSnap = {json.dumps(min_snap)};
 const maxSnap = {json.dumps(max_snap)};
 const zeroSnap = {json.dumps(zero_snap)};
 const perf = {{scenario:'app_chat', source:'host_sandbox', p50_ms:4, p95_ms:7, samples:20, phases_ms:{{host:3}}}};
+const billing = {{ ...minSnap, efficiency: {{policy:"compact", calls:3, reported:2, known_tokens:330,
+    tokens:null, points:[{{trial:1,author:"neon",outcome:"kept",score:20,tokens:330}},
+    {{trial:2,author:"astra",outcome:"infra",score:null,tokens:null}}],
+    by_role:[{{author:"neon",role:"review",calls:1,reported:1,tokens:330}}]}} }};
+const costs = renderClimbEfficiency(billing, {{trial:2}});
+if (!costs.includes("Total unknown") || !costs.includes("No score") || !costs.includes("review")
+    || !costs.includes('data-climb-trial="1"') || costs.includes("NaN") || renderClimbEfficiency(minSnap,null)) throw Error(costs);
+// The global SVG stroke must not outline invisible hit targets or unselected points.
+if (costs.includes('r="10"')) throw Error("missing measurement drew a selection");
+billing.efficiency.points.push({{trial:3,author:"astra",outcome:"kept",score:25,tokens:120}});
+const scatter = renderClimbEfficiency(billing, {{trial:1}});
+if (scatter.split('class="climb-hit"').length !== 3 || scatter.split('r="10" stroke="currentColor"').length !== 2
+    || scatter.split('stroke="none"').length !== 3 || !scatter.includes('translate(324,132)')
+    || !scatter.includes('x="324" y="158"')) throw Error(scatter);
 const perfSnap = {{app_performance:perf, objective:{{target:25}}}};
 const bars = renderAppPerformance(perfSnap, null);
 if (!bars.includes("Mac sandbox") || !bars.includes("p95") || !bars.includes("No data")) throw Error(bars);

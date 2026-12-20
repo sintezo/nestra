@@ -72,7 +72,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.27.0"
+VERSION = "0.28.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -2939,6 +2939,57 @@ function buildClimbSvg(climb, state) {
   const dirLabel = direction === "min" ? "Lower is better." : "Higher is better.";
   return `<svg class="climb-chart" viewBox="0 0 ${W} 226" role="img" aria-label="Optimization trajectory in ${esc(unit || obj.metric || "units")}. ${dirLabel} Full values are in the table below.">${html}</svg>`;
 }
+function renderClimbEfficiency(climb, selected) {
+  const stats = climb.efficiency;
+  if (!stats || !Number.isInteger(stats.calls)) return "";
+  const number = n => Number.isFinite(n) ? n.toLocaleString("en-US", {maximumFractionDigits:2}) : "Unknown";
+  const complete = stats.calls > 0 && stats.reported === stats.calls && Number.isFinite(stats.tokens);
+  const unit = climb.objective?.unit || "";
+  const rows = (stats.points || []).filter(p => Number.isInteger(p.trial));
+  const measured = rows.filter(p => Number.isFinite(p.tokens) && Number.isFinite(p.score));
+  const tokenMax = Math.max(1, ...measured.map(p => p.tokens));
+  const scores = measured.map(p => p.score);
+  const bottom = Math.min(...scores), top = Math.max(...scores);
+  const description = p => [
+    "#" + p.trial, p.author, number(p.tokens) + " tokens",
+    Number.isFinite(p.score) ? fmtClimbMetric(p.score, unit) : "No score",
+    climbOutcomeLabel(p.outcome)
+  ].join(" · ");
+  const chart = measured.length ? `<svg class="climb-chart" viewBox="0 0 360 170" role="img"
+      aria-label="Score by trial token use. Select a trial below to inspect it.">
+    <path d="M64 18H324 M64 75H324 M64 132H324" stroke="currentColor" opacity=".18" />
+    <text x="50" y="${top === bottom ? 79 : 22}" text-anchor="end">${number(top)}</text>
+    ${top !== bottom ? `<text x="50" y="136" text-anchor="end">${number(bottom)}</text>` : ""}
+    <text x="64" y="158">0</text><text x="194" y="158" text-anchor="middle">Tokens</text>
+    <text x="324" y="158" text-anchor="end">${number(tokenMax)}</text>
+    ${measured.map(p => {
+      const x = 64 + p.tokens / tokenMax * 260;
+      const y = top === bottom ? 75 : 132 - (p.score - bottom) / (top - bottom) * 114;
+      return `<g transform="translate(${x},${y})" data-climb-trial="${p.trial}" stroke="none" style="cursor:pointer" fill="${climbAuthorColor(p.author)}">
+        <title>${esc(description(p))}</title>
+        ${p.trial === selected?.trial ? '<circle r="10" stroke="currentColor" fill="none"/>' : ""}
+        ${p.author === "neon" ? '<path d="M0 -7L7 0L0 7L-7 0Z"/>' : '<circle r="5"/>'}
+        <circle class="climb-hit" r="11"/>
+      </g>`;
+    }).join("")}
+  </svg>` : '<p class="meta">No trials with both a score and a token count.</p>';
+  const buttons = rows.map(p => `<button type="button" data-climb-trial="${p.trial}" aria-pressed="${p.trial === selected?.trial}" aria-label="${esc(description(p))}">${climbAuthorGlyph(p.author)} #${p.trial} · ${number(p.tokens)}</button>`).join("");
+  const roles = (stats.by_role || []).map(r => `<div class="climb-head"><span>${esc(r.author)} · ${esc(r.role)}</span><span>${number(r.tokens)} tokens · ${number(r.reported)}/${number(r.calls)} calls reported</span></div>`).join("");
+  const point = rows.find(p => p.trial === selected?.trial);
+  return `<section class="climb-detail" aria-label="Token use">
+    <h4>Token use · ${esc(stats.policy)} context</h4>
+    <p>${number(stats.reported)}/${number(stats.calls)} calls reported · ${complete ? number(stats.tokens) + " total tokens" : number(stats.known_tokens) + " known tokens · Total unknown"}</p>
+    <p class="meta">Tokens per verified success · ${complete && stats.verified_successes > 0 && climb.verified ? number(stats.tokens_per_success) : "Unknown"} · Cost ${Number.isFinite(stats.cost_usd) ? "$" + stats.cost_usd.toFixed(4) : "unknown"}</p>
+    <strong>${esc(climb.objective?.metric || "Score")} ${esc(unit)} by trial token use</strong>
+    ${chart}
+    <div class="climb-tags">${buttons}</div>
+    ${point ? `<p>${esc(description(point))}</p>` : ""}
+    <p class="meta">Trials missing a score or token count stay off the plot. Totals include reviews and failed calls.</p>
+    ${roles}
+    <p class="meta">Roles have different costs. A single run cannot establish savings.</p>
+  </section>`;
+}
+
 function renderAppPerformance(climb, trial) {
   const best = climb.app_performance;
   if (!best) return "";
@@ -3154,6 +3205,7 @@ function renderClimbSection() {
     </div>
     ${inspectorHtml}
     ${renderAppPerformance(climb, selTrial)}
+    ${renderClimbEfficiency(climb, selTrial)}
     <h4>Agent contributions</h4>
     <small class="meta" style="display:block">Total kept gain in this mission (order and task difficulty influence attribution; no global winner).</small>
     ${agentsHtml}
@@ -6997,6 +7049,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--runs-root", default="", help="Runs root for staged observation import (default: ~/.nestra/runs).")
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
     sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
     # Delegate core Autopilot commands seamlessly
     for name in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
@@ -7014,6 +7067,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "efficiency":
+        import nestra_efficiency
+        return nestra_efficiency.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "app-perf":
         import nestra_app_perf
         return nestra_app_perf.main(raw_argv[1:])

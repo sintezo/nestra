@@ -188,6 +188,18 @@ def _clamp_int(val: int, low: int, high: int) -> int:
     return max(low, min(high, val))
 
 
+def _context_policy(text):
+    """Match a context instruction, never infer a policy from the metric or project name."""
+    for policy, adjectives in (
+        ("compact", r"compact|short|kr[oó]tki|zwi[eę]z[lł]y|oszcz[eę]dny|kompaktowy"),
+        ("full", r"full|pe[lł]ny"),
+        ("balanced", r"balanced|zr[oó]wnowa[zż]ony|standardowy"),
+    ):
+        if re.search(rf"\b(?:(?:{adjectives}) (?:context|kontekst)|(?:context(?: policy)?|kontekst)[: ]+{policy})\b", text, re.I):
+            return policy
+    return None
+
+
 def extract_climb_params(text: str) -> dict[str, Any]:
     """Deterministically extract optional climb parameters (wall_s, target, profile, max_trials) from PL/EN text."""
     raw = (text or "").strip()
@@ -271,6 +283,7 @@ def extract_climb_params(text: str) -> dict[str, Any]:
         "profile": profile,
         "max_trials": max_trials,
         "target_unit": target_unit,
+        "context_policy": _context_policy(raw),
     }
 
 
@@ -311,6 +324,7 @@ def parse_climb_draft_request(text: str, *, intent: str | None = None) -> dict[s
         "target": params["target"],
         "profile": params["profile"],
         "max_trials": params["max_trials"] if params["max_trials"] is not None else _DEFAULT_MAX_TRIALS,
+        "context_policy": params["context_policy"] or "balanced",
         "is_refinement": False,
     }
 
@@ -336,9 +350,9 @@ def parse_climb_refinement(text: str, prev_draft: dict[str, Any] | None) -> dict
 
     params = extract_climb_params(raw)
     changed_any = any(params[k] is not None for k in ("wall_s", "target", "profile", "max_trials"))
-    if not changed_any:
+    if not changed_any and not params["context_policy"]:
         return None
-    if not _REFINEMENT_MARKER_RE.search(raw):
+    if not params["context_policy"] and not _REFINEMENT_MARKER_RE.search(raw):
         return None
 
     changed_profile = params["profile"] is not None and params["profile"] != prev_climb.get("profile")
@@ -351,6 +365,7 @@ def parse_climb_refinement(text: str, prev_draft: dict[str, Any] | None) -> dict
         "target": params["target"] if params["target"] is not None else (None if changed_profile else prev_climb.get("target")),
         "profile": params["profile"] if params["profile"] is not None else prev_climb.get("profile"),
         "max_trials": params["max_trials"] if params["max_trials"] is not None else int(prev_trials),
+        "context_policy": params["context_policy"] or prev_climb.get("context_policy", "balanced"),
         "is_refinement": True,
     }
 
@@ -671,6 +686,12 @@ def format_climb_draft_reply(
                 else "This plan requires Mac review before launching from mobile."
             ),
         ]
+    policy = climb.get("context_policy", "balanced")
+    if polish:
+        name = {"balanced": "zrównoważony", "compact": "zwięzły", "full": "pełny"}.get(policy, policy)
+        lines.insert(-1, f"Kontekst autora · {name}. Niezależna recenzja pozostaje obowiązkowa.")
+    else:
+        lines.insert(-1, f"Proposal context · {policy}. Independent review stays mandatory.")
     return "\n".join(lines)
 
 
@@ -827,6 +848,16 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    usage = snapshot.get("efficiency")
+    if usage and usage["calls"]:
+        coverage = f"{usage['reported']}/{usage['calls']}"
+        total = usage["tokens"]
+        if total is None:
+            lines.append(f"Brak pełnego kosztu. Dane o tokenach dla {coverage} wywołań." if polish else
+                         f"Total unknown. Token counts for {coverage} calls.")
+        else:
+            lines.append(f"Zużycie tokenów · {total} ({coverage} wywołań)" if polish else
+                         f"Tokens used · {total} ({coverage} calls)")
     perf = snapshot.get("app_performance")
     if perf:
         label = "Czas odpowiedzi" if polish else "Response time"

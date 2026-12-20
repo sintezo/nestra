@@ -779,8 +779,9 @@ final class NestraMobileJourneyTests: XCTestCase {
         let approveLaunch = app.buttons["plan-approve-launch-button"]
         let agreement = app.descendants(matching: .any)["climb-agreement-card"]
         XCTAssertTrue(agreement.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.descendants(matching: .any)["climb-context-policy-row"].exists)
         try capture("agreement", "Przegląd optymalizacji", "Tap Sprawdź i uruchom",
-                    "Present immutable objective contract, guards, and bounds", showing: agreement)
+                    "Present immutable objective contract, context policy, guards, and bounds", showing: agreement)
 
         tapReachable(approveLaunch)
 
@@ -830,6 +831,17 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("app_performance", "Mission · Wykres", "Inspect app performance p50/p95 and phases",
                     "Show native PL p50/p95 metrics, phase breakdown, memory/hitches, guards, and Mac sandbox and unverified device status",
                     showing: appPerfCard)
+
+        // Verify 0.28 quality vs token cost chart, missing telemetry coverage, no savings claims, and role breakdown.
+        let efficiencyCard = app.descendants(matching: .any)["climb-efficiency-card"]
+        ensureVisible(efficiencyCard)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-efficiency-coverage-notice"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-efficiency-chart"].exists)
+        let efficiencyRoles = app.descendants(matching: .any)["climb-efficiency-roles"]
+        ensureVisible(efficiencyRoles)
+        try capture("efficiency_chart", "Mission · Wykres", "Inspect quality vs token cost and role breakdown",
+                    "Show PL quality vs token cost scatter chart, missing coverage notice without savings claims, and role breakdown",
+                    showing: efficiencyRoles)
 
         let agentsCard = app.descendants(matching: .any)["climb-agents-card"]
         ensureVisible(agentsCard)

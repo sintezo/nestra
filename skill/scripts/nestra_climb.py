@@ -66,10 +66,10 @@ def _load_profile(repo, name):
 
 
 def make_plan(repo: Path, project_id: str, project_uid: str, node_id: str, goal: str, *,
-              wall_s=1800, target=None, profile=None, max_trials=8, authors=AUTHORS):
+              wall_s=1800, target=None, profile=None, max_trials=8, authors=AUTHORS, context_policy="balanced"):
     source = _load_profile(repo, profile)
     spec = {key: source[key] for key in PROFILE}
-    spec.update(project_id=project_id, project_uid=project_uid, node_id=node_id,
+    spec.update(context_policy=context_policy, project_id=project_id, project_uid=project_uid, node_id=node_id,
                 base_sha=nr._git_head(repo, read_only=True), target=source["target"] if target is None else target,
                 min_delta=source["min_delta"], authors=list(authors), wall_s=wall_s,
                 patience=3, max_trials=max_trials, reserve_s=min(300, max(10, wall_s // 5)),
@@ -93,8 +93,9 @@ def validate(plan):
     """No executable commands in the metric contract. Profile IDs are resolved locally again at launch."""
     spec = plan.get("climb")
     _require(plan.get("plan_kind") == "hill_climb" and plan.get("schema_version") == "0.7")
-    _require(isinstance(spec, dict) and set(spec) == set(PROFILE + PUBLIC + (
+    _require(isinstance(spec, dict) and set(spec) - {"context_policy"} == set(PROFILE + PUBLIC + (
         "project_id", "project_uid", "node_id", "base_sha", "noise_floor", "pairs")))
+    _require(spec.get("context_policy", "balanced") in ("compact", "balanced", "full"))
     _require(spec["objective_sha256"] == _spec_hash(spec))
     for k in ("project_id", "project_uid", "node_id", "profile", "metric"):
         _require(isinstance(spec[k], str) and re.fullmatch(r"[\w.:-]{1,128}", spec[k]))
@@ -285,6 +286,8 @@ def _fold(approval, entries):
     calls = [{k: entry[k] for k in ("attempt", "stage", "author", "transport", "prompt_bytes",
                                     "elapsed_s", "progress", "tokens", "failure")}
              for entry in entries if entry["event"] == "CLIMB_CALL"]
+    for call, entry in zip(calls, (e for e in entries if e["event"] == "CLIMB_CALL")):
+        call.update(_accounting_fields(entry, call["tokens"]))
     last_failure = next((c["failure"] for c in reversed(calls) if c["failure"]), None)
     degraded = any(t["outcome"] in ("infra", "interrupted") for t in trials)
     view = dict(calls=calls, last_failure=last_failure, degraded=degraded, objective={k: spec[k] for k in PUBLIC}, seq=len(entries), status=status,
@@ -295,6 +298,10 @@ def _fold(approval, entries):
                 final_reviewer=final_review.get("reviewer"),
                 verifying=bool(status == "IN_PROGRESS" and _last(entries, "CLIMB_SEARCH_STOP")),
                 updated_at=entries[-1]["ts"] if entries else None)
+    from nestra_efficiency import efficiency_snapshot
+    policy = spec.get("context_policy", "balanced")
+    view["objective"]["context_policy"] = policy
+    view["efficiency"] = efficiency_snapshot(calls, trials, view["verified"], policy)
     if perf:
         view["app_performance"] = perf
         view["app_baseline"] = _app_sample(base_entry.get("app_performance"), baseline)
@@ -468,16 +475,20 @@ def preflight(repo, plan):
     guard = ns.RedactionGuard()
     files = _sources(repo, spec["base_sha"], spec)
     sources = {path: guard.scrub_text(text) for path, text in files.items()}
-    payload, mode, _ = _proposal_payload(sources, guard.scrub_text(plan["goal"]))
+    payload, mode, _ = _proposal_payload(sources, guard.scrub_text(plan["goal"]), spec.get("context_policy", "balanced"))
     return dict(transport=mode, context_bytes=len(payload.encode()), files=len(files),
                 base_sha=spec["base_sha"], evaluator_sha256=spec["evaluator_sha256"])
 
 
-def _proposal_payload(sources, goal):
+def _proposal_payload(sources, goal, policy="balanced"):
+    # These are initial context sizes, never execution or progress deadlines.
+    limit = {"balanced": 64 * 1024, "compact": 16 * 1024, "full": 512 * 1024}[policy]
     payload = json.dumps(sources, ensure_ascii=False)
-    if len(payload.encode()) <= 64 * 1024:
+    if len(payload.encode()) <= limit:
         return payload, "inline", "Scoped files (JSON path to content)"
-    excerpts = _proposal_context(sources, goal)
+    if policy == "full":
+        return "", "workspace", "Use native read-only file tools on the complete scoped workspace."
+    excerpts = _proposal_context(sources, goal, limit)
     if excerpts == "[]":
         return "", "workspace", "Use native read-only file tools on the scoped workspace."
     return excerpts, "excerpts", ("Selected excerpts only [path, first line, exact source]. "
@@ -582,6 +593,33 @@ class _CancelFlag:
             except (OSError, ValueError, RuntimeError):
                 return True
         return self.run.pending() in ("pause", "cancel") or (not self.run.final and self.run.pending() == "finish")
+
+
+def _accounting_fields(record, tokens):
+    # Only propagate numeric fields from the trusted bridge. Older ledgers have a total only.
+    counts = {key: record.get(key) for key in ("input_tokens", "output_tokens")}
+    if not all(type(n) is int and 0 <= n < 10**12 for n in counts.values()) or sum(counts.values()) != tokens:
+        return {}
+    for key in ("cached_tokens", "reasoning_tokens"):
+        n = record.get(key)
+        if type(n) is int and 0 <= n < 10**12:
+            counts[key] = n
+    if _number(record.get("cost_usd")) and record["cost_usd"] >= 0:
+        counts["cost_usd"] = record["cost_usd"]
+    return counts
+
+
+def _accounting(result, author, tokens):
+    if tokens is None:
+        return {}
+    prefix = result.stdout.partition(f"\n=== {author.upper()} RESPONSE ===")[0]
+    rows = re.findall(r"^\[" + re.escape(author.title()) + r"\] accounting=(\{[^\n]{1,400}\})$", prefix, re.M)
+    if len(rows) == 1:
+        try:
+            return _accounting_fields(json.loads(rows[0]), tokens)
+        except (ValueError, RecursionError):
+            pass
+    return {}
 
 
 def _usage(result, author):
@@ -689,7 +727,8 @@ class _Run:
             inline = False
             transport = "workspace"
             if override is None and not review:
-                payload, transport, title = _proposal_payload(sources, guard.scrub_text(self.plan["goal"]))
+                payload, transport, title = _proposal_payload(sources, guard.scrub_text(self.plan["goal"]),
+                                                              self.spec.get("context_policy", "balanced"))
                 inline = transport == "inline"
                 access = ("Do not call any tools or shell. Answer directly from the supplied source. "
                           if payload else "Never invoke the shell or external services. ")
@@ -751,7 +790,7 @@ class _Run:
         self.log("CLIMB_CALL", attempt=trial, author=author, stage=env["NESTRA_CLIMB_STAGE"],
                  transport=transport, prompt_bytes=len(prompt.encode()), elapsed_s=result.elapsed_s,
                  progress=result.telemetry["credited_progress_events"], failure=failure,
-                 tokens=usage_count,
+                 tokens=usage_count, **_accounting(result, author, usage_count),
                  **({"measurement": measurement} if measurement and failure == "review_veto" else {}))
         # A session ending at the search deadline cannot downgrade a hard stop
         # to a budget stop, which would otherwise start final verification.
@@ -1119,6 +1158,16 @@ def digest_parts(view):
         if data:
             lines.append(f"{label} · {data['scenario']} ({data['source']}) · p50 {data['p50_ms']:g} ms · "
                          f"p95 {data['p95_ms']:g} ms · n={data['samples']}")
+    if view.get("efficiency"):
+        stats = view["efficiency"]
+        total = stats["tokens"] if stats["tokens"] is not None else "unknown"
+        ratio = stats["tokens_per_success"] if stats["tokens_per_success"] is not None else "unverified"
+        lines.extend(["", "### Quality and token use",
+                      f"Proposal context {stats['policy']} · {stats['reported']}/{stats['calls']} calls reported · "
+                      f"total tokens {total} · tokens per verified success {ratio}"])
+        for role in stats["by_role"]:
+            lines.append(f"- {role['author']} / {role['role']} · {role['reported']}/{role['calls']} reported · "
+                         f"{role['tokens'] if role['tokens'] is not None else 'unknown'} tokens")
     if view.get("calls"):
         lines.extend(["", "### Provider calls", *call_lines(view)])
     low, high = min(numbers), max(numbers)
