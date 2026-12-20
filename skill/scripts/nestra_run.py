@@ -1246,6 +1246,20 @@ def _load_challenge_feedback_from_evidence(evidence: dict[str, Any], state_dir: 
     return ""
 
 
+def _architect_check_failed(entries, mid):
+    """A fallback is a technical alternative, never a response to a host failure."""
+    for entry in reversed(entries):
+        if entry.get("milestone") != mid or entry["event"] not in (
+                "VERIFY_FAIL", "VERIFY_PASS", "CHALLENGE_FAIL", "WORKER_QUOTA", "TIMEOUT"):
+            continue
+        evidence = entry.get("evidence") or {}
+        return (entry["event"] == "VERIFY_FAIL" and not evidence.get("timed_out")
+                and not evidence.get("interrupted") and any(
+                    r.get("ok") is False and not r.get("launch_error") and not r.get("timed_out")
+                    and not r.get("interrupted") for r in evidence.get("results", [])))
+    return False
+
+
 def _apply_verification_failure(entry, scores, challenge_history, errors):
     """Update recovery and ordinary failures identically in the live loop and on replay."""
     mid = entry["milestone"]
@@ -1830,7 +1844,18 @@ def _run_verification_checks(
     insufficient_start_budget = False
     interrupted = False
 
+    # Share an invocation only inside this ARCHITECT pass. Preserve each signed
+    # binding, including its own failure, without charging time twice.
+    commands = {}
     for key, argv in checks_to_run:
+        criterion = criteria_by_id.get(key.partition(":")[2], {}) if key.startswith("criterion:") else {}
+        identity = (tuple(argv), bool(criterion.get("behavioral")))
+        if "architect" in plan and identity in commands:
+            first = commands[identity]
+            results.append(dict(first, key=key, shared_with=first["key"], elapsed_s=0.0))
+            passed += int(first["ok"])
+            failed += int(not first["ok"])
+            continue
         left = min(remaining_wall_s - (time.monotonic() - t0), _deadline_left(deadline_ts))
         if left <= _CHECK_START_MARGIN_S:
             timed_out = True
@@ -1873,6 +1898,7 @@ def _run_verification_checks(
                 "error": lerr or beh_err or ((stderr or stdout).strip()[-400:] if not ok else ""),
             }
         )
+        commands[identity] = results[-1]
         if check_timeout:
             timed_out = True
             break
@@ -1884,6 +1910,7 @@ def _run_verification_checks(
         "ok": failed == 0 and not timed_out and not interrupted,
         "passed_checks": passed,
         "total_checks": len(checks_to_run),
+        **({"distinct_commands": len(commands)} if "architect" in plan else {}),
         "current_ms_checks": current_ms_checks,
         "elapsed_s": round(time.monotonic() - t0, 3),
         "timed_out": timed_out,
@@ -2579,6 +2606,39 @@ def _challenge_verdict(
     }, default_status="PASS")
 
 
+def _architect_tree(wt: Path) -> str:
+    """Snapshot exactly what git add -A would commit, without touching the live index."""
+    with tempfile.TemporaryDirectory(prefix="nestra-tree-") as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        def run(*argv):
+            return subprocess.run(["git", *argv], cwd=wt, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        run("read-tree", "HEAD")
+        run("add", "-A")
+        return run("write-tree")
+
+
+def _architect_recovery(wt, run_id, parent, mid, attempt, entries):
+    head = _git_head(wt, read_only=True)
+    if head == parent:
+        return True
+    if not mid or not attempt or _git_status_porcelain(wt, read_only=True).strip():
+        return False
+    # A worker knows the trailer values too. Bind recovery to the host's
+    # durable post-review intent, emitted before the commit, never to trailers alone.
+    intent = next((e for e in reversed(entries) if e["event"] in
+                   ("START", "ARCHITECT_COMMIT_INTENT") and e.get("milestone") == mid), None)
+    if (not intent or intent["event"] != "ARCHITECT_COMMIT_INTENT"
+            or intent["attempt"] != attempt or intent["head"] != parent
+            or (intent.get("evidence") or {}).get("candidate_tree") != _git_tree(wt)):
+        return False
+    body = _git(wt, ["log", "-1", "--format=%B"], read_only=True).stdout
+    return (_git(wt, ["log", "-1", "--format=%P"], read_only=True).stdout.strip() == parent
+            and _TRAILER_RUN_RE.findall(body) == [run_id]
+            and _TRAILER_MS_RE.findall(body) == [mid]
+            and _TRAILER_ATT_RE.findall(body) == [str(attempt)])
+
+
 def _head_has_exact_milestone_trailer(wt: Path, run_id: str, ms_id: str) -> bool:
     head_body = _git(wt, ["log", "-1", "--format=%B"]).stdout
     m_run = _TRAILER_RUN_RE.search(head_body)
@@ -2670,7 +2730,10 @@ def _build_worker_prompt(
         else ""
     )
     replan_rule = (
-        "3. This is a frozen ARCHITECT project. Edit only the listed scope. Do not change the plan. "
+        "3. Only the host writes Git. Leave all new and changed files in the worktree. "
+        "Do NOT stage, commit, amend, reset, switch branches or edit Git metadata, even if "
+        "the task mentions a commit. The host verifies, reviews and commits each task.\n"
+        "4. This is a frozen ARCHITECT project. Edit only the listed scope. Do not change the plan. "
         f"If a decision is invalidated or scope insufficient, write a JSON object with invalidated "
         f"and reason to {replan_out_path} and stop for fresh approval.\n"
         if "architect" in plan else
@@ -3464,11 +3527,15 @@ def execute_run(
 
             def verify(worktree: Path, current: dict[str, Any] | None) -> dict[str, Any]:
                 nonlocal wall_used_s
+                tree = _architect_tree(worktree) if project_tasks else None
                 result = _run_verification_checks(
                     wt=worktree, plan=plan, milestones=milestones, done_ids=set(done_milestones),
                     current_ms=current, include_all_criteria=current is None, interrupt_flag=interrupt_flag,
                     remaining_wall_s=remaining_wall(), deadline_ts=deadline_ts,
                 )
+                if project_tasks:
+                    result["candidate_tree"] = tree
+                    result["changed_tree"] = _architect_tree(worktree) != tree
                 wall_used_s = round(wall_used_s + result["elapsed_s"], 3)
                 return result
 
@@ -3596,6 +3663,25 @@ def execute_run(
                     }
                 return None
 
+            def project_block(task, reason, elapsed=0.0):
+                record("BLOCKED", milestone=task, attempt=attempts_by_ms.get(task, 0),
+                       elapsed_s=elapsed, note=reason)
+                return EXIT_BLOCKED, dict(status="BLOCKED", run_id=run_id, milestone=task,
+                                          reason=reason, human_summary=reason)
+
+            def project_changed(parent, tree=None):
+                return project_tasks and (
+                    _git_current_branch(wt, read_only=True) != approval["branch"]
+                    or _git_head(wt, read_only=True) != parent
+                    or (tree is not None and _architect_tree(wt) != tree))
+
+            ownership = "architect_unexpected_commit: preserve changes and inspect Git history before resuming"
+            changed = "architect_candidate_changed: review the changed worktree before resuming"
+            if project_tasks:
+                pending = next((m["id"] for m in milestones if m["id"] not in done_milestones), None)
+                if not _architect_recovery(wt, run_id, last_done_sha, pending, attempts_by_ms.get(pending), entries):
+                    return project_block(pending, ownership)
+
             # Reconcile existing trailer commits using CLEAN commit checkout + full CHALLENGE gate!
             for m in milestones:
                 mid = m["id"]
@@ -3634,6 +3720,8 @@ def execute_run(
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": c_scope}
 
                     v = verify(clean_wt, m)
+                    if v.get("changed_tree") or project_changed(latest_sha):
+                        return project_block(mid, changed, v["elapsed_s"])
                     if v["interrupted"]:
                         record("INTERRUPTED", milestone=mid, elapsed_s=v["elapsed_s"], evidence=v, note="SIGINT during trailer reconcile")
                         return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
@@ -3641,6 +3729,8 @@ def execute_run(
                         return time_stop("Run time limit reached during verification", mid, att_num, v)
                     if not v["ok"]:
                         record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=v["elapsed_s"], evidence=v, note="Trailer commit failed clean verification")
+                        if project_tasks:
+                            return project_block(mid, "architect_recovery_failed")
                         continue
 
                     # Persist verification duration IMMEDIATELY so it is never lost if CHALLENGE blocks/fails!
@@ -3671,8 +3761,13 @@ def execute_run(
                                     "human_summary": f"BLOCKED on {mid}: {ch_rec['reason']}",
                                 }
                             record("CHALLENGE_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=ch_rec["elapsed_s"], evidence=ch_rec, note=ch_rec["reason"])
+                            if project_tasks:
+                                return project_block(mid, "architect_recovery_failed")
                             continue
 
+                    if project_tasks and (project_changed(latest_sha, v["candidate_tree"])
+                                          or _architect_tree(clean_wt) != v["candidate_tree"]):
+                        return project_block(mid, changed)
                     red_block = enforce_base_red(m, last_done_sha)
                     if red_block is not None:
                         return red_block
@@ -3696,6 +3791,7 @@ def execute_run(
                     done_milestones[mid] = {"commit_sha": latest_sha, "attempt": att_num, "evidence": v, "base_red": base_red_by_ms.get(mid)}
                     last_done_sha = latest_sha
 
+            project_parent = last_done_sha
             # Main milestone loop
             idx = 0
             while idx < len(milestones):
@@ -3717,6 +3813,8 @@ def execute_run(
                 # Baseline for diff-risk & scope checks is ALWAYS the last completed milestone SHA (never reset by failed attempts!)
                 task_scope = project_tasks[mid]["scope"] if project_tasks else allowed_scope
                 ms_base_sha = last_done_sha
+                if project_changed(project_parent):
+                    return project_block(mid, ownership)
                 red_block = enforce_base_red(ms, ms_base_sha)
                 if red_block is not None:
                     return red_block
@@ -3795,6 +3893,8 @@ def execute_run(
                         return time_stop("wall_s exhausted before recovery verify", mid)
 
                     v_rec = verify(wt, ms)
+                    if v_rec.get("changed_tree") or project_changed(project_parent):
+                        return project_block(mid, changed, v_rec["elapsed_s"])
                     if v_rec["interrupted"]:
                         record("INTERRUPTED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note="SIGINT during recovery verify")
                         return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
@@ -3860,10 +3960,20 @@ def execute_run(
                         if rec_can_commit:
                             if _deadline_left(deadline_ts) <= 0:
                                 return time_stop("deadline_utc reached before recovery commit", mid, att_num)
+                            if project_tasks and project_changed(project_parent, v_rec["candidate_tree"]):
+                                return project_block(mid, changed)
+                            if project_tasks:
+                                record("ARCHITECT_COMMIT_INTENT", milestone=mid, attempt=att_num,
+                                       evidence={"candidate_tree": v_rec["candidate_tree"]})
                             prev_head = _git_head(wt, read_only=True)
                             try:
                                 csha, created_commit = _commit_milestone(wt, run_id, ms, att_num, base_sha=ms_base_sha)
+                                if project_tasks and (_git_tree(wt) != v_rec["candidate_tree"]
+                                                      or project_changed(csha, v_rec["candidate_tree"])):
+                                    return project_block(mid, changed)
                             except EmptyMilestoneCommitError as exc:
+                                if project_tasks:
+                                    return project_block(mid, str(exc))
                                 record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=0.0, evidence={"passed_checks": 0, "error": str(exc)}, note=str(exc))
                                 last_error_by_ms[mid] = str(exc)
                                 rec_can_commit = False
@@ -3875,7 +3985,7 @@ def execute_run(
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
                                     return time_stop("Run time limit reached during clean verification", mid, att_num, v_clean)
-                                if not v_clean["ok"]:
+                                if not v_clean["ok"] or v_clean.get("changed_tree"):
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
                                     record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=v_clean["elapsed_s"], evidence=v_clean, note="commit_missing_gitignored_artifact")
@@ -3901,6 +4011,7 @@ def execute_run(
                                 )
                                 done_milestones[mid] = {"commit_sha": csha, "attempt": att_num, "base_red": base_red_by_ms.get(mid)}
                                 last_done_sha = csha
+                                project_parent = csha
                                 idx += 1
                                 continue
                     else:
@@ -3924,7 +4035,7 @@ def execute_run(
                     }
 
                 # A verification failure can only select the pre-reviewed alternative.
-                if (project_tasks and passed_history_by_ms.get(mid) and len(st["revisions"]) < 3
+                if (project_tasks and _architect_check_failed(entries, mid) and len(st["revisions"]) < 3
                         and not any(r["task"] == mid for r in st["revisions"])):
                     rp = arch.revision(plan, milestones, mid, len(st["revisions"]) + 1)
                     record("REPLAN", milestone=mid, replan=rp, note="Switch to approved fallback")
@@ -4073,6 +4184,9 @@ def execute_run(
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
+                    if project_changed(project_parent):
+                        return project_block(mid, ownership, w_dur)
+
                     # Worker launched and ran without launch_err/SIGINT -> mark pending owner decision durably consumed!
                     if mid in unconsumed_answers_by_ms and not timeout_kind and rc == 0:
                         record("DECISION_CONSUMED", milestone=mid, attempt=attempt_num, note="Worker completed after consuming committed owner decision")
@@ -4187,6 +4301,8 @@ def execute_run(
                         if mid in unconsumed_answers_by_ms:
                             continue
                         v_after_to = verify(wt, ms)
+                        if v_after_to.get("changed_tree") or project_changed(project_parent):
+                            return project_block(mid, changed, v_after_to["elapsed_s"])
                         if v_after_to["interrupted"]:
                             record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note="SIGINT during post-timeout verify")
                             return EXIT_INTERRUPTED, {"status": "INTERRUPTED", "run_id": run_id, "milestone": mid}
@@ -4248,6 +4364,8 @@ def execute_run(
                             return time_stop("wall_s exhausted before verify", mid, attempt_num)
 
                         verify_res = verify(wt, ms)
+                        if verify_res.get("changed_tree") or project_changed(project_parent):
+                            return project_block(mid, changed, verify_res["elapsed_s"])
 
                     if verify_res["interrupted"]:
                         record("INTERRUPTED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note="SIGINT during verify")
@@ -4323,6 +4441,8 @@ def execute_run(
                         note=f"All {verify_res['passed_checks']}/{verify_res['total_checks']} checks passed",
                     )
 
+                    if project_tasks and verify_res["candidate_tree"] == _commit_tree_sha(wt, ms_base_sha):
+                        return project_block(mid, "architect_no_changes")
                     # Independent CHALLENGE gate when risk comes from plan OR actual diff (from ms_base_sha!)
                     diff_risks = _detect_diff_risks(wt, ms_base_sha)
                     all_risks = sorted(set(ms.get("risk", [])) | set(diff_risks))
@@ -4361,10 +4481,20 @@ def execute_run(
                     # Commit verified milestone with Nestra trailers and verify clean committed snapshot if ignored files exist
                     if _deadline_left(deadline_ts) <= 0:
                         return time_stop("deadline_utc reached before commit", mid, attempt_num)
+                    if project_tasks and project_changed(project_parent, verify_res["candidate_tree"]):
+                        return project_block(mid, changed)
+                    if project_tasks:
+                        record("ARCHITECT_COMMIT_INTENT", milestone=mid, attempt=attempt_num,
+                               evidence={"candidate_tree": verify_res["candidate_tree"]})
                     prev_head = _git_head(wt, read_only=True)
                     try:
                         commit_sha, created_commit = _commit_milestone(wt, run_id, ms, attempt_num, base_sha=ms_base_sha)
+                        if project_tasks and (_git_tree(wt) != verify_res["candidate_tree"]
+                                              or project_changed(commit_sha, verify_res["candidate_tree"])):
+                            return project_block(mid, changed)
                     except EmptyMilestoneCommitError as exc:
+                        if project_tasks:
+                            return project_block(mid, str(exc))
                         msg = str(exc)
                         record("VERIFY_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=0.0, evidence={"passed_checks": 0, "error": msg}, note=msg)
                         last_error_by_ms[mid] = msg
@@ -4384,7 +4514,7 @@ def execute_run(
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
                             return time_stop("Run time limit reached during clean verification", mid, attempt_num, v_clean)
-                        if not v_clean["ok"]:
+                        if not v_clean["ok"] or v_clean.get("changed_tree"):
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
                             msg = "commit_missing_gitignored_artifact: committed tree failed verification without ignored local files"
@@ -4413,6 +4543,7 @@ def execute_run(
                     )
                     done_milestones[mid] = {"commit_sha": commit_sha, "attempt": attempt_num, "evidence": verify_res, "base_red": base_red_by_ms.get(mid)}
                     last_done_sha = commit_sha
+                    project_parent = commit_sha
 
                     # Optional bounded REPLAN after milestone completion
                     if not project_tasks and replan_out.is_file():
@@ -4484,6 +4615,8 @@ def execute_run(
                     return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "reason": final_tamper}
 
                 final_verify = verify(final_clean_wt, None)
+                if final_verify.get("changed_tree") or project_changed(head_sha, final_verify.get("candidate_tree")):
+                    return project_block(None, changed, final_verify["elapsed_s"])
                 final_tamper_post = _check_worktree_plan_integrity(final_clean_wt, approval)
             if final_tamper_post:
                 record("BLOCKED", elapsed_s=final_verify["elapsed_s"], evidence=final_verify, note=final_tamper_post)

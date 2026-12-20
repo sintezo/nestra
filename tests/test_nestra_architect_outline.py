@@ -338,6 +338,7 @@ class TestCLI(InspectionCase):
         self.assertIn("Critical path  library → cli", body)
         self.assertTrue(body.endswith("Change impact\n  Tasks  cli\n  Requirements  unicode\n"), body)
         header = ("Reviewed · Review does not mean approval.\n"
+                  f"7 gates · {a.check_counts(json.loads(self.blueprint.read_text()))['distinct_commands']} distinct check commands.\n"
                   "Omit --outline to view the full JSON before consent.\n\n")
         self.assertEqual(self.owner_cli("inspect", "--file", self.reviewed.name, "--outline", "--task", "cli"),
                          (0, header + body, ""))

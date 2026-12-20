@@ -98,3 +98,38 @@ Use resume after an interruption. Completed missions are read-only on resume. Th
 * Each task runs its own check. The last task of a milestone closes its integration check. The last contributor to a requirement closes its scenario. The last project task adds the system check. Passed checks repeat on subsequent changes and final verification uses a clean commit. Neon reviews each task. A veto or failed check prevents dependent work until resolved.
 * The Mac status report includes completed groups, critical path, slack, next task, remaining gates and revision history. The existing Mission Control and iPhone task views use milestone and task titles, scoped instructions, risks, decision summaries and acceptance progress. Detailed analysis and approval stay on the Mac.
 * A failed verification can activate the task's approved fallback on retry. This includes checks on interrupted edits and on commits recovered from Git trailers. Only one switch per task and three per project are permitted. Every switch records before and after digests, affected tasks, requirements, groups and critical-path impact. The original authority, graph, task scope and checks stay fixed. A worker reporting an invalid decision or requesting a different plan stops the project for a new blueprint. Keep the old run for evidence and start planning from a deliberately chosen base.
+
+## Commit ownership and recovery
+
+Astra leaves edits in the approved worktree. Only the host stages and commits. This rule
+also applies to fallback tasks and takes precedence over older instructions that mention
+committing. If a worker commits or moves the branch, ARCHITECT stops before paying for
+a review. Inspect the worktree and history against the last completed task before resuming.
+The runner preserves unexpected commits and does not treat them as failed technical tests.
+
+For each accepted task the host records the parent, task, attempt and reviewed Git tree
+in an `ARCHITECT_COMMIT_INTENT` event before committing. After a crash, a clean single
+child matching that intent and the run, task and attempt trailers goes through fresh checks
+and review before reconciliation. An unmatched commit, including a commit from an older
+runner with no recorded intent, requires inspection. Dirty recovery still checks the
+existing edits first. A failed test can select the approved fallback. A Git ownership
+error, a launch failure or a reviewer veto cannot select it.
+
+`inspect --outline` displays both the gate count and the number of distinct check commands.
+Within one verification pass identical commands with the same behavioral requirements
+run once. Every covered gate retains its result and a reference to the first invocation.
+Checks must be independent, repeatable and leave the project unchanged. Use temporary
+directories for generated data. Each new verification pass runs the commands again.
+
+## Planning diagnostics
+
+Opening proposals use short independent briefs. Only synthesis needs the full blueprint
+schema. The CLI reports stage, actor, attempt and available token counts on stderr,
+including partial progress if planning fails. A verdict of approval must occupy exactly
+one line with no explanation. Any other response blocks approval.
+
+By default no planning calls are repeated automatically. With `architect plan --retry-timeout`
+each timed-out opening, exchange or synthesis call can be repeated once at additional
+provider cost. Missing usage keeps the token total unknown. The option never retries a
+sign-off, safety verdict, challenge or malformed answer. Planning is separate from the
+approved execution budget.

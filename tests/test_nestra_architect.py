@@ -56,6 +56,66 @@ class Project(unittest.TestCase):
         return nr.approve_plan(self.repo, self.path, run_id="project", state_dir=self.state,
                                expected_plan_sha256=a.digest(plan), architect_consent=True)
 
+    def test_worker_commit_blocks_before_review_without_replanning(self):
+        app = self.approve(self.review())
+        wt = Path(app["worktree_path"])
+        for resume in (False, True):
+            code, result = self.execute(resume, "commit")
+            self.assertEqual(code, nr.EXIT_BLOCKED)
+            self.assertIn("architect_unexpected_commit", result["reason"])
+            self.assertEqual(nr._git(wt, ["log","-1","--format=%s"]).stdout.strip(), "ordinary")
+            self.assertEqual(nr.get_status(self.state)["architect"]["revisions"], [])
+        self.assertEqual(sum(r[0]=="build" for r in self.calls),1)
+        self.assertFalse(any(r[0]=="critic" for r in self.calls))
+        self.assertIn("Only the host writes Git", next(r[2] for r in self.calls if r[0]=="build"))
+
+    def test_recovery_requires_single_child_and_active_attempt(self):
+        app = self.approve(self.review())
+        self.assertEqual(self.execute(failure="interrupt")[0],nr.EXIT_INTERRUPTED)
+        wt = Path(app["worktree_path"])
+        nr._git(wt, ["add", "names.py"])
+        nr._git(wt, ["commit", "-m", "unrelated"])
+        nr._git(wt, ["commit", "--allow-empty", "-m", "fake", "-m",
+                     "Nestra-Run: project\nNestra-Milestone: library\nNestra-Attempt: 1"])
+        code, result = self.execute(True)
+        self.assertEqual(code, nr.EXIT_BLOCKED)
+        self.assertIn("architect_unexpected_commit", result["reason"])
+        self.assertFalse(any(r[0]=="critic" for r in self.calls))
+
+    def test_review_cannot_change_verified_files(self):
+        self.approve(self.review())
+        code, result = self.execute(failure="drift")
+        self.assertEqual(code,nr.EXIT_BLOCKED)
+        self.assertIn("architect_candidate_changed", result["reason"])
+        self.assertEqual(nr.get_status(self.state)["milestones_done"],0)
+
+    def test_shared_checks_run_once_and_keep_failure_keys(self):
+        plan = self.review()
+        m = plan["milestones"][0]
+        for c in plan["criteria"]:
+            c["check"] = m["check"]
+        with patch.object(nr,"_run_bounded_argv",return_value=nr.BoundedResult(1,"","failed",0.1,None,False,None)) as run:
+            v = nr._run_verification_checks(wt=self.repo, plan=plan, milestones=[m],done_ids=set(),
+                current_ms=m,remaining_wall_s=60, interrupt_flag=[False], include_all_criteria=True)
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(v["distinct_commands"],1)
+        self.assertEqual(len(v["results"]),6)
+        self.assertFalse(any(r["ok"] for r in v["results"]))
+        self.assertEqual(len({r["key"] for r in v["results"]}),6)
+
+    def test_approval_is_exact_and_timeouts_are_opt_in(self):
+        with patch.object(a,"_invoke",return_value=("CHALLENGE_VERDICT: APPROVE\nextra", 4)) as invoke:
+            with self.assertRaisesRegex(ValueError,"refused"):
+                a.verdict("safety","neon",self.draft)
+            self.assertIn("Never append",invoke.call_args.args[2])
+        err = a.PlanningTimeout("neon", nr.BoundedResult(124,"","",1,"idle",False,None), None)
+        with patch.object(a,"_invoke",side_effect=[err,err,("ok",20)]) as invoke:
+            with self.assertRaises(a.PlanningTimeout):
+                a.ask("opening","neon","design",{})
+            self.assertEqual(invoke.call_count,1)
+            call = a.ask("opening","neon","design",{},retry_timeout=True)
+        self.assertEqual(a.planning_usage(dict(negotiations=[call]),[]),dict(calls=2,reported=1,tokens=None))
+
     def test_graph(self):
         tool, core = self.draft["blueprint"]["milestones"][::-1]
         other = dict(core["tasks"][0], id="other", est_s=20)
@@ -176,7 +236,11 @@ class Project(unittest.TestCase):
                 mid = env["NESTRA_MILESTONE_ID"]
                 self.calls.append(("build",mid,kw["stdin_text"]))
                 wt = Path(kw["cwd"])
-                if failure == "scope":
+                if failure == "commit":
+                    (wt/"names.py").write_text("def unique(items): return list(dict.fromkeys(items))\n")
+                    nr._git(wt, ["add","names.py"])
+                    nr._git(wt, ["commit","-m","ordinary"])
+                elif failure == "scope":
                     (wt/"cli.py").write_text("wrong task")
                 elif failure == "invalidate":
                     Path(env["NESTRA_REPLAN_OUT_FILE"]).write_text('{"invalidated":"order"}')
@@ -192,6 +256,8 @@ class Project(unittest.TestCase):
                 return nr.BoundedResult(0,"","",0.1,None,False,None)
             if len(cmd)>1 and Path(cmd[1]).name == "run_neon.py":
                 self.calls.append(("critic",env.get("NESTRA_MILESTONE_ID"),""))
+                if failure == "drift":
+                    (self.state/"worktree"/"names.py").write_text("raise Exception()\n")
                 verdict = "FIX_REQUIRED" if failure == "veto" else "APPROVE"
                 return nr.BoundedResult(0,"CHALLENGE_VERDICT: "+verdict+"\n","",0.1,None,False,None)
             return bounded(cmd, **kw)
@@ -207,6 +273,11 @@ class Project(unittest.TestCase):
             nr._git(wt, ["commit", "-m", "Interrupted", "-m",
                           "Nestra-Run: project\nNestra-Milestone: library\nNestra-Attempt: 1"])
         code, result = self.execute(resume=True)
+        if trailer:
+            self.assertEqual(code,nr.EXIT_BLOCKED)
+            self.assertIn("architect_unexpected_commit",result["reason"])
+            self.assertEqual(nr.get_status(self.state)["architect"]["revisions"], [])
+            return
         self.assertEqual(code, 0, str(result)[:800])
         attempts = [prompt for role, mid, prompt in self.calls if role == "build" and mid == "library"]
         self.assertEqual(len(attempts), 2)
@@ -223,7 +294,20 @@ class Project(unittest.TestCase):
     def test_interrupted_dirty_fallback(self):
         self.check_recovery(False)
 
-    def test_interrupted_trailer_fallback(self):
+    def test_host_crash_after_commit_rechecks_without_worker(self):
+        self.approve(self.review())
+        commit = nr._commit_milestone
+        def crash(*args, **kwargs):
+            commit(*args, **kwargs)
+            raise RuntimeError("after commit")
+        with patch.object(nr, "_commit_milestone", crash), self.assertRaisesRegex(RuntimeError, "after commit"):
+            self.execute()
+        code, result = self.execute(True)
+        self.assertEqual(code, 0, str(result)[:500])
+        self.assertEqual([x[1] for x in self.calls if x[0]=="build"], ["library","cli"])
+        self.assertEqual(len([x for x in self.calls if x[0]=="critic"]), 3)
+
+    def test_interrupted_worker_trailer_without_intent_blocks(self):
         self.check_recovery(True)
 
     def test_project(self):
