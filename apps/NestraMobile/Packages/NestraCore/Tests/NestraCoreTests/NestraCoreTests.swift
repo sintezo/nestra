@@ -1061,15 +1061,23 @@ struct NestraLiveTests {
         #expect(changes.available)
 
         // 4) Verify SSE live stream delivers journal events with monotonic cursor IDs
-        var receivedSSE: [SSEEvent] = []
+        // A journal frame may precede the pipeline projection. Return as soon as both arrive.
         let sseTask = Task {
+            var frames: [SSEEvent] = []
             for try await ev in api.streamEvents(runKey: runKey) {
-                receivedSSE.append(ev)
-                if receivedSSE.contains(where: { $0.event == "pipeline" }) && receivedSSE.contains(where: { $0.shouldTriggerDetailRefresh }) { break }
+                frames.append(ev)
+                if frames.contains(where: { $0.event == "pipeline" }) &&
+                    frames.contains(where: { $0.shouldTriggerDetailRefresh }) { break }
             }
+            return frames
         }
-        try await Task.sleep(nanoseconds: 700_000_000)
-        sseTask.cancel()
+        let streamDeadline = Task {
+            try await Task.sleep(for: .seconds(api.session.configuration.timeoutIntervalForRequest))
+            sseTask.cancel()
+        }
+        defer { streamDeadline.cancel() }
+        let receivedSSE = try await sseTask.value
+        streamDeadline.cancel()
         #expect(!receivedSSE.isEmpty, "SSE stream must emit initial journal events")
         #expect(receivedSSE.first?.id != nil)
         #expect(receivedSSE.contains { $0.shouldTriggerDetailRefresh })
