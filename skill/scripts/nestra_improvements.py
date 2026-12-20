@@ -282,6 +282,8 @@ def _rollback_check(library, source, project, tool, before_sha, after_sha, home)
             return "library_not_selected"
     if state["pins"].get(tool) != after_sha:
         return "candidate_not_active"
+    if state.get("previous_pins", {}).get(tool) != before_sha:
+        return "baseline_not_previous_pin"
     if tool in state["conflicts"]:
         return "conflict"
     prior, current = [library.inspect(project, tool, sha, home=home) for sha in (before_sha, after_sha)]

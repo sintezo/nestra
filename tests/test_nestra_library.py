@@ -67,6 +67,10 @@ class ToolLibraryTests(unittest.TestCase):
         approved = lib.inspect(project, "offset", sha, home=home)["approval"]
         return lib.activate(project, "offset", sha, approved, allow=allow, home=home)
 
+    def test_private_state_must_be_disjoint_from_library(self):
+        with self.assertRaises(lib.LibraryError):
+            self.configure(self.a, repo=self.a / "inside.git")
+
     def test_owner_opt_in_and_read_only_recommendation(self):
         expected = "Nagrasz dowolne okno."
         self.assertIn(expected, lib.recommendation("p", expected, home=self.a))

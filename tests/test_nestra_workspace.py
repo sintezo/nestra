@@ -100,6 +100,11 @@ class WorkspaceTests(unittest.TestCase):
         approve = self.action(reviewed, "approve")
         self.api(approve)
         approved = self.stage("approved")
+        # A host crash after approval.json was persisted must not approve or launch twice.
+        path = self.auth_dir / "workspaces" / self.thread / ("job_" + approved["id"] + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), stage="approving", run_key="")))
+        self.assertEqual(self.stage("approved")["run_key"], approved["run_key"])
+        self.assertEqual(json.loads(path.read_text())["stage"], "approved")
         self.api(approve)
         self.assertEqual([x["run_key"] for x in self.api()["runs"] if x["linked"]], [approved["run_key"]])
         self.assertEqual(len(self.srv.chat_store.get_thread_messages(self.thread)), 3)
@@ -163,6 +168,24 @@ class WorkspaceTests(unittest.TestCase):
         self.api(self.plan)
         self.stage("interrupted")
         self.assertEqual(len(self.calls), 5)
+
+    def test_review_retry_and_interrupted_assessment_keep_draft(self):
+        self.api(self.plan)
+        draft = self.stage("draft")
+        path = self.auth_dir / "workspaces" / self.thread / ("job_" + draft["id"] + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), stage="assessing", return_stage="draft")))
+        self.assertEqual(self.stage("draft")["error"], "interrupted")
+        self.assertEqual(json.loads(path.read_text())["stage"], "draft")
+        with patch.object(arch, "review", side_effect=RuntimeError("provider unavailable")):
+            failed = self.action(draft, "review")
+            self.api(failed)
+            self.assertEqual(self.stage("draft")["error"], "operation_failed")
+            self.api(failed)
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(self.stage("draft")["sha256"], draft["sha256"])
+        self.api(self.action(draft, "review"))
+        self.assertEqual(self.stage("reviewed")["error"], "")
+        self.assertEqual(len(self.calls), 9)
 
     def test_owner_conversation_to_result(self):
         from test_nestra_architect import Project

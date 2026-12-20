@@ -32,6 +32,12 @@ public struct WorkspaceJob: Codable, Hashable, Sendable, Identifiable {
     public let macOnly: Bool
     public var readiness: String? = nil
     public var assessed: Bool? = nil
+    /// A host can refresh advisory prerequisites without issuing a new approval revision.
+    public func matchesDecision(_ other: WorkspaceJob) -> Bool {
+        !sha256.isEmpty && id == other.id && stage == other.stage &&
+            sha256 == other.sha256 && macOnly == other.macOnly
+    }
+
     public var isBusy: Bool { ["planning", "reviewing", "approving", "assessing"].contains(stage) }
 
     enum CodingKeys: String, CodingKey {

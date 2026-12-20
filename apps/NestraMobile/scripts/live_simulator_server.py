@@ -445,13 +445,7 @@ class _WorkspaceJourneyFixture:
             elif action == "decline" and job["stage"] in ("draft", "reviewed"):
                 job.update(stage="declined")
             elif action == "approve" and job["stage"] == "reviewed":
-                key = "workspace-" + rid
-                job.update(stage="approved", run_key=key)
-                value["runs"].append(dict(run_key=key, title=job["goal"], status="READY", linked=True))
-                self.runs[key] = dict(node_id=value["node_id"], run_key=key, run_id=key, host_name="Garden Mac",
-                                      goal=job["goal"], status="READY", persisted_status="READY", is_running=False,
-                                      milestones_done=0, milestones_total=1, sessions_used=0, sessions_limit=20,
-                                      wall_used_s=0, approved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                job.update(stage="approving")
             else:
                 return 409
         else:
@@ -496,6 +490,15 @@ class _WorkspaceJourneyFixture:
                 if body is None and value["jobs"] and value["jobs"][0]["stage"] == "reviewing":
                     job = value["jobs"][0]
                     job.update(stage="reviewed", summary=job["summary"] + "\nNeon + Astra · swift test passed")
+                if body is None and value["jobs"] and value["jobs"][0]["stage"] == "approving":
+                    job = value["jobs"][0]
+                    key = "workspace-" + job["id"]
+                    job.update(stage="approved", run_key=key)
+                    value["runs"].append(dict(run_key=key, title=job["goal"], status="READY", linked=True))
+                    self.runs[key] = dict(node_id=value["node_id"], run_key=key, run_id=key, host_name="Garden Mac",
+                                      goal=job["goal"], status="READY", persisted_status="READY", is_running=False,
+                                      milestones_done=0, milestones_total=1, sessions_used=0, sessions_limit=20,
+                                      wall_used_s=0, approved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
                 status = self.apply(value, body) if body is not None else 200
                 payload = value if status < 300 else {"error": "simulated_failure"}
                 return handler._send_json(status, payload, ctx=ctx)

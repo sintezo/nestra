@@ -15,4 +15,16 @@ final class ConversationTests: XCTestCase {
         XCTAssertNil(ConversationMode.architect.intent)
         XCTAssertEqual(ConversationMode.challenge.intent, "challenge")
     }
+    func testDecisionIdentityIgnoresOnlyAdvisoryChanges() {
+        let job = WorkspaceJob(id: "A", stage: "draft", goal: "Build", summary: "", details: "{}",
+                               sha256: "abc", runKey: "", error: "", macOnly: false)
+        func changed(_ stage: String = "draft", sha: String = "abc", mac: Bool = false) -> WorkspaceJob {
+            WorkspaceJob(id: "A", stage: stage, goal: "Build", summary: "", details: "new assessment",
+                         sha256: sha, runKey: "", error: "", macOnly: mac)
+        }
+        XCTAssertTrue(job.matchesDecision(changed()))
+        XCTAssertFalse(job.matchesDecision(changed("reviewed")))
+        XCTAssertFalse(job.matchesDecision(changed(sha: "def")))
+        XCTAssertFalse(job.matchesDecision(changed(mac: true)))
+    }
 }

@@ -281,9 +281,9 @@ final class Conversation {
             receipts.received(id)
             if result.matches(thread, project: app.project) { workspace = result }
         } else {
-            let id = receipts.requestID(["chat", draft.mode.rawValue, draft.message])
+            let id = receipts.requestID(["chat", draft.method.rawValue, draft.message])
             let response = try await api.submitTurn(threadId: thread.id, message: draft.message, clientTurnId: id,
-                intent: draft.mode.intent, projectId: thread.projectId)
+                intent: draft.method.intent, projectId: thread.projectId)
             guard response.turn.threadId == thread.id else { throw DesktopError("Unexpected conversation returned by host.") }
             receipts.active = response.turn.id
             receipts.received(id)

@@ -171,6 +171,7 @@ def status(project, *, home=None):
     return {"decision": _decision(state, project), "configured": bool(config),
             "host": config.get("host", ""), "sync": config.get("sync", "none"), "tools": tools,
             "conflicts": sorted(name for name in tools if len(tools[name]) > 1),
+            "previous_pins": {tool: chain[-2] for tool, chain in state["pins"].get(project, {}).items() if len(chain) > 1},
             "pins": {tool: chain[-1] for tool, chain in state["pins"].get(project, {}).items()},
             "recommendation": _recommend(project, state, "")}
 
@@ -283,7 +284,7 @@ def setup(project, repo, host, library, *, peers=(), existing=False, folder=None
     """Without approve this operation does not create, connect to or alter anything."""
     root, path = _home(home), _path(repo)
     _require(not (remote and folder) and visibility in ("private", "public"), "invalid synchronization")
-    _require(root != path and path not in root.parents, "state must stay outside repository")
+    _require(root != path and path not in root.parents and root not in path.parents, "state must stay outside repository")
     _require(not any((p / ".git").exists() for p in path.parents), "choose a location outside the project")
     mode = "remote" if remote else "folder" if folder else "local"
     destination = _endpoint(str(remote)) if remote else str(_path(folder)) if folder else ""
@@ -395,12 +396,14 @@ def _test(files):
     executable = str(Path(sys.executable).resolve())
     cmd = [executable, "-I", "-B", "-S", "-c", _RUN]
     if sys.platform == "darwin":
+        runtime = " ".join(f"(subpath {_json(str(p))})" for p in sorted({
+            Path(sys.base_prefix).resolve(), Path(sys.prefix).resolve()}))
         profile = f"""(version 1)
 (deny default)
 (import "system.sb")
-(allow process-exec (literal {_json(executable)}) (subpath {_json(sys.base_prefix)}))
+(allow process-exec (literal {_json(executable)}) {runtime})
 (allow file-read-metadata sysctl-read)
-(allow file-read* file-map-executable (subpath {_json(sys.base_prefix)}) (literal {_json(executable)})
+(allow file-read* file-map-executable {runtime} (literal {_json(executable)})
        (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 """
         cmd = ["/usr/bin/sandbox-exec", "-p", profile, *cmd]

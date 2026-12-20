@@ -78,7 +78,7 @@ struct GitLibraryPanel: View {
     private func submit(decision: String? = nil, approval: String? = nil) {
         guard !pending else { return }
         var chosen = setup
-        chosen.peers = peerNames.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        chosen.peers = peerNames.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if transport != "remote" { chosen.remote = "" }
         if transport != "folder" { chosen.folder = "" }
         pending = true

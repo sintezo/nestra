@@ -27,6 +27,7 @@ class Library:
     def __init__(self):
         self.decisions = {}
         self.active = B
+        self.previous = A
         self.conflicts = []
         self.permissions = {A: [], B: []}
         self.rollbacks = []
@@ -35,7 +36,7 @@ class Library:
     def status(self, project, *, home):
         decision = self.decisions.get(project, "library")
         return dict(decision=decision, configured=decision == "library", recommendation=CANARY,
-                    pins={TOOL: self.active}, tools={TOOL: [B], CANARY: [A]}, conflicts=self.conflicts)
+                    pins={TOOL: self.active}, previous_pins={TOOL: self.previous}, tools={TOOL: [B], CANARY: [A]}, conflicts=self.conflicts)
 
     def inspect(self, project, tool, sha, *, home):
         return dict(project=project, tool=tool, sha=sha, permissions=self.permissions[sha], files={"file": CANARY})
@@ -87,6 +88,12 @@ class Improvements(unittest.TestCase):
         self.job("old", A)
         self.job("new", B, elapsed=10, count=1, cost=0, verified=False)
         return self.compare()
+
+    def test_unrelated_pin_cannot_offer_rollback(self):
+        self.lib.previous = "c" * 40
+        result = self.regression()
+        self.assertEqual(result["rollback"], "baseline_not_previous_pin")
+        self.assertEqual(self.lib.rollbacks, [])
 
     def test_read_only_no_directory_then_suppressed_or_empty(self):
         self.assertEqual(self.context()["status"], "empty")

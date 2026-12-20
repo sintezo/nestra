@@ -165,7 +165,13 @@ def _probe(key, commands, observations, now):
     command = commands.get(key, key)
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,95}", command):
         return "unknown", "Path or nonstandard executable", "Check the executable in a clean checkout."
-    if shutil.which(command):
+    if command in ("codex", "agy"):
+        import run_astra
+        import run_neon
+        finder = run_astra.find_codex_binary if command == "codex" else run_neon.find_agy_binary
+        if finder():
+            return "ready", "Model bridge found the executable", ""
+    elif shutil.which(command):
         return "ready", "Executable found on PATH", ""
     return ("missing_tool", "Executable absent from PATH",
             "Switch to a verified host or prepare the executable and recheck PATH.")
@@ -205,7 +211,10 @@ def assess(draft, *, repo: Path, node_id: str) -> dict:
     """Fresh local assessment. No provider calls, project checks, installs or permission changes."""
     arch.require(isinstance(node_id, str) and node_id.strip(), "host identity required")
     graph, base = arch.analyze(draft)
-    repo = repo.expanduser().resolve()
+    try:
+        repo = arch.project_root(repo)
+    except (OSError, RuntimeError, ValueError):
+        repo = repo.expanduser().resolve()
     order = graph["order"]
     models_path, host_path = _paths(repo, node_id, draft)
     draft_sha256 = arch.digest(draft)
@@ -230,6 +239,9 @@ def assess(draft, *, repo: Path, node_id: str) -> dict:
     for tid in order:
         forecasts = {actor: sorted(by_task[tid]) for actor, by_task in models.items()}
         argv = [tasks[tid]["check"], *(gates[k] for k in graph["gates"][tid])]
+        if tid == order[0]:
+            # Architecture experiments run before any implementation can begin.
+            argv.extend(probe["argv"] for probe in graph["experiments"])
         needs = _requirements(tasks[tid], argv, forecasts, commands)
         if not same:
             needs.insert(0, "base")

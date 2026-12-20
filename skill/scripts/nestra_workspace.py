@@ -154,6 +154,29 @@ class Workspace:
                     thread["title"] = job["goal"][:100]
             auth._atomic_write_json_0600(self.store._thread_file(self.tid), thread)
 
+    def _recover(self, job):
+        """Under workspace.lock, reconcile an abandoned operation without executing it."""
+        stage = job["stage"]
+        previous = job.pop("return_stage", None)
+        if stage == "approving" and job.get("data"):
+            run_id = "arch-" + job["id"][:18]
+            for row in self.discover(self.server.runs_root):
+                if row.get("run_id") != run_id or not row.get("state_dir"):
+                    continue
+                try:
+                    _, approval = runner._load_and_verify_approval(Path(row["state_dir"]))
+                except (ValueError, RuntimeError, OSError):
+                    continue
+                if (approval["run_id"] == run_id and approval["repo_root"] == str(self.repo)
+                        and approval["plan_sha256"] == arch.digest(job["data"])
+                        and approval["base_sha"] == job["base"]):
+                    job.update(stage="approved", run_key=row["run_key"], error="")
+                    return
+        if not previous and stage in ("reviewing", "approving"):
+            previous = "draft" if stage == "reviewing" else "reviewed"
+        restored = previous if job.get("data") and previous in ("draft", "reviewed") else "interrupted"
+        job.update(stage=restored, error="interrupted")
+
     def _read(self, path):
         job = auth._read_json_nofollow(path)
         if not job or job["binding"] != [self.node, self.uid, self.tid]:
@@ -165,7 +188,9 @@ class Workspace:
                 except BlockingIOError:
                     return job
                 # No worker owns this operation. Never replay a paid call on a read.
-                job.update(stage="interrupted", error="interrupted")
+                self._recover(job)
+                auth._atomic_write_json_0600(path, job)
+                self._publish(job)
         return job
 
     @property
@@ -287,7 +312,7 @@ class Workspace:
                 elif not self.principal.is_loopback_owner and _mac_only(job["data"]):
                     raise PermissionError("manual_review_required_on_mac")
                 else:
-                    job["stage"] = "reviewing" if action == "review" else "approving"
+                    job.update(return_stage=job["stage"], stage="reviewing" if action == "review" else "approving", error="")
             job["requests"][req] = signature
             active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
@@ -318,6 +343,7 @@ class Workspace:
                 elif job["stage"] == "reviewing":
                     plan = arch.review(self.repo, job["data"], arch.digest(job["data"]), recheck=guard)
                     guard()
+                    job.pop("return_stage", None)
                     job.update(stage="reviewed", data=plan)
                 else:
                     plan_file = path.with_suffix(".plan")
@@ -327,6 +353,7 @@ class Workspace:
                         plan_path=str(plan_file), run_id="arch-" + job["id"][:18],
                         expected_plan_sha256=arch.digest(job["data"]), expected_base_sha=job["base"],
                         reviewed_on_mac=self.principal.is_loopback_owner, architect_consent=True)
+                    job.pop("return_stage", None)
                     job.update(stage="approved", run_key=result["run_key"])
             except (ValueError, RuntimeError, OSError, TypeError, KeyError) as err:
                 reason = "operation_failed"

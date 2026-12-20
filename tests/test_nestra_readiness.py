@@ -46,6 +46,20 @@ class Readiness(unittest.TestCase):
         ready.auth._atomic_write_json_0600(path, dict(binding=binding, observations=rows))
         return path
 
+    def test_project_subdirectory_bridges_and_prerequisite_probe(self):
+        self.draft["blueprint"]["decisions"][0]["experiment"]["argv"] = ["cargo", "test"]
+        self.missing.update(("codex", "agy", "cargo"))
+        sub = self.repo / "subdirectory"
+        sub.mkdir()
+        with patch("run_astra.find_codex_binary", return_value="/alt/codex"), patch(
+                "run_neon.find_agy_binary", return_value="/alt/agy"):
+            report = self.report()
+            self.assertEqual(report, ready.assess(self.draft, repo=sub, node_id="first"))
+        for name in ("codex", "agy"):
+            self.assertEqual(report["checks"][name]["state"], "ready")
+        self.assertEqual(report["checks"]["cargo"]["state"], "missing_tool")
+        self.assertFalse(report["can_start"])
+
     def test_default_reads_only_and_distinguishes_check_from_prediction(self):
         before = arch.digest(self.draft)
         with patch.object(arch, "_invoke") as model, patch.object(arch.nr, "_run_bounded_argv") as run:

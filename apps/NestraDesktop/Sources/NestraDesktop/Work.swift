@@ -102,7 +102,7 @@ struct ProposalView: View {
     var fresh: Bool {
         app.online && app.api === chat.api && app.activeID == chat.thread.id &&
         chat.workspace?.matches(chat.thread, project: app.project) == true &&
-        chat.workspace?.jobs.first { $0.id == original.id } == original
+        chat.workspace?.jobs.contains(where: original.matchesDecision) == true
     }
 
     var body: some View {
@@ -141,7 +141,7 @@ struct ProposalView: View {
             try await app.authorize("\(action.capitalized) the displayed ARCHITECT revision", on: chat.api)
             let current = try await chat.api.fetchWorkspace(threadId: chat.thread.id)
             defer { chat.revision += 1 }
-            guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(original)
+            guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(where: original.matchesDecision)
             else { throw DesktopError("Revision changed. Reopen the current plan in the conversation.") }
             let id = chat.receipts.requestID([action, original.id, original.sha256])
             _ = try await chat.api.workspaceAction(threadId: chat.thread.id, action: action, requestId: id, job: original)

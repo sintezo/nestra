@@ -185,7 +185,20 @@ private final class AgentThread {
 
     func monitorWorkspace() async {
         repeat {
+            let previous = workspace?.jobs ?? []
             await updateWorkspace()
+            guard !Task.isCancelled, !authorizing, let current = workspace, let item = thread else { return }
+            let finished = current.jobs.contains { job in
+                !job.isBusy && previous.contains { $0.id == job.id && $0.isBusy }
+            }
+            if finished || current.jobs.contains(where: { $0.stage == "approved" && mission($0.runKey) == nil }) {
+                await coordinator.refreshNode(pairing)
+                if !busy, pending == nil, !Task.isCancelled,
+                   let history = try? await coordinator.listChatMessages(on: node, threadId: item.id),
+                   !busy, pending == nil, matches(current, item), !Task.isCancelled {
+                    messages = history
+                }
+            }
             guard !Task.isCancelled, !authorizing, workspace?.jobs.contains(where: \.isBusy) == true else { return }
             try? await Task.sleep(for: .seconds(2))
         } while !Task.isCancelled
@@ -233,7 +246,7 @@ private final class AgentThread {
             guard matches(current, thread), !Task.isCancelled else { throw NestraError.httpError(409, "project_changed") }
             workspace = current
             if let job = request.job {
-                guard current.jobs.contains(job), !job.isBusy else { throw NestraError.httpError(409, "changed") }
+                guard current.jobs.contains(where: job.matchesDecision), !job.isBusy else { throw NestraError.httpError(409, "changed") }
             }
             if let run = request.run {
                 guard current.runs.contains(run), !run.linked else { throw NestraError.httpError(409, "changed") }
@@ -406,7 +419,8 @@ private final class AgentThread {
         let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: content,
                                   createdAt: "", context: context)
         let sentMode = mode
-        let requestedIntent = action?.kind ?? intent ?? mode.intent
+        let method = mode == .auto && supportsWorkspace ? ConversationMode.suggested(for: input) : mode
+        let requestedIntent = action?.kind ?? intent ?? method.intent
         let turn = LiveTurn()
         live = turn
         messages.append(request)
@@ -1770,7 +1784,7 @@ private struct ArchitectReview: View {
     let job: WorkspaceJob
     @Environment(\.dismiss) private var dismiss
     private var pl: Bool { usePolish(job.goal) }
-    private var current: Bool { session.workspace?.jobs.contains(job) == true && session.workspaceAccess }
+    private var current: Bool { session.workspace?.jobs.contains(where: job.matchesDecision) == true && session.workspaceAccess }
 
     var body: some View {
         NavigationStack {
