@@ -992,7 +992,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["perf-export-physical-locked-note"].exists)
         try capture("offline_perf_export", "Eksport pomiarów", "Open Offline Performance Export",
                     "Show strict simulator/Debug separation and locked Physical Release JSONL export",
-                    showing: physicalExportBtn)
+                    showing: app.descendants(matching: .any)["perf-export-physical-locked-note"])
         ready(app.buttons["pipeline-close-perf-export"]).tap()
 
         // Verify quick link jumps to Diff studio panel.
