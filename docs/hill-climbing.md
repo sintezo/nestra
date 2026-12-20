@@ -91,9 +91,22 @@ The local ledger binds each call to the source revision, the base of the review,
 
 A reviewer may append one of `regression`, `scope`, `weakened_check`, `shortcut`, or `incomplete` after `CHALLENGE_VERDICT: FIX_REQUIRED`. A category records an objection. It requires separate evidence to count as a justified veto in a reliability study. Approval still requires the exact approval line. Vetoes and unparseable answers stop the run before the holdout.
 
+## Focused routing trials in 0.35
+
+New built-in routing plans sign `evidence_v2` and the digest of 37 public examples. The additional examples cover software features and documentation that mention commands. For instance, “Add new idea button to the toolbar” describes a UI change. It must not save an idea. Both the original 23 cases and the expanded catalog remain available for replay. Existing v1 approvals continue using exactly their original catalog.
+
+The two built-in authors follow the same rules.
+
+1. The first balanced or compact trial looks for a function returning public action identifiers. The Mac ranks these dispatchers by overlap with the goal and breadth of actions, and includes referenced module constants. If the selection is unavailable or too large, it falls back to the existing context policy. Full context stays full. Later independent trials can explore other parts of the scope.
+2. The author sees the approved guards and is asked for one local improvement. The reviewer sees the entire cumulative diff, mission goal, guards and public catalog. It judges completeness of the changed behavior and unintended effects across the whole diff. Only the evaluator can establish target attainment. An unconfirmed veto still blocks delivery.
+3. When a regression is reproduced, a built-in author can send corrections against the rejected text in the next approved slot. Only files changed in that proposal are eligible. The Mac reconstructs the complete change on the previous accepted parent and applies all evaluations and review again. The call records both the accepted parent and rejected edit basis. A custom author still submits a complete replacement on the clean parent.
+4. The mission uses the existing rolling silence clock, approved session and wall limits, and final verification reserve. A repair that runs out of time gets a distinct timing explanation in the digest and chat. No hidden retries, model substitution or extra holdout runs occur.
+
+The five original ten-minute pairs ended with five first-proposal vetoes for Neon. Each subsequent repair ran out of search time. A longer diagnostic repair passed all 23 original examples but still misrouted six new requests. The expanded catalog reproduces these six errors on the archived revision. These examples were selected after inspecting the failure and cannot establish generalization or a 98% accuracy result.
+
 ## Reproducing a veto and repairing it in 0.33
 
-New built-in `routing` plans bind `review_policy=evidence_v1` and a digest of a public PL/EN regression suite into the approved objective. Use at least two trials to leave room for a correction. With one trial there is no automatic second turn. Existing approved runs retain their original semantics. Redraft older unapproved routing plans before approval. Registered custom profiles and app performance measurements do not use the routing oracle.
+In 0.33, new built-in `routing` plans bind `review_policy=evidence_v1` and a digest of a public PL/EN regression suite into the approved objective. Use at least two trials to leave room for a correction. With one trial there is no automatic second turn. Existing approved runs retain their original semantics. Redraft older unapproved routing plans before approval. Registered custom profiles and app performance measurements do not use the routing oracle.
 
 1. Only a gain that passes development checks goes to review. A failed trial cannot claim a repair or displace a previous gain. The Mac runs the same public requests against the clean parent and candidate under Seatbelt. A crash confined to the candidate rejects that trial. A failed control stops the run. A change from conversation to an action is a regression. The cases are public, separate from the dev score and the single final holdout. They cover wording such as “Add sorting to shared folders” and “Initialize project settings page”. The host checks both authors equally and blocks regressions even when the reviewer approves.
 2. Before accepting a gain the opposite model reviews the cumulative diff in a fresh session. The reviewer may return `CHALLENGE_VERDICT: FIX_REQUIRED regression folder-sort`. The ID refers to a host-owned case. The reviewer receives the catalog and no predictions. Arbitrary test code, labels and unknown IDs are not accepted. The journal binds the check to the parent, candidate and suite. A named case that does not reproduce blocks the change for manual review. A bare veto can be backed by an independently reproduced regression, without attributing that specific example to the reviewer.
@@ -106,7 +119,7 @@ New built-in `routing` plans bind `review_policy=evidence_v1` and a digest of a 
 nestra climb-replay --state-dir "$STATE" --trial 1
 ```
 
-This local Mac command requires the original repository, retained commits and matching evaluator. It also works on compatible 0.32 routing records. It prints the two revision IDs, current public suite digest, number of cases checked and reproduced differences. It runs no provider or private holdout and does not change the approval, ledger or decision. A successful command means replay completed. Inspect `cases` for differences. An empty list cannot clear a veto.
+This local Mac command requires the original repository, retained commits and matching evaluator. It also works on compatible 0.32 routing records. It prints the two revision IDs, applicable public suite digest, number of cases checked and reproduced differences. It runs no provider or private holdout and does not change the approval, ledger or decision. A successful command means replay completed. Inspect `cases` for differences. An empty list cannot clear a veto.
 
 The web view, iPhone, run status, chat and digest distinguish evidence from a review decision. Inspect the trial number and `repair_of` to follow a replacement. A passing public check says nothing about requests outside that catalog. A category such as `scope` is the reviewer's objection, not a diagnosis proven by a routing counterexample.
 

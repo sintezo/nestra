@@ -1168,7 +1168,7 @@ public extension HillClimbPresentation {
     static func reviewPolicyLabel(_ policy: String, polish: Bool) -> String {
         let key = policy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
-        case "evidence_v1":
+        case "evidence_v1", "evidence_v2":
             return polish ? "Weryfikacja weta i poprawka" : "Evidence-backed review & repair"
         case "":
             return polish ? "Standardowa" : "Standard"
@@ -1179,7 +1179,7 @@ public extension HillClimbPresentation {
 
     static func reviewPolicySummary(_ policy: String?, polish: Bool) -> String? {
         guard let raw = policy?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw.lowercased() == "evidence_v1" {
+        if ["evidence_v1", "evidence_v2"].contains(raw.lowercased()) {
             return polish
                 ? "Mac sprawdza obu autorów na tych samych publicznych przykładach. Jeśli odtworzy błąd i wystarczy budżetu, autor może raz poprawić zmianę. Drugi model oceni ją ponownie. Niepotwierdzone weto zatrzymuje misję."
                 : "The Mac checks both authors against the same public examples. If it reproduces a failure and budget remains, the author gets one repair with a fresh review by the other model. Unconfirmed vetoes still block the mission."

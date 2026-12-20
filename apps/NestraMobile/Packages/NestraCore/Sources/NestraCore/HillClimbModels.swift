@@ -182,7 +182,7 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
     }
 
     public var usesEvidenceReview: Bool {
-        reviewPolicy?.lowercased() == "evidence_v1"
+        ["evidence_v1", "evidence_v2"].contains(reviewPolicy?.lowercased() ?? "")
     }
 }
 

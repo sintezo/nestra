@@ -897,6 +897,8 @@ def format_climb_status_reply(
         engine = load_climb_engine()
         if engine:
             lines.append(engine.failure_hint(reason_txt, polish))
+            if reason_txt == "repair_failed" and (cause := engine.repair_failure(snapshot)):
+                lines.append(engine.failure_hint(cause, polish))
     elif snapshot.get("last_failure") and not verified:
         engine = load_climb_engine()
         if engine:

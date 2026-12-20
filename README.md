@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## Focused optimization in 0.35.0 (38)
+
+[Inspect a proposal and its repair](docs/hill-climbing.md#focused-routing-trials-in-035). For new routing plans, Astra and Neon start with the same focused source selection, see the approved guards and can correct rejected edits without rewriting the proposal. The Mac tests the rebuilt change against 37 public requests and asks the other model for a fresh review. Old missions retain their original checks.
+
 ## T3 activity in 0.34
 
 [Share a progress report](docs/pipeline.md#sharing-a-progress-report) to show a goal, current work, last result and next step on one iPhone card. The default observer shares metadata only.
