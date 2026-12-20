@@ -887,6 +887,7 @@ struct HillClimbDetailView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var axisMode: XAxisMode = .trial
+    @State private var expandedReviewGroups: Set<String> = []
     @State private var selectedTrialID: Int?
     @State private var focusedAuthor: String?
     @State private var showHistoryTable = false
@@ -1663,13 +1664,29 @@ struct HillClimbDetailView: View {
                     ForEach(ReviewCaseGroup.grouped(check.cases)) { group in
                         reviewExample(group.first)
                         if !group.others.isEmpty {
-                            DisclosureGroup {
-                                ForEach(group.others) { reviewExample($0) }
+                            let key = "\(check.trial)-\(group.id)"
+                            let expanded = expandedReviewGroups.contains(key)
+                            Button {
+                                if expanded { expandedReviewGroups.remove(key) }
+                                else { expandedReviewGroups.insert(key) }
                             } label: {
-                                Text(polish ? "Pozostałe przykłady (\(group.others.count))" : "More examples (\(group.others.count))")
-                                    .font(.caption.weight(.semibold))
+                                HStack {
+                                    Text(expanded
+                                         ? (polish ? "Zwiń przykłady" : "Collapse examples")
+                                         : (polish ? "Pozostałe przykłady (\(group.others.count))" : "More examples (\(group.others.count))"))
+                                    Spacer()
+                                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .id("\(check.trial)-\(group.id)")
+                            .buttonStyle(.plain)
+                            .foregroundStyle(NestraTheme.ink)
+                            .accessibilityIdentifier("climb-more-cases-\(group.id)")
+                            if expanded {
+                                ForEach(group.others) { reviewExample($0) }
+                            }
                         }
                     }
                 }
