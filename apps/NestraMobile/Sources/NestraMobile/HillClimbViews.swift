@@ -893,6 +893,24 @@ struct HillClimbDetailView: View {
             }
             agentContributionCard
             accessibleHistoryTable
+            if let proof = snapshot.crossReview {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(proof.summary(polish: polish), systemImage: "person.2")
+                        .font(.subheadline.bold())
+                    let names = proof.authors.map(HillClimbPresentation.authorDisplayName).joined(separator: ", ")
+                    Text(polish ? "Autorzy zmian · \(names)" : "Change authors · \(names)")
+                        .font(.footnote)
+                    Text(proof.independent
+                         ? (polish ? "Oddzielne sesje. Recenzent nie tworzył ocenianych zmian."
+                                   : "Separate sessions. The reviewer did not author any of these changes.")
+                         : (polish ? "Nie potwierdzono niezależności końcowej recenzji."
+                                   : "Final reviewer independence is unconfirmed."))
+                        .font(.footnote).foregroundStyle(NestraTheme.muted)
+                }
+                .nestraCard()
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("climb-cross-review")
+            }
             if !managed { ownerControlsCard }
         }
         .onAppear {

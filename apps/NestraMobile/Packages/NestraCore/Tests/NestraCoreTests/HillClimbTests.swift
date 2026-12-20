@@ -142,6 +142,21 @@ final class HillClimbTests: XCTestCase {
     }
     """#
 
+    func testCrossReviewEvidence() throws {
+        func decode(_ authors: [String], _ decision: String) throws -> ClimbCrossReview {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "authors": authors, "reviewer": "astra", "separated": true, "decision": decision,
+                "veto_code": "regression"] as [String: Any])
+            return try JSONDecoder().decode(ClimbCrossReview.self, from: data)
+        }
+        let veto = try decode(["neon"], "veto")
+        XCTAssertTrue(veto.independent)
+        XCTAssertTrue(veto.summary(polish: true).contains("regresja"))
+        XCTAssertFalse(try decode(["neon", "astra"], "approved").independent)
+        XCTAssertFalse(try decode(["neon"], "unavailable").independent)
+        XCTAssertNil(try JSONDecoder().decode(ClimbSnapshot.self, from: Data(Self.sampleSnapshotJSON.utf8)).crossReview)
+    }
+
     func testLostRunAccessInvalidatesLiveAndDetailSnapshots() {
         for error in [NestraError.forbidden("run"), .unauthorized("device"), .missingToken("missing"), .permissionsChanged] {
             XCTAssertTrue(HillClimbPresentation.lostAccess(error))

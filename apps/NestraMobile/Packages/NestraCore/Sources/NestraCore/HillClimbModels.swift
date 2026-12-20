@@ -649,6 +649,39 @@ public struct ClimbEfficiency: Codable, Hashable, Sendable {
     }
 }
 
+public struct ClimbCrossReview: Codable, Hashable, Sendable {
+    public let authors: [String]
+    public let reviewer: String
+    public let decision: String
+    public let vetoCode: String?
+    private let separated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case authors, reviewer, decision, separated
+        case vetoCode = "veto_code"
+    }
+
+    public var independent: Bool {
+        separated && (decision == "approved" || decision == "veto") &&
+            ((authors == ["astra"] && reviewer == "neon") || (authors == ["neon"] && reviewer == "astra"))
+    }
+
+    public func summary(polish: Bool) -> String {
+        let actor = HillClimbPresentation.authorDisplayName(reviewer)
+        switch decision {
+        case "approved": return polish ? "\(actor) zatwierdza zmianę" : "\(actor) approved the change"
+        case "veto":
+            let codes = ["regression": ("regresja", "regression"), "scope": ("zakres", "scope"),
+                         "weakened_check": ("osłabione testy", "weakened checks"),
+                         "shortcut": ("obejście kryteriów", "shortcut"), "incomplete": ("braki", "incomplete")]
+            let reason = codes[vetoCode ?? ""]
+            let text = polish ? "\(actor) odrzuca zmianę" : "\(actor) vetoed the change"
+            return text + (reason.map { " · " + (polish ? $0.0 : $0.1) } ?? "")
+        default: return polish ? "Brak werdyktu" : "No verdict"
+        }
+    }
+}
+
 public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let objective: ClimbObjective
     public let seq: Int
@@ -666,6 +699,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let trials: [ClimbTrial]
     public let agents: [ClimbAgentStats]
     public let calls: [ClimbCallRecord]
+    public let crossReview: ClimbCrossReview?
     public let appPerformance: ClimbAppPerformance?
     public let efficiency: ClimbEfficiency?
 
@@ -674,6 +708,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         case elapsedS = "elapsed_s"
         case activeAuthor = "active_author"
         case verifying, verified, holdout, trials, agents, decision, pending, calls
+        case crossReview = "cross_review"
         case appPerformance = "app_performance"
         case efficiency
     }
@@ -692,6 +727,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         trials: [ClimbTrial] = [],
         agents: [ClimbAgentStats] = [],
         calls: [ClimbCallRecord] = [],
+        crossReview: ClimbCrossReview? = nil,
         appPerformance: ClimbAppPerformance? = nil,
         efficiency: ClimbEfficiency? = nil
     ) {
@@ -712,6 +748,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         self.trials = trials.sorted { $0.trial < $1.trial }
         self.agents = agents
         self.calls = calls
+        self.crossReview = crossReview
         self.appPerformance = appPerformance
         self.efficiency = efficiency
     }
@@ -743,6 +780,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         trials = (try c.decodeIfPresent([ClimbTrial].self, forKey: .trials) ?? []).sorted { $0.trial < $1.trial }
         agents = try c.decodeIfPresent([ClimbAgentStats].self, forKey: .agents) ?? []
         calls = (try? c.decodeIfPresent([ClimbCallRecord].self, forKey: .calls)) ?? []
+        crossReview = try? c.decodeIfPresent(ClimbCrossReview.self, forKey: .crossReview)
         appPerformance = try? c.decodeIfPresent(ClimbAppPerformance.self, forKey: .appPerformance)
         efficiency = try? c.decodeIfPresent(ClimbEfficiency.self, forKey: .efficiency)
     }

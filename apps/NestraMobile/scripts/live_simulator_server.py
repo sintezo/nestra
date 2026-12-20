@@ -1113,6 +1113,8 @@ class _HillClimbJourneyFixture:
                             snap["reason"] = "owner_finish"
                             from nestra_efficiency import efficiency_snapshot
                             snap["verified"] = True
+                            snap["cross_review"] = dict(authors=["astra", "neon"], reviewer="neon",
+                                                        decision="approved", separated=False)
                             snap["calls"].append({"attempt": 0, "stage": "final", "author": "neon",
                                                   "elapsed_s": 18.0, "tokens": 1900, "failure": None})
                             snap["efficiency"] = efficiency_snapshot(snap["calls"], snap["trials"], True)

@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## Final review in 0.32.0 (35)
+
+Open a hill-climb mission on iPhone to see who authored the accepted changes and who reviewed the final revision. The host checks the built-in Codex and Antigravity routes, distinct temporary workspaces and the full chain of accepted edits. A co-author reviewing a cumulative diff, custom workers, or missing evidence cannot establish separation. A veto blocks handoff even if it has no reason code. See the [review evidence contract](docs/hill-climbing.md#final-review-evidence).
+
 ## Queues and evidence in 0.31.0 (34)
 
 [Queue approved missions on the Mac](docs/queue.md) with dependencies and a shared deadline. Open Work on iPhone to check progress and see which missions need evidence. Use the offline export on a physical iPhone running a Release build to collect observations. Simulation data cannot certify a release. A policy change still requires measured reliability, paired evaluation and an explicit owner decision.

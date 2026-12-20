@@ -875,6 +875,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         ensureVisible(confirmFinish)
         confirmFinish.tap()
 
+        let review = app.descendants(matching: .any)["climb-cross-review"]
+        ensureVisible(review)
+        XCTAssertTrue(review.label.contains("Nie potwierdzono"))
+        try capture("review_separation", "Mission · Wykres", "Inspect cumulative review",
+                    "Disclose shared authorship despite approval", showing: review)
         let keepBtn = app.buttons["climb-action-keep"]
         ensureVisible(keepBtn, timeout: 15)
         XCTAssertTrue(app.buttons["climb-action-discard"].exists)
