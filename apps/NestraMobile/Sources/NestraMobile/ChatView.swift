@@ -46,6 +46,7 @@ private enum OwnerRequest {
     }
 
     case plan(ArchitectBrief)
+    case assess(WorkspaceJob)
     case review(WorkspaceJob)
     case approve(WorkspaceJob)
     case decline(WorkspaceJob)
@@ -54,6 +55,7 @@ private enum OwnerRequest {
     var action: String {
         switch self {
         case .plan: "plan"
+        case .assess: "assess"
         case .review: "review"
         case .approve: "approve"
         case .decline: "decline"
@@ -63,7 +65,7 @@ private enum OwnerRequest {
 
     var job: WorkspaceJob? {
         switch self {
-        case let .review(job), let .approve(job), let .decline(job): job
+        case let .assess(job), let .review(job), let .approve(job), let .decline(job): job
         default: nil
         }
     }
@@ -81,6 +83,7 @@ private enum OwnerRequest {
     func title(_ pl: Bool) -> String {
         switch self {
         case .plan: pl ? "Przygotuj plan" : "Create plan"
+        case .assess: pl ? "Oceń zadania" : "Assess tasks"
         case .review: pl ? "Uruchom recenzję i eksperymenty" : "Run review & experiments"
         case .approve: pl ? "Zatwierdź plan" : "Approve plan"
         case .decline: pl ? "Odrzuć plan" : "Decline plan"
@@ -971,6 +974,9 @@ struct ChatView: View {
                 Text(verbatim: job.summary).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled).accessibilityIdentifier("architect-summary")
             }
+            TaskReadinessView(job: job, polish: pl) {
+                Task { _ = await chat.perform(.assess(job)) }
+            }.disabled(chat.busy || chat.status?.online != true)
             if !job.error.isEmpty { MessageFailureBanner(message: job.error) }
             if !job.isBusy && !job.details.isEmpty {
                 Button { editing = false; inspecting = job } label: {
@@ -1633,6 +1639,7 @@ private extension WorkspaceJob {
         switch stage {
         case "planning": pl ? "Planowanie" : "Planning"
         case "draft": pl ? "Szkic" : "Draft"
+        case "assessing": pl ? "Ocena gotowości" : "Checking readiness"
         case "reviewing": pl ? "Recenzja i eksperymenty" : "Review & experiments"
         case "reviewed": pl ? "Po recenzji" : "Reviewed"
         case "approving": pl ? "Zatwierdzanie" : "Approving"
