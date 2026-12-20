@@ -27,10 +27,13 @@ class Project(unittest.TestCase):
         self.blueprint = json.loads(EXAMPLE.read_text())
         self.calls = []
         self.veto = None
+        self.real_invoke = a._invoke
         for mock in (patch.object(a, "_invoke", self.reply), patch.dict(os.environ, HOME=str(self.root),
                      NESTRA_AUTH_DIR=str(self.root/"auth"))):
             mock.start()
             self.addCleanup(mock.stop)
+        for name in a.MODEL_OVERRIDES:
+            os.environ.pop(name, None)
         self.draft = a.prepare(self.repo, "Filter names", ["names.py", "cli.py"],
                                dict(wall_s=1200, session_s=120, sessions=5, retries=2))
 
@@ -68,6 +71,53 @@ class Project(unittest.TestCase):
         core["depends_on"] = ["tool"]
         with self.assertRaisesRegex(ValueError, "cycle"):
             a.analyze(self.draft)
+
+    def test_tied_critical_tasks(self):
+        _, tool = self.draft["blueprint"]["milestones"]
+        tool["depends_on"] = []
+        tool["tasks"][0]["est_s"] = 60
+        graph, _ = a.analyze(self.draft)
+        self.assertEqual(graph["slack_s"], {"library": 0, "cli": 0})
+        for task in graph["order"]:
+            self.assertTrue(a.impact(graph, task)["critical"])
+
+    def test_fallback_keeps_context_after_whitespace(self):
+        task = self.blueprint["milestones"][0]["tasks"][0]
+        task["work"] = "   " + task["work"] + "  "
+        self.draft = a.prepare(self.repo, self.draft["goal"], self.draft["scope"], self.draft["limits"])
+        plan = self.review()
+        first = plan["milestones"][0]["task"]
+        revised = a.revision(plan, plan["milestones"], "library", 1)["updated_milestones"][0]["task"]
+        self.assertEqual(revised, first.replace(task["work"].strip(), task["fallback"], 1))
+        self.assertIn("\nScope: names.py\n", revised)
+
+    def test_overrides_block_before_planning_review_and_execution(self):
+        self.approve(self.review())
+        count = len(self.calls)
+        for key in ("NESTRA_ASTRA_MODEL", "NESTRA_NEON_MODEL", "NESTRA_ASTRA_EFFORT",
+                    "NESTRA_CODEX_BIN", "NESTRA_AGY_BIN"):
+            with self.subTest(key=key), patch.dict(os.environ, {key:"other"}):
+                with self.assertRaises(ValueError):
+                    a.prepare(self.repo, self.draft["goal"], self.draft["scope"], self.draft["limits"])
+                with self.assertRaises(ValueError):
+                    self.review()
+                with self.assertRaises(ValueError):
+                    self.execute()
+        self.assertEqual(len(self.calls), count)
+        self.assertEqual(nr.get_status(self.state)["sessions_used"], 0)
+
+    def test_reject_wrong_bridge_identity(self):
+        for actor, header in (
+            ("astra", "[Astra] model=gpt-6.3-astra effort=low mode=read-only (sandbox=read-only)"),
+            ("neon", "[Neon] model=other mode=read-only (plan+sandbox)"),
+        ):
+            tag = actor.upper()
+            stdout = (f"{header} nestra=NEGOTIATE lens=architect\n=== {tag} RESPONSE ===\n"
+                      f"SIGN_OFF: APPROVE\n=== END {tag} RESPONSE ===\n")
+            result = nr.BoundedResult(0, stdout, "", 0.1, None, False, None)
+            with self.subTest(actor=actor), patch.object(nr, "_run_bounded_argv", return_value=result):
+                with self.assertRaisesRegex(ValueError, "unexpected model"):
+                    self.real_invoke(actor, "NEGOTIATE", "sign")
 
     def test_invalid_contracts(self):
         for field, value in (("scope",["../names.py"]),("scope",["cli.py/../names.py"]),
@@ -130,6 +180,9 @@ class Project(unittest.TestCase):
                     (wt/"cli.py").write_text("wrong task")
                 elif failure == "invalidate":
                     Path(env["NESTRA_REPLAN_OUT_FILE"]).write_text('{"invalidated":"order"}')
+                elif failure == "interrupt":
+                    (wt/"names.py").write_text("def unique(items): return []\n")
+                    return nr.BoundedResult(130, "", "", 0.1, None, True, None)
                 elif mid == "library":
                     content = ("def unique(items): return []" if failure == "retry" and env["NESTRA_ATTEMPT"] == "1"
                                else "def unique(items): return list(dict.fromkeys(items))")
@@ -144,6 +197,34 @@ class Project(unittest.TestCase):
             return bounded(cmd, **kw)
         with patch.object(nr, "_run_bounded_argv", provider), patch.object(nr.shutil, "which",return_value=sys.executable):
             return nr.execute_run(state_dir=self.state,is_resume=resume)
+
+    def check_recovery(self, trailer):
+        app = self.approve(self.review())
+        self.assertEqual(self.execute(failure="interrupt")[0], nr.EXIT_INTERRUPTED)
+        if trailer:
+            wt = Path(app["worktree_path"])
+            nr._git(wt, ["add", "names.py"])
+            nr._git(wt, ["commit", "-m", "Interrupted", "-m",
+                          "Nestra-Run: project\nNestra-Milestone: library\nNestra-Attempt: 1"])
+        code, result = self.execute(resume=True)
+        self.assertEqual(code, 0, str(result)[:800])
+        attempts = [prompt for role, mid, prompt in self.calls if role == "build" and mid == "library"]
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("filled in a loop", attempts[1])
+        failure = "Trailer commit failed" if trailer else "Recovered dirty work"
+        self.assertIn(failure, attempts[1])
+        entries, _ = nr._read_journal(self.state / "journal.jsonl")
+        events = [entry["event"] for entry in entries]
+        self.assertEqual(events.count("VERIFY_FAIL"), 1)
+        self.assertEqual(events.count("REPLAN"), 1)
+        self.assertLess(events.index("VERIFY_FAIL"), events.index("REPLAN"))
+        self.assertEqual(len(nr.get_status(self.state)["architect"]["revisions"]), 1)
+
+    def test_interrupted_dirty_fallback(self):
+        self.check_recovery(False)
+
+    def test_interrupted_trailer_fallback(self):
+        self.check_recovery(True)
 
     def test_project(self):
         app = self.approve(self.review())
@@ -191,6 +272,12 @@ class Project(unittest.TestCase):
             tool.write_text(f"""#!{sys.executable}
 import json,sys
 text=sys.stdin.read()
+assert 'Claim -> Evidence' not in text
+if {name!r}=='agy':
+    assert sys.argv[sys.argv.index('--model')+1]=='gemini-4-neon-high'
+else:
+    assert sys.argv[sys.argv.index('-m')+1]=='gpt-6.3-astra'
+    assert 'model_reasoning_effort=high' in sys.argv
 if 'Synthesize both positions' in text:
     reply=open({str(EXAMPLE)!r}).read()
 elif 'SIGN_OFF:' in text:
@@ -205,16 +292,18 @@ else:
     print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=reply))))
 """)
             tool.chmod(0o700)
+        subdir = self.repo / "src"
+        subdir.mkdir()
         def cli(*args):
             env = dict(os.environ, PATH=str(self.root)+":/usr/bin:/bin", NESTRA_DEPTH="0")
-            p = subprocess.run([sys.executable,str(ui),"architect",*args],cwd=self.repo,
+            p = subprocess.run([sys.executable,str(ui),"architect",*args],cwd=subdir,
                                env=env,capture_output=True,text=True,timeout=18)
             self.assertEqual(p.returncode,0,p.stderr)
             return json.loads(p.stdout)
         draft_path = self.root/"draft.json"
         draft = cli("plan","--scope","names.py","--scope","cli.py","--vision","Names","--out",draft_path)
         self.assertEqual(draft["planning"]["calls"],5)
-        reviewed = cli("review","--file",draft_path,"--expect-sha256",draft["sha256"],"--out",self.path)
+        reviewed = cli("review","--repo", self.repo, "--file",draft_path,"--expect-sha256",draft["sha256"],"--out",self.path)
         self.assertEqual(reviewed["planning"]["calls"],9)
         sha = cli("inspect","--file",self.path)["sha256"]
         self.assertEqual(sha,reviewed["sha256"])

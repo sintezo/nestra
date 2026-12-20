@@ -1246,6 +1246,15 @@ def _load_challenge_feedback_from_evidence(evidence: dict[str, Any], state_dir: 
     return ""
 
 
+def _apply_verification_failure(entry, scores, challenge_history, errors):
+    """Update recovery and ordinary failures identically in the live loop and on replay."""
+    mid = entry["milestone"]
+    passed = int((entry.get("evidence") or {}).get("passed_checks", 0))
+    scores.setdefault(mid, []).append(passed)
+    challenge_history.pop(mid, None)
+    errors[mid] = str(entry.get("note") or "verification failed")
+
+
 def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, state_dir: Path | None = None) -> dict[str, Any]:
     """Deterministically reconstruct complete run state from approval + journal."""
     plan = json.loads(json.dumps(approval["plan_snapshot"]))
@@ -1360,10 +1369,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                     last_done_sha = csha
         elif ev == "VERIFY_FAIL":
             if ms:
-                passed = int((e.get("evidence") or {}).get("passed_checks", 0))
-                passed_history_by_ms.setdefault(ms, []).append(passed)
-                challenge_diff_history_by_ms.pop(ms, None)
-                last_error_by_ms[ms] = str(e.get("note") or "verification failed")
+                _apply_verification_failure(e, passed_history_by_ms, challenge_diff_history_by_ms, last_error_by_ms)
         elif ev == "CHALLENGE_FAIL":
             if ms:
                 ev_data = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
@@ -3105,10 +3111,10 @@ def execute_run(
             project_tasks = {}
             if "architect" in plan:
                 import nestra_architect as arch
+                arch.require_builtin_models()
                 project_tasks = arch.task_map(plan)
                 if any(hook is not None for hook in (worker_argv, challenge_argv, challenge_justify_argv,
-                                                       challenge_approver_argv)) or sandbox_mode != "workspace-write" or any(
-                        os.environ.get(k) for k in ("NESTRA_CODEX_BIN", "NESTRA_AGY_BIN")):
+                                                       challenge_approver_argv)) or sandbox_mode != "workspace-write":
                     raise ValueError("ARCHITECT requires built-in Astra and Neon and workspace-write")
             limits = plan["limits"]
             allowed_scope = plan["permissions"]["allowed_scope"]
@@ -3182,7 +3188,8 @@ def execute_run(
                     _write_morning_digest(resolved_state, approval, entries)
                 if milestone:
                     if event == "VERIFY_FAIL":
-                        st["challenge_diff_history_by_ms"].pop(milestone, None)
+                        _apply_verification_failure(entry, st["passed_history_by_ms"],
+                                                    st["challenge_diff_history_by_ms"], st["last_error_by_ms"])
                     elif event == "CHALLENGE_FAIL":
                         st["passed_history_by_ms"].pop(milestone, None)
 
@@ -3556,10 +3563,8 @@ def execute_run(
                         profile_decision=profile_decision,
                     )
 
-            def check_stagnation(mid: str, attempt_num: int, passed_score: int) -> dict[str, Any] | None:
-                challenge_diff_history_by_ms.pop(mid, None)
-                hist = passed_history_by_ms.setdefault(mid, [])
-                hist.append(passed_score)
+            def check_stagnation(mid: str, attempt_num: int) -> dict[str, Any] | None:
+                hist = passed_history_by_ms[mid]
                 if len(hist) >= 2 and hist[-1] <= hist[-2]:
                     msg = f"Stagnation on {mid}: 2 consecutive failures without test progress ({hist[-2]} -> {hist[-1]}). Offer fresh NEGOTIATE brainstorm."
                     record("STALLED", milestone=mid, attempt=attempt_num, note=msg)
@@ -4209,7 +4214,7 @@ def execute_run(
                                 else "Post-timeout verification failed"
                             )
                             record("VERIFY_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=note_msg)
-                            stalled = check_stagnation(mid, attempt_num, v_after_to["passed_checks"])
+                            stalled = check_stagnation(mid, attempt_num)
                             if stalled is not None:
                                 return EXIT_STALLED, stalled
                             continue
@@ -4303,7 +4308,7 @@ def execute_run(
                             note=f"Failed checks [{', '.join(failed_keys)}]: {err_summary[:300]}",
                         )
                         last_error_by_ms[mid] = err_summary
-                        stalled = check_stagnation(mid, attempt_num, verify_res["passed_checks"])
+                        stalled = check_stagnation(mid, attempt_num)
                         if stalled is not None:
                             return EXIT_STALLED, stalled
                         continue
@@ -4363,7 +4368,7 @@ def execute_run(
                         msg = str(exc)
                         record("VERIFY_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=0.0, evidence={"passed_checks": 0, "error": msg}, note=msg)
                         last_error_by_ms[mid] = msg
-                        stalled = check_stagnation(mid, attempt_num, 0)
+                        stalled = check_stagnation(mid, attempt_num)
                         if stalled is not None:
                             return EXIT_STALLED, stalled
                         continue
@@ -4385,7 +4390,7 @@ def execute_run(
                             msg = "commit_missing_gitignored_artifact: committed tree failed verification without ignored local files"
                             record("VERIFY_FAIL", milestone=mid, attempt=attempt_num, rc=1, elapsed_s=v_clean["elapsed_s"], evidence=v_clean, note=msg)
                             last_error_by_ms[mid] = msg
-                            stalled = check_stagnation(mid, attempt_num, v_clean["passed_checks"])
+                            stalled = check_stagnation(mid, attempt_num)
                             if stalled is not None:
                                 return EXIT_STALLED, stalled
                             continue

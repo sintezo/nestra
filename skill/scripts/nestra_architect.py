@@ -14,7 +14,9 @@ import nestra_run as nr
 import nestra_secrets as ns
 
 digest = nr._canonical_hash
-MODELS = ("astra", "neon")
+MODELS = {"astra": "gpt-6.3-astra", "neon": "gemini-4-neon-high"}
+MODEL_OVERRIDES = ("NESTRA_CODEX_BIN", "NESTRA_AGY_BIN", "NESTRA_ASTRA_MODEL",
+                   "NESTRA_NEON_MODEL", "NESTRA_ASTRA_EFFORT")
 FORMAT = """Return a single JSON object, no markdown. Use exactly these fields.
 requirements: [{id, kind ("functional" or "quality", both kinds required), text, scenario, check}]
 decisions: [{id, question, alternatives: [{name, evidence, tradeoff}, ...], selected (exact name),
@@ -230,7 +232,7 @@ def impact(graph, task):
     return dict(tasks=[k for k in graph["order"] if k in affected],
                 requirements=[k for k, ids in graph["coverage"].items() if affected.intersection(ids)],
                 groups=sorted({graph["groups"][k] for k in affected}),
-                critical=bool(affected.intersection(graph["critical_path"])))
+                critical=any(graph["slack_s"][k] == 0 for k in affected))
 
 
 def revision(plan, milestones, mid, number):
@@ -259,17 +261,39 @@ def progress(plan, done, revisions):
                 pending_gates=[gate for k in g["order"] if k not in done for gate in g["gates"][k]])
 
 
+def project_root(repo):
+    """Use one worktree root for paths, local receipts, experiments and approval."""
+    path = repo.expanduser().resolve()
+    top = nr._git(path, ["rev-parse", "--show-toplevel"], read_only=True).stdout.rstrip("\n")
+    root = Path(top).resolve()
+    require(top and (root / ".git").exists() and nr._is_relative_to(path, root),
+            "expected a project worktree")
+    return root
+
+
+def require_builtin_models():
+    require(not any(k in os.environ for k in MODEL_OVERRIDES),
+            "ARCHITECT requires built-in Astra and Neon without model, effort or binary overrides")
+
+
 def _invoke(actor, mode, prompt):
     import nestra_pipeline as pipeline
     bridge = Path(__file__).with_name(f"run_{actor}.py")
     argv = [sys.executable, str(bridge), "--task-file", "-", "--mode", "read-only",
+            "--model", MODELS[actor], "--lens", "architect",
             "--nestra-mode", mode, "--timeout-seconds", "240"]
+    if actor == "astra":
+        argv.extend(["--effort", "high"])
     env = ns.build_minimal_subprocess_env(overrides={"NESTRA_RUNTIME_RELAY": "1"})
     with tempfile.TemporaryDirectory(prefix="nestra-study-") as tmp:
         result = nr._run_bounded_argv(argv, cwd=Path(tmp), env=env, stdin_text=prompt,
                                       timeout_seconds=250, idle_timeout_seconds=180)
     require(result.rc == 0 and not result.launch_error and not result.interrupted,
             f"{actor} unavailable rc={result.rc}")
+    route = (f"[Astra] model={MODELS[actor]} effort=high mode=read-only (sandbox=read-only)"
+             if actor == "astra" else f"[Neon] model={MODELS[actor]} mode=read-only (plan+sandbox)")
+    require(result.stdout.partition("\n")[0] == f"{route} nestra={mode} lens=architect",
+            f"{actor} unexpected model or mode")
     tag = actor.upper()
     _, start, reply = result.stdout.partition(f"=== {tag} RESPONSE ===\n")
     body, end, _ = reply.rpartition(f"\n=== END {tag} RESPONSE ===")
@@ -293,8 +317,9 @@ def pair(stage, instruction, material):
 
 
 def prepare(repo, goal, paths, limits, research="", blueprint=None):
+    require_builtin_models()
+    repo = project_root(repo)
     base = nr._git_head(repo)
-    require(not any(os.environ.get(k) for k in ("NESTRA_CODEX_BIN", "NESTRA_AGY_BIN")), "custom model bridge")
     require(len(research) <= 32000 and 0 < len(goal) <= 8000, "invalid brief length")
     listing = nr._git(repo, ["ls-tree", "-r", "--name-only", base], read_only=True).stdout[:16000]
     brief = dict(goal=goal, base_sha=base, limits=limits, scope=scope(paths),
@@ -349,12 +374,15 @@ def _experiment(repo, base, spec):
 
 
 def receipt(repo, key):
+    repo = project_root(repo)
     directory = Path.home() / ".nestra" / "architect" / "reviews"
     require(not nr._is_relative_to(directory.resolve(), repo.resolve()), "review store inside project")
     return directory / (digest([str(repo.resolve()), key]) + ".json")
 
 
 def review(repo, draft, expected):
+    require_builtin_models()
+    repo = project_root(repo)
     graph, base = analyze(draft)
     require(expected == digest(draft), "draft changed")
     require(nr._git_head(repo) == draft["base_sha"], "base changed")
@@ -362,7 +390,6 @@ def review(repo, draft, expected):
     require(pending.is_file() and not pending.is_symlink()
             and json.loads(pending.read_text()).get("negotiated_sha256") == expected,
             "draft changed after negotiation, plan again")
-    require(not any(os.environ.get(k) for k in ("NESTRA_CODEX_BIN", "NESTRA_AGY_BIN")), "custom model bridge")
     calls = []
     if graph["experiments"]:
         calls.append(verdict("safety", "neon", draft))
@@ -507,7 +534,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if hasattr(args, "repo"):
-            repo = args.repo.resolve()
+            repo = project_root(args.repo)
         if hasattr(args, "out"):
             require(not nr._is_relative_to(args.out.resolve(), repo) and not os.path.lexists(args.out),
                     "choose a new output file outside the repository")

@@ -14,7 +14,7 @@ This reads JSON only. The example filters duplicate names while preserving input
 
 ## From vision to a decision
 
-Use a Git repository with an initial commit. The following commands assume the 0.37 CLI on the Mac. From this checkout you can substitute `python3 skill/scripts/nestra_ui.py` for `nestra`. Store plans and mission state outside the project. Choose a new run ID and directory each time.
+Use a Git repository with an initial commit. If you start inside a subdirectory, ARCHITECT resolves the Git worktree root. All task scopes are relative to that root, and drafts and reviewed plans must live outside it. The following commands assume the 0.37 CLI on the Mac. From this checkout you can substitute `python3 skill/scripts/nestra_ui.py` for `nestra`. Store plans and mission state outside the project. Choose a new run ID and directory each time.
 
 ```sh
 PROJECT="$HOME/Projects/names"
@@ -25,6 +25,8 @@ nestra architect plan --repo "$PROJECT" \
   --out "$D/draft.json"
 nestra architect inspect --file "$D/draft.json"
 ```
+
+ARCHITECT fixes the planning and execution roles to GPT-6.3 Astra High and Gemini 4 Neon High. Unset `NESTRA_CODEX_BIN`, `NESTRA_AGY_BIN`, `NESTRA_ASTRA_MODEL`, `NESTRA_ASTRA_EFFORT` and `NESTRA_NEON_MODEL` before planning, reviewing or running the project.
 
 The two planning models receive the vision, the first 16,000 characters of the tracked path list, the scope and limits, and optional research supplied with `--research notes.txt`. Provide relevant constraints, interface contracts and sources there. Only include material both providers may read. There is no automatic web research. Astra and Neon make independent proposals, then each critiques both. Astra assembles one blueprint. To review a hand-written blueprint, add `--blueprint examples/architect.json` to the planning command. That keeps the supplied design through the same independent review.
 
@@ -65,7 +67,7 @@ Use resume after an interruption. Completed missions are read-only on resume. Th
 
 * Each functional and quality requirement has an acceptance scenario and an executable check. Every task must cover at least one requirement and cite a decision. Every decision compares alternatives, evidence and costs, explains the choice and states when to reconsider it. Critical decisions require an experiment.
 * Milestone dependencies expand to all prerequisite tasks. Task dependencies can cross milestones. Cycles, missing links, out-of-bounds paths, unused decisions, uncovered requirements and estimates exceeding the serial budget prevent compilation. Coverage means that every declared requirement has a task and check. Missing requirements or weak tests still require judgment.
-* `waves` shows graph independence. Check `shared_writes` for pairs that lack a dependency but can touch the same path. Add an explicit dependency if order matters. `critical_path` and `slack_s` assume parallel capacity. Astra actually works in stable wave and task-ID order with one writer. Allow time for Neon, tests and retries beyond `serial_s`. Every task must change the Git tree. `retries` is the maximum total attempts per task.
+* `waves` shows graph independence. Check `shared_writes` for pairs that lack a dependency but can touch the same path. Add an explicit dependency if order matters. `critical_path` and `slack_s` assume parallel capacity. When the longest paths tie, the schedule shows one path. The impact report flags a change as critical if any affected task has zero slack. Astra actually works in stable wave and task-ID order with one writer. Allow time for Neon, tests and retries beyond `serial_s`. Every task must change the Git tree. `retries` is the maximum total attempts per task.
 * Each task runs its own check. The last task of a milestone closes its integration check. The last contributor to a requirement closes its scenario. The last project task adds the system check. Passed checks repeat on subsequent changes and final verification uses a clean commit. Neon reviews each task. A veto or failed check prevents dependent work until resolved.
 * The Mac status report includes completed groups, critical path, slack, next task, remaining gates and revision history. The existing Mission Control and iPhone task views use milestone and task titles, scoped instructions, risks, decision summaries and acceptance progress. Detailed analysis and approval stay on the Mac.
-* A failed verification can activate the task's approved fallback on retry. Only one switch per task and three per project are permitted. Every switch records before and after digests, affected tasks, requirements, groups and critical-path impact. The original authority, graph, task scope and checks stay fixed. A worker reporting an invalid decision or requesting a different plan stops the project for a new blueprint. Keep the old run for evidence and start planning from a deliberately chosen base.
+* A failed verification can activate the task's approved fallback on retry. This includes checks on interrupted edits and on commits recovered from Git trailers. Only one switch per task and three per project are permitted. Every switch records before and after digests, affected tasks, requirements, groups and critical-path impact. The original authority, graph, task scope and checks stay fixed. A worker reporting an invalid decision or requesting a different plan stops the project for a new blueprint. Keep the old run for evidence and start planning from a deliberately chosen base.
