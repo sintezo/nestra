@@ -59,6 +59,8 @@ class RoundTrip(unittest.TestCase):
         answer = say("Optymalizuj routing czatu do 40% przez 30 minut, zwięzły kontekst", 1)
         card = answer["plan_card"]
         self.assertEqual(card["climb"]["target"], 40)
+        self.assertEqual(card["climb"]["authors"], ["astra"])
+        self.fixture.worker = self.fixture.fixture_worker(["astra"])
         self.assertEqual(card["climb"]["context_policy"], "compact")
         self.assertEqual(card["project_id"], "garden")
         self.assertFalse(card["approved"])
@@ -77,6 +79,8 @@ class RoundTrip(unittest.TestCase):
         view = self.request(f"runs/{key}/climb")["climb"]
         self.assertTrue(view["verified"])
         self.assertEqual(view["best"], 40)
+        self.assertEqual({t["author"] for t in view["trials"]}, {"astra"})
+        self.assertEqual(view["final_reviewer"], "neon")
         self.assertEqual(view["trials"], result["climb"]["trials"])
         self.assertEqual(view["efficiency"]["policy"], "compact")
         self.assertEqual(view["efficiency"]["calls"], len(view["calls"]))
@@ -97,6 +101,8 @@ class RoundTrip(unittest.TestCase):
                                                "--goal", "Improve accuracy", "--out", str(file)]), 0)
             spec = json.loads(file.read_text())["climb"]
             self.assertEqual(spec["node_id"], self.srv.node_id)
+            self.assertEqual(spec["authors"], ["astra"])
+            fx.worker = fx.fixture_worker(["astra"])
             self.assertEqual(spec["project_uid"], self.project["project_uid"])
             self.assertEqual(spec["project_id"], "garden")
             self.assertEqual(fixtures.nr.main(["approve", "--repo", str(fx.repo), "--plan", str(file),

@@ -99,7 +99,7 @@ def _prior_misses(states, spec, families=None):
 
 
 def make_plan(repo: Path, project_id: str, project_uid: str, node_id: str, goal: str, *,
-              wall_s=1800, target=None, profile=None, max_trials=8, authors=AUTHORS, context_policy="balanced",
+              wall_s=1800, target=None, profile=None, max_trials=8, authors=("astra",), context_policy="balanced",
               learn_from=(), research_web=False, strategic=False):
     source = _load_profile(repo, profile)
     spec = {key: source[key] for key in PROFILE}
@@ -112,6 +112,8 @@ def make_plan(repo: Path, project_id: str, project_uid: str, node_id: str, goal:
         spec.update(review_policy=checks.POLICY, review_suite_sha256=checks.suite_digest())
     spec["search_policy"] = strategy.POLICY if strategic else search.POLICY
     if strategic:
+        if spec.get("review_policy") == checks.POLICY:
+            spec["repair_policy"] = strategy.REPAIR_POLICY
         spec["study_seconds"] = min(120, max(1, (wall_s - spec["reserve_s"]) // 6))
     if learn_from:
         families = {}
@@ -139,7 +141,7 @@ def validate(plan):
     """No executable commands in the metric contract. Profile IDs are resolved locally again at launch."""
     spec = plan.get("climb")
     _require(plan.get("plan_kind") == "hill_climb" and plan.get("schema_version") == "0.7")
-    _require(isinstance(spec, dict) and set(spec) - {"study_seconds", "prior_families", "research_refs", "search_policy", "prior_misses", "context_policy", "review_policy", "review_suite_sha256"} == set(PROFILE + PUBLIC + (
+    _require(isinstance(spec, dict) and set(spec) - {"repair_policy", "study_seconds", "prior_families", "research_refs", "search_policy", "prior_misses", "context_policy", "review_policy", "review_suite_sha256"} == set(PROFILE + PUBLIC + (
         "project_id", "project_uid", "node_id", "base_sha", "noise_floor", "pairs")))
     _require(spec.get("context_policy", "balanced") in ("compact", "balanced", "full"))
     _require("search_policy" not in spec or spec["search_policy"] in (search.POLICY, strategy.POLICY))
@@ -179,6 +181,9 @@ def validate(plan):
                  1 <= spec["study_seconds"] <= min(120, (spec["wall_s"] - spec["reserve_s"]) // 6))
     else:
         _require("study_seconds" not in spec)
+    if "repair_policy" in spec:
+        _require(spec["repair_policy"] == strategy.REPAIR_POLICY
+                 and spec.get("review_policy") == checks.POLICY and spec.get("search_policy") == strategy.POLICY)
     if "prior_families" in spec:
         _require(spec.get("search_policy") == strategy.POLICY and isinstance(spec["prior_families"], dict)
                  and all(f in strategy.METHODS and type(n) is int and 1 <= n <= 1600
@@ -276,6 +281,42 @@ def _bridge_proof(author, prefix, env):
     return None
 
 
+def _retained_chain(spec, entries, trial, parent, author, sessions, *, require_bridges):
+    """Check up to three distinct proposals, each built on the same accepted parent."""
+    starts = {e["attempt"]: e for e in entries if e["event"] == "START"}
+    root = starts.get(trial, {}).get("root_trial")
+    if type(root) is not int or not 1 <= root <= trial <= root + 2:
+        return False
+    if author != spec["authors"][(root - 1) % len(spec["authors"])]:
+        return False
+    previous = None
+    for n in range(root, trial + 1):
+        segment = [e for e in entries if e.get("attempt") == n]
+        start = starts.get(n, {})
+        call = _last([e for e in segment if e.get("stage") == "propose"], "CLIMB_CALL")
+        candidate = _last(segment, "CLIMB_CANDIDATE").get("candidate_sha")
+        probe = _last(segment, "CLIMB_PROBE")
+        result = _last(segment, "CLIMB_TRIAL")
+        session = call.get("workspace_id")
+        if not (start.get("repair_policy") == strategy.REPAIR_POLICY and start.get("root_trial") == root
+                and start.get("repair_of") == (n - 1 if n > root else None)
+                and bool(start.get("choice")) == (n == root)
+                and start.get("author") == call.get("author") == result.get("result", {}).get("author") == author
+                and parent == start.get("parent") == call.get("source_sha") == result.get("parent") == probe.get("parent")
+                and candidate and candidate == result.get("candidate_sha") == probe.get("candidate_sha")
+                and probe.get("suite") == spec["review_suite_sha256"]
+                and isinstance(probe.get("failures"), dict) and bool(probe["failures"]) == (n < trial)
+                and result["result"]["outcome"] == ("guard" if n < trial else "kept")
+                and not call.get("failure") and "rejected_sha" not in call
+                and call.get("edit_base_sha") == previous
+                and session and session not in sessions
+                and (not require_bridges or call.get("bridge") == _BRIDGES[author][0])):
+            return False
+        sessions.add(session)
+        previous = candidate
+    return True
+
+
 def _review_evidence(approval, entries):
     """Bind the final review to the entire accepted chain. No inference from display names."""
     origin = approval["base_sha"]
@@ -284,7 +325,8 @@ def _review_evidence(approval, entries):
     proposed = {}
     complete = approval.get("pipeline_origin", origin) == origin
     review = None
-    screened = approval.get("plan_snapshot", {}).get("climb", {}).get("review_policy")
+    spec = approval.get("plan_snapshot", {}).get("climb", {})
+    screened = spec.get("review_policy")
     reviews, rejected, repairs = {}, {}, {}
     for event in entries:
         kind = event["event"]
@@ -308,7 +350,10 @@ def _review_evidence(approval, entries):
                             and call.get("bridge") == _BRIDGES[author][0]
                             and not call.get("failure") and session and session not in sessions
                             and call.get("source_sha") == event.get("parent") == head)
-            if "edit_base_sha" in call or "rejected_sha" in call or row["trial"] in repairs:
+            if spec.get("repair_policy") == strategy.REPAIR_POLICY:
+                complete = complete and _retained_chain(spec, entries, row["trial"], head, author,
+                                                       sessions, require_bridges=True)
+            elif "edit_base_sha" in call or "rejected_sha" in call or row["trial"] in repairs:
                 # All repairs must trace back to the same author's rejected
                 # proposal. Only focused policies recorded an explicit edit base.
                 previous = row["trial"] - 1
@@ -475,6 +520,8 @@ def _fold(approval, entries):
         view["experiments"] = list(search.project(entries, trials, HYPOTHESES))
         if spec["search_policy"] == strategy.POLICY:
             view["objective"]["study_seconds"] = spec["study_seconds"]
+            if "repair_policy" in spec:
+                view["objective"]["repair_policy"] = spec["repair_policy"]
             view["strategy"] = strategy.project(entries, trials)
             if view["strategy"]["incomplete_diagnostics"] or any(
                     c["stage"] == "study" and c["failure"] for c in calls):
@@ -710,6 +757,7 @@ def preflight(repo, plan):
     return dict(**({"review_policy": spec["review_policy"], "public_cases": len(checks.catalog(spec["review_policy"]))}
                    if spec.get("review_policy") else {}),
                 **({"study_calls": 2, "study_seconds": spec["study_seconds"]} if spec.get("study_seconds") else {}),
+                **({"repair_policy": spec["repair_policy"]} if "repair_policy" in spec else {}),
                 transport=mode, context_bytes=len(payload.encode()), files=len(files),
                 base_sha=spec["base_sha"], evaluator_sha256=spec["evaluator_sha256"])
 
@@ -726,14 +774,19 @@ def _proposal_prompt(plan, best, trials, misses, custom, repair):
               + access + "Return ONLY JSON, no markdown. "
               'Format {"strategy":"matching","edits":[{"path":"file.py","old":"unique literal text",'
               '"new":"replacement text"}]}. Only existing files. Strategy choices: '
-              + ", ".join(HYPOTHESES) + ". Avoid repeating failed ideas. Preserve all behavior. "
+              + ", ".join(HYPOTHESES) + ". "
+              + ("Preserve the working parts of this attempt. " if repair and s.get("repair_policy")
+                 else "Avoid repeating failed ideas. Preserve all behavior. ")
               + ("Use a different strategy for this last attempt. " if not repair and misses >= s["patience"]-1 else "")
               + json.dumps(dict(goal=plan["goal"], best=best, metric=s["metric"],
                                 direction=s["direction"], target=s["target"], recent=context,
                                 **({"guards": s["guards"]} if focused else {}))))
-    if s.get("search_policy") == strategy.POLICY and not repair:
+    if s.get("search_policy") == strategy.POLICY and (not repair or s.get("repair_policy")):
         prompt = prompt.replace('"strategy":"matching"', '"strategy":"other"', 1)
-    if focused and (repair or s.get("search_policy") != strategy.POLICY):
+    if s.get("repair_policy") and not repair:
+        prompt += (" Implement a compact prototype. Time is reserved for review. Separate a direct request "
+                   "from discussion of a feature before choosing its action. Abstain on ambiguous intent.")
+    elif not s.get("repair_policy") and focused and (repair or s.get("search_policy") != strategy.POLICY):
         prompt += checks.proposal_guidance(bool(repair), s["review_policy"])
     return prompt
 
@@ -1025,6 +1078,7 @@ class _Run:
         self.app_samples = {}
         self.traces = {}
         self.strategic = self.spec.get("search_policy") == strategy.POLICY
+        self.retain = self.spec.get("repair_policy") == strategy.REPAIR_POLICY
 
     def refresh(self):
         self.entries = nr._read_journal(self.state / "journal.jsonl")[0]
@@ -1073,6 +1127,11 @@ class _Run:
         cap = min(self.check(), self.plan["limits"]["session_s"])
         if study:
             cap = min(cap, self.spec["study_seconds"])
+        elif self.retain and not review:
+            # Leave at least a third of the remaining search window for
+            # measurement and review, half when a correction could still fit.
+            fraction = 0.5 if self.active["attempt"] < self.spec["max_trials"] else 2 / 3
+            cap = min(cap, self.check() * fraction)
         trial = self.active["attempt"] if self.active else 0
         override = self.critic if review else self.worker
         env = ns.build_minimal_subprocess_env(overrides={
@@ -1085,7 +1144,7 @@ class _Run:
             guard = ns.RedactionGuard()
             prompt = guard.scrub_text(prompt)
             visible = files
-            if edit_base and not rejected_sha and self.spec.get("context_policy") == "full":
+            if edit_base and not self.retain and not rejected_sha and self.spec.get("context_policy") == "full":
                 visible = _sources(self.repo, edit_base, self.spec)
             sources = {name: guard.scrub_text(content)
                        for name, content in ({} if study else visible or _sources(self.repo, sha, self.spec)).items()}
@@ -1095,7 +1154,7 @@ class _Run:
                 # A blank workspace for each opening. No source, file paths or peer answer.
                 inline = True
             elif override is None and not review:
-                if edit_base and not rejected_sha and self.spec.get("context_policy") != "full":
+                if edit_base and not self.retain and not rejected_sha and self.spec.get("context_policy") != "full":
                     # The diff in the prompt already supplies the exact changed lines.
                     payload, transport, title = "", "excerpts", "Use the rejected diff above. Edit only its added lines."
                 else:
@@ -1285,6 +1344,26 @@ class _Run:
         if not history:
             return None
         last = history[-1]
+        if self.retain:
+            # A closed branch cannot keep claiming later, unrelated attempts.
+            if last["trial"] != len(self.view["trials"]):
+                return None
+            if last["verdict"] == "veto":
+                raise _Halt("veto_unconfirmed")
+            if last["outcome"] == "guard" and last["evidence"] == "reproduced":
+                if self.final or last["trial"] >= self.spec["max_trials"]:
+                    if self.sha == self.approval["base_sha"]:
+                        raise _Halt("repair_limit")
+                    return None
+                if not last["repair_of"] or strategy.may_continue(
+                        history[-2], last, self.view["strategy"]["experiments"]):
+                    return last
+            if last["repair_of"] and last["outcome"] != "kept":
+                if last["outcome"] in ("infra", "interrupted") or (
+                        self.sha == self.approval["base_sha"] and
+                        (self.final or last["trial"] >= self.spec["max_trials"])):
+                    raise _Halt("repair_failed")
+            return None
         if last["repair_of"] and last["outcome"] != "kept":
             raise _Halt("repair_failed")
         if last["verdict"] == "veto" or (last["verdict"] == "approved" and last["cases"]):
@@ -1387,6 +1466,14 @@ class _Run:
         if before is None or after is None:
             return result
         result.update(strategy.evidence(before, after, None))
+        if self.retain and self.active.get("repair_of"):
+            # Compare to the original experiment, not the most similar trial.
+            root = self.active["root_trial"]
+            original = next(e for e in self.entries if e["event"] == "CLIMB_TRIAL" and e["attempt"] == root)
+            _require(original["parent"] == self.sha, "candidate_changed")
+            source = self.trace(original["candidate_sha"], original["result"]["score"])
+            if source is not None:
+                result.update(strategy.retained_fixes(before, source, after))
         for previous in reversed(self.entries):
             if (previous["event"] != "CLIMB_TRIAL" or previous["parent"] != self.sha
                     or "changed" not in previous.get("behavior", {})):
@@ -1419,15 +1506,23 @@ class _Run:
             priority = _investigate(files, self.plan, changed, experiment)
             self.refresh()
             self.check()
-        self.log("START", attempt=n, author=author, parent=parent,
-                 **({"choice": choice} if choice else {}),
+        lineage = {}
+        if self.retain:
+            lineage = dict(repair_policy=strategy.REPAIR_POLICY, root_trial=n)
+            if repair:
+                prior = _last(self.entries, "START")
+                lineage["root_trial"] = prior["root_trial"]
+                root = next(e for e in self.entries if e["event"] == "START" and e["attempt"] == prior["root_trial"])
+                choice = root["choice"]
+        self.log("START", attempt=n, author=author, parent=parent, **lineage,
+                 **({"choice": choice} if choice and not repair else {}),
                  **({"experiment": experiment} if experiment else {}),
                  **({"repair_of": repair["trial"]} if repair else {}))
         focused = self.worker is None and s.get("review_policy") in checks.FOCUSED_POLICIES
-        rebuild = bool(repair and focused and checks.rebuild_from_parent(repair, s["review_policy"]))
+        rebuild = bool(repair and focused and not self.retain and checks.rebuild_from_parent(repair, s["review_policy"]))
         prompt = _proposal_prompt(self.plan, self.view["best"], self.view["trials"], self.misses,
                                   self.worker is not None, bool(repair) and not rebuild)
-        if choice:
+        if choice and not repair:
             priority = strategy.context(files, self.plan["goal"], choice)
             prompt += strategy.experiment_prompt(choice, self.view["strategy"]["experiments"], s)
         if experiment:
@@ -1448,10 +1543,16 @@ class _Run:
             diff = nr._git(self.repo, ["diff", "--no-ext-diff", "--no-textconv", parent,
                                       rejected["candidate_sha"], "--"]).stdout
             _require(0 < len(diff) <= 120000, "review_diff_limit")
-            prompt += checks.repair_prompt(repair, diff, incremental=focused, policy=s["review_policy"],
-                                           rebuild=rebuild)
+            if self.retain:
+                prior_experiment = self.view["strategy"]["experiments"][-2]
+                prompt += strategy.correction_prompt(choice, prior_experiment, repair, diff, focused)
+                if focused:
+                    priority = strategy.context(repair_files, self.plan["goal"], choice)
+            else:
+                prompt += checks.repair_prompt(repair, diff, incremental=focused, policy=s["review_policy"],
+                                               rebuild=rebuild)
         raw = self.invoke(author, parent, prompt, files=repair_files or files,
-                          **({"research": priority} if priority and not repair else {}),
+                          **({"research": priority} if priority else {}),
                           **({"rejected_sha": rejected_sha} if rejected_sha else {}),
                           **({"edit_base": edit_base, "parent_files": files} if edit_base else {}))
         result = _candidate(self.repo, parent, s, files, raw, self.approval["run_id"], n,
@@ -1502,8 +1603,13 @@ class _Run:
                 # this candidate without losing a previously validated gain.
                 return self.record("guard", score, label, sha, count, samples=samples, controls=controls)
             failures = {c["id"]: c["actual"] for c in checks.regressions(before, after, screened)}
+            reading = dict(score=score, samples=samples, controls=controls)
             self.log("CLIMB_PROBE", attempt=n, parent=parent, candidate_sha=sha,
-                     suite=self.spec["review_suite_sha256"], failures=failures)
+                     suite=self.spec["review_suite_sha256"], failures=failures,
+                     **({"measurement": reading} if self.retain else {}))
+            if self.retain and failures:
+                # A known regression is never eligible for review or promotion.
+                return self.record("guard", score, label, sha, count, samples=samples, controls=controls)
         if outcome == "kept" and (screened or nr._detect_diff_risks(self.repo, parent, sha)
                                   or self.plan["milestones"][0]["risk"]):
             reviewer = "neon" if author == "astra" else "astra"
@@ -1546,6 +1652,15 @@ class _Run:
         self.enforce_call_stop(failure, call.get("stage") in ("review", "final"))
         if not self.active:
             return
+        probe = _last(self.entries, "CLIMB_PROBE")
+        if self.retain and probe.get("attempt") == self.active["attempt"] and probe["failures"]:
+            candidate = _last(self.entries, "CLIMB_CANDIDATE")
+            _require(candidate["attempt"] == probe["attempt"] and probe["parent"] == self.sha
+                     and candidate["candidate_sha"] == probe["candidate_sha"]
+                     and probe["suite"] == self.spec["review_suite_sha256"], "candidate_changed")
+            reading = probe["measurement"]
+            return self.record("guard", reading["score"], candidate["hypothesis"], candidate["candidate_sha"],
+                               candidate["changed_files"], samples=reading["samples"], controls=reading["controls"])
         guard_rejected = (call.get("stage") == "review" and failure is None
                           and self.failed_probe(self.active["attempt"], call.get("source_sha")))
         if call.get("attempt") != self.active["attempt"] or (failure in (None, "interrupted") and not guard_rejected):
@@ -1613,6 +1728,9 @@ class _Run:
                         and call.get("source_sha") == self.sha == probe.get("candidate_sha")
                         and probe.get("parent") == kept["parent"] and probe.get("failures") == {}
                         and probe.get("suite") == self.spec["review_suite_sha256"])
+            if approved and self.retain and self.worker is None:
+                approved = _retained_chain(self.spec, self.entries, kept["attempt"], kept["parent"],
+                                           author, set(), require_bridges=False)
             if approved and checks.regressions(self.probe(origin), self.probe(self.sha), self.spec["review_policy"]):
                 raise _Halt("review_probe")
         elif previous.get("stage") == "final" and previous["failure"] != "interrupted":

@@ -12,6 +12,8 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ## Strategic exploration and command preservation in 0.36.0 (39)
 
+Astra writes code and repairs by default. Neon reviews the resulting change. Both agents propose methods independently. [Strategic routing repairs](docs/hill-climbing.md#keeping-a-promising-experiment) keep the rejected source isolated and count how many original development fixes survive each correction.
+
 [Compare approaches before editing](docs/hill-climbing.md#strategic-exploration-in-036) with `nestra climb-plan --strategic` or ask “Optimize routing to 98% in strategic mode”. Two independent planning calls share the mission budget. The host compares potential gains and costs, measures how often attempts change the same decisions and switches to an untried method.
 
 [Check a past routing change](docs/hill-climbing.md#command-preservation-in-036) with `nestra climb-replay --state-dir "$STATE" --trial 1 --current-suite`. The Mac can now show when a command like “Show projekty” stopped listing projects, started a different action, or when ordinary text triggered a command. New plans use 182 public examples. Earlier approvals keep their signed checks.

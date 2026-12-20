@@ -26,6 +26,20 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(strategy.compare_behavior(base, second, first),
                          dict(changed=2, fixed=1, broken=1, repeated=1))
 
+    def test_equal_totals_do_not_prove_the_same_fixes_survived(self):
+        wrong, right = ("action", "private"), (None, "correct")
+        counts = strategy.retained_fixes([wrong]*3, [right, right, wrong], [right, wrong, right])
+        self.assertEqual(counts, {"original_fixes": 2, "retained_fixes": 1})
+        previous = dict(trial=1, repair_of=None, cases=[dict(id=k, expected="chat", actual="project")
+                                                        for k in ("one", "two")])
+        current = dict(trial=2, repair_of=1, cases=previous["cases"][:1])
+        experiments = [dict(trial=1, measured_delta=6), dict(trial=2, measured_delta=6, **counts)]
+        self.assertFalse(strategy.may_continue(previous, current, experiments))
+        experiments[1]["retained_fixes"] = 2
+        self.assertTrue(strategy.may_continue(previous, current, experiments))
+        current["cases"] = [dict(id="new", expected="chat", actual="project")]
+        self.assertFalse(strategy.may_continue(previous, current, experiments))
+
     def test_neon_pilot_same_effect_after_relabel(self):
         base = [('action', 'old')] * 48
         candidate = [('action', 'repeated')] * 39 + [('action', 'new')] * 2 + base[41:]
@@ -143,6 +157,127 @@ else:
         with patch.object(nr, "_notify_run_event"):
             return nr.execute_run(state_dir=self.state, worker_argv=[sys.executable, "-c", worker],
                                   challenge_argv=[sys.executable, "-c", reviewer], is_resume=resume)
+
+    def retained_run(self, *, stall=False, crash=False, resume=False, veto=False):
+        import nestra_climb as hc
+        import nestra_run as nr
+        from unittest.mock import patch
+        if not resume:
+            spec = self.plan["climb"]
+            self.plan["limits"]["sessions"] = spec["max_trials"] = 3
+            spec["objective_sha256"] = hc._spec_hash(spec)
+            self.approve()
+            self.requests = []
+        folder = "def parse_shared_request(message: str) -> dict[str, str] | None:"
+        owner = "def _owner_command(text: str) -> tuple[str | None, str]:"
+        faults = [
+            dict(path="skill/scripts/nestra_shared_folders.py", old=folder,
+                 new=folder+'\n    if message.startswith("Add sorting"): return {"action": "browse"}'),
+            dict(path="skill/scripts/nestra_chat.py", old=owner,
+                 new=owner+'\n    if text.lower() == "show idee": return None, ""')]
+        original_record = hc._Run.record
+
+        def record(run, *args, **kwargs):
+            if crash and args[0] == "guard":
+                raise KeyboardInterrupt
+            return original_record(run, *args, **kwargs)
+
+        def bridge(argv, **kwargs):
+            env = kwargs["env"]
+            n = int(env["NESTRA_CLIMB_TRIAL"])
+            who = env["NESTRA_CLIMB_AUTHOR"]
+            stage = env["NESTRA_CLIMB_STAGE"]
+            prompt = kwargs["stdin_text"]
+            self.requests.append((who, stage, prompt))
+            if stage == "study":
+                reply = json.dumps(IDEAS[who])
+            elif stage == "review":
+                self.assertNotIn("character prototypes", prompt)
+                reply = "CHALLENGE_VERDICT: " + ("FIX_REQUIRED" if veto else "APPROVE")
+            else:
+                spec = self.plan["climb"]
+                budget = spec["wall_s"] - spec["reserve_s"]
+                self.assertLessEqual(kwargs["timeout_seconds"], budget * (0.5 if n < 3 else 2 / 3))
+                if n == 1:
+                    edits = self.good + faults
+                elif stall and n == 3:
+                    self.assertIn("feature splits", prompt)
+                    edits = self.good
+                else:
+                    self.assertIn("character prototypes", prompt)
+                    self.assertIn("cmd-show-idee", prompt)
+                    self.assertIn("rejected_diff", prompt)
+                    self.assertNotIn("clean parent", prompt)
+                    self.assertNotIn("Edit only its added lines", prompt)
+                    self.assertIn("def _owner_command", prompt)
+                    if n == 2:
+                        self.assertIn("folder-sort", prompt)
+                    f = faults[n - 2]
+                    edits = [dict(f, old=f["new"], new=f["new"] + "  # unchanged" if stall else f["old"])]
+                reply = json.dumps(dict(strategy="matching", edits=edits))
+            tag = who.upper()
+            header = f"[{who.title()}] model={hc._BRIDGES[who][1]} mode=read-only lens=hill-climb"
+            return nr.BoundedResult(0, f"{header}\n=== {tag} RESPONSE ===\n{reply}\n=== END {tag} RESPONSE ===",
+                                    "", 0.1, None, False, None)
+        with patch.object(nr, "_notify_run_event"), patch.object(hc._Run, "record", record), \
+                patch.object(nr, "_run_bounded_argv", side_effect=bridge):
+            return nr.execute_run(state_dir=self.state, is_resume=resume)[1]["climb"]
+
+    def test_retention_recovery_two_hops_then_one_independent_review(self):
+        import nestra_run as nr
+        import nestra_climb as hc
+        with self.assertRaises(KeyboardInterrupt):
+            self.retained_run(crash=True)
+        view = self.retained_run(resume=True)
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["guard", "guard", "kept"], view["reason"])
+        self.assertTrue(view["verified"])
+        self.assertTrue(view["cross_review"]["separated"])
+        self.assertEqual([(a, s) for a, s, _ in self.requests],
+                         [("astra", "study"), ("neon", "study")] + [("astra", "propose")] * 3 + [("neon", "review")])
+        a, b, c = view["strategy"]["experiments"]
+        self.assertEqual((a["repaired_by"], b["repaired_by"], c["repair_of"]), (3, 3, 2))
+        self.assertGreater(a["fixed"], 0)
+        self.assertEqual((b["retained_fixes"], c["retained_fixes"]), (a["fixed"], a["fixed"]))
+        self.assertIn("zachowane trafienia", "\n".join(strategy.lines(view, True)))
+        self.assertNotIn("character prototypes", json.dumps(view))
+        events, _ = nr._read_journal(self.state / "journal.jsonl")
+        approval = json.loads((self.state / "approval.json").read_text())
+        held, = [e for e in events if e["event"] == "CLIMB_HOLDOUT"]
+        trials = [e for e in events if e["event"] == "CLIMB_TRIAL"]
+        self.assertEqual(held["head"], trials[-1]["candidate_sha"])
+        self.assertEqual(len({t["parent"] for t in trials}), 1)
+        proposals = [e for e in events if e.get("stage") == "propose"]
+        for n in (1, 2):
+            self.assertEqual(proposals[n]["edit_base_sha"], trials[n-1]["candidate_sha"])
+        for entry, key, bad in [(proposals[1], "edit_base_sha", "wrong"),
+                                (proposals[0], "workspace_id", proposals[2]["workspace_id"]),
+                                (proposals[0], "author", "neon"), (trials[0], "parent", "wrong")]:
+            saved = entry[key]
+            entry[key] = bad
+            self.assertFalse(hc._review_evidence(approval, events)["separated"])
+            entry[key] = saved
+
+    def test_stalled_repair_pivots_instead_of_spending_another_correction(self):
+        view = self.retained_run(stall=True)
+        self.assertTrue(view["verified"], view["reason"])
+        self.assertEqual([x["family"] for x in view["strategy"]["experiments"]], ["vector", "vector", "decision"])
+
+    def test_clean_repair_still_requires_review(self):
+        view = self.retained_run(veto=True)
+        self.assertEqual(view["reason"], "veto_unconfirmed")
+        self.assertIsNone(view["holdout"])
+        self.assertEqual(view["best"], view["baseline"])
+
+    def test_retention_requires_new_strategic_contract(self):
+        import nestra_climb as hc
+        spec = self.plan["climb"]
+        self.assertEqual(spec.pop("repair_policy"), "retain_v1")
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        hc.validate(self.plan)
+        spec["repair_policy"] = "unknown"
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        with self.assertRaises(ValueError):
+            hc.validate(self.plan)
 
     def test_real_measurement_and_pivot(self):
         import nestra_climb as hc

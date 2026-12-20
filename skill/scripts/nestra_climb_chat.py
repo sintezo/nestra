@@ -660,6 +660,11 @@ def format_climb_draft_reply(
     wall_s = climb.get("wall_s") or plan.get("limits", {}).get("wall_s")
     profile = str(climb.get("profile") or "")
     authors = ", ".join(str(a).capitalize() for a in (climb.get("authors") or []))
+    roles = ""
+    if authors in ("Astra", "Neon"):
+        reviewer = "Neon" if authors == "Astra" else "Astra"
+        roles = (f" · Kod i poprawki — {authors} · Recenzja — {reviewer}" if polish else
+                 f" · Code and repairs — {authors} · Review — {reviewer}")
     dir_sym = "≤" if direction == "min" else "≥"
     target_txt = f"{dir_sym} {_fmt_num(target, unit)}" if target is not None else ("maksymalizacja" if direction == "max" else "minimalizacja")
     gate_ready = gate.get("execution_gate") == "ready"
@@ -669,7 +674,7 @@ def format_climb_draft_reply(
         lines = [
             f"{head}: **{plan['goal']}**.",
             f"Profil: {profile or 'domyślny'} · Metryka: {metric} ({target_txt}, min. poprawa {_fmt_num(min_delta, gain_unit)})",
-            f"Limit: maks. {max_trials} prób · {_fmt_duration(wall_s, polish=True)}" + (f" · Autorzy: {authors}" if authors else ""),
+            f"Limit: maks. {max_trials} prób · {_fmt_duration(wall_s, polish=True)}" + (roles or (f" · Autorzy: {authors}" if authors else "")),
             (
                 "Zatwierdź kartę poniżej przez Face ID, aby uruchomić misję."
                 if gate_ready
@@ -681,7 +686,7 @@ def format_climb_draft_reply(
         lines = [
             f"{head}: **{plan['goal']}**.",
             f"Profile: {profile or 'default'} · Metric: {metric} ({target_txt}, min delta {_fmt_num(min_delta, gain_unit)})",
-            f"Budget: max {max_trials} trials · {_fmt_duration(wall_s, polish=False)}" + (f" · Authors: {authors}" if authors else ""),
+            f"Budget: max {max_trials} trials · {_fmt_duration(wall_s, polish=False)}" + (roles or (f" · Authors: {authors}" if authors else "")),
             (
                 "Review the card below and confirm with Face ID to start."
                 if gate_ready
@@ -692,7 +697,10 @@ def format_climb_draft_reply(
         cap = climb["study_seconds"]
         lines.insert(-1, f"Strategia · Astra i Neon niezależnie porównają metody. Dwa wywołania do {cap} s każde w budżecie misji."
                      if polish else f"Strategy · Astra and Neon compare methods independently. Two calls up to {cap}s each within budget.")
-    if climb.get("review_policy"):
+    if climb.get("repair_policy"):
+        lines.insert(-1, "Do dwóch poprawek w limicie prób. Recenzja po przejściu kontroli Maca."
+                     if polish else "Up to two repairs within the trial limit. Review follows successful Mac checks.")
+    elif climb.get("review_policy"):
         lines.insert(-1, "Mac odtwarza błędy. Poprawka tego samego autora zużywa kolejną z zatwierdzonych prób."
                      if polish else "The Mac replays regressions. A repair by the same author uses the next approved trial.")
     policy = climb.get("context_policy", "balanced")
@@ -822,6 +830,13 @@ def format_climb_status_reply(
         a_stat = next((a for a in agents if isinstance(a, dict) and str(a.get("author") or "").lower() == a_low), None)
         a_trials = [t for t in trials if isinstance(t, dict) and str(t.get("author") or "").lower() == a_low]
         if not a_stat and not a_trials:
+            authors = (snapshot.get("objective") or {}).get("authors")
+            if authors == (["astra"] if a_low == "neon" else ["neon"]):
+                reviews = [c for c in snapshot.get("calls", []) if c["author"] == a_low
+                           and c["stage"] in ("review", "final")]
+                vetoes = sum(c["failure"] == "review_veto" for c in reviews)
+                return (f"{a_label} · recenzent · wywołania {len(reviews)} · weta {vetoes}.{ts_note}" if polish else
+                        f"{a_label} · reviewer · calls {len(reviews)} · vetoes {vetoes}.{ts_note}")
             return (
                 f"Brak zapisanych prób dla autora {a_label}.{ts_note}"
                 if polish

@@ -4539,7 +4539,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     climb.add_argument("--wall-s", type=int, default=1800)
     climb.add_argument("--max-trials", type=int, default=8)
     climb.add_argument("--authors", choices=("astra,neon", "neon,astra", "astra", "neon"),
-                       default="astra,neon", help="Trial proposer order. Independent review remains required.")
+                       default="astra", help="Code authors. Default: Astra writes and repairs, Neon reviews. Both join strategic study.")
     climb.add_argument("--out", type=Path, required=True)
 
     replay = sub.add_parser("climb-replay", help="Replay public routing checks on a recorded trial.")
@@ -4603,6 +4603,11 @@ def main(argv: list[str] | None = None) -> int:
             if os.path.lexists(args.out):
                 raise ValueError("Choose a new --out path")
             _atomic_write_json(args.out, plan)
+            if len(plan["climb"]["authors"]) == 1:
+                reviewer = "Neon" if args.authors == "astra" else "Astra"
+                print(f"{args.authors.title()} writes and repairs. {reviewer} reviews.")
+            if plan["climb"].get("repair_policy"):
+                print("Up to two corrections within approved trials. Only clean gains go to review.")
             if args.strategic:
                 print(f"Includes two blind Astra/Neon calls, up to {plan['climb']['study_seconds']}s each within budget.")
             print(f"Draft created at {args.out}. Review it before approval.")

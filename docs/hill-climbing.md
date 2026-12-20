@@ -1,6 +1,6 @@
 # AI hill climbing in Nestra 0.26.0
 
-This experimental Autopilot mode improves a measured property of a selected project. It needs a registered evaluator and a repository with an initial commit. Astra and Neon alternate proposals. The Mac measures changes, enforces the approved scope and keeps a separate branch. The owner decides what to integrate.
+This experimental Autopilot mode improves a measured property of a selected project. It needs a registered evaluator and a repository with an initial commit. Astra writes all proposals and corrections by default. Neon reviews eligible changes. The Mac measures changes, enforces the approved scope and keeps a separate branch. The owner decides what to integrate.
 
 ## Start in chat
 
@@ -20,7 +20,7 @@ nestra validate --plan "$work/plan.json" --json
 cat "$work/plan.json"
 ```
 
-Use `--authors neon,astra` to reverse the starting order or `--authors astra` or `--authors neon` for one proposer. A separate reviewer is still required. The order is part of the approval.
+The default is `--authors astra`. To conduct an explicit comparison use `--authors neon`, `--authors astra,neon` or `--authors neon,astra`. The two-name forms rotate authors and cannot demonstrate independent review of a coauthored result. A separate reviewer is still required. The order is part of the approval.
 
 Only after owner approval, choose a unique run ID. The example uses explicit persistent state outside the checkout. Omit `--state-dir` at approval to use the normal Mission Control runs directory, and use the returned state directory for subsequent commands.
 
@@ -97,9 +97,9 @@ New built-in routing plans sign `evidence_v3`. Its digest covers both the reques
 
 In the 0.35 pilot, Astra vetoed five changes by Neon with the category `regression` and no example ID. One earlier proposal by Neon had passed. Each vetoed change split a shared command matcher into separate language branches. For example, “Show projekty” stopped listing projects. All five changes lost the same 100 previously recognized requests in the expanded catalog. They also treated some bare labels or malformed phrases as commands. None of the five accepted changes reproduced those failures. These are retrospective findings on one task. The precise motivation for each veto and the effect on unseen examples are unknown.
 
-The Mac checks three kinds of change. A working command can disappear, trigger a different action, or an ordinary message can trigger an action. A case counts only if the parent produced the expected result and the proposal changed it. Existing errors can still be corrected. Both authors are asked for a small additive change to one intent family. On later trials, the dispatcher remains visible alongside related definitions whenever it fits the approved excerpt budget.
+The Mac checks three kinds of change. A working command can disappear, trigger a different action, or an ordinary message can trigger an action. A case counts only if the parent produced the expected result and the proposal changed it. Existing errors can still be corrected. Outside strategic mode the author is asked for a small additive change to one intent family. On later trials, the dispatcher remains visible alongside related definitions whenever it fits the approved excerpt budget.
 
-After a reproduced regression, the author gets all failing requests grouped by expected and observed action. A single affected action can be repaired in the rejected diff. When multiple actions are affected, built-in authors start from the last accepted parent, see the working source and make a narrow replacement in the same file scope. The ledger records the discarded revision separately from the clean edit base. Either path consumes the next approved slot. The Mac rechecks the full correction and requires fresh independent review. An agent's approval cannot override a failing check. No extra trials, provider retries or extensions are granted.
+For plans without `retain_v1`, after a reproduced regression the author gets all failing requests grouped by expected and observed action. A single affected action can be repaired in the rejected diff. When multiple actions are affected, built-in authors start from the last accepted parent, see the working source and make a narrow replacement in the same file scope. The ledger records the discarded revision separately from the clean edit base. Either path consumes the next approved slot. The Mac rechecks the full correction and requires fresh independent review. An agent's approval cannot override a failing check. No extra trials, provider retries or extensions are granted.
 
 If a speculative change introduces a reproduced regression at the search boundary, the host may verify an earlier accepted gain. It discards the rejected revision, checks the exact earlier cumulative approval and replays the public suite from the origin. The single holdout records both revision IDs. An unconfirmed veto, a failed repair, or a scope objection still blocks verification. Existing v1 and v2 plans retain their original behavior.
 
@@ -189,5 +189,17 @@ nestra validate --plan strategy.json --climb-repo "$REPO" --json
 When a provider fails or a trial is interrupted, the attempt still consumes a slot. The method remains eligible for a later approved slot. Submitting the same Git tree again counts as a repetition without a second measurement. If the optional decision replay fails, the report marks the missing diagnostics and retains the original measurements. Mandatory checks still apply.
 
 The next experiment must use an untried mechanism. Mandatory repairs keep priority and inherit the original forecast. A successful repair links back to the rejected attempt and clears its penalty for future `--learn-from` plans. When the portfolio runs out, the host stops or reports the missing capability. Only the accepted revision can go through final review and the single holdout. The checks establish a change in behavior, without proving that the proposed algorithm caused it.
+
+### Keeping a promising experiment
+
+New strategic routing drafts bind `repair_policy=retain_v1` into the objective. Astra can implement a strategy suggested by either agent. An earlier approval retains its author list, repair rules, call limits and review policy. Explicit author overrides remain available for paired research runs.
+
+1. The Mac measures the full candidate on development data and checks eligible gains against all 182 public requests. A public regression closes the attempt as a host rejection before a paid review. It is never a reviewer veto. The candidate stays on an isolated trial reference, outside the accepted branch.
+2. With a slot left, the same author gets the selected hypothesis, forecast, measured effect, grouped public differences, rejected diff and scoped source context. The built-in author edits the rejected version even when several actions broke. The host reconstructs the whole correction directly on the accepted parent. A custom worker keeps its complete-replacement interface.
+3. The host counts which previously incorrect development decisions the original candidate fixed and how many of those remain correct. Only aggregate counts leave the evaluator. Fixing another case in exchange does not count as retaining a fix. A smaller clean gain may still qualify. The family label names the intended experiment and cannot prove which algorithm survived.
+4. A second correction needs another approved slot, strictly fewer public failures with no new failures, all original fixes retained, and no score decline. Otherwise the search can switch to an untried method within the remaining patience, slots and time. There is no third correction. Missing measurements cannot authorize the second correction.
+5. The author gets at most half the remaining search time when another slot exists or two thirds on the last slot. The final verification reserve remains separate. These caps leave room for checks and review without guaranteeing completion. Review includes the entire accumulated diff. Missing review, vetoes and failing controls cannot promote a candidate. Only the accepted revision can reach the one-shot holdout.
+
+For example, a proposal that fixes five cases and a repair that preserves only one will show **1/5 original fixes retained** even when the repair independently clears the development threshold. A development score alone cannot verify the target.
 
 Inspect `climb.strategy` in JSON status, the digest, a chat status reply or **Strategy study** in Mission Control. The report separates estimated potential from measured results, explains each switch and lists outstanding requirements. Existing iPhone clients receive the strategy summary in the trial hypothesis.

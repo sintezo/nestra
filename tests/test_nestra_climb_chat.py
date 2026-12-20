@@ -597,6 +597,7 @@ class TestClimbChatFlowsAndAPI(unittest.TestCase):
             self.assertIsNotNone(pc1)
             self.assertEqual(pc1["plan_kind"], "hill_climb")
             self.assertEqual(pc1["climb"]["profile"], "latency")
+            self.assertEqual(pc1["climb"]["authors"], ["astra"])
             self.assertEqual(pc1["climb"]["wall_s"], 1800)
             self.assertEqual(pc1["climb"]["target"], 500.0)
             self.assertEqual(calls["make_plan"][-1]["project_id"], "alpha")

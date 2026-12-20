@@ -40,18 +40,22 @@ class ClimbTests(unittest.TestCase):
         modules = patch.dict(sys.modules, {"nestra_climb_eval": self.evaluator})
         modules.start()
         self.addCleanup(modules.stop)
-        self.worker = [sys.executable, "-c", """
+        self.worker = self.fixture_worker(hc.AUTHORS)
+        self.critic = [sys.executable, "-c", "print('CHALLENGE_VERDICT: APPROVE')"]
+        self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "Improve accuracy", max_trials=4, authors=hc.AUTHORS)
+
+    @staticmethod
+    def fixture_worker(authors):
+        return [sys.executable, "-c", "authors = " + repr(authors) + "\n" + """
 import os, json
 from pathlib import Path
 assert not Path('fixture.py').exists()
 n = int(os.environ['NESTRA_CLIMB_TRIAL'])
-assert os.environ['NESTRA_CLIMB_AUTHOR'] == ('astra' if n % 2 else 'neon')
+assert os.environ['NESTRA_CLIMB_AUTHOR'] == authors[(n-1) % len(authors)]
 print(json.dumps({'strategy':['parsing','matching','ordering','algorithm'][n-1],
   'edits':[{'path':'answer.py','old':Path('answer.py').read_text().strip(),
             'new':'value = '+str([25,15,99,40][n-1])}]}))
 """]
-        self.critic = [sys.executable, "-c", "print('CHALLENGE_VERDICT: APPROVE')"]
-        self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "Improve accuracy", max_trials=4)
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
@@ -454,7 +458,7 @@ print(json.dumps""")
         with patch.object(hc.search, "build_opener") as opener:
             opener.return_value.open.return_value = io.BytesIO(response)
             self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "ConfidentialABC",
-                                     research_web=True, max_trials=4)
+                                     research_web=True, max_trials=4, authors=hc.AUTHORS)
             url = opener.return_value.open.call_args[0][0]
             self.assertTrue(url.startswith("https://api.crossref.org/works?"))
             for hidden in ("ConfidentialABC", "proj_1", "answer.py", str(self.repo)):
@@ -598,7 +602,7 @@ print(json.dumps""")
     def test_single_author_and_failed_hidden_cases(self):
         self.plan["climb"]["authors"] = ["astra"]
         self.plan["climb"]["objective_sha256"] = hc._spec_hash(self.plan["climb"])
-        self.worker[-1] = self.worker[-1].replace("('astra' if n % 2 else 'neon')","'astra'")
+        self.worker = self.fixture_worker(["astra"])
         self.approve()
         def worse(repo, tree, spec, **kw):
             result=self.measure(repo,tree,spec,**kw)
