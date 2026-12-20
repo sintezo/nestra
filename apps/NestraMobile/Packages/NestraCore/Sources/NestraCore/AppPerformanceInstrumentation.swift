@@ -83,7 +83,7 @@ public final class AppPerformanceMonitor: @unchecked Sendable {
 
     /// Measure an async work block, emitting an `os_signpost` interval and returning elapsed milliseconds.
     @discardableResult
-    public func measureAsync<T>(
+    public func measureAsync<T: Sendable>(
         _ name: StaticString,
         isolation: isolated (any Actor)? = #isolation,
         _ work: () async throws -> T
