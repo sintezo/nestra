@@ -105,7 +105,7 @@ def _observe(repo, thread):
                           capture_output=True, check=True, timeout=10, cwd=Path.home())
     row, = [r for r in json.loads(proc.stdout) if r.get("threadId") == thread]
     at = datetime.fromisoformat(row["updatedAt"].replace("Z", "+00:00")).timestamp()
-    model = str(row.get("model"))
+    model = str(row.get("model")).lower()
     actor = "Astra" if "astra" in model else "Neon" if "neon" in model else "T3"
     phase = "waiting" if row.get("waitingForInput") else row.get("status")
     if phase not in ("running", "waiting", "idle"):
@@ -187,10 +187,11 @@ def _project(state):
     if verified:
         proof = next((e for e in reversed(entries) if e["event"] == "COMPLETED"), {})
         wt = Path(app["worktree_path"])
-        verified = bool(wt.is_dir() and not wt.is_symlink() and proof.get("head")
-                        and nr._git_head(wt, read_only=True) == proof["head"]
-                        and nr._git_current_branch(wt, read_only=True) == app["branch"]
-                        and not nr._git_status_porcelain(wt, read_only=True).strip())
+        try:
+            verified = bool(nr._worktree_metadata(wt) == (proof.get("head"), app["branch"], False)
+                            and proof.get("head"))
+        except (RuntimeError, OSError):
+            verified = False
     if status == "completed" and not verified:
         status = "blocked"
     phase = "optimize" if view else "build"

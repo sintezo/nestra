@@ -42,8 +42,28 @@ public enum PipelinePresentation {
         return false
     }
 
+    public static func actionLabel(_ action: String, polish: Bool) -> String {
+        switch action {
+        case "answer_question": polish ? "Odpowiedz na pytanie" : "Answer the open question"
+        case "local_result": polish ? "Sprawdź gałąź lokalną" : "Inspect the local branch"
+        case "start": polish ? "Uruchom misję" : "Start mission"
+        case "resume": polish ? "Wznów misję" : "Resume mission"
+        case "renew_budget": polish ? "Zatwierdź nowy budżet" : "Approve a new budget"
+        case "inspect_evidence": polish ? "Sprawdź dowody" : "Inspect evidence"
+        case "monitor": polish ? "Obserwuj postępy" : "Monitor progress"
+        case "target_unconfirmed": polish ? "Sprawdź niepotwierdzony cel" : "Review unconfirmed target"
+        case "read_only": polish ? "Tylko podgląd" : "Read only"
+        default: action
+        }
+    }
+
     public static func phaseLabel(_ phase: String, polish: Bool) -> String {
         switch phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "observe": polish ? "Podgląd T3" : "T3 activity"
+        case "running": polish ? "Pracuje" : "Running"
+        case "idle": polish ? "Bezczynny" : "Idle"
+        case "waiting": polish ? "Czeka" : "Waiting"
+        case "verified": polish ? "Sprawdzono" : "Verified"
         case "goal", "establish_goal", "scope", "plan":
             polish ? "Ustal cel" : "Establish goal"
         case "build", "implement", "execute":
@@ -95,6 +115,7 @@ public enum PipelinePresentation {
         case "FAILED", "ERROR": polish ? "Niepowodzenie" : "Failed"
         case "CANCELLED", "CANCELED", "STOPPED": polish ? "Zatrzymano" : "Stopped"
         case "BUDGET_EXHAUSTED", "BUDGET_EXCEEDED": polish ? "Wyczerpano limit" : "Budget reached"
+        case "OBSERVING": polish ? "Podgląd" : "Observing"
         case "READY": polish ? "Gotowa" : "Ready"
         default: polish ? "Stan niedostępny" : "Status unavailable"
         }
@@ -102,6 +123,10 @@ public enum PipelinePresentation {
 
     public static func verdict(for pipeline: PipelineSnapshot, polish: Bool) -> PipelineVerdictPresentation {
         let status = pipeline.normalizedStatus
+        if status == "OBSERVING" {
+            return PipelineVerdictPresentation(title: polish ? "Podgląd T3" : "T3 activity",
+                detail: polish ? "Sterowanie pozostaje w T3." : "Controls remain in T3.", tone: .neutral)
+        }
         if pipeline.isVerifiedOutcome {
             return PipelineVerdictPresentation(
                 title: polish ? "Wynik potwierdzony" : "Outcome verified",
@@ -116,7 +141,7 @@ public enum PipelinePresentation {
                 title: polish ? "Wymagana decyzja lub odblokowanie" : "Decision or unblock needed",
                 detail: pipeline.nextAction.isEmpty
                     ? (polish ? "Misja zatrzymała się na granicy uprawnień lub kryteriów." : "Mission paused at an authority or criteria boundary.")
-                    : pipeline.nextAction,
+                    : actionLabel(pipeline.nextAction, polish: polish),
                 tone: .blocked
             )
         }
@@ -143,7 +168,7 @@ public enum PipelinePresentation {
                 title: polish ? "Misja w toku · \(phaseLabel(pipeline.phase, polish: true))" : "Mission running · \(phaseLabel(pipeline.phase, polish: false))",
                 detail: pipeline.nextAction.isEmpty
                     ? (polish ? "Trwa realizacja bieżącego etapu przed końcowym odbiorem." : "Executing the current phase ahead of final verification.")
-                    : pipeline.nextAction,
+                    : actionLabel(pipeline.nextAction, polish: polish),
                 tone: .progress
             )
         }

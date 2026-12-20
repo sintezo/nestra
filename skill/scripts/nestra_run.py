@@ -2647,16 +2647,26 @@ def _build_worker_prompt(
     )
 
 
+def _worktree_metadata(wt: Path) -> tuple[str | None, str | None, bool]:
+    """Never use a parent repository as proof of a missing or damaged worktree."""
+    marker = wt / ".git"
+    if not wt.is_dir() or wt.is_symlink() or marker.is_symlink() or not marker.is_file():
+        return None, None, False
+    return (_git_head(wt, read_only=True), _git_current_branch(wt, read_only=True),
+            bool(_git_status_porcelain(wt, read_only=True).strip()))
+
+
 def get_status(state_dir: Path) -> dict[str, Any]:
     """Strictly READ-ONLY inspection of an Autopilot run (never mutates journal, approval, or Git index)."""
     resolved_state, approval = _load_and_verify_approval(state_dir)
     entries, truncated_tail = _read_journal(resolved_state / "journal.jsonl")
     st = _derive_state(approval, entries)
     wt = Path(approval["worktree_path"])
-    wt_exists = wt.is_dir() and not wt.is_symlink()
-    wt_head = _git_head(wt, read_only=True) if wt_exists else None
-    wt_branch = _git_current_branch(wt, read_only=True) if wt_exists else None
-    wt_dirty = bool(_git_status_porcelain(wt, read_only=True).strip()) if wt_exists else False
+    try:
+        wt_head, wt_branch, wt_dirty = _worktree_metadata(wt)
+    except (RuntimeError, OSError):
+        wt_head, wt_branch, wt_dirty = None, None, False
+    wt_exists = wt_head is not None
 
     completed_count = len(st["done_milestones"])
     total_count = len(st["milestones"])

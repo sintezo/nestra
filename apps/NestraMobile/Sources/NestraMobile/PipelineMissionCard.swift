@@ -29,18 +29,20 @@ struct PipelineMissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow
-            stageRail
+            if pipeline.phase != "observe" { stageRail }
             verdictBanner
             goalAndNextAction
             if !pipeline.criteria.isEmpty {
                 criteriaSection
             }
-            budgetAndTelemetrySection
+            if pipeline.phase != "observe" { budgetAndTelemetrySection }
             if let activity = pipeline.activity {
                 t3ActivitySection(activity)
             }
-            quickLinksRow
-            macOnlyPermissionsFootnote
+            if pipeline.phase != "observe" {
+                quickLinksRow
+                macOnlyPermissionsFootnote
+            }
         }
         .nestraCard(padding: 16, radius: 22)
         .accessibilityElement(children: .contain)
@@ -160,7 +162,7 @@ struct PipelineMissionCard: View {
                         Text(polish ? "Następna akcja" : "Next action")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(NestraTheme.muted)
-                        Text(pipeline.nextAction)
+                        Text(PipelinePresentation.actionLabel(pipeline.nextAction, polish: polish))
                             .font(.subheadline.weight(.medium))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -314,6 +316,7 @@ struct PipelineMissionCard: View {
                 .font(.caption)
                 .foregroundStyle(NestraTheme.amber)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("pipeline-t3-disconnected-banner")
             }
         }

@@ -956,8 +956,9 @@ def archive_run(
     state = resolve_run_dir(runs_root, run_key)
     busy = 409, {"ok": False, "error": "run_is_running", "run_key": run_key}
     with _get_launch_mutex(state), _open_folder(state) as folder:
-        if not stat.S_ISREG(os.stat("approval.json", dir_fd=folder, follow_symlinks=False).st_mode):
-            raise ValueError("invalid approval.json")
+        marker = "mirror.json" if pipeline.is_mirror(state) else "approval.json"
+        if not stat.S_ISREG(os.stat(marker, dir_fd=folder, follow_symlinks=False).st_mode):
+            raise ValueError("invalid " + marker)
         try:
             with _archive_lock(folder, "launch.lock"):
                 # Check for a just-spawned runner before trying to take its state lock.
@@ -1166,7 +1167,10 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     """Strictly read-only detailed snapshot of a single Autopilot run."""
     st_dir = resolve_run_dir(runs_root, run_key)
     if pipeline.is_mirror(st_dir):
-        return pipeline.mirror_detail(st_dir, run_key, socket.gethostname().split(".")[0])
+        detail = pipeline.mirror_detail(st_dir, run_key, socket.gethostname().split(".")[0])
+        with _open_folder(st_dir) as folder:
+            detail["archived"] = _has_archive_marker(folder)
+        return detail
     st = nr.get_status(st_dir)
     is_running = _is_run_lock_held(st_dir)
     _, approval = nr._load_and_verify_approval(st_dir)
@@ -3372,7 +3376,7 @@ async function pollLiveStreamStep(ckey) {
     renderLiveFeed();
   } catch {}
   if (sseTargetKey === ckey) {
-    sseTimer = setTimeout(() => pollLiveStreamStep(ckey), 2000);
+    sseTimer = setTimeout(() => pollLiveStreamStep(ckey), currentDetail?.pipeline?.activity ? 600 : 2000);
   }
 }
 
@@ -3508,7 +3512,7 @@ async function chooseProject(key) {
       if (detail.climb) climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
       renderDetail(detail);
       loadChanges(detail, request);
-      if (detail.is_running || detail.climb) connectLiveStream(key);
+      if (detail.is_running || detail.climb || detail.pipeline?.activity || detail.pipeline?.phase === "observe") connectLiveStream(key);
       else stopLiveStream();
     }
   } catch (e) {
@@ -4788,6 +4792,8 @@ def _chat_snapshot(server: MissionControlServer, project: dict[str, Any] | None)
     runs = discover_runs(server.runs_root)
     if project:
         def belongs_to_project(run: dict[str, Any]) -> bool:
+            if not run.get("state_dir"):  # Standalone observations have no project approval.
+                return False
             try:
                 approval = na._read_json_nofollow(Path(run["state_dir"]) / "approval.json") or {}
                 repo = approval.get("repo_root") or approval.get("repo_path")

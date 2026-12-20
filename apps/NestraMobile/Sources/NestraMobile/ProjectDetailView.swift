@@ -70,7 +70,7 @@ private struct MissionDetail: View {
     private var pipelineSnapshot: PipelineSnapshot? {
         guard !accessDenied else { return nil }
         if preview != nil { return detail?.pipeline }
-        return coordinator.pipelineSnapshot(nodeId: item.node.id, runKey: item.run.runKey) ?? detail?.pipeline
+        return coordinator.pipelineSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
     }
 
     private var pipelineUpdatedAt: Date? {
@@ -111,18 +111,20 @@ private struct MissionDetail: View {
                         onOpenDiff: { studio = .diff }
                     )
                 }
-                Picker("Mission studio", selection: $studio) {
-                    ForEach(availableStudios, id: \.self) { segment in
-                        Text(segment == .climb && climbPolish ? "Wykres" : segment.rawValue).tag(segment)
+                if item.run.status != "OBSERVING" {
+                    Picker("Mission studio", selection: $studio) {
+                        ForEach(availableStudios, id: \.self) { segment in
+                            Text(segment == .climb && climbPolish ? "Wykres" : segment.rawValue).tag(segment)
+                        }
                     }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 if let loadError {
                     Label(loadError, systemImage: "exclamationmark.circle")
                         .foregroundStyle(NestraTheme.amber).font(.footnote)
                 }
                 if let detail {
-                    panel(detail)
+                    if detail.status != "OBSERVING" { panel(detail) }
                 } else if loadError == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -237,7 +239,7 @@ private struct MissionDetail: View {
             if climbSnapshot == nil, !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
                 Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-            let promoteLaunch = !running && status != "COMPLETED" && item.node.hasScope("decide")
+            let promoteLaunch = !running && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide")
             HStack(spacing: 10) {
                 if promoteLaunch && (climbSnapshot == nil || climbSnapshot?.normalizedStatus == "READY") {
                     Button {
@@ -262,7 +264,7 @@ private struct MissionDetail: View {
                     }
                     .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(!item.node.hasScope("chat"))
-                    if climbSnapshot == nil && status != "COMPLETED" && item.node.hasScope("decide") {
+                    if climbSnapshot == nil && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide") {
                         Button {
                             Task { await runAction("stop") }
                         } label: {
