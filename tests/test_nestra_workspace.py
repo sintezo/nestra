@@ -71,7 +71,7 @@ class WorkspaceTests(unittest.TestCase):
         return dict(request_id=str(uuid.uuid4()), job_id=card["id"], action=action,
                     expected_sha256=card["sha256"])
 
-    def test_mobile_approvals_and_link(self):
+    def use_registered_profiles(self):
         def replace(data):
             if isinstance(data, dict):
                 for key, value in data.items():
@@ -83,6 +83,9 @@ class WorkspaceTests(unittest.TestCase):
                 for item in data:
                     replace(item)
         replace(self.blueprint)
+
+    def test_mobile_approvals_and_link(self):
+        self.use_registered_profiles()
         self.api(self.plan)
         self.api(self.plan)
         draft = self.stage("draft")
@@ -170,6 +173,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 5)
 
     def test_review_retry_and_interrupted_assessment_keep_draft(self):
+        self.use_registered_profiles()
         self.api(self.plan)
         draft = self.stage("draft")
         path = self.auth_dir / "workspaces" / self.thread / ("job_" + draft["id"] + ".json")
