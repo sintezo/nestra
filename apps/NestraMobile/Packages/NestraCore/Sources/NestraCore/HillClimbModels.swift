@@ -665,21 +665,6 @@ public struct ClimbCrossReview: Codable, Hashable, Sendable {
         separated && (decision == "approved" || decision == "veto") &&
             ((authors == ["astra"] && reviewer == "neon") || (authors == ["neon"] && reviewer == "astra"))
     }
-
-    public func summary(polish: Bool) -> String {
-        let actor = HillClimbPresentation.authorDisplayName(reviewer)
-        switch decision {
-        case "approved": return polish ? "\(actor) zatwierdza zmianę" : "\(actor) approved the change"
-        case "veto":
-            let codes = ["regression": ("regresja", "regression"), "scope": ("zakres", "scope"),
-                         "weakened_check": ("osłabione testy", "weakened checks"),
-                         "shortcut": ("obejście kryteriów", "shortcut"), "incomplete": ("braki", "incomplete")]
-            let reason = codes[vetoCode ?? ""]
-            let text = polish ? "\(actor) odrzuca zmianę" : "\(actor) vetoed the change"
-            return text + (reason.map { " · " + (polish ? $0.0 : $0.1) } ?? "")
-        default: return polish ? "Brak werdyktu" : "No verdict"
-        }
-    }
 }
 
 public struct ClimbSnapshot: Codable, Hashable, Sendable {
