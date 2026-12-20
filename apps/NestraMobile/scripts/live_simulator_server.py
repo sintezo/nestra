@@ -1167,6 +1167,7 @@ class _AutonomousDeliveryJourneyFixture:
     def _initial_pipeline(cls, now: str) -> dict:
         return {
             "pipeline_id": "pipe-029-chat",
+            "managed": True,
             "goal": cls.GOAL,
             "phase": "build",
             "status": "RUNNING",
@@ -1194,6 +1195,7 @@ class _AutonomousDeliveryJourneyFixture:
     def _sse_pipeline(cls, now: str) -> dict:
         return {
             "pipeline_id": "pipe-029-chat",
+            "managed": True,
             "goal": cls.GOAL,
             "phase": "deliver",
             "status": "BLOCKED",

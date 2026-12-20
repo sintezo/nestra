@@ -224,11 +224,11 @@ private struct MissionDetail: View {
 
     private var hero: some View {
         let run = summary ?? item.run
-        let status = detail?.status ?? run.status
+        let status = pipelineSnapshot?.managed == true ? (pipelineSnapshot?.normalizedStatus ?? run.status) : (detail?.status ?? run.status)
         let goal = detail?.goal ?? item.missionTitle
         let done = detail?.milestonesDone ?? run.milestonesDone
         let total = detail?.milestonesTotal ?? run.milestonesTotal
-        let running = detail?.hasLiveActivity ?? run.hasLiveActivity
+        let running = pipelineSnapshot?.managed == true ? status == "RUNNING" : (detail?.hasLiveActivity ?? run.hasLiveActivity)
         let resume = (detail?.sessionsUsed ?? 0) > 0 || ["BLOCKED", "INTERRUPTED", "STALLED"].contains(status)
         let canControl = running || resume || detail?.isExplicitlyReadyForInitialStart == true
         return VStack(alignment: .leading, spacing: 16) {

@@ -40,11 +40,14 @@ struct PipelineMissionCard: View {
                 .font(.caption2)
                 .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
             if pipeline.phase != "observe" { stageRail }
-            verdictBanner
             if let blockingDecision {
                 blockingDecisionSection(blockingDecision)
+            } else {
+                verdictBanner
+                if !pipeline.nextAction.isEmpty && verdict.detail != PipelinePresentation.actionLabel(pipeline.nextAction, polish: polish) {
+                    goalAndNextAction
+                }
             }
-            goalAndNextAction
             if !pipeline.criteria.isEmpty {
                 criteriaSection
             }

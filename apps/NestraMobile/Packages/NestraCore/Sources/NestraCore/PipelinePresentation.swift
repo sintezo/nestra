@@ -388,7 +388,7 @@ public enum PipelinePresentation {
         openQuestion: OpenQuestion?,
         polish: Bool
     ) -> PipelineBlockingDecision? {
-        let unlock = pipeline.nextAction.isEmpty ? nil : pipeline.nextAction
+        let unlock = pipeline.nextAction.isEmpty ? nil : actionLabel(pipeline.nextAction, polish: polish)
         if let openQuestion {
             return PipelineBlockingDecision(
                 title: polish ? "Decyzja blokująca postęp" : "Blocking owner decision",
@@ -418,7 +418,7 @@ public enum PipelinePresentation {
                     ? "Sprawdź szczegóły na Macu, aby odblokować kolejny etap."
                     : "Review details on your Mac to unblock the next phase."),
                 unlockStep: unlock,
-                requiresMacAuthority: pipeline.normalizedPhase == "deliver" || pipeline.normalizedPhase == "delivery",
+                requiresMacAuthority: pipeline.normalizedPhase == "ship" || pipeline.normalizedPhase == "deliver" || pipeline.normalizedPhase == "delivery",
                 canResolveInApp: false
             )
         }
