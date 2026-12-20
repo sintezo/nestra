@@ -536,11 +536,54 @@ class ClimbEvalContractTests(unittest.TestCase):
             ab_inc = ev.evaluate_paired_ab(
                 repo=lat_repo, baseline_checkout=wt_base, candidate_checkout=wt_inc, spec=spec, pairs=5, warmup=1
             )
-        self.assertEqual(ab_opt["outcome"], "kept", ab_opt)
-        self.assertGreaterEqual(ab_opt["wins"], 4)
+        # A faster fixture can still fall below the noise floor on a busy runner.
+        self.assertTrue(ab_opt["passed"], ab_opt)
+        self.assertEqual([p["order"] for p in ab_opt["pairs"]], ["AB", "BA", "AB", "BA", "AB"])
+        self.assertGreaterEqual(ab_opt["wins"], 4, ab_opt)
+        self.assertLess(ab_opt["candidate_median"], ab_opt["baseline_median"], ab_opt)
+        calibration = cal_out["calibration"]
+        threshold = max(5.0, calibration["noise_floor"])
+        self.assertEqual(ab_opt["threshold"], threshold)
+        if max(ab_opt["baseline_iqr"], ab_opt["median_shift"]) > calibration["drift_tolerance_ms"]:
+            expected = "drift"
+        elif min(ab_opt["median_diff"], ab_opt["median_gain"]) < threshold:
+            expected = "noise"
+        else:
+            expected = "kept"
+        self.assertEqual(ab_opt["outcome"], expected, ab_opt)
+        self.assertEqual(ab_opt["kept"], expected == "kept")
         self.assertEqual(ab_inc["outcome"], "guard", ab_inc)
         self.assertFalse(ab_inc["passed"])
         self.assertIsInstance(ab_inc["candidate_score"], float)
+
+    def test_latency_requires_paired_gain_even_when_all_five_trials_win(self) -> None:
+        # Replay CI timings. The difference of medians clears the calibrated
+        # threshold but the median of the five paired improvements does not.
+        base, candidate = self.root / "base", self.root / "candidate"
+        for floor, tolerance, expected in (
+            (46.554, 40, "noise"),
+            (46.0, 40, "kept"),
+            (46.0, 10, "drift"),
+        ):
+            samples = {
+                base: iter([65.596, 52.077, 56.962, 51.836, 63.894]),
+                candidate: iter([5.998, 6.065, 12.771, 9.115, 7.609]),
+            }
+
+            def measure(repo, tree, spec, **kwargs):
+                return {"score": next(samples[tree]), "passed": True}
+
+            with self.subTest(floor=floor, tolerance=tolerance), mock.patch.object(ev, "measure", side_effect=measure):
+                report = ev.evaluate_paired_ab(
+                    repo=self.root, baseline_checkout=base, candidate_checkout=candidate,
+                    spec={"profile": "latency", "direction": "min", "min_delta": 5.0},
+                    pairs=5, warmup=0, noise_floor=floor, drift_tolerance_ms=tolerance,
+                )
+                self.assertEqual(report["wins"], 5)
+                self.assertEqual(report["median_diff"], 46.012)
+                self.assertEqual(report["median_gain"], 49.353)
+                self.assertEqual(report["outcome"], expected)
+                self.assertEqual(report["kept"], expected == "kept")
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Seatbelt")
     def test_compare_committed_3_pairs_pilot_verdict_pass_and_fail(self) -> None:
