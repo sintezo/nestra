@@ -262,6 +262,12 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - Set a positive `--idle-timeout-seconds` to override the host interval for workers and reviews, or override reviews with `NESTRA_CHALLENGE_IDLE_TIMEOUT_S` and `NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S`. The optional JSON argv hooks `--challenge-justify-argv` and `--challenge-approver-argv` receive context on stdin. The journal stores requests, decisions, durations and evidence paths.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
 
+### Full project planning with ARCHITECT (0.37)
+
+For an explicit upfront project plan, use `nestra architect plan --repo <repo> --vision <goal> --scope <relative-path> --out <new-external-draft>`. Repeat scope as needed. Include grounded constraints with `--research <file>`. Astra and Neon negotiate the task graph and architecture. Use `architect inspect --file <draft> [--task <id>]` to explain coverage, critical path, risks and commands. An offline `architect analyze --blueprint <file>` only validates a local blueprint.
+
+Obtain owner consent for the exact proposed experiments before `architect review --repo <repo> --file <draft> --expect-sha256 <draft-hash> --out <new-reviewed-plan>`. These are real host commands in temporary Git worktrees. Require both sign-offs and Neon CHALLENGE. Show the reviewed plan and its separate hash before owner-approved `architect approve --repo <repo> --file <plan> --expect-sha256 <plan-hash> --run-id <id>`. Use the usual run, resume and status lifecycle. Astra implements and Neon reviews. Report fallback revisions and affected tasks. If a decision is invalidated, stop for a new blueprint. See `docs/architect.md`.
+
 ### Measured optimization (0.36.0, experimental)
 
 Use Astra as the sole default code author and repairer. Neon reviews independently. Both participate in negotiations and blind strategy openings. Keep explicit owner overrides and existing signed plans. Never rotate in a different coder on timeout. For parallel work give Neon analysis, test design or review unless the owner explicitly requests a different author.

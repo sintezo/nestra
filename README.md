@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## Project planning in 0.37.0 (40)
+
+[ARCHITECT](docs/architect.md) takes a project vision through a complete task breakdown, dependency analysis, architecture experiments and independent review before implementation. Try `python3 skill/scripts/nestra_ui.py architect analyze --blueprint examples/architect.json --task library` from the checkout to see how a change affects other tasks. This example runs offline.
+
 ## Strategic exploration and command preservation in 0.36.0 (39)
 
 Astra writes code and repairs by default. Neon reviews the resulting change. Both agents propose methods independently. [Strategic routing repairs](docs/hill-climbing.md#keeping-a-promising-experiment) keep the rejected source isolated and count how many original development fixes survive each correction.
