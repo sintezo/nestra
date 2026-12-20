@@ -1,0 +1,283 @@
+"""Private, resumable conversation decisions. Workers never depend on an open HTTP connection."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import nestra_agent_tools as tools
+import nestra_architect as arch
+import nestra_auth as auth
+import nestra_run as runner
+import nestra_secrets as secrets_guard
+
+SCOPES = ("read", "chat", "code_read", "decide")
+BUSY = ("planning", "reviewing", "approving")
+LIMITS = {"wall_s": 86400, "sessions": 100, "session_s": 3600, "retries": 10}
+
+
+class Conflict(ValueError):
+    pass
+
+
+@contextmanager
+def _lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _mac_only(data):
+    draft = data.get("architect", {}).get("draft", data)
+    graph, plan = arch.analyze(draft)
+    return (tools.evaluate_plan_execution_gate(plan)["execution_gate"] != "ready"
+            or any(not tools.validate_verification_argv(p["argv"])[0] for p in graph["experiments"]))
+
+
+def _public(job):
+    card = dict(id=job["id"], stage=job["stage"], goal=job["goal"], summary="",
+                details="", sha256="", run_key=job.get("run_key", ""), mac_only=False,
+                error=job.get("error", ""))
+    if job.get("data"):
+        info = arch.inspect(job["data"])
+        card.update(sha256=info["sha256"], mac_only=_mac_only(job["data"]),
+                    summary=arch.outline(info["graph"], info["blueprint"]),
+                    details=json.dumps(info, ensure_ascii=False, indent=2))
+    return card
+
+
+class Workspace:
+    """One project registration on one host. Never accept a repository path or command from the wire."""
+
+    def __init__(self, server, principal, thread_id, discover, approve):
+        self.server = server
+        self.principal = principal
+        self.store = server.chat_store
+        self.tid = thread_id
+        self.discover = discover
+        self.approve = approve
+        thread = self.store.get_thread(thread_id)
+        self.pid = thread.get("project_id")
+        self.uid = thread.get("project_uid")
+        self.node = server.node_id
+        if not self.pid or not self.uid:
+            raise Conflict("project_required")
+        self.repo = Path(self._check()["repo_path"]).resolve()
+        self.root = self.store.auth_dir / "workspaces" / thread_id
+        self.store._ensure_dir_0700(self.root)
+        self.mutex = self.root / "workspace.lock"
+
+    def _check(self, base=None):
+        ok, reason = self.server.device_store.check_principal_access(self.principal, required_scopes=SCOPES)
+        if not self.principal or not ok:
+            raise PermissionError(reason)
+        project = self.server.project_registry.get(self.pid)
+        if (not project or project["project_uid"] != self.uid or self.node != self.server.node_id
+                or self.store.get_thread(self.tid).get("project_uid") != self.uid):
+            raise Conflict("project_changed")
+        if base and (Path(project["repo_path"]).resolve() != self.repo
+                     or arch.project_root(self.repo) != self.repo or runner._git_head(self.repo) != base):
+            raise Conflict("base_changed")
+        return project
+
+    def _runs(self):
+        linked = {x["run_key"] for x in self.store.get_thread(self.tid).get("linked_runs", [])
+                  if x.get("node_id") == self.node}
+        rows = []
+        for run in self.discover(self.server.runs_root):
+            if not run.get("state_dir"):
+                continue
+            try:
+                approval = auth._read_json_nofollow(Path(run["state_dir"]) / "approval.json") or {}
+                repo = approval.get("repo_root") or approval.get("repo_path")
+                if not repo or Path(repo).resolve() != self.repo:
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            key = run["run_key"]
+            rows.append(dict(run_key=key, title=secrets_guard.RedactionGuard().scrub_text(run["goal"])[:300],
+                             status=run["status"], linked=key in linked))
+        return rows
+
+    def _publish(self, job):
+        """Reflect terminal stage changes in ordinary chat history, including on legacy clients."""
+        stage = job["stage"]
+        marker = f"workspace_{job['id']}_{stage}"
+        with self.store._thread_flock(self.tid), self.store._locked():
+            thread = self.store._read_thread(self.tid)
+            if thread["project_uid"] != self.uid:
+                raise Conflict("project_changed")
+            now = auth.utc_now()
+            if key := job.get("run_key"):
+                links = thread.setdefault("linked_runs", [])
+                if not any(x["run_key"] == key and x["node_id"] == self.node for x in links):
+                    links.append(dict(node_id=self.node, run_key=key, linked_at=now, draft_id=job["id"]))
+            if not any(m.get("message_id") == marker for m in thread["messages"]):
+                pl = bool(re.search(r"[ąćęłńóśźż]|\b(zbuduj|stwórz|napisz|projekt|zrób)\b", job["goal"], re.I))
+                labels = {
+                    "draft": ("Plan do sprawdzenia", "Review the proposed plan"),
+                    "reviewed": ("Recenzja zakończona. Zatwierdź plan", "Review complete. Approve the plan"),
+                    "approved": ("Plan zatwierdzony. Możesz rozpocząć pracę", "Approved. Ready to start"),
+                    "declined": ("Plan odrzucony", "Declined"),
+                    "failed": ("Praca zatrzymana", "Work stopped"),
+                    "interrupted": ("Przerwano. Sprawdź stan przed ponowieniem", "Interrupted. Check before retrying"),
+                    "linked": ("Dołączono zadanie", "Linked task"),
+                }
+                title = labels[stage][0 if pl else 1]
+                content = f"{title} · {job['goal']}"[:3800]
+                thread["messages"].append(dict(message_id=marker, role="assistant", content=content,
+                                                created_at=now, model_status="host", code_read_used=True))
+                thread.update(updated_at=now, has_code_read_turns=True, last_message_preview=content[:140],
+                              message_count=len(thread["messages"]), pending_action=None)
+                if thread.get("title") == "New chat":
+                    thread["title"] = job["goal"][:100]
+            auth._atomic_write_json_0600(self.store._thread_file(self.tid), thread)
+
+    def _read(self, path):
+        job = auth._read_json_nofollow(path)
+        if not job or job["binding"] != [self.node, self.uid, self.tid]:
+            raise Conflict("workspace_changed")
+        if job["stage"] in BUSY:
+            with open(path.with_suffix(".active"), "a+b", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as fd:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return job
+                # No worker owns this operation. Never replay a paid call on a read.
+                job.update(stage="interrupted", error="interrupted")
+        return job
+
+    def view(self):
+        with _lock(self.mutex):
+            jobs = [self._read(p) for p in self.root.glob("job_*.json")]
+        runs = self._runs()
+        self._check()
+        return dict(node_id=self.node, thread_id=self.tid, project_id=self.pid, project_uid=self.uid,
+                    runs=runs, jobs=[_public(j) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
+
+    def submit(self, body):
+        action, req = body.get("action"), body.get("request_id")
+        if not isinstance(req, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,80}", req):
+            raise ValueError("invalid_request_id")
+        signature = arch.digest(body)
+        with _lock(self.mutex):
+            self._check()
+            if action == "link":
+                key = body.get("run_key")
+                match = next((r for r in self._runs() if r["run_key"] == key), None)
+                if not match:
+                    raise Conflict("unknown_project_task")
+                if not match["linked"]:
+                    self._publish(dict(id=arch.digest(key)[:24], stage="linked", goal=match["title"], run_key=key))
+                return
+            for file in self.root.glob("job_*.json"):
+                old = self._read(file)
+                if req in old["requests"]:
+                    if old["requests"][req] != signature:
+                        raise Conflict("request_changed")
+                    return
+                if old["stage"] in BUSY:
+                    raise Conflict("operation_in_progress")
+            if action in ("plan", "review") and os.getenv("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
+                raise Conflict("model_disabled")
+            if action == "plan":
+                if set(body) != {"action", "request_id", "goal", "scope", *LIMITS}:
+                    raise ValueError("invalid_fields")
+                limits = {k: body[k] for k in LIMITS}
+                if not all(type(v) is int and 0 < v <= LIMITS[k] for k, v in limits.items()):
+                    raise ValueError("invalid_limits")
+                goal = body.get("goal")
+                if not isinstance(goal, str) or not goal.strip() or len(goal) > 8000:
+                    raise ValueError("invalid_goal")
+                goal = secrets_guard.RedactionGuard().scrub_text(goal.strip())
+                base = runner._git_head(self.repo)
+                self._check(base)
+                job = dict(id=secrets.token_hex(16), binding=[self.node, self.uid, self.tid],
+                           created=time.time_ns(), stage="planning", goal=goal, base=base,
+                           scope=arch.scope(body["scope"]), limits=limits, requests={})
+                path = self.root / ("job_" + job["id"] + ".json")
+            else:
+                job_id = body.get("job_id")
+                if (set(body) != {"action", "request_id", "job_id", "expected_sha256"}
+                        or not isinstance(job_id, str) or not re.fullmatch("[a-f0-9]{32}", job_id)):
+                    raise ValueError("invalid_decision")
+                path = self.root / ("job_" + job_id + ".json")
+                job = self._read(path)
+                if (job["stage"], action) not in {("draft", "review"), ("reviewed", "approve"),
+                                                    ("draft", "decline"), ("reviewed", "decline")}:
+                    raise Conflict("stale_decision")
+                if arch.digest(job["data"]) != body.get("expected_sha256"):
+                    raise Conflict("plan_changed")
+                if action == "decline":
+                    job.update(stage="declined")
+                    job["requests"][req] = signature
+                    auth._atomic_write_json_0600(path, job)
+                    self._publish(job)
+                    return
+                self._check(job["base"])
+                if not self.principal.is_loopback_owner and _mac_only(job["data"]):
+                    raise PermissionError("manual_review_required_on_mac")
+                job["stage"] = "reviewing" if action == "review" else "approving"
+            job["requests"][req] = signature
+            active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                auth._atomic_write_json_0600(path, job)
+                threading.Thread(target=self._work, args=(job, path, active), daemon=True).start()
+            except BaseException:
+                os.close(active)
+                raise
+
+    def _work(self, job, path, active):
+        def guard():
+            self._check(job["base"])
+
+        try:
+            try:
+                guard()
+                if job["stage"] == "planning":
+                    brief = "Use registered safe test profiles for all checks and experiments. Prefer python3 -m unittest, swift test or cargo test. Avoid shell and inline code."
+                    draft = arch.prepare(self.repo, job["goal"], job["scope"], job["limits"], research=brief, recheck=guard)
+                    guard()
+                    if draft["base_sha"] != job["base"]:
+                        raise Conflict("base_changed")
+                    job.update(stage="draft", data=draft)
+                elif job["stage"] == "reviewing":
+                    plan = arch.review(self.repo, job["data"], arch.digest(job["data"]), recheck=guard)
+                    guard()
+                    job.update(stage="reviewed", data=plan)
+                else:
+                    plan_file = path.with_suffix(".plan")
+                    auth._atomic_write_json_0600(plan_file, job["data"])
+                    guard()
+                    result = self.approve(runs_root=self.server.runs_root, repo_path=str(self.repo),
+                        plan_path=str(plan_file), run_id="arch-" + job["id"][:18],
+                        expected_plan_sha256=arch.digest(job["data"]), expected_base_sha=job["base"],
+                        reviewed_on_mac=self.principal.is_loopback_owner, architect_consent=True)
+                    job.update(stage="approved", run_key=result["run_key"])
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError) as err:
+                reason = "operation_failed"
+                if isinstance(err, Conflict):
+                    reason = str(err)
+                elif isinstance(err, PermissionError):
+                    reason = "permissions_changed"
+                elif isinstance(err, ValueError):
+                    reason = "validation_failed"
+                job.update(stage="failed", error=reason)
+            if len(json.dumps(job, indent=2, ensure_ascii=False).encode()) > 990_000:
+                job.pop("data", None)
+                job.update(stage="failed", error="plan_too_large")
+            with _lock(self.mutex):
+                auth._atomic_write_json_0600(path, job)
+                self._publish(job)
+        finally:
+            os.close(active)

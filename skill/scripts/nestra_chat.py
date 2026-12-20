@@ -680,6 +680,7 @@ class HostLLMAdapter:
         self.activity = None
         self.polish = False
 
+    _conversation_role: str | None = None
     _negotiation = False
     _detailed_errors = False
 
@@ -711,6 +712,8 @@ class HostLLMAdapter:
                    "--idle-timeout-seconds", str(self.timeout_s)]
         if self.wall_s is not None:
             options.extend(["--timeout-seconds", str(self.wall_s)])
+        if mode == "chat" and self._conversation_role == "neon":
+            options[options.index("SOLO")] = "CHALLENGE"
         if mode in ("chat", "idea_explore"):
             options.extend(["--lens", "mobile-chat"])
         elif mode == "plan":
@@ -727,7 +730,7 @@ class HostLLMAdapter:
             if astra.is_file():
                 from run_astra import find_codex_binary
                 if find_codex_binary():
-                    return [sys.executable, str(astra), "--effort", "medium", *options]
+                    return [sys.executable, str(astra), "--effort", "high" if self._conversation_role else "medium", *options]
             return None
         return None
 
@@ -1035,8 +1038,15 @@ class HostLLMAdapter:
             )
             if emit_activity:
                 emit_activity("Analizuję…" if polish else "Thinking…")
+            if self._conversation_role:
+                role = ("You are the independent reviewer. Inspect the supplied task and available evidence. "
+                        "Report concrete reproducible defects, cite files when known and distinguish what "
+                        "you could not verify. Do not claim to have executed tests. "
+                        if self._conversation_role == "neon" else "You are the single responding assistant. ")
+                prompt += "\n" + role + "Read-only response. Use inspection tools or answer directly. No host actions."
             raw, status = self._invoke_prompt(
-                "chat", prompt, cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder,
+                "chat", prompt, partner=self._conversation_role, cancel_event=cancel_event,
+                cancel_check=cancel_check, proc_holder=proc_holder,
             )
             if status == "cancelled":
                 return None, "cancelled"
@@ -1973,7 +1983,9 @@ class ChatAndDraftStore:
                     choosing = routed_action is None and current_offer and pending.get("awaiting_project")
                     named, target = _named_target(content, targets, reply=bool(choosing))
                 if routed_action is None:
-                    if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
+                    if norm_intent in ("solo", "challenge"):
+                        routed_action = norm_intent
+                    elif norm_intent in ("negotiate_plan", "negotiate_and_plan"):
                         routed_action = "negotiate_and_plan"
                     elif norm_intent in ("draft_climb", "hill_climb", "climb_plan", "revise_climb"):
                         routed_action = "draft_climb"
@@ -2205,6 +2217,7 @@ class ChatAndDraftStore:
                 use_pl = thread_lang == "pl"
                 turn_adapter = copy.copy(self.llm_adapter)
                 turn_adapter.planning_calls = []
+                turn_adapter._conversation_role = {"solo": "astra", "challenge": "neon"}.get(routed_action)
                 turn_adapter.activity = _emit_act
                 turn_adapter.polish = use_pl
                 eff_pid = project_id or thread_summary.get("project_id")
@@ -2735,7 +2748,7 @@ class ChatAndDraftStore:
                         else:
                             clean_reply = "Czy przygotować plan?" if use_pl else "Shall I prepare a plan?"
                     # Owner negation ALWAYS overrides untrusted model-returned host_action!
-                    if declined or retry_acknowledged:
+                    if declined or retry_acknowledged or turn_adapter._conversation_role:
                         host_action = None
                     else:
                         host_action = env_res.get("host_action")
@@ -2766,7 +2779,7 @@ class ChatAndDraftStore:
                                 self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
                             elif promised or not env_res.get("reply"):
                                 clean_reply = "Plan jest gotowy do przeglądu." if use_pl else "Plan ready for review."
-                        elif staged_draft is None and not declined:
+                        elif staged_draft is None and not declined and not turn_adapter._conversation_role:
                             # Attach structured pending_action + native suggested_actions from model envelope or plain offer.
                             env_pending = env_res.get("pending_action")
                             env_sugg = list(env_res.get("suggested_actions") or [])

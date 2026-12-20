@@ -551,6 +551,16 @@ struct NestraLiveTests {
         #expect(coordinator.draftsByNode[owner.id]?.isEmpty == false)
 
         let thread = try await api.createChatThread(title: "Inspect code", projectId: "maps")
+        #if os(macOS)
+        let endpoint = try #require(URL(string: owner.origin)?.port)
+        let local = try await NestraAPIClient.localOwner(port: endpoint)
+        let workspace = try await local.fetchWorkspace(threadId: thread.id)
+        #expect(workspace.projectUid == thread.projectUid)
+        #expect(workspace.nodeId == owner.nodeId)
+        let newChat = try await local.createChatThread(title: "From Mac", projectId: "maps")
+        let mobileWorkspace = try await api.fetchWorkspace(threadId: newChat.id)
+        #expect(mobileWorkspace.projectUid == workspace.projectUid)
+        #endif
         let submitted = try await api.submitTurn(threadId: thread.id, message: "Cache the route",
                                                   clientTurnId: UUID().uuidString)
         try #require(submitted.turn.codeReadEnabled)
@@ -729,6 +739,7 @@ struct NestraLiveTests {
 
         let thread = try await api.createChatThread(title: "Routes", projectId: project.id)
         #expect(thread.projectUid == projectUID)
+
         let messages = try await api.sendChatMessage(threadId: thread.id, message: "Cache the route")
         #expect(messages.map(\.role) == [.user, .assistant])
         #expect(messages.map(\.content) == ["Cache the route", "Choose a map format."])

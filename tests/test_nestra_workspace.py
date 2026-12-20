@@ -1,0 +1,184 @@
+"""Real HTTP and Git. Only provider answers are doubled."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import test_nestra_v090 as http
+import nestra_architect as arch
+
+
+class WorkspaceTests(unittest.TestCase):
+    _pair = http.TestNestraV090._pair
+
+    def setUp(self):
+        http.TestNestraV090.setUp(self)
+        local = patch.dict(os.environ, HOME=str(self.root), NESTRA_AUTH_DIR=str(self.auth_dir))
+        local.start()
+        self.addCleanup(local.stop)
+        os.environ.pop("NESTRA_CHAT_LLM_DISABLED", None)
+        for key in arch.MODEL_OVERRIDES:
+            os.environ.pop(key, None)
+        self.owner = self._pair(["read", "chat", "code_read", "decide"], "Phone")
+        self.srv.project_registry.register(project_id="bridge", repo_path=self.repo)
+        self.thread = self.new_thread()
+        self.blueprint = json.loads((http.ROOT / "examples/architect.json").read_text())
+        self.calls = []
+        provider = patch.object(arch, "_invoke", self.reply)
+        provider.start()
+        self.addCleanup(provider.stop)
+        self.plan = dict(action="plan", request_id=str(uuid.uuid4()), goal="Zbuduj aplikację",
+                         scope=["names.py", "cli.py"], wall_s=1200, session_s=120, sessions=5, retries=2)
+
+    def new_thread(self):
+        project = self.srv.project_registry.get("bridge")
+        return self.srv.chat_store.create_thread(project_id="bridge", project_uid=project["project_uid"])["thread_id"]
+
+    def reply(self, actor, mode, prompt):
+        self.calls.append(actor)
+        if mode == "CHALLENGE":
+            return "CHALLENGE_VERDICT: APPROVE", 10
+        if "SIGN_OFF:" in prompt:
+            return "SIGN_OFF: APPROVE", 10
+        if "Synthesize" in prompt:
+            return json.dumps(self.blueprint), 10
+        return actor + " position", 10
+
+    def api(self, body=None, expected=None, headers=None):
+        path = "/api/v1/chat/threads/" + self.thread + "/workspace"
+        status, _, raw = http._raw_http(self.port, "GET" if body is None else "POST", path,
+            headers=headers or self.owner, body=b"" if body is None else json.dumps(body).encode())
+        self.assertEqual(status, expected or (200 if body is None else 202), raw[:300])
+        return json.loads(raw)
+
+    def stage(self, stage):
+        for _ in range(120):
+            result = self.api()["jobs"][0]
+            if result["stage"] not in ("planning", "reviewing", "approving"):
+                break
+            time.sleep(.025)
+        self.assertEqual(result["stage"], stage, result.get("error"))
+        return result
+
+    def action(self, card, action):
+        return dict(request_id=str(uuid.uuid4()), job_id=card["id"], action=action,
+                    expected_sha256=card["sha256"])
+
+    def test_mobile_approvals_and_link(self):
+        def replace(data):
+            if isinstance(data, dict):
+                for key, value in data.items():
+                    if key in ("argv", "check", "system_check"):
+                        data[key] = ["python3", "-m", "unittest", "discover"]
+                    else:
+                        replace(value)
+            if isinstance(data, list):
+                for item in data:
+                    replace(item)
+        replace(self.blueprint)
+        self.api(self.plan)
+        self.api(self.plan)
+        draft = self.stage("draft")
+        self.assertFalse(draft["mac_only"])
+        self.assertEqual(len(self.calls), 5)
+        self.api(dict(self.plan, goal="other"), 409)
+        self.api(dict(self.action(draft, "review"), expected_sha256="bad"), 409)
+        self.api(self.action(draft, "approve"), 409)
+        review = self.action(draft, "review")
+        self.api(review)
+        reviewed = self.stage("reviewed")
+        self.api(review)
+        self.assertEqual(len(self.calls), 9)
+        self.assertNotEqual(reviewed["sha256"], draft["sha256"])
+        approve = self.action(reviewed, "approve")
+        self.api(approve)
+        approved = self.stage("approved")
+        self.api(approve)
+        self.assertEqual([x["run_key"] for x in self.api()["runs"] if x["linked"]], [approved["run_key"]])
+        self.assertEqual(len(self.srv.chat_store.get_thread_messages(self.thread)), 3)
+        self.thread = self.new_thread()
+        self.assertFalse(self.api()["runs"][0]["linked"])
+        link = dict(action="link", request_id=str(uuid.uuid4()), run_key=approved["run_key"])
+        self.api(link)
+        self.api(link)
+        self.assertTrue(self.api()["runs"][0]["linked"])
+        self.assertEqual(len(self.srv.chat_store.get_thread_messages(self.thread)), 1)
+
+    def test_decline_and_restrictions(self):
+        self.api(self.plan, 403, self._pair(["read", "chat", "decide"], "Limited"))
+        self.api(dict(self.plan, argv=["echo", "no"]), 400)
+        self.api(dict(self.plan, scope=["../escaped"]), 400)
+        self.assertEqual(self.calls, [])
+        self.api(self.plan)
+        draft = self.stage("draft")
+        self.assertTrue(draft["mac_only"])
+        self.api(self.action(draft, "review"), 403)
+        self.api(self.action(draft, "decline"))
+        self.stage("declined")
+        self.api(self.action(draft, "review"), 409)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_stale_base(self):
+        self.api(self.plan)
+        draft = self.stage("draft")
+        arch.nr._git(self.repo, ["commit", "--allow-empty", "-m", "change"])
+        self.api(self.action(draft, "review"), 409)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_explicit_roles_and_retry(self):
+        import nestra_chat as chat
+        store = self.srv.chat_store
+        modes = []
+        def answer(mode, prompt, wall):
+            modes.append(mode)
+            return json.dumps({"reply": "Checked.", "host_action": "draft_plan"})
+        store.llm_adapter = chat.HostLLMAdapter(runner=answer)
+        for intent in ["solo", "challenge"]:
+            options = dict(intent=intent, client_turn_id=str(uuid.uuid4()))
+            turn = store.submit_turn(self.thread, "Explain the design", **options)["turn"]
+            for _ in range(100):
+                turn = store.get_turn(self.thread, turn["turn_id"])
+                if turn["status"] != "running":
+                    break
+                time.sleep(.02)
+            self.assertTrue(store.submit_turn(self.thread, "Explain the design", **options)["reused"])
+            self.assertFalse(turn.get("draft_id"))
+        self.assertEqual(modes, ["chat:astra", "chat:neon"])
+
+    def test_disabled_and_interrupted(self):
+        with patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED="1"):
+            self.api(self.plan, 409)
+        self.assertEqual(self.calls, [])
+        self.api(self.plan)
+        draft = self.stage("draft")
+        path = self.auth_dir / "workspaces" / self.thread / ("job_" + draft["id"] + ".json")
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), stage="planning")))
+        self.api(self.plan)
+        self.stage("interrupted")
+        self.assertEqual(len(self.calls), 5)
+
+    def test_owner_conversation_to_result(self):
+        from test_nestra_architect import Project
+        origin = f"http://127.0.0.1:{self.port}"
+        headers = [("Host", f"127.0.0.1:{self.port}"), ("Origin", origin)]
+        code, _, data = http._raw_http(self.port, "GET", "/api/csrf", headers=headers)
+        self.assertEqual(code, 200)
+        headers.extend([("X-Nestra-CSRF", json.loads(data)["csrf_token"]), ("Content-Type", "application/json")])
+        self.api(self.plan)
+        self.api(self.action(self.stage("draft"), "review"), headers=headers)
+        reviewed = self.stage("reviewed")
+        self.api(self.action(reviewed, "approve"), 403)
+        self.api(self.action(reviewed, "approve"), headers=headers)
+        approved = self.stage("approved")
+        self.state = next(self.runs_root.rglob("approval.json")).parent
+        code, result = Project.execute(self)
+        self.assertEqual(code, 0, str(result)[:500])
+        linked = next(row for row in self.api()["runs"] if row["run_key"] == approved["run_key"])
+        self.assertTrue(linked["linked"])
+        self.assertEqual(linked["status"], "COMPLETED")
+        self.assertTrue(Project.execute(self, resume=True)[1]["noop"])

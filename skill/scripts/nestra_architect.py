@@ -357,7 +357,7 @@ def pair(stage, instruction, material, *, retry_timeout=False):
         return list(pool.map(lambda a: ask(stage, a, instruction, material, retry_timeout=retry_timeout), MODELS))
 
 
-def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_timeout=False):
+def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_timeout=False, recheck=None):
     require_builtin_models()
     repo = project_root(repo)
     base = nr._git_head(repo)
@@ -367,13 +367,19 @@ def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_tim
                  research=research, tracked_paths=listing)
     if blueprint is not None:
         brief["proposed_blueprint"] = blueprint
+    if recheck:
+        recheck()
     openings = pair("opening", "Independently propose a concise project design. Include all tasks, dependencies, "
                     "architectural alternatives, evidence, critical probes, risks and acceptance tests. "
                     "Plain text under 3500 characters. No JSON or implementation. The host alone commits.", brief, retry_timeout=retry_timeout)
+    if recheck:
+        recheck()
     exchanges = pair("exchange", "Critique both proposals. ADOPT, DEFEND, VETO, COUNTER-OFFER. "
                      "Keep under 3500 characters.", [brief, openings], retry_timeout=retry_timeout)
     calls = openings + exchanges
     if blueprint is None:
+        if recheck:
+            recheck()
         synthesis = ask("unify", "astra", "Synthesize both positions into one complete project.\n" + FORMAT,
                         [brief, calls], retry_timeout=retry_timeout)
         blueprint = json.loads(synthesis["reply"])
@@ -426,7 +432,7 @@ def receipt(repo, key):
     return directory / (digest([str(repo.resolve()), key]) + ".json")
 
 
-def review(repo, draft, expected):
+def review(repo, draft, expected, *, recheck=None):
     require_builtin_models()
     repo = project_root(repo)
     graph, base = analyze(draft)
@@ -438,13 +444,25 @@ def review(repo, draft, expected):
             "draft changed after negotiation, plan again")
     calls = []
     if graph["experiments"]:
+        if recheck:
+            recheck()
         calls.append(verdict("safety", "neon", draft))
-    proofs = [_experiment(repo, draft["base_sha"], p) for p in graph["experiments"]]
+    proofs = []
+    for probe in graph["experiments"]:
+        if recheck:
+            recheck()
+        proofs.append(_experiment(repo, draft["base_sha"], probe))
     bundle = dict(draft=draft, graph=graph, proofs=proofs)
     with ThreadPoolExecutor(max_workers=2) as pool:
+        if recheck:
+            recheck()
         calls.extend(pool.map(lambda actor: verdict("sign", actor, bundle), MODELS))
+    if recheck:
+        recheck()
     calls.append(verdict("challenge", "neon", bundle))
     require(nr._git_head(repo) == draft["base_sha"], "base changed")
+    if recheck:
+        recheck()
     plan = dict(base, plan_kind="architect", architect=dict(bundle, reviews=calls))
     plan = nr.normalize_and_validate_plan(plan)
     f = receipt(repo, digest(plan))

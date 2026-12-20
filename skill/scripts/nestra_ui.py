@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.37.0"
+VERSION = "0.38.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1494,6 +1494,7 @@ def approve_via_cockpit(
     expected_plan_sha256: str | None = None,
     expected_base_sha: str | None = None,
     reviewed_on_mac: bool = True,
+    architect_consent: bool = False,
     climb_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
@@ -1514,6 +1515,7 @@ def approve_via_cockpit(
         expected_plan_sha256=expected_plan_sha256,
         expected_base_sha=expected_base_sha,
         climb_owner=climb_owner,
+        architect_consent=architect_consent,
         run_id=run_id,
         state_dir=state_dir,
     )
@@ -5173,7 +5175,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
-                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline",
+                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
@@ -6064,6 +6066,27 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         )
         store = self.server.chat_store
         node_id = self.server.node_id
+        if len(tail) == 2 and tail[1] == "workspace":
+            import nestra_workspace as workspace
+            try:
+                _climb_owner(self.server, principal)
+                api = workspace.Workspace(self.server, principal, tail[0], discover_runs, approve_via_cockpit)
+                if mutate:
+                    body = self._read_json_body(ctx)
+                    if body is None:
+                        return
+                    api.submit(body)
+                self._send_json(202 if mutate else 200, api.view(), ctx=ctx)
+            except PermissionError as exc:
+                reason = "manual_review_required_on_mac" if str(exc) == "manual_review_required_on_mac" else "insufficient_scope"
+                self._send_json(403, {"error": reason}, ctx=ctx)
+            except workspace.Conflict as exc:
+                self._send_json(409, {"error": str(exc)}, ctx=ctx)
+            except FileNotFoundError:
+                self._send_json(404, {"error": "not_found"}, ctx=ctx)
+            except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+                self._send_json(400, {"error": "invalid_workspace_request"}, ctx=ctx)
+            return
         if not mutate:
             if not tail:
                 self._send_json(
