@@ -313,6 +313,9 @@ print({verdict!r} if n==1 else {APPROVE!r})
         prompt = requests[2][1]
         self.assertIn("clean parent", prompt)
         self.assertIn("Show projekty", prompt)
+        experiment, = view["experiments"]
+        self.assertEqual((experiment["mode"], experiment["signal"]), ("repair", "route_loss"))
+        self.assertIn("mandatory correction", prompt)
         self.assertIn("Show idee", prompt)
         self.assertIn("def _owner_command", prompt)
         self.assertIn("skill/scripts/nestra_chat.py", prompt)

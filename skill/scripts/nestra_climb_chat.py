@@ -760,6 +760,8 @@ def format_climb_status_reply(
     ts_note = f"\nOstatnia aktualizacja: {updated_at}" if (polish and updated_at) else (f"\nLast updated: {updated_at}" if updated_at else "")
 
     checks = snapshot.get("review_checks") or []
+    from nestra_search import summary, next_study
+    experiments = snapshot.get("experiments", [])
     # 1. Specific trial explanation
     if trial is not None:
         hit = next((t for t in trials if isinstance(t, dict) and int(t.get("trial") or 0) == trial), None)
@@ -772,6 +774,9 @@ def format_climb_status_reply(
         record = next((row for row in checks if row["trial"] == trial), None)
         if record and (note := _review_note(record, polish)):
             ts_note = "\n" + note + ts_note
+        for experiment in experiments:
+            if experiment["trial"] == trial:
+                ts_note = "\n" + summary(experiment, polish) + ts_note
         t_author = str(hit.get("author") or "unknown").capitalize()
         outcome = _fmt_outcome(str(hit.get("outcome") or ""), polish=polish)
         score_txt = _fmt_num(hit.get("score"), unit) if hit.get("score") is not None else ("brak pomiaru" if polish else "no metric")
@@ -873,6 +878,10 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    if experiments:
+        lines.append(summary(experiments[-1], polish))
+    if snapshot.get("next_study"):
+        lines.append(next_study(snapshot["next_study"], polish))
     for check in checks[-2:]:
         if note := _review_note(check, polish):
             lines.append(f'#{check["trial"]} · {note}')

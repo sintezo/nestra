@@ -149,3 +149,22 @@ The web view, iPhone, run status, chat and digest distinguish evidence from a re
 The [archived replay report](../benchmarks/climb_review_replay_033.json) records the original verdict and the actions observed when replaying each of the ten archived first proposals from the same parent. All five vetoed candidates switched 8–14 public requests from conversation to an action. None of the five approved candidates changed those requests. For example, “Add sorting to shared folders” opened the shared-folder flow instead of staying in chat.
 
 The examples were chosen after inspecting the pilot. They are regression tests for known mistakes. This replay cannot measure future model quality, the reviewer's original reasoning, or the probability that a live repair will succeed. It cost no extra model calls and did not open the holdout.
+
+## Changing direction in 0.36
+
+New plans bind `search_policy=adaptive_v1` to the objective. Existing approvals keep their original behavior. A development miss starts an investigation before the next proposal, even with just two authorized trials. A small gain can also trigger it if repeating the same gain in every remaining slot would still miss the target. That extrapolation is a warning, not a forecast. An interrupted or unavailable provider supplies no evidence against a method.
+
+The host compares the last patch with its parent and scans scoped Python definitions for call sites, dependencies and related operations. These are static hints. In excerpt mode a relevant neighbor can appear ahead of the previously edited function. Other languages retain the regular source context. The author receives a primary hypothesis, a rival and a minimum gain to test. For example, when a matcher keeps regressing, try validating intent against arguments or normalizing the input before matching. The approach draws on [variable neighborhood search](https://www.sciencedirect.com/science/article/pii/S0377221700001004) and [behavioral tests for language understanding](https://aclanthology.org/2020.acl-main.442/).
+
+Run `nestra status --state-dir "$STATE" --json` to inspect `climb.experiments`. Each entry records the signal, suggested methods, evidence counts, the author's declared strategy when available, and the development outcome. A strategy label cannot prove which mechanism caused a gain. The CLI digest includes citations and the chat explains the latest experiment. When the search ends after a miss without verification, `next_study` suggests two directions for a future plan. A suggestion never starts a new mission.
+
+### Optional research at drafting time
+
+```sh
+nestra climb-plan --repo "$REPO" --goal "Improve bilingual routing" --profile routing \
+  --target 98 --max-trials 4 --learn-from "$PREVIOUS_STATE" --research-web --out next.json
+```
+
+- By default runs are isolated. Repeat `--learn-from` for up to 16 distinct finished ledgers with the same base commit, scope, profile, evaluator and measurement rules. This works across isolated copies. Only counts of unsuccessful development strategies and signal types enter the new plan. A historical veto is an objection, not proof of a specific bug. No holdout values, task text, source, paths or model replies transfer. Treat linked runs as informed experiments, not independent samples.
+- `--research-web` makes one public Crossref metadata query while drafting. The query comes from a fixed list for language routing, performance or program repair. No project terms enter it. The draft freezes matching technique IDs and DOIs. Titles and abstracts never enter prompts. The host uses topic matches as a tie breaker between less tried methods and supplies local implementation suggestions when the experiment starts. These are literature leads, not a full-text review. An explicit lookup with no usable matches or an unavailable service fails the draft. Ordinary planning and all in-run research work offline.
+- Proposals consume the original slots. A repeated measured Git tree consumes its slot without another evaluation even if renamed. A mandatory repair retains its restricted edit basis and priority. The reviewer sees no research transcript. Patience, owner controls, the verification reserve and the single holdout remain in force. No failed check or veto can be overruled by a hypothesis.

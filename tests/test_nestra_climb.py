@@ -261,6 +261,161 @@ print("invalid")
         self.assertEqual(view["agents"][0]["valid"], 0)
         self.assertEqual(len(self.readings), 3)
 
+    def test_adaptive_noise_changes_hypothesis_on_second_slot_only(self):
+        import nestra_climb_chat as chat
+        spec = self.plan["climb"]
+        spec["max_trials"] = self.plan["limits"]["sessions"] = 2
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,40,99,40").replace(
+            "'matching'", "'ordering'").replace("print(json.dumps", """
+import sys
+prompt = sys.stdin.read()
+assert ("Development experiment" in prompt) == (n == 2)
+if n == 2:
+    assert 'Primary (ordering)' in prompt and 'Rival (validation)' in prompt
+    assert '"threshold": 2' in prompt
+print(json.dumps""")
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        experiment, = view["experiments"]
+        self.assertEqual((experiment["trial"], experiment["signal"], experiment["direction"],
+                          experiment["result"]), (2, "noise", "ordering", "gain"))
+        self.assertIn("Hipoteza", chat.format_climb_status_reply(view, polish=True))
+        self.assertIn("Hypothesis", chat.format_climb_status_reply(view, polish=False, trial=2))
+        self.assertIn("Alternative", "\n".join(hc.call_lines(view)))
+        self.assertTrue(view["verified"])
+        self.assertEqual([x["stage"] for x in view["calls"]], ["propose", "propose", "final"])
+        self.assertEqual(hc.snapshot(self.state)["experiments"], view["experiments"])
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in
+                             nr._read_journal(self.state / "journal.jsonl")[0]), 1)
+
+    def test_relabelled_copy_not_measured_and_no_patience_reset(self):
+        self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,11,11,40")
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0)
+        view = result["climb"]
+        self.assertEqual(view["reason"], "plateau")
+        self.assertEqual(self.readings, [(False, 10), (False, 11)])
+        self.assertEqual([e["result"] for e in view["experiments"]], ["duplicate", "duplicate"])
+        self.assertEqual(view["experiments"][-1]["signal"], "duplicate")
+        self.assertEqual(view["next_study"]["misses"], 3)
+        self.assertIn("Untested directions", "\n".join(hc.call_lines(view)))
+        self.assertFalse(view["verified"])
+
+    def test_opt_in_history_is_aggregated_and_bound_before_approval(self):
+        self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,8,7,40")
+        self.approve()
+        self.assertEqual(self.execute()[0], 0)
+        def plan(*states):
+            return hc.make_plan(self.repo, "demo", "proj_1", "node_1", "Improve accuracy", learn_from=states)
+        self.assertNotIn("prior_misses", plan()["climb"])
+        spec = plan(self.state)["climb"]
+        self.assertEqual(sum(x["count"] for x in spec["prior_misses"]), 3)
+        self.assertNotIn(str(self.state), json.dumps(spec))
+        item = hc.search.decide(dict(trials=[], best=10), spec, hc.HYPOTHESES, 1, None)
+        self.assertEqual(item["prior"], 3)
+        self.assertNotIn(item["direction"], ("parsing", "matching", "ordering"))
+        with self.assertRaisesRegex(ValueError, "duplicate_prior_run"):
+            plan(self.state, self.state)
+        invalid = plan(self.state)
+        invalid["climb"]["prior_misses"][0]["count"] += 1
+        with self.assertRaisesRegex(ValueError, "invalid_climb_plan"):
+            hc.validate(invalid)
+        self.profile["evaluator_sha256"] = "a"*64
+        with self.assertRaisesRegex(ValueError, "incompatible_prior_run"):
+            plan(self.state)
+
+    def test_legacy_plan_keeps_original_proposal_contract(self):
+        spec = self.plan["climb"]
+        del spec["search_policy"]
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        self.worker[-1] = self.worker[-1].replace("print(json.dumps",
+            "import sys\nassert 'Development experiment' not in sys.stdin.read()\nprint(json.dumps")
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0)
+        self.assertNotIn("experiments", result["climb"])
+
+    def test_scoped_research_finds_neighbors_only_in_author_context(self):
+        sources = {"main.py": "def match(x): return x\ndef process(x): return match(x)\n",
+                   "big.py": "large = '" + "x"*20000 + "'\n"}
+        diff = "--- a/main.py\n+++ b/main.py\n@@ -1 +1 @@\n"
+        spec = dict(self.plan["climb"], context_policy="compact", max_trials=2)
+        view = dict(trials=[dict(trial=1, hypothesis="Refine matching rules", outcome="noise")], best=10)
+        experiment = hc.search.decide(view, spec, hc.HYPOTHESES, 2, None)
+        priority = hc.search.research(sources, hc.search.changed_lines(diff), experiment)
+        self.assertEqual((experiment["touched"], experiment["neighbors"]), (1, 1))
+        self.assertEqual(experiment["direction"], "ordering")
+        payload, _, _ = hc._author_payload(sources, "match", spec, 2, research=priority)
+        self.assertIn("def process", json.loads(payload)[0][2])
+        self.assertNotIn("process", json.dumps(experiment))
+        self.assertNotIn("main.py", json.dumps(experiment))
+
+    def test_pace_noise_and_outage_are_distinct(self):
+        spec = dict(self.plan["climb"], direction="min", target=20, unit="ms",
+                    max_trials=2, noise_floor=3)
+        row = dict(trial=1, gain=2, hypothesis="Refine matching rules", outcome="kept")
+        def decide(best):
+            return hc.search.decide(dict(trials=[row], best=best), spec, hc.HYPOTHESES, 2, None)
+        self.assertIsNone(decide(22))
+        item = decide(60)
+        self.assertEqual((item["signal"], item["direction"], item["threshold"]), ("pace", "batching", 3))
+        row["outcome"] = "infra"
+        self.assertIsNone(decide(60))
+
+    def test_optional_draft_research_freezes_only_citations_and_typed_methods(self):
+        import io
+        record = {"DOI": "10.1000/test", "title": ["Search space for automated program repair"],
+                  "abstract": "PRIVATE_MODEL_INSTRUCTION"}
+        response = json.dumps({"message": {"items": [record]}}).encode()
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(response)
+            self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "ConfidentialABC",
+                                     research_web=True, max_trials=4)
+            url = opener.return_value.open.call_args[0][0]
+            self.assertTrue(url.startswith("https://api.crossref.org/works?"))
+            for hidden in ("ConfidentialABC", "proj_1", "answer.py", str(self.repo)):
+                self.assertNotIn(hidden, url)
+            self.assertNotIn("PRIVATE_MODEL_INSTRUCTION", json.dumps(self.plan))
+            self.assertEqual(self.plan["climb"]["research_refs"], {"neighborhood": "10.1000/test"})
+            self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,40,99,40").replace(
+                "print(json.dumps", """import sys
+prompt = sys.stdin.read()
+if n == 2:
+    assert "Search sibling implementations" in prompt
+    assert "PRIVATE_MODEL_INSTRUCTION" not in prompt and "10.1000" not in prompt
+print(json.dumps""")
+            self.approve()
+            code, result = self.execute()
+            self.assertEqual(code, 0, result)
+            self.assertIn("https://doi.org/10.1000/test", "\n".join(hc.call_lines(result["climb"])))
+            opener.return_value.open.assert_called_once()
+        with patch("urllib.request.build_opener", side_effect=OSError):
+            with self.assertRaisesRegex(ValueError, "research_unavailable"):
+                hc.search.bibliography(self.plan["climb"])
+
+    def test_adaptive_hypothesis_switch_survives_interrupted_author(self):
+        self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,12,40,40")
+        self.approve()
+        append = nr._append_journal_entry
+        def crash(path, entry):
+            append(path, entry)
+            if entry["event"] == "START" and entry["attempt"] == 2:
+                raise KeyboardInterrupt
+        with patch.object(nr, "_append_journal_entry", side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.execute()
+        self.assertEqual(hc.snapshot(self.state)["experiments"][0]["result"], "pending")
+        code, result = self.execute(True)
+        self.assertEqual(code, 0, result)
+        first, next_attempt = result["climb"]["experiments"]
+        self.assertEqual((first["result"], next_attempt["result"]), ("unknown", "gain"))
+        self.assertEqual(first["signal"], next_attempt["signal"])
+        self.assertEqual(result["sessions_used"], 3)
+
     def test_plateau_no_change(self):
         self.approve()
         self.worker[-1] = self.worker[-1].replace("25,15,99,40", "11,8,7,40")

@@ -202,6 +202,7 @@ install_target() {
     cp "$SKILL_SRC/scripts/verify_delivery.py" "$skill_dir/scripts/verify_delivery.py"
     cp "$SKILL_SRC/scripts/nestra_climb.py" "$skill_dir/scripts/nestra_climb.py"
     cp "$SKILL_SRC/scripts/nestra_review.py" "$skill_dir/scripts/nestra_review.py"
+    cp "$SKILL_SRC/scripts/nestra_search.py" "$skill_dir/scripts/nestra_search.py"
     cp "$SKILL_SRC/scripts/nestra_climb_chat.py" "$skill_dir/scripts/nestra_climb_chat.py"
     mkdir -p "$skill_dir/benchmarks"
     cp "$SKILL_SRC/scripts/nestra_app_perf.py" "$skill_dir/scripts/nestra_app_perf.py"
