@@ -974,7 +974,7 @@ class _Run:
     def verify(self, reason):
         self.final = True
         self.refresh()
-        origin = self.approval["base_sha"]
+        origin = self.approval.get("pipeline_origin", self.approval["base_sha"])
         if self.sha == origin:
             if self.view["trials"] and self.view["trials"][-1]["outcome"] == "infra":
                 return self.end_run("BLOCKED", "provider")
@@ -984,7 +984,7 @@ class _Run:
         self.check()
         check_profile(self.repo, self.plan)
         _sync(self.approval, self.entries, self.sha)
-        author = next(t["author"] for t in reversed(self.view["trials"]) if t["outcome"] == "kept")
+        author = next((t["author"] for t in reversed(self.view["trials"]) if t["outcome"] == "kept"), "astra")
         reviewer = "astra" if author == "neon" else "neon"
         previous = _last(self.entries, "CLIMB_CALL")
         if previous.get("stage") == "final" and previous["failure"] != "interrupted":
@@ -1088,7 +1088,7 @@ class _Run:
             elif self.view["reason"] == "paused":
                 self.log("CLIMB_RESUMED")
             start = _last(self.entries, "CLIMB_BEGIN")["at"]
-            self.end = start + self.spec["wall_s"]
+            self.end = min(start + self.spec["wall_s"], self.approval.get("_pipeline_deadline", math.inf))
             if "deadline_utc" in self.plan["limits"]:
                 self.end = min(self.end, nr._parse_deadline_utc(self.plan["limits"]["deadline_utc"]))
             self.mono_end = time.monotonic()+min(self.spec["wall_s"], self.end-time.time())

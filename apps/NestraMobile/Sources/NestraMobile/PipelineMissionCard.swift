@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PipelineMissionCard: View {
     let pipeline: PipelineSnapshot
+    let openQuestion: OpenQuestion?
+    let canResolveOpenQuestion: Bool
     let updatedAt: Date?
     let online: Bool
     let connected: Bool
@@ -11,9 +13,14 @@ struct PipelineMissionCard: View {
     let onOpenCharts: (() -> Void)?
     let onOpenActivity: () -> Void
     let onOpenDiff: () -> Void
+    let onResolveDecision: (() -> Void)?
 
     private var verdict: PipelineVerdictPresentation {
         PipelinePresentation.verdict(for: pipeline, polish: polish)
+    }
+
+    private var blockingDecision: PipelineBlockingDecision? {
+        PipelinePresentation.blockingDecision(for: pipeline, openQuestion: openQuestion, polish: polish)
     }
 
     private func toneColor(_ tone: PipelineTone) -> Color {
@@ -33,11 +40,18 @@ struct PipelineMissionCard: View {
                 .font(.caption2)
                 .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
             if pipeline.phase != "observe" { stageRail }
-            verdictBanner
-            goalAndNextAction
+            if let blockingDecision {
+                blockingDecisionSection(blockingDecision)
+            } else {
+                verdictBanner
+                if !pipeline.nextAction.isEmpty && verdict.detail != PipelinePresentation.actionLabel(pipeline.nextAction, polish: polish) {
+                    goalAndNextAction
+                }
+            }
             if !pipeline.criteria.isEmpty {
                 criteriaSection
             }
+            if !pipeline.deliveryItems.isEmpty { deliverySection }
             if pipeline.phase != "observe" { budgetAndTelemetrySection }
             if let activity = pipeline.activity {
                 t3ActivitySection(activity)
@@ -194,6 +208,139 @@ struct PipelineMissionCard: View {
         .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pipeline-criteria-list")
+    }
+
+    // MARK: - v0.30 Blocking Decisions & External Delivery Evidence
+
+    private func blockingDecisionSection(_ decision: PipelineBlockingDecision) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(NestraTheme.rose)
+                    .accessibilityHidden(true)
+                Text(decision.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NestraTheme.rose)
+                Spacer(minLength: 4)
+                if decision.requiresMacAuthority {
+                    Text(polish ? "Tylko Mac" : "Mac only")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(NestraTheme.amber)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(NestraTheme.amber.opacity(0.14), in: Capsule())
+                }
+            }
+            Text(decision.detail)
+                .font(.footnote)
+                .foregroundStyle(NestraTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if let unlockStep = decision.unlockStep, unlockStep != decision.detail {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(polish ? "Krok odblokowujący:" : "Unlock step:")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(NestraTheme.muted)
+                    Text(unlockStep)
+                        .font(.caption)
+                        .foregroundStyle(NestraTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if decision.canResolveInApp, canResolveOpenQuestion, let onResolveDecision {
+                Button(action: onResolveDecision) {
+                    Label(polish ? "Rozstrzygnij decyzję" : "Resolve decision", systemImage: "checkmark.shield")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
+                .accessibilityIdentifier("pipeline-resolve-decision-button")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.rose.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pipeline-blocking-decision")
+    }
+
+    private var deliverySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(polish ? "Dostawa i dowody" : "Delivery & evidence", systemImage: "shippingbox")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted)
+                Spacer()
+                Text("\(pipeline.confirmedDeliveryCount)/\(pipeline.deliveryItems.count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(pipeline.confirmedDeliveryCount == pipeline.deliveryItems.count ? NestraTheme.emerald : NestraTheme.amber)
+            }
+
+            if pipeline.hasPartialDelivery {
+                Label(
+                    PipelinePresentation.partialDeliveryNotice(for: pipeline, polish: polish),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(NestraTheme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("pipeline-partial-delivery-banner")
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(pipeline.deliveryItems.enumerated()), id: \.offset) { _, item in
+                    let tint = toneColor(PipelinePresentation.deliveryStatusTone(item))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: PipelinePresentation.deliverySymbol(item))
+                                .font(.subheadline)
+                                .foregroundStyle(tint)
+                                .accessibilityHidden(true)
+                            Text(PipelinePresentation.deliveryActionLabel(item.action, polish: polish))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(NestraTheme.ink)
+                            Spacer(minLength: 4)
+                            Text(PipelinePresentation.deliveryStatusLabel(item.status, polish: polish))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        if let safeURL = item.safeExternalURL {
+                            Link(destination: safeURL) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.caption)
+                                    Text(PipelinePresentation.safeURLDisplayHost(safeURL))
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .foregroundStyle(NestraTheme.cyan)
+                                .padding(.vertical, 4)
+                                .frame(minHeight: 32, alignment: .leading)
+                            }
+                            .accessibilityIdentifier("pipeline-delivery-link-\(item.action)")
+                        } else if item.hasUnsafeURL {
+                            Label(
+                                PipelinePresentation.unsafeLinkNotice(polish: polish),
+                                systemImage: "shield.slash"
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(NestraTheme.rose)
+                            .accessibilityIdentifier("pipeline-delivery-unsafe-\(item.action)")
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("pipeline-delivery-item-\(item.action)")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pipeline-delivery-section")
     }
 
     // MARK: - Budget & Token Coverage

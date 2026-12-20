@@ -1000,6 +1000,8 @@ def approve_plan(
     expected_base_sha: str | None = None,
     climb_owner: dict[str, Any] | None = None,
     bind_cli_owner: bool = False,
+    pipeline_sha256: str | None = None,
+    handoff_head: str | None = None,
 ) -> dict[str, Any]:
     """Validate `.nestra/plan.json`, freeze approval hashes outside worktree, and create persistent worktree."""
     if not _RUN_ID_RE.match(run_id):
@@ -1053,6 +1055,12 @@ def approve_plan(
         base_sha = exp_base
     else:
         base_sha = _git_head(resolved_repo)
+    if handoff_head:
+        if not (pipeline_sha256 and "climb" in plan and expected_base_sha
+                and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", handoff_head)):
+            raise ValueError("invalid_handoff")
+        _git(resolved_repo, ["merge-base", "--is-ancestor", base_sha, handoff_head])
+        base_sha = handoff_head
     if "climb" in plan:
         import nestra_climb as hc
         if bind_cli_owner and climb_owner is None:
@@ -1098,6 +1106,10 @@ def approve_plan(
         approval.update(schema_version="0.7", objective_sha256=plan["climb"]["objective_sha256"])
         if climb_owner is not None:
             approval["climb_owner"] = climb_owner
+    if pipeline_sha256:
+        approval["pipeline_sha256"] = pipeline_sha256
+        if handoff_head:
+            approval["pipeline_origin"] = expected_base_sha
     _atomic_write_json(approval_file, approval)
     _append_journal_entry(
         resolved_state / "journal.jsonl",
@@ -2987,6 +2999,7 @@ def execute_run(
     secret_provider: ns.SecretProvider | None = None,
     secret_delivery: str = "fd",
     push_notifier: Callable[[], Any] | None = None,
+    pipeline_deadline: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Execute or resume an approved Autopilot run under exclusive lock."""
     try:
@@ -3012,6 +3025,10 @@ def execute_run(
         raise FileNotFoundError(f"worktree does not exist: {wt}")
 
     journal_path = resolved_state / "journal.jsonl"
+    if approval.get("pipeline_sha256") and pipeline_deadline is None:
+        raise ValueError("use nestra pipeline run")
+    if pipeline_deadline is not None:
+        approval["_pipeline_deadline"] = pipeline_deadline
     # Strict read-only no-op BEFORE acquiring lock or mutating any files if already COMPLETED!
     pre_entries, _ = _read_journal(journal_path)
     pre_st = _derive_state(approval, pre_entries)
@@ -3169,6 +3186,8 @@ def execute_run(
             max_quota_retries = limits.get("max_quota_retries", 2)
             quota_backoff_s = limits.get("quota_backoff_s", 30.0)
             deadline_ts = _parse_deadline_utc(limits["deadline_utc"]) if "deadline_utc" in limits else None
+            if pipeline_deadline is not None:
+                deadline_ts = min(deadline_ts or pipeline_deadline, pipeline_deadline)
 
             def remaining_wall() -> float:
                 return min(round(limits["wall_s"] - wall_used_s, 3), _deadline_left(deadline_ts))

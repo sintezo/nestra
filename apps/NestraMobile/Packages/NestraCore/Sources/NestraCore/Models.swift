@@ -1010,6 +1010,7 @@ public struct RunChanges: Codable, Sendable {
 }
 
 public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
+    public let managed: Bool
     public var id: String { "\(nodeId)::\(runKey)::\(openQuestion.questionId)::\(openQuestion.seq)" }
     public let nodeId: String
     public let runKey: String
@@ -1029,6 +1030,7 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         case hostName = "host_name"
         case status
         case openQuestion = "open_question"
+        case managed
         case decisionState = "decision_state"
         case pendingAnswers = "pending_answers"
         case seamComparison = "seam_comparison"
@@ -1043,6 +1045,7 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "node"
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "WAITING_FOR_OWNER"
         openQuestion = try c.decode(OpenQuestion.self, forKey: .openQuestion)
+        managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
         decisionState = try c.decodeIfPresent(String.self, forKey: .decisionState) ?? "open"
         pendingAnswers = try c.decodeIfPresent([PendingInboxAnswer].self, forKey: .pendingAnswers) ?? []
         seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)

@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.29.0"
+VERSION = "0.30.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -457,7 +457,7 @@ def _browse(path: str) -> dict[str, Any]:
 # cannot be mistaken for the process to signal.
 _RUNNER_COMMAND = re.compile(
     r"^(?:(?:\S*/)?(?i:python)[\d.]*(?:\s+-[BEIous]+)*\s+)?"
-    rf"(?:(?:{re.escape(str(SCRIPT_DIR))}|\S*)/)?nestra_(?:run|ui)\.py\s+(?:run|resume)\s+"
+    rf"(?:(?:{re.escape(str(SCRIPT_DIR))}|\S*)/)?nestra_(?:run|ui|pipeline)\.py\s+(?:run|resume)\s+"
 )
 
 
@@ -785,6 +785,18 @@ def _scan_run_evidence_summary(
     return (images[0] if images else None), consensus, seam_comparison
 
 
+def _managed_status(state, status):
+    if (state / "pipeline.json").exists():
+        view = pipeline.snapshot(state)
+        status["status"] = {"ready":"READY", "running":"IN_PROGRESS", "waiting":"WAITING",
+                            "interrupted":"INTERRUPTED", "expired":"BUDGET_EXHAUSTED",
+                            "blocked":"BLOCKED", "completed":"COMPLETED"}[view["status"]]
+        if view["status"] == "waiting" and (status.get("open_question") or view["next_action"] == "answer_question"):
+            status["status"] = "WAITING_FOR_OWNER"
+        status.update(reason=view["next_action"], wall_limit_s=view["wall_s"], wall_used_s=view["elapsed_s"])
+    return status
+
+
 def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[dict[str, Any]]:
     """Read approved runs without taking runner locks. Invalid markers never hide a run."""
     resolved_root = _validate_runs_root(runs_root)
@@ -830,7 +842,7 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
                 row["archived"] = archived
                 runs.append(row)
                 continue
-            st = nr.get_status(st_dir)
+            st = _managed_status(st_dir, nr.get_status(st_dir))
             app_raw = json.loads((st_dir / "approval.json").read_text(encoding="utf-8"))
             goal = str((app_raw.get("plan_snapshot") or {}).get("goal") or "")
             approved_at = str(app_raw.get("approved_at") or "")
@@ -912,6 +924,9 @@ def resolve_run_dir(runs_root: Path, run_key: str) -> Path:
     resolved = candidate.resolve()
     if not nr._is_relative_to(resolved, resolved_root) or resolved == resolved_root:
         raise ValueError("run_key escapes runs_root")
+    if any((parent / "pipeline.json").is_file() for parent in resolved.parents
+           if parent != resolved_root and nr._is_relative_to(parent, resolved_root)):
+        raise FileNotFoundError("nested stage belongs to a pipeline")
     if pipeline.is_mirror(resolved):
         return resolved
     if not (resolved / "approval.json").is_file() or (resolved / "approval.json").is_symlink():
@@ -1171,7 +1186,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         with _open_folder(st_dir) as folder:
             detail["archived"] = _has_archive_marker(folder)
         return detail
-    st = nr.get_status(st_dir)
+    st = _managed_status(st_dir, nr.get_status(st_dir))
     is_running = _is_run_lock_held(st_dir)
     _, approval = nr._load_and_verify_approval(st_dir)
     entries, truncated_tail = nr._read_journal(st_dir / "journal.jsonl")
@@ -1413,6 +1428,8 @@ def get_run_changes(runs_root: Path, run_key: str) -> dict[str, Any]:
                 "total_insertions": 0, "total_deletions": 0, "dirty_files": [], "diff_preview": "", "diff_truncated": False}
     _, approval = nr._load_and_verify_approval(st_dir)
     base = approval["base_sha"]
+    if approval.get("pipeline_sha256") and (st_dir/"optimization"/"approval.json").exists():
+        _, approval = nr._load_and_verify_approval(st_dir/"optimization")
     if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base):
         raise ValueError("Invalid approval base SHA.")
     unavailable = {
@@ -1550,6 +1567,14 @@ def launch_detached_run(
                     _check_climb_launch_owner(approval)
                 except ClimbValidationError as exc:
                     return exc.status, {"ok": False, "error": exc.code}
+            managed = (st_dir / "pipeline.json").exists()
+            if managed:
+                import nestra_delivery
+                contract, _, events = nestra_delivery._load(st_dir)
+                nestra_delivery._check_owner(contract)
+                if events[-1]["status"] in ("expired", "blocked"):
+                    return 409, {"error": "pipeline_closed"}
+                st["status"] = events[-1]["status"].upper()
             if st["status"] == "COMPLETED":
                 return 200, {
                     "ok": True,
@@ -1565,6 +1590,10 @@ def launch_detached_run(
                 cmd.extend(["--worker-argv", json.dumps(worker_argv)])
             if challenge_argv is not None:
                 cmd.extend(["--challenge-argv", json.dumps(challenge_argv)])
+
+            if managed:
+                cmd = [sys.executable, str(SCRIPT_DIR / "nestra_pipeline.py"), "run",
+                       "--state-dir", str(st_dir), "--follow"]
 
             # Validate ALL output paths BEFORE spawning so PID publication cannot fail after launch!
             ev_dir = st_dir / "evidence"
@@ -2537,7 +2566,8 @@ function decision(d, current) {
   } else {
     text = reason(d);
     const outOfRetries = current && current.attempt >= d.limits?.retries;
-    if (["INTERRUPTED","IN_PROGRESS","BLOCKED","STALLED"].includes(d.status) && !outOfRetries) action = "Resume";
+    if (!(d.pipeline?.managed && d.status === "BLOCKED") &&
+        ["INTERRUPTED","IN_PROGRESS","BLOCKED","STALLED"].includes(d.status) && !outOfRetries) action = "Resume";
   }
   const command = d.is_running ? "stop" : d.status === "READY" ? "start" : "resume";
   const id = d.is_running ? "btn-run-stop" : "btn-run-start";
@@ -2590,6 +2620,7 @@ function pipelineSummary(p) {
     <strong>${p.verified ? "Goal verified" : esc(p.phase.toUpperCase())+" · "+esc(name)}</strong>
     ${signal ? `<p>T3 · ${esc(signal.actor)} · ${esc(signal.connected ? signal.phase : "Connection lost")} · ${esc(new Date(signal.updated_at).toLocaleTimeString())}</p>` : ""}
     ${p.wall_s ? `<p>${Math.ceil(p.elapsed_s)} / ${Math.ceil(p.wall_s)} s · ${measured} · Usage reported for ${intVal(p.reported)} of ${intVal(p.calls)} calls</p>` : ""}
+    ${(p.delivery||[]).map(d=>`<p>${esc(d.action)} · ${esc(d.status)} ${/^https:\/\/(github\.com|appstoreconnect\.apple\.com)\//.test(d.url||"")?`<a href="${esc(d.url)}" rel="noopener noreferrer" target="_blank">Evidence</a>`:""}</p>`).join("")}
     ${(p.criteria||[]).map(c=>`<p>${c.passed?"✓":"○"} ${esc(c.name)}</p>`).join("")}
   </div>`;
 }
@@ -3168,7 +3199,7 @@ function renderClimbSection() {
       }).join("")
     : '<p class="meta">No agent statistics yet.</p>';
 
-  const actions = climbControlActionsFor(climb);
+  const actions = currentDetail?.pipeline?.managed ? [] : climbControlActionsFor(climb);
   let confirmHtml = "";
   if (climbUiState.pendingAction) {
     const spec = actions.find(a => a.action === climbUiState.pendingAction.action);
@@ -4598,6 +4629,9 @@ def _get_climb_snapshot(st_dir: Path) -> dict[str, Any] | None:
     hc = _load_climb_engine()
     if hc is None:
         return None
+    if (st_dir / "pipeline.json").exists() and (st_dir / "optimization" / "approval.json").exists():
+        nr._reject_symlink(st_dir / "optimization")
+        st_dir = st_dir / "optimization"
     snap = hc.snapshot(st_dir)
     return snap if isinstance(snap, dict) else None
 
@@ -5561,6 +5595,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                                 "open_question": r["open_question"],
                                 "seam_comparison": r.get("seam_comparison"),
                                 "consensus_status": r.get("consensus_status", "unverified"),
+                                "managed": (st_d / "pipeline.json").exists(),
                                 "decision_state": "queued" if pending else "open",
                                 "pending_answers": pending,
                             }
@@ -6565,7 +6600,11 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     answered_by_scopes=sorted(ctx.principal.scopes) if ctx.principal else [],
                 )
                 payload: dict[str, Any] = {"ok": True, "run_key": run_key, **queued}
-                if body.get("resume") is True:
+                if body.get("resume") is True and (st_dir / "pipeline.json").exists() and not (
+                        ctx.principal and ctx.principal.is_loopback_owner):
+                    # A queued answer is independent of permission to launch the managed pipeline.
+                    payload["launch"] = {"ok": False, "error": "mac_launch_required"}
+                elif body.get("resume") is True:
                     _code, launch_res = launch_detached_run(
                         self.server.runs_root,
                         run_key,
@@ -6668,6 +6707,9 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if isinstance(seq_val, bool) or not isinstance(seq_val, int) or seq_val < 0:
                     raise ValueError("invalid_climb_seq")
                 st_dir_climb = resolve_run_dir(self.server.runs_root, run_key)
+                if (st_dir_climb / "pipeline.json").exists():
+                    self._send_json(409, {"error":"managed_pipeline"}, ctx=ctx)
+                    return
                 _, app_obj = nr._load_and_verify_approval(st_dir_climb)
                 plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
                 if not _is_climb_plan(plan_obj):
@@ -6741,6 +6783,12 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
             if run_key and action in ("start", "run", "resume"):
                 st_dir_check = resolve_run_dir(self.server.runs_root, run_key)
+                if pipeline.is_mirror(st_dir_check):
+                    self._send_json(409, {"error":"read_only"}, ctx=ctx)
+                    return
+                if (st_dir_check / "pipeline.json").exists() and not ctx.principal.is_loopback_owner:
+                    self._send_json(403, {"error":"mac_launch_required"}, ctx=ctx)
+                    return
                 app_obj = na._read_json_nofollow(st_dir_check / "approval.json")
                 plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
                 if _is_climb_plan(plan_obj):

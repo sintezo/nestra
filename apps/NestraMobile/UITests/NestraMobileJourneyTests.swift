@@ -940,12 +940,28 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Render Polish/English single mission outcome card with phase, criteria, budget, and telemetry coverage",
                     showing: card)
 
-        // Wait for live SSE `event: pipeline` refresh updating phase and showing disconnected T3 read-only banner.
+        // Wait for live SSE `event: pipeline` refresh updating phase, delivery evidence, blocking decision, and disconnected T3 banner.
+        let blockingDecision = app.descendants(matching: .any)["pipeline-blocking-decision"]
+        ensureVisible(blockingDecision, timeout: 15)
+        try capture("blocking_decision", "Mission", "Receive live v0.30 pipeline SSE update",
+                    "Show Mac-only blocking delivery decision and single unlocking step",
+                    showing: blockingDecision)
+
+        let deliverySection = app.descendants(matching: .any)["pipeline-delivery-section"]
+        ensureVisible(deliverySection)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-partial-delivery-banner"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-delivery-link-open_pr"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-delivery-unsafe-testflight_group"].exists)
+        XCTAssertFalse(app.links["pipeline-delivery-link-testflight_group"].exists)
+        try capture("delivery_evidence", "Mission", "Inspect external delivery evidence",
+                    "Show partial delivery banner, safe HTTPS PR link, intermediate Apple upload, and blocked unsafe URL",
+                    showing: deliverySection)
+
         let t3Disconnected = app.descendants(matching: .any)["pipeline-t3-disconnected-banner"]
         ensureVisible(t3Disconnected, timeout: 15)
         XCTAssertTrue(app.descendants(matching: .any)["pipeline-t3-activity"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["pipeline-mac-permissions-note"].exists)
-        try capture("t3_live_sse_update", "Mission", "Receive live pipeline SSE event",
+        try capture("t3_live_sse_update", "Mission", "Inspect T3 read-only status",
                     "Show T3 read-only freshness and disconnected notice without cancelling agent",
                     showing: t3Disconnected)
 
