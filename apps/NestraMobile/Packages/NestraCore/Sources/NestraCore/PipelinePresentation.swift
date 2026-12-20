@@ -139,7 +139,7 @@ public enum PipelinePresentation {
         case "COMPLETED", "DONE": polish ? "Zakończono" : "Completed"
         case "PARTIAL", "PARTIAL_DELIVERY": polish ? "Wynik częściowy" : "Partial result"
         case "PAUSED", "INTERRUPTED": polish ? "Wstrzymano" : "Paused"
-        case "WAITING", "WAITING_FOR_OWNER", "NEEDS_DECISION": polish ? "Wymaga decyzji" : "Needs decision"
+        case "WAITING_FOR_OWNER", "NEEDS_DECISION": polish ? "Wymaga decyzji" : "Needs decision"
         case "BLOCKED", "STALLED": polish ? "Zablokowano" : "Blocked"
         case "FAILED", "ERROR": polish ? "Niepowodzenie" : "Failed"
         case "CANCELLED", "CANCELED", "STOPPED": polish ? "Zatrzymano" : "Stopped"
@@ -166,7 +166,7 @@ public enum PipelinePresentation {
                 tone: .verified
             )
         }
-        if status == "BLOCKED" || status == "WAITING" || status == "WAITING_FOR_OWNER" || status == "NEEDS_DECISION" || status == "STALLED" {
+        if status == "BLOCKED" || (status == "WAITING" && pipeline.nextAction == "answer_question") || status == "WAITING_FOR_OWNER" || status == "NEEDS_DECISION" || status == "STALLED" {
             return PipelineVerdictPresentation(
                 title: polish ? "Wymagana decyzja lub odblokowanie" : "Decision or unblock needed",
                 detail: pipeline.nextAction.isEmpty
