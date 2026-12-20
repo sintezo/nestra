@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## T3 activity in 0.34
+
+[Share a progress report](docs/pipeline.md#sharing-a-progress-report) to show a goal, current work, last result and next step on one iPhone card. The default observer shares metadata only.
+
 ## Review and repair in 0.33.0 (36)
 
 [Follow a rejected proposal through repair](docs/hill-climbing.md#reproducing-a-veto-and-repairing-it-in-033). On new built-in routing missions the Mac checks both authors against public PL/EN requests. A reproducible objection can use the next approved trial for a replacement by the same author. Inspect the original example and fresh verdict on iPhone or in Mission Control. Run `nestra climb-replay --state-dir "$STATE" --trial 1` on the Mac to reproduce the differences locally.

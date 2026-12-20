@@ -34,15 +34,43 @@ public struct PipelineCriterion: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// A short public report typed on the Mac. Never copied from conversation history.
+public struct ObserverBrief: Codable, Hashable, Sendable {
+    public let goal: String
+    public let current: String
+    public let result: String?
+    public let next: String?
+    public let done: Int?
+    public let total: Int?
+    public let recordedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case goal, current, result, next, done, total
+        case recordedAt = "recorded_at"
+    }
+
+    public var progress: Double? {
+        guard let done, let total, total > 0, (0...total).contains(done) else { return nil }
+        return Double(done) / Double(total)
+    }
+}
+
 public struct PipelineActivity: Codable, Hashable, Sendable {
     public let source: String
     public let actor: String
     public let phase: String
     public let updatedAt: String
     public let connected: Bool
+    public private(set) var brief: ObserverBrief?
+    public private(set) var backgroundCount: Int?
+    public private(set) var openPRCount: Int?
+    public private(set) var waitingOnWork: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case source, actor, phase, connected
+        case source, actor, phase, connected, brief
+        case backgroundCount = "background_count"
+        case openPRCount = "open_pr_count"
+        case waitingOnWork = "waiting_on_work"
         case updatedAt = "updated_at"
     }
 
@@ -67,6 +95,10 @@ public struct PipelineActivity: Codable, Hashable, Sendable {
         phase = (try c.decodeIfPresent(String.self, forKey: .phase) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         updatedAt = (try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         connected = try c.decodeIfPresent(Bool.self, forKey: .connected) ?? false
+        brief = try? c.decodeIfPresent(ObserverBrief.self, forKey: .brief)
+        backgroundCount = try? c.decodeIfPresent(Int.self, forKey: .backgroundCount)
+        openPRCount = try? c.decodeIfPresent(Int.self, forKey: .openPRCount)
+        waitingOnWork = (try? c.decodeIfPresent(Bool.self, forKey: .waitingOnWork)) ?? false
     }
 
     /// External threads (such as T3) are strictly read-only from Nestra.

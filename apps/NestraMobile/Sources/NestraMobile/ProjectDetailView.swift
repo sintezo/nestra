@@ -105,11 +105,19 @@ private struct MissionDetail: View {
         }
     }
 
+    private var observing: Bool {
+        (detail?.status ?? item.run.status) == "OBSERVING"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                hero
-                if let pipeline = pipelineSnapshot {
+                if observing, !accessDenied, let pipeline = pipelineSnapshot {
+                    ObserverCard(activity: pipeline.activity, observerName: pipeline.pipelineId, host: item.node.displayName,
+                                 online: connected && online && loadError == nil, polish: climbPolish)
+                }
+                if !observing { hero }
+                if !observing, let pipeline = pipelineSnapshot {
                     let card = PipelineMissionCard(
                         pipeline: pipeline,
                         openQuestion: detail?.openQuestion,
@@ -132,7 +140,7 @@ private struct MissionDetail: View {
                         card
                     }
                 }
-                if item.run.status != "OBSERVING" {
+                if !observing {
                     Picker("Mission studio", selection: $studio) {
                         ForEach(availableStudios, id: \.self) { segment in
                             Text(segment == .climb && climbPolish ? "Wykres" : segment.rawValue).tag(segment)
@@ -157,7 +165,7 @@ private struct MissionDetail: View {
         }
         .background(NestraTheme.canvas.ignoresSafeArea())
         .foregroundStyle(NestraTheme.ink)
-        .navigationTitle("Mission")
+        .navigationTitle(observing ? (climbPolish ? "Aktywność T3" : "T3 activity") : "Mission")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1057,6 +1065,113 @@ private struct EvidenceLightbox: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+        }
+    }
+}
+
+private struct ObserverCard: View {
+    let activity: PipelineActivity?
+    let observerName: String
+    let host: String
+    let online: Bool
+    let polish: Bool
+
+    private var live: Bool { online && activity?.connected == true }
+    private var waiting: Bool { live && activity?.phase == "waiting" }
+    private var working: Bool { live && activity?.phase == "running" }
+
+    private var headline: String {
+        if !live { return polish ? "Utracono połączenie" : "Connection lost" }
+        if waiting { return polish ? "Potrzebna odpowiedź w T3" : "Reply needed in T3" }
+        if working && activity?.waitingOnWork == true {
+            return polish ? "Czeka na inne zadanie" : "Waiting on another task"
+        }
+        if working { return polish ? "W trakcie" : "In progress" }
+        if activity?.phase == "idle" { return polish ? "Wątek nieaktywny" : "Thread idle" }
+        return polish ? "Brak danych o pracy" : "Activity unknown"
+    }
+
+    var body: some View {
+        let brief = activity?.brief
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(headline, systemImage: !live ? "wifi.slash" : waiting ? "questionmark.bubble" : working ? "waveform" : "pause.circle")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(!live || waiting ? NestraTheme.amber : NestraTheme.cyan)
+                Spacer()
+                Text(activity?.actor ?? "T3").font(.subheadline.bold())
+            }
+
+            if let brief {
+                Text(verbatim: brief.goal)
+                    .font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                info(working ? (polish ? "Teraz" : "Now") : (polish ? "Ostatni etap" : "Last stage"),
+                     brief.current, symbol: "arrow.right.circle")
+                if let progress = brief.progress, let done = brief.done, let total = brief.total {
+                    HStack {
+                        ProgressView(value: progress).tint(NestraTheme.cyan)
+                        Text(polish ? "\(done) z \(total)" : "\(done) of \(total)").monospacedDigit().font(.subheadline)
+                    }
+                }
+                if let result = brief.result {
+                    info(polish ? "Ostatni wynik" : "Last result", result, symbol: "list.bullet.clipboard")
+                }
+                if let next = brief.next {
+                    info(polish ? "Planowany krok" : "Planned next step", next, symbol: "arrow.turn.down.right")
+                }
+                if let date = try? Date(brief.recordedAt, strategy: .iso8601) {
+                    Label {
+                        Text(date, style: .relative) + Text(polish ? " od raportu" : " since report")
+                    } icon: { Image(systemName: "clock") }
+                    .font(.caption).foregroundStyle(NestraTheme.muted)
+                }
+            } else {
+                Text(verbatim: observerName).font(.title2.bold())
+                Text(polish ? "Mac udostępnia tylko stan wątku. Opis zadania i wyniki pojawią się po przesłaniu raportu." : "The Mac is sharing thread status only. Task details and results will appear when a report is shared.")
+                    .foregroundStyle(NestraTheme.muted)
+            }
+
+            if let activity {
+                if let count = activity.backgroundCount, count > 0 {
+                    Label(polish ? "Zadania w tle · \(count)" : "Background tasks · \(count)", systemImage: "square.stack.3d.up")
+                }
+                if let count = activity.openPRCount, count > 0 {
+                    Label(polish ? "Otwarte PR · \(count)" : "Open PRs · \(count)", systemImage: "arrow.triangle.branch")
+                }
+            }
+            if waiting || !live {
+                Text(!live
+                    ? (polish ? "To ostatni znany stan. Praca na Macu może nadal trwać." : "Last known state. Work may still be running on the Mac.")
+                    : (polish ? "Otwórz T3 na Macu, żeby odpowiedzieć." : "Open T3 on the Mac to reply."))
+                    .foregroundStyle(NestraTheme.amber)
+            }
+            Divider()
+            Label(host, systemImage: "desktopcomputer")
+            if let date = activity?.updatedAtDate {
+                HStack {
+                    Text(polish ? "Ostatnia zmiana w T3" : "Last change in T3")
+                    Spacer()
+                    if !Calendar.current.isDateInToday(date) {
+                        Text(date, style: .date)
+                    }
+                    Text(date, style: .time)
+                }
+                .font(.caption)
+            }
+            Text(polish ? "Sterowanie w T3 na Macu" : "Control this thread in T3 on the Mac")
+                .font(.caption).foregroundStyle(NestraTheme.muted)
+        }
+        .environment(\.locale, Locale(identifier: polish ? "pl_PL" : "en_US"))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("t3-observer-card")
+    }
+
+    private func info(_ label: String, _ detail: String, symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(label, systemImage: symbol).font(.caption.bold()).foregroundStyle(NestraTheme.muted)
+            Text(verbatim: detail).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
