@@ -189,6 +189,89 @@ public enum ClimbTrialOutcome: String, Codable, Hashable, Sendable, CaseIterable
     }
 }
 
+public struct ClimbAppPerformance: Codable, Hashable, Sendable {
+    public let scenario: String
+    public let p50Ms: Double
+    public let p95Ms: Double
+    public let samples: Int
+    public let phasesMs: [String: Double]
+    public let memoryMb: Double?
+    public let hitchesMsPerMin: Double?
+    public let energy: Double?
+    public let source: String
+    public let verified: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case scenario
+        case p50Ms = "p50_ms"
+        case p95Ms = "p95_ms"
+        case samples
+        case phasesMs = "phases_ms"
+        case memoryMb = "memory_mb"
+        case hitchesMsPerMin = "hitches_ms_per_min"
+        case energy
+        case source
+        case verified
+    }
+
+    public init(
+        scenario: String,
+        p50Ms: Double,
+        p95Ms: Double,
+        samples: Int,
+        phasesMs: [String: Double] = [:],
+        memoryMb: Double? = nil,
+        hitchesMsPerMin: Double? = nil,
+        energy: Double? = nil,
+        source: String = "",
+        verified: Bool = false
+    ) {
+        self.scenario = scenario.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.p50Ms = max(0, p50Ms.isFinite ? p50Ms : 0)
+        self.p95Ms = max(0, p95Ms.isFinite ? p95Ms : 0)
+        self.samples = max(0, samples)
+        var cleaned: [String: Double] = [:]
+        cleaned.reserveCapacity(phasesMs.count)
+        for (rawKey, value) in phasesMs where value.isFinite && value >= 0 {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { cleaned[key] = value }
+        }
+        self.phasesMs = cleaned
+        self.memoryMb = memoryMb.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.hitchesMsPerMin = hitchesMsPerMin.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.energy = energy.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.verified = verified
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scenario = try c.requiredClimbText(.scenario)
+        let rawP50 = try c.decodeFiniteDouble(.p50Ms)
+        let rawP95 = try c.decodeFiniteDouble(.p95Ms)
+        p50Ms = max(0, rawP50)
+        p95Ms = max(0, rawP95)
+        samples = max(0, try c.decodeIfPresent(Int.self, forKey: .samples) ?? 0)
+        let rawPhases = try c.decodeIfPresent([String: Double].self, forKey: .phasesMs) ?? [:]
+        var cleaned: [String: Double] = [:]
+        cleaned.reserveCapacity(rawPhases.count)
+        for (rawKey, value) in rawPhases where value.isFinite && value >= 0 {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { cleaned[key] = value }
+        }
+        phasesMs = cleaned
+        memoryMb = (try c.decodeOptionalFiniteDouble(.memoryMb)).flatMap { $0 >= 0 ? $0 : nil }
+        hitchesMsPerMin = (try c.decodeOptionalFiniteDouble(.hitchesMsPerMin)).flatMap { $0 >= 0 ? $0 : nil }
+        energy = (try c.decodeOptionalFiniteDouble(.energy)).flatMap { $0 >= 0 ? $0 : nil }
+        source = (try c.decodeIfPresent(String.self, forKey: .source) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        verified = try c.decodeIfPresent(Bool.self, forKey: .verified) ?? false
+    }
+
+    public var totalPhaseMs: Double {
+        phasesMs.values.reduce(0, +)
+    }
+}
+
 public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
     public var id: Int { trial }
     public let trial: Int
@@ -203,6 +286,7 @@ public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
     public let hypothesis: String
     public let changedFiles: Int
     public let reviewer: String?
+    public let appPerformance: ClimbAppPerformance?
 
     enum CodingKeys: String, CodingKey {
         case trial, author, score, before, after, gain
@@ -210,6 +294,7 @@ public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
         case outcome, hypothesis, spread
         case changedFiles = "changed_files"
         case reviewer
+        case appPerformance = "app_performance"
     }
 
     public init(
@@ -223,7 +308,8 @@ public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
         outcome: ClimbTrialOutcome,
         hypothesis: String,
         changedFiles: Int = 0,
-        reviewer: String? = nil
+        reviewer: String? = nil,
+        appPerformance: ClimbAppPerformance? = nil
     ) {
         self.trial = trial
         self.author = author
@@ -238,6 +324,7 @@ public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
         self.changedFiles = max(0, changedFiles)
         let trimmedReviewer = reviewer?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.reviewer = trimmedReviewer?.isEmpty == false ? trimmedReviewer : nil
+        self.appPerformance = appPerformance
     }
 
     public init(from decoder: Decoder) throws {
@@ -263,6 +350,7 @@ public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
         } else {
             reviewer = nil
         }
+        appPerformance = try? c.decodeIfPresent(ClimbAppPerformance.self, forKey: .appPerformance)
     }
 }
 
@@ -348,12 +436,14 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let holdout: Double?
     public let trials: [ClimbTrial]
     public let agents: [ClimbAgentStats]
+    public let appPerformance: ClimbAppPerformance?
 
     enum CodingKeys: String, CodingKey {
         case objective, seq, status, reason, baseline, best
         case elapsedS = "elapsed_s"
         case activeAuthor = "active_author"
         case verifying, verified, holdout, trials, agents, decision, pending
+        case appPerformance = "app_performance"
     }
 
     public init(
@@ -368,7 +458,8 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         verified: Bool = false,
         holdout: Double? = nil,
         trials: [ClimbTrial] = [],
-        agents: [ClimbAgentStats] = []
+        agents: [ClimbAgentStats] = [],
+        appPerformance: ClimbAppPerformance? = nil
     ) {
         self.objective = objective
         self.seq = max(0, seq)
@@ -386,6 +477,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         self.holdout = holdout?.isFinite == true ? holdout : nil
         self.trials = trials.sorted { $0.trial < $1.trial }
         self.agents = agents
+        self.appPerformance = appPerformance
     }
 
     public init(from decoder: Decoder) throws {
@@ -414,6 +506,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         holdout = try c.decodeOptionalFiniteDouble(.holdout)
         trials = (try c.decodeIfPresent([ClimbTrial].self, forKey: .trials) ?? []).sorted { $0.trial < $1.trial }
         agents = try c.decodeIfPresent([ClimbAgentStats].self, forKey: .agents) ?? []
+        appPerformance = try? c.decodeIfPresent(ClimbAppPerformance.self, forKey: .appPerformance)
     }
 
     public var normalizedStatus: String {
@@ -652,4 +745,10 @@ public enum ClimbStreamMergeResult: Equatable, Sendable {
     case ignoredDuplicate
     case applied
     case appliedWithGap
+}
+
+public extension ClimbAppPerformance {
+    var deviceVerified: Bool {
+        verified && ["physical_device", "device", "iphone"].contains(source.lowercased())
+    }
 }

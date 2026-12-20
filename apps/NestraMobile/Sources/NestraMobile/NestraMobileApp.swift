@@ -146,12 +146,14 @@ final class NestraAppDelegate: NSObject, UIApplicationDelegate, ObservableObject
 
 @main
 struct NestraMobileApp: App {
+    private let launchStartedAt = ContinuousClock.now
     @UIApplicationDelegateAdaptor(NestraAppDelegate.self) private var appDelegate
     @State private var coordinator: NestraCoordinator
     private let preview: DemoPreviewState?
     @Environment(\.scenePhase) private var phase
     @State private var pendingDeepLinkPayload: PairingPayload?
     @State private var deepLinkError: String?
+    @State private var didRecordColdStart = false
 
     #if DEBUG && targetEnvironment(simulator)
     private let qa = LiveQA(arguments: CommandLine.arguments)
@@ -248,7 +250,22 @@ struct NestraMobileApp: App {
             } message: {
                 Text(deepLinkError ?? "")
             }
-            .onAppear {
+            .task {
+                if !didRecordColdStart {
+                    didRecordColdStart = true
+                    let elapsedMs = AppPerformanceMonitor.milliseconds(from: launchStartedAt.duration(to: ContinuousClock.now))
+                    #if targetEnvironment(simulator)
+                    let source = "simulator"
+                    #else
+                    let source = "device"
+                    #endif
+                    AppPerformanceMonitor.shared.record(
+                        PerformanceSample(totalMs: elapsedMs, phasesMs: ["startup": elapsedMs]),
+                        for: .appStart
+                    )
+                    _ = source
+                }
+                await Task.yield()
                 BackgroundRefreshManager.scheduleNext()
             }
     }

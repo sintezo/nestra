@@ -1,0 +1,816 @@
+{
+  "version": 1,
+  "split": "holdout",
+  "labels": [
+    {
+      "id": "app_chat_holdout_01",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000001",
+        "title": "Wątek synchronizacja-klastra",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_600000000000",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:03:59.032743Z",
+        "message_count": 240,
+        "last_message_preview": "Odpowiedź 119 (synchronizacja-klastra): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójno",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0000ef"
+        }
+      },
+      "expected_message_count": 240,
+      "expected_last_message_id": "msg_0000ef",
+      "expected_turn_count": 120,
+      "min_owner_turns": 120,
+      "expected_first_user_prefix": "[Attached: Walidacja holdout #0] key…",
+      "expected_last_user_prefix": "[Attached: Walidacja holdout #119] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000001xyz9",
+        "internal-synchronizacja-klastra"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Walidacja holdout #119]"
+    },
+    {
+      "id": "app_chat_holdout_02",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000002",
+        "title": "Thread cluster-sync",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_600000000001",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:33:19.273863Z",
+        "message_count": 2000,
+        "last_message_preview": "Reply 999 (cluster-sync): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full con",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0007cf"
+        }
+      },
+      "expected_message_count": 2000,
+      "expected_last_message_id": "msg_0007cf",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 992 (cluster-sync): Measure real p95 latenc",
+      "expected_last_user_prefix": "[Attached: Holdout check #999] key [REDACTED:SECRET] Turn 999 (c",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #999] key [REDACTED:SECRET] Turn 999 (cluster-sync): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 1998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 999 (cluster-sync): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000002xyz9",
+        "internal-cluster-sync"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #999]"
+    },
+    {
+      "id": "app_chat_holdout_03",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000003",
+        "title": "Wątek archiwum-rozmow",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_600000000002",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:04:39.038223Z",
+        "message_count": 280,
+        "last_message_preview": "Odpowiedź 139 (archiwum-rozmow): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności dan",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000117"
+        }
+      },
+      "expected_message_count": 280,
+      "expected_last_message_id": "msg_000117",
+      "expected_turn_count": 140,
+      "min_owner_turns": 140,
+      "expected_first_user_prefix": "[Attached: Walidacja holdout #0] key…",
+      "expected_last_user_prefix": "[Attached: Walidacja holdout #139] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000003xyz9",
+        "internal-archiwum-rozmow"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Walidacja holdout #139]"
+    },
+    {
+      "id": "app_chat_holdout_04",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000004",
+        "title": "Thread archive-replay",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_600000000003",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:41:39.342363Z",
+        "message_count": 2500,
+        "last_message_preview": "Reply 1249 (archive-replay): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0009c3"
+        }
+      },
+      "expected_message_count": 2500,
+      "expected_last_message_id": "msg_0009c3",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 1242 (archive-replay): Speed up opening lon",
+      "expected_last_user_prefix": "[Attached: Holdout check #1249] key [REDACTED:SECRET] Turn 1249 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #1249] key [REDACTED:SECRET] Turn 1249 (archive-replay): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1249 (archive-replay): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000004xyz9",
+        "internal-archive-replay"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #1249]"
+    },
+    {
+      "id": "app_chat_holdout_05",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000005",
+        "title": "Wątek podglad-zmian",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_600000000004",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:05:19.043703Z",
+        "message_count": 320,
+        "last_message_preview": "Odpowiedź 159 (podglad-zmian): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danyc",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00013f"
+        }
+      },
+      "expected_message_count": 320,
+      "expected_last_message_id": "msg_00013f",
+      "expected_turn_count": 160,
+      "min_owner_turns": 160,
+      "expected_first_user_prefix": "[Attached: Walidacja holdout #0] key…",
+      "expected_last_user_prefix": "[Attached: Walidacja holdout #159] key…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000005xyz9",
+        "internal-podglad-zmian"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Walidacja holdout #159]"
+    },
+    {
+      "id": "app_chat_holdout_06",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000006",
+        "title": "Thread diff-preview",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_600000000005",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:49:59.410863Z",
+        "message_count": 3000,
+        "last_message_preview": "Reply 1499 (diff-preview): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full co",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000bb7"
+        }
+      },
+      "expected_message_count": 3000,
+      "expected_last_message_id": "msg_000bb7",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 1492 (diff-preview): Preserve every owner c",
+      "expected_last_user_prefix": "[Attached: Holdout check #1499] key [REDACTED:SECRET] Turn 1499 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #1499] key [REDACTED:SECRET] Turn 1499 (diff-preview): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1499 (diff-preview): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000006xyz9",
+        "internal-diff-preview"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #1499]"
+    },
+    {
+      "id": "app_chat_holdout_07",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000007",
+        "title": "Wątek powiadomienia-push",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_600000000006",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:05:59.049183Z",
+        "message_count": 360,
+        "last_message_preview": "Odpowiedź 179 (powiadomienia-push): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000167"
+        }
+      },
+      "expected_message_count": 360,
+      "expected_last_message_id": "msg_000167",
+      "expected_turn_count": 162,
+      "min_owner_turns": 162,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000007xyz9",
+        "internal-powiadomienia-push"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_08",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000008",
+        "title": "Thread push-alerts",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_600000000007",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:06:39.547863Z",
+        "message_count": 4000,
+        "last_message_preview": "Reply 1999 (push-alerts): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full con",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000f9f"
+        }
+      },
+      "expected_message_count": 4000,
+      "expected_last_message_id": "msg_000f9f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Holdout check #1992] Turn 1992 (push-",
+      "expected_last_user_prefix": "[Attached: Holdout check #1999] key [REDACTED:SECRET] Turn 1999 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #1999] key [REDACTED:SECRET] Turn 1999 (push-alerts): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 1999 (push-alerts): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000008xyz9",
+        "internal-push-alerts"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #1999]"
+    },
+    {
+      "id": "app_chat_holdout_09",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000009",
+        "title": "Wątek nawigacja-kart",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_600000000008",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:06:39.054663Z",
+        "message_count": 400,
+        "last_message_preview": "Odpowiedź 199 (nawigacja-kart): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności dany",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00018f"
+        }
+      },
+      "expected_message_count": 400,
+      "expected_last_message_id": "msg_00018f",
+      "expected_turn_count": 199,
+      "min_owner_turns": 199,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000009xyz9",
+        "internal-nawigacja-kart"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_10",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000a",
+        "title": "Thread tab-navigation",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_600000000009",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:23:19.684863Z",
+        "message_count": 5000,
+        "last_message_preview": "Reply 2499 (tab-navigation): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001387"
+        }
+      },
+      "expected_message_count": 5000,
+      "expected_last_message_id": "msg_001387",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 2492 (tab-navigation): Measure real p95 lat",
+      "expected_last_user_prefix": "[Attached: Holdout check #2499] key [REDACTED:SECRET] Turn 2499 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #2499] key [REDACTED:SECRET] Turn 2499 (tab-navigation): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 4998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 2499 (tab-navigation): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000010xyz9",
+        "internal-tab-navigation"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #2499]"
+    },
+    {
+      "id": "app_chat_holdout_11",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000b",
+        "title": "Wątek tryb-ciemny",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_60000000000a",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:07:19.060143Z",
+        "message_count": 440,
+        "last_message_preview": "Odpowiedź 219 (tryb-ciemny): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych.",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001b7"
+        }
+      },
+      "expected_message_count": 440,
+      "expected_last_message_id": "msg_0001b7",
+      "expected_turn_count": 220,
+      "min_owner_turns": 220,
+      "expected_first_user_prefix": "[Attached: Walidacja holdout…",
+      "expected_last_user_prefix": "[Attached: Walidacja holdout…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000011xyz9",
+        "internal-tryb-ciemny"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_12",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000c",
+        "title": "Thread dark-palette",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_60000000000b",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:39:59.821863Z",
+        "message_count": 6000,
+        "last_message_preview": "Reply 2999 (dark-palette): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full co",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00176f"
+        }
+      },
+      "expected_message_count": 6000,
+      "expected_last_message_id": "msg_00176f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 2992 (dark-palette): Preserve every owner c",
+      "expected_last_user_prefix": "[Attached: Holdout check #2999] key [REDACTED:SECRET] Turn 2999 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #2999] key [REDACTED:SECRET] Turn 2999 (dark-palette): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 2999 (dark-palette): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000012xyz9",
+        "internal-dark-palette"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #2999]"
+    },
+    {
+      "id": "app_chat_holdout_13",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000d",
+        "title": "Wątek dostepnosc-glosowa",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_60000000000c",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:07:59.065623Z",
+        "message_count": 480,
+        "last_message_preview": "Odpowiedź 239 (dostepnosc-glosowa): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001df"
+        }
+      },
+      "expected_message_count": 480,
+      "expected_last_message_id": "msg_0001df",
+      "expected_turn_count": 170,
+      "min_owner_turns": 170,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000013xyz9",
+        "internal-dostepnosc-glosowa"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_14",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000e",
+        "title": "Thread voiceover-tree",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_60000000000d",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T09:56:39.958863Z",
+        "message_count": 7000,
+        "last_message_preview": "Reply 3499 (voiceover-tree): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001b57"
+        }
+      },
+      "expected_message_count": 7000,
+      "expected_last_message_id": "msg_001b57",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Holdout check #3492] Turn 3492 (voice",
+      "expected_last_user_prefix": "[Attached: Holdout check #3499] key [REDACTED:SECRET] Turn 3499 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #3499] key [REDACTED:SECRET] Turn 3499 (voiceover-tree): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 3499 (voiceover-tree): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000014xyz9",
+        "internal-voiceover-tree"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #3499]"
+    },
+    {
+      "id": "app_chat_holdout_15",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b20000000000000f",
+        "title": "Wątek bufor-obrazow",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_60000000000e",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:19.068363Z",
+        "message_count": 500,
+        "last_message_preview": "Odpowiedź 249 (bufor-obrazow): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danyc",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_0001f3"
+        }
+      },
+      "expected_message_count": 500,
+      "expected_last_message_id": "msg_0001f3",
+      "expected_turn_count": 204,
+      "min_owner_turns": 204,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000015xyz9",
+        "internal-bufor-obrazow"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_16",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000010",
+        "title": "Thread image-cache",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_60000000000f",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:13:19.095863Z",
+        "message_count": 8000,
+        "last_message_preview": "Reply 3999 (image-cache): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full con",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_001f3f"
+        }
+      },
+      "expected_message_count": 8000,
+      "expected_last_message_id": "msg_001f3f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 3992 (image-cache): Measure real p95 latenc",
+      "expected_last_user_prefix": "[Attached: Holdout check #3999] key [REDACTED:SECRET] Turn 3999 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #3999] key [REDACTED:SECRET] Turn 3999 (image-cache): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg 7998)."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 3999 (image-cache): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000016xyz9",
+        "internal-image-cache"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #3999]"
+    },
+    {
+      "id": "app_chat_holdout_17",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 14000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000011",
+        "title": "Wątek odtwarzanie-stanu",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_600000000010",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:39.071103Z",
+        "message_count": 520,
+        "last_message_preview": "Odpowiedź 259 (odtwarzanie-stanu): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności d",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_000207"
+        }
+      },
+      "expected_message_count": 520,
+      "expected_last_message_id": "msg_000207",
+      "expected_turn_count": 231,
+      "min_owner_turns": 231,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000017xyz9",
+        "internal-odtwarzanie-stanu"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_18",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000012",
+        "title": "Thread state-recovery",
+        "project_id": "proj-holdout-3",
+        "project_uid": "proj_600000000011",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:29:59.232863Z",
+        "message_count": 9000,
+        "last_message_preview": "Reply 4499 (state-recovery): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full ",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_002327"
+        }
+      },
+      "expected_message_count": 9000,
+      "expected_last_message_id": "msg_002327",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "Turn 4492 (state-recovery): Preserve every owner",
+      "expected_last_user_prefix": "[Attached: Holdout check #4499] key [REDACTED:SECRET] Turn 4499 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #4499] key [REDACTED:SECRET] Turn 4499 (state-recovery): Measure real p95 latency and phase timings without returning skeleton placeholders."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 4499 (state-recovery): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000018xyz9",
+        "internal-state-recovery"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #4499]"
+    },
+    {
+      "id": "app_chat_holdout_19",
+      "lang": "pl",
+      "mode": "plan_context",
+      "max_chars": 10000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000013",
+        "title": "Wątek raport-kosztow",
+        "project_id": "proj-holdout-1",
+        "project_uid": "proj_600000000012",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T08:08:59.073843Z",
+        "message_count": 540,
+        "last_message_preview": "Odpowiedź 269 (raport-kosztow): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności dany",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "pl",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00021b"
+        }
+      },
+      "expected_message_count": 540,
+      "expected_last_message_id": "msg_00021b",
+      "expected_turn_count": 170,
+      "min_owner_turns": 170,
+      "expected_first_user_prefix": "[Attached: Walidacja…",
+      "expected_last_user_prefix": "[Attached: Walidacja…",
+      "expected_last_turn": null,
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000019xyz9",
+        "internal-raport-kosztow"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached:"
+    },
+    {
+      "id": "app_chat_holdout_20",
+      "lang": "en",
+      "mode": "chat_window",
+      "max_chars": 12000,
+      "expected_summary": {
+        "thread_id": "thread_b200000000000014",
+        "title": "Thread cost-ledger",
+        "project_id": "proj-holdout-2",
+        "project_uid": "proj_600000000013",
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "updated_at": "2026-12-20T10:46:39.369863Z",
+        "message_count": 10000,
+        "last_message_preview": "Reply 4999 (cost-ledger): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full con",
+        "linked_draft_ids": [],
+        "linked_runs": [],
+        "language": "en",
+        "pending_action": {
+          "kind": "draft_plan",
+          "source_message_id": "msg_00270f"
+        }
+      },
+      "expected_message_count": 10000,
+      "expected_last_message_id": "msg_00270f",
+      "expected_turn_count": 8,
+      "min_owner_turns": 8,
+      "expected_first_user_prefix": "[Attached: Holdout check #4992] Turn 4992 (cost-",
+      "expected_last_user_prefix": "[Attached: Holdout check #4999] key [REDACTED:SECRET] Turn 4999 ",
+      "expected_last_turn": [
+        {
+          "role": "user",
+          "content": "[Attached: Holdout check #4999] key [REDACTED:SECRET] Turn 4999 (cost-ledger): Preserve every owner constraint across light and dark themes without dropping messages."
+        },
+        {
+          "role": "assistant",
+          "content": "Reply 4999 (cost-ledger): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+        }
+      ],
+      "forbidden_substrings": [
+        "ghp_holdoutbench000000000020xyz9",
+        "internal-cost-ledger"
+      ],
+      "require_redacted_marker": true,
+      "require_attached_title": "[Attached: Holdout check #4999]"
+    }
+  ]
+}

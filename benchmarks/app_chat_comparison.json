@@ -1,0 +1,182 @@
+{
+  "dev": {
+    "outcome": "kept",
+    "kept": true,
+    "passed": true,
+    "baseline_median": 48.272,
+    "candidate_median": 7.164,
+    "median_diff": 41.393,
+    "median_gain": 41.108,
+    "wins": 5,
+    "required_wins": 4,
+    "threshold": 3.0,
+    "noise_floor": 2.0,
+    "baseline_iqr": 0.406,
+    "baseline_spread": 11.062,
+    "median_shift": 0.0,
+    "pairs": [
+      {
+        "pair": 1,
+        "order": "AB",
+        "baseline": 48.231,
+        "candidate": 7.602,
+        "gain": 40.629
+      },
+      {
+        "pair": 2,
+        "order": "BA",
+        "baseline": 48.637,
+        "candidate": 7.164,
+        "gain": 41.473
+      },
+      {
+        "pair": 3,
+        "order": "AB",
+        "baseline": 47.749,
+        "candidate": 6.99,
+        "gain": 40.759
+      },
+      {
+        "pair": 4,
+        "order": "BA",
+        "baseline": 48.272,
+        "candidate": 6.879,
+        "gain": 41.393
+      },
+      {
+        "pair": 5,
+        "order": "AB",
+        "baseline": 58.811,
+        "candidate": 7.317,
+        "gain": 51.494
+      }
+    ],
+    "baseline_app_performance": {
+      "scenario": "app_chat",
+      "p50_ms": 16.013,
+      "p95_ms": 48.272,
+      "samples": 100,
+      "phases_ms": {
+        "decode": 1.04,
+        "encode": 0.089,
+        "host": 12.088
+      },
+      "memory_mb": 79.3,
+      "hitches_ms_per_min": null,
+      "energy": null,
+      "source": "host_sandbox",
+      "verified": false
+    },
+    "candidate_app_performance": {
+      "scenario": "app_chat",
+      "p50_ms": 4.228,
+      "p95_ms": 7.164,
+      "samples": 100,
+      "phases_ms": {
+        "decode": 1.008,
+        "encode": 0.097,
+        "host": 1.176
+      },
+      "memory_mb": 76.86,
+      "hitches_ms_per_min": null,
+      "energy": null,
+      "source": "host_sandbox",
+      "verified": false
+    }
+  },
+  "holdout": {
+    "outcome": "kept",
+    "kept": true,
+    "passed": true,
+    "baseline_median": 49.046,
+    "candidate_median": 7.361,
+    "median_diff": 42.046,
+    "median_gain": 41.685,
+    "wins": 5,
+    "required_wins": 4,
+    "threshold": 3.0,
+    "noise_floor": 2.0,
+    "baseline_iqr": 6.029,
+    "baseline_spread": 6.85,
+    "median_shift": 0.0,
+    "pairs": [
+      {
+        "pair": 1,
+        "order": "AB",
+        "baseline": 48.843,
+        "candidate": 7.542,
+        "gain": 41.301
+      },
+      {
+        "pair": 2,
+        "order": "BA",
+        "baseline": 49.046,
+        "candidate": 7.0,
+        "gain": 42.046
+      },
+      {
+        "pair": 3,
+        "order": "AB",
+        "baseline": 48.87,
+        "candidate": 7.107,
+        "gain": 41.763
+      },
+      {
+        "pair": 4,
+        "order": "BA",
+        "baseline": 55.693,
+        "candidate": 7.519,
+        "gain": 48.174
+      },
+      {
+        "pair": 5,
+        "order": "AB",
+        "baseline": 54.899,
+        "candidate": 7.361,
+        "gain": 47.538
+      }
+    ],
+    "baseline_app_performance": {
+      "scenario": "app_chat",
+      "p50_ms": 16.763,
+      "p95_ms": 49.046,
+      "samples": 100,
+      "phases_ms": {
+        "decode": 1.031,
+        "encode": 0.101,
+        "host": 12.948
+      },
+      "memory_mb": 80.62,
+      "hitches_ms_per_min": null,
+      "energy": null,
+      "source": "host_sandbox",
+      "verified": false
+    },
+    "candidate_app_performance": {
+      "scenario": "app_chat",
+      "p50_ms": 4.062,
+      "p95_ms": 7.361,
+      "samples": 100,
+      "phases_ms": {
+        "decode": 1.035,
+        "encode": 0.095,
+        "host": 1.29
+      },
+      "memory_mb": 78.39,
+      "hitches_ms_per_min": null,
+      "energy": null,
+      "source": "host_sandbox",
+      "verified": false
+    }
+  },
+  "method": {
+    "profile": "app_chat",
+    "source": "host_sandbox",
+    "baseline": "89bfdc4",
+    "pairs": 5,
+    "warmup": 1,
+    "scope": "skill/scripts/nestra_chat.py",
+    "candidate_file_sha256": "7f4566e1bd5c0fcff810d563c531b9e474bbbb77be2594588a7a7120e237d80b",
+    "physical_device": false
+  }
+}

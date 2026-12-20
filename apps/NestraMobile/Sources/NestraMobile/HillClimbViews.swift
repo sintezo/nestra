@@ -58,7 +58,7 @@ private struct ClimbDiamondShape: Shape {
 
 /// Accessible non-color-only point mark: shape encodes author (circle = Astra, diamond = Neon),
 /// fill encodes decision (solid = kept, hollow = rejected, cross = error/missing metric).
-private struct ClimbPointGlyph: View {
+private struct ClimbPointGlyph: View, Equatable {
     let author: String
     let outcome: ClimbTrialOutcome
     let isMissingMetric: Bool
@@ -203,7 +203,7 @@ struct HillClimbDraftCard: View {
                 HStack(spacing: 8) {
                     Text(HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
                     Text("·")
-                    Text(climb.profile)
+                    Text(HillClimbPresentation.profileLabel(climb.profile, polish: polish))
                     Text("·")
                     Text(String(climb.objectiveSha256.prefix(8)))
                         .font(.caption.monospaced())
@@ -750,7 +750,7 @@ struct HillClimbPlanAgreementCard: View {
                 LabeledContent(polish ? "Metryka" : "Metric", value: "\(HillClimbPresentation.metricLabel(climb.metric, polish: polish)) (\(HillClimbPresentation.directionLabel(climb.direction, polish: polish)))")
                 LabeledContent(polish ? "Cel" : "Target", value: HillClimbPresentation.formatTarget(climb, polish: polish))
                 LabeledContent(polish ? "Min. poprawa" : "Min delta", value: HillClimbPresentation.formatMinDelta(climb, polish: polish))
-                LabeledContent(polish ? "Profil" : "Profile", value: climb.profile)
+                LabeledContent(polish ? "Profil" : "Profile", value: HillClimbPresentation.profileLabel(climb.profile, polish: polish))
                 LabeledContent(polish ? "Próbkowanie" : "Sampling", value: HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
                 LabeledContent(polish ? "Limit prób" : "Max trials", value: String(climb.maxTrials))
                 if climb.patience > 0 {
@@ -823,31 +823,29 @@ struct HillClimbDetailView: View {
     @State private var isMutating = false
     @State private var actionError: String?
     @State private var actionNotice: String?
+    @State private var cachedSeries: ClimbChartSeries?
+    @State private var cachedAuthors: [String] = []
+    @State private var trialById: [Int: ClimbTrial] = [:]
+    @State private var cachedPerfPoints: [ClimbPerformanceTrialPoint] = []
 
     private var series: ClimbChartSeries {
-        HillClimbPresentation.buildChartSeries(for: snapshot)
+        cachedSeries ?? HillClimbPresentation.buildChartSeries(for: snapshot)
     }
 
     private var activeSelectedTrial: ClimbTrial? {
-        if let id = selectedTrialID, let found = snapshot.trials.first(where: { $0.trial == id }) {
+        if let id = selectedTrialID, let found = trialById[id] {
             return found
         }
-        if let initial = initialTrial, let found = snapshot.trials.first(where: { $0.trial == initial }) {
+        if let initial = initialTrial, let found = trialById[initial] {
             return found
         }
         return snapshot.trials.last
     }
 
-    private var distinctAuthors: [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for raw in snapshot.objective.authors + snapshot.agents.map(\.author) + snapshot.trials.map(\.author) {
-            let key = raw.lowercased()
-            if !key.isEmpty, seen.insert(key).inserted {
-                result.append(HillClimbPresentation.authorDisplayName(raw))
-            }
-        }
-        return result
+    private var distinctAuthors: [String] { cachedAuthors }
+
+    private var hasAppPerformanceData: Bool {
+        snapshot.appPerformance != nil || cachedPerfPoints.contains(where: \.hasMeasurement)
     }
 
     var body: some View {
@@ -856,25 +854,45 @@ struct HillClimbDetailView: View {
                 connectionBanner
             }
             verdictAndMetricCard
-            interactiveChartCard
+            if cachedSeries != nil { interactiveChartCard }
             if let trial = activeSelectedTrial {
                 selectedTrialInspector(trial)
+            }
+            if hasAppPerformanceData {
+                ClimbAppPerformanceCard(
+                    snapshot: snapshot,
+                    selectedTrial: activeSelectedTrial,
+                    trialPoints: cachedPerfPoints,
+                    polish: polish,
+                    onSelectTrial: { selectTrial($0) }
+                )
             }
             agentContributionCard
             accessibleHistoryTable
             ownerControlsCard
         }
         .onAppear {
-            if selectedTrialID == nil {
-                selectedTrialID = initialTrial ?? snapshot.trials.last?.trial
-            }
             if focusedAuthor == nil, let initialAuthor {
                 focusedAuthor = HillClimbPresentation.authorDisplayName(initialAuthor)
             }
         }
-        .onChange(of: snapshot.trials.count) { _, _ in
-            if selectedTrialID == nil || !snapshot.trials.contains(where: { $0.trial == selectedTrialID }) {
-                selectedTrialID = snapshot.trials.last?.trial
+        .onChange(of: snapshot, initial: true) { _, updated in
+            let (builtSeries, buildMs) = AppPerformanceMonitor.shared.measure("ClimbChartSeriesUpdate") {
+                HillClimbPresentation.buildChartSeries(for: updated)
+            }
+            cachedSeries = builtSeries
+            cachedAuthors = HillClimbPresentation.distinctAuthors(for: updated)
+            trialById = Dictionary(updated.trials.map { ($0.trial, $0) }, uniquingKeysWith: { _, latest in latest })
+            cachedPerfPoints = HillClimbPresentation.buildAppPerformancePoints(for: updated)
+            selectedTrialID = HillClimbPresentation.trialSelection(
+                current: selectedTrialID, requested: initialTrial, trials: trialById,
+                latest: updated.trials.last?.trial
+            )
+            if !updated.trials.isEmpty {
+                AppPerformanceMonitor.shared.record(
+                    PerformanceSample(totalMs: buildMs, phasesMs: ["render": buildMs]),
+                    for: .appChart
+                )
             }
         }
         .alert(
@@ -1147,10 +1165,10 @@ struct HillClimbDetailView: View {
                 }
             }
 
-            // Accessible trial selector chips (supports VoiceOver & direct XCUITest selection)
+            // Accessible trial selector chips (lazy for 100+ trial missions; supports VoiceOver & direct XCUITest selection)
             if !snapshot.trials.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    LazyHStack(spacing: 8) {
                         ForEach(snapshot.trials) { trial in
                             let isSelected = activeSelectedTrial?.trial == trial.trial
                             let tint = ClimbAuthorStyle.color(for: trial.author)
@@ -1231,14 +1249,8 @@ struct HillClimbDetailView: View {
     }
 
     private func selectNearestTrial(to xValue: Double, series: ClimbChartSeries) {
-        guard !series.trialPoints.isEmpty else { return }
-        let nearest = series.trialPoints.min { lhs, rhs in
-            let lx = axisMode == .trial ? Double(lhs.trial.trial) : lhs.cumulativeElapsedMinutes
-            let rx = axisMode == .trial ? Double(rhs.trial.trial) : rhs.cumulativeElapsedMinutes
-            return abs(lx - xValue) < abs(rx - xValue)
-        }
-        if let nearest {
-            selectTrial(nearest.trial.trial)
+        if let nearest = HillClimbPresentation.nearestTrial(in: series, to: xValue, byTime: axisMode == .time) {
+            selectTrial(nearest)
         }
     }
 
@@ -1307,6 +1319,59 @@ struct HillClimbDetailView: View {
                 }
             }
             .font(.footnote)
+
+            if let perf = trial.appPerformance {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(
+                            polish ? "Pomiar wydajności próby" : "Trial performance breakdown",
+                            systemImage: "gauge.with.dots.needle.67percent"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NestraTheme.cyan)
+                        Spacer()
+                        Text(perf.deviceVerified
+                             ? (polish ? "Urządzenie" : "Device")
+                             : (polish ? "Niezweryfikowane" : "Unverified"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(perf.deviceVerified ? NestraTheme.emerald : NestraTheme.amber)
+                    }
+                    LabeledContent(
+                        "p50 / p95",
+                        value: "\(HillClimbPresentation.formatMetric(perf.p50Ms, unit: "ms", polish: polish)) / \(HillClimbPresentation.formatMetric(perf.p95Ms, unit: "ms", polish: polish))"
+                    )
+                    LabeledContent(
+                        polish ? "Próby pomiarowe" : "Samples",
+                        value: String(perf.samples)
+                    )
+                    if let mem = perf.memoryMb {
+                        LabeledContent(
+                            polish ? "Szczyt pamięci" : "Peak memory",
+                            value: HillClimbPresentation.formatMetric(mem, unit: "MB", polish: polish)
+                        )
+                    }
+                    if let hitches = perf.hitchesMsPerMin {
+                        LabeledContent(
+                            polish ? "Przycięcia" : "Frame hitches",
+                            value: HillClimbPresentation.formatMetric(hitches, unit: "ms/min", polish: polish)
+                        )
+                    }
+                    let phases = HillClimbPresentation.sortedPhases(for: perf, polish: polish)
+                    if !phases.isEmpty {
+                        Text(
+                            phases.map {
+                                "\($0.label): \(HillClimbPresentation.formatMetric($0.milliseconds, unit: "ms", polish: polish))"
+                            }.joined(separator: " · ")
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(NestraTheme.muted)
+                    }
+                }
+                .font(.footnote)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("climb-trial-app-performance")
+            }
         }
         .nestraCard()
         .accessibilityElement(children: .contain)
@@ -1420,7 +1485,7 @@ struct HillClimbDetailView: View {
                     .foregroundStyle(NestraTheme.muted)
                     .padding(.top, 8)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(snapshot.trials) { trial in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("#\(trial.trial)")
@@ -1552,5 +1617,417 @@ struct HillClimbDetailView: View {
             NestraHaptics.warning()
             actionError = HillClimbPresentation.errorMessage(for: error, polish: polish)
         }
+    }
+}
+
+// MARK: - 0.27 App Performance Card (p50/p95, Phases, Memory/Hitches, Protected Guards)
+
+private struct ClimbAppPerformanceCard: View {
+    let snapshot: ClimbSnapshot
+    let selectedTrial: ClimbTrial?
+    let trialPoints: [ClimbPerformanceTrialPoint]
+    let polish: Bool
+    let onSelectTrial: (Int) -> Void
+
+    private var activePerf: ClimbAppPerformance? {
+        selectedTrial?.appPerformance ?? snapshot.appPerformance ?? snapshot.trials.last(where: { $0.appPerformance != nil })?.appPerformance
+    }
+
+    private var isShowingSelectedTrial: Bool {
+        selectedTrial?.appPerformance != nil
+    }
+
+    private var measuredTrialPoints: [ClimbPerformanceTrialPoint] {
+        trialPoints.filter(\.hasMeasurement)
+    }
+
+    private var memorySeries: [ClimbPerformanceTrialPoint] {
+        trialPoints.filter { $0.memoryMb != nil }
+    }
+
+    private var hitchSeries: [ClimbPerformanceTrialPoint] {
+        trialPoints.filter { $0.hitchesMsPerMin != nil }
+    }
+
+    private var targetMs: Double? {
+        snapshot.objective.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ms"
+            ? snapshot.objective.target
+            : nil
+    }
+
+    private static let phasePalette: [Color] = [
+        NestraTheme.cyan,
+        NestraTheme.astra,
+        NestraTheme.emerald,
+        NestraTheme.amber,
+        NestraTheme.rose,
+        NestraTheme.muted
+    ]
+
+    var body: some View {
+        if let perf = activePerf {
+            let phases = HillClimbPresentation.sortedPhases(for: perf, polish: polish)
+
+            VStack(alignment: .leading, spacing: 14) {
+                headerSection(perf: perf)
+
+                if let trial = selectedTrial, trial.appPerformance == nil {
+                    Label(
+                        polish
+                            ? "Próba #\(trial.trial): brak pomiaru wydajności — pokazano podsumowanie misji."
+                            : "Trial #\(trial.trial): no performance measurement — showing mission summary.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.amber)
+                }
+
+                kpiStrip(perf: perf)
+
+                if !measuredTrialPoints.isEmpty {
+                    p50p95TrialChart(points: measuredTrialPoints)
+                } else {
+                    singleSummaryChart(perf: perf)
+                }
+
+                if !phases.isEmpty {
+                    phaseBreakdownSection(phases: phases)
+                }
+
+                resourceMetricsSection(perf: perf)
+
+                if !snapshot.objective.guards.isEmpty {
+                    guardsSection
+                }
+            }
+            .nestraCard()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("climb-app-performance-card")
+        }
+    }
+
+    private func headerSection(perf: ClimbAppPerformance) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Label(
+                    polish ? "Wydajność aplikacji" : "App performance",
+                    systemImage: "gauge.with.dots.needle.67percent"
+                )
+                .font(.headline)
+                .foregroundStyle(NestraTheme.ink)
+                Spacer()
+                if isShowingSelectedTrial, let trial = selectedTrial {
+                    Text(polish ? "Próba #\(trial.trial)" : "Trial #\(trial.trial)")
+                        .font(.caption2.bold().monospacedDigit())
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
+                } else {
+                    Text(polish ? "Misja" : "Mission")
+                        .font(.caption2.bold())
+                        .foregroundStyle(NestraTheme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NestraTheme.secondarySurface, in: Capsule())
+                }
+            }
+
+            Text(HillClimbPresentation.scenarioLabel(perf.scenario, polish: polish))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+
+            HStack(spacing: 8) {
+                Label(
+                    HillClimbPresentation.performanceVerificationLabel(perf, polish: polish),
+                    systemImage: perf.deviceVerified ? "checkmark.seal.fill" : "iphone.gen3"
+                )
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(perf.deviceVerified ? NestraTheme.emerald : NestraTheme.amber)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background((perf.deviceVerified ? NestraTheme.emerald : NestraTheme.amber).opacity(0.12), in: Capsule())
+
+                if !perf.source.isEmpty {
+                    Text(HillClimbPresentation.sourceLabel(perf.source, polish: polish))
+                        .font(.caption2)
+                        .foregroundStyle(NestraTheme.muted)
+                }
+            }
+        }
+    }
+
+    private func kpiStrip(perf: ClimbAppPerformance) -> some View {
+        HStack(spacing: 8) {
+            metricTile(
+                title: "p50",
+                value: HillClimbPresentation.formatMetric(perf.p50Ms, unit: "ms", polish: polish),
+                tint: NestraTheme.cyan
+            )
+            metricTile(
+                title: "p95",
+                value: HillClimbPresentation.formatMetric(perf.p95Ms, unit: "ms", polish: polish),
+                tint: targetMs.map { perf.p95Ms <= $0 ? NestraTheme.emerald : NestraTheme.astra } ?? NestraTheme.astra
+            )
+            metricTile(
+                title: polish ? "Pomiary" : "Samples",
+                value: String(perf.samples),
+                tint: NestraTheme.ink
+            )
+        }
+    }
+
+    private func p50p95TrialChart(points: [ClimbPerformanceTrialPoint]) -> some View {
+        let xMax = max(1, max(snapshot.objective.maxTrials, snapshot.trials.count))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Circle().fill(NestraTheme.astra).frame(width: 7, height: 7)
+                    Text("p95")
+                }
+                HStack(spacing: 4) {
+                    Circle().fill(NestraTheme.cyan).frame(width: 7, height: 7)
+                    Text("p50")
+                }
+                if let targetMs {
+                    Text("┄ \(polish ? "Cel" : "Target") ≤ \(HillClimbPresentation.formatMetric(targetMs, unit: "ms", polish: polish))")
+                        .foregroundStyle(NestraTheme.emerald)
+                }
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(NestraTheme.muted)
+
+            Chart {
+                if let targetMs {
+                    RuleMark(y: .value("Target", targetMs))
+                        .foregroundStyle(NestraTheme.emerald)
+                        .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [5, 3]))
+                }
+                if let sel = selectedTrial?.trial {
+                    RuleMark(x: .value("Selected", sel))
+                        .foregroundStyle(NestraTheme.ink.opacity(0.22))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                }
+                ForEach(points) { point in
+                    if let p95 = point.p95Ms {
+                        LineMark(
+                            x: .value("Trial", point.trial),
+                            y: .value("ms", p95),
+                            series: .value("Percentile", "p95")
+                        )
+                        .foregroundStyle(NestraTheme.astra)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        PointMark(
+                            x: .value("Trial", point.trial),
+                            y: .value("ms", p95)
+                        )
+                        .foregroundStyle(NestraTheme.astra)
+                        .symbolSize(selectedTrial?.trial == point.trial ? 70 : 34)
+                    }
+                    if let p50 = point.p50Ms {
+                        LineMark(
+                            x: .value("Trial", point.trial),
+                            y: .value("ms", p50),
+                            series: .value("Percentile", "p50")
+                        )
+                        .foregroundStyle(NestraTheme.cyan)
+                        .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 2]))
+                        PointMark(
+                            x: .value("Trial", point.trial),
+                            y: .value("ms", p50)
+                        )
+                        .foregroundStyle(NestraTheme.cyan)
+                        .symbolSize(selectedTrial?.trial == point.trial ? 56 : 26)
+                    }
+                }
+            }
+            .chartXScale(domain: 1...xMax)
+            .chartYAxisLabel("ms")
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let frame = proxy.plotFrame else { return }
+                            let relX = location.x - geo[frame].origin.x
+                            guard let tappedX: Double = proxy.value(atX: relX) else { return }
+                            if let nearest = points.min(by: { abs(Double($0.trial) - tappedX) < abs(Double($1.trial) - tappedX) }) {
+                                onSelectTrial(nearest.trial)
+                            }
+                        }
+                }
+            }
+            .frame(height: 148)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(polish ? "Wykres opóźnień p50 i p95 w próbach" : "p50 and p95 latency chart across trials")
+            .accessibilityIdentifier("climb-app-performance-chart")
+        }
+    }
+
+    private func singleSummaryChart(perf: ClimbAppPerformance) -> some View {
+        Chart {
+            BarMark(x: .value("Metric", "p50"), y: .value("ms", perf.p50Ms))
+                .foregroundStyle(NestraTheme.cyan)
+                .cornerRadius(6)
+            BarMark(x: .value("Metric", "p95"), y: .value("ms", perf.p95Ms))
+                .foregroundStyle(NestraTheme.astra)
+                .cornerRadius(6)
+            if let targetMs {
+                RuleMark(y: .value("Target", targetMs))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [5, 3]))
+            }
+        }
+        .chartYAxisLabel("ms")
+        .frame(height: 120)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(polish ? "Wykres p50 i p95" : "p50 and p95 latency chart")
+        .accessibilityIdentifier("climb-app-performance-chart")
+    }
+
+    private func phaseBreakdownSection(phases: [ClimbPerformancePhaseItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(polish ? "Podział czasu na etapy" : "Latency phase breakdown")
+                .font(.subheadline.bold())
+
+            GeometryReader { proxy in
+                HStack(spacing: 2) {
+                    ForEach(Array(phases.enumerated()), id: \.element.id) { index, phase in
+                        let color = Self.phasePalette[index % Self.phasePalette.count]
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(color)
+                            .frame(width: max(6, proxy.size.width * phase.share))
+                    }
+                }
+            }
+            .frame(height: 10)
+            .clipShape(Capsule())
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(phases.enumerated()), id: \.element.id) { index, phase in
+                    let color = Self.phasePalette[index % Self.phasePalette.count]
+                    let pct = Int((phase.share * 100.0).rounded())
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 8, height: 8)
+                        Text(phase.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NestraTheme.ink)
+                        Spacer()
+                        Text("\(HillClimbPresentation.formatMetric(phase.milliseconds, unit: "ms", polish: polish)) (\(pct)%)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(NestraTheme.muted)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(NestraTheme.secondarySurface.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-app-performance-phases")
+    }
+
+    private func resourceMetricsSection(perf: ClimbAppPerformance) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                metricTile(
+                    title: polish ? "Pamięć" : "Memory",
+                    value: perf.memoryMb.map { HillClimbPresentation.formatMetric($0, unit: "MB", polish: polish) }
+                        ?? (polish ? "brak pomiaru" : "No data"),
+                    tint: perf.memoryMb == nil ? NestraTheme.muted : NestraTheme.ink
+                )
+                metricTile(
+                    title: polish ? "Przycięcia" : "Hitches",
+                    value: perf.hitchesMsPerMin.map { HillClimbPresentation.formatMetric($0, unit: "ms/min", polish: polish) }
+                        ?? (polish ? "brak pomiaru" : "No data"),
+                    tint: perf.hitchesMsPerMin == nil ? NestraTheme.muted : NestraTheme.ink
+                )
+                if let energy = perf.energy {
+                    metricTile(
+                        title: polish ? "Energia" : "Energy",
+                        value: HillClimbPresentation.formatMetric(energy, unit: "", polish: polish),
+                        tint: NestraTheme.ink
+                    )
+                }
+            }
+
+            if memorySeries.count >= 2 || hitchSeries.count >= 2 {
+                HStack(spacing: 10) {
+                    if memorySeries.count >= 2 {
+                        miniTrendChart(
+                            title: polish ? "Pamięć (MB)" : "Memory (MB)",
+                            points: memorySeries.compactMap { pt in pt.memoryMb.map { (pt.trial, $0) } },
+                            tint: NestraTheme.cyan
+                        )
+                    }
+                    if hitchSeries.count >= 2 {
+                        miniTrendChart(
+                            title: polish ? "Przycięcia (ms/min)" : "Hitches (ms/min)",
+                            points: hitchSeries.compactMap { pt in pt.hitchesMsPerMin.map { (pt.trial, $0) } },
+                            tint: NestraTheme.amber
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func miniTrendChart(title: String, points: [(trial: Int, value: Double)], tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(NestraTheme.muted)
+            Chart(points, id: \.trial) { item in
+                BarMark(
+                    x: .value("Trial", item.trial),
+                    y: .value("Value", item.value)
+                )
+                .foregroundStyle(selectedTrial?.trial == item.trial ? NestraTheme.ink : tint)
+                .cornerRadius(3)
+            }
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .frame(height: 52)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var guardsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(polish ? "Chronione przed regresją" : "Regression guards")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NestraTheme.muted)
+            ForEach(snapshot.objective.guards, id: \.self) { guardText in
+                Label(guardText, systemImage: "checkmark.shield.fill")
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.emerald)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-app-performance-guards")
+    }
+
+    private func metricTile(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+            Text(value)
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

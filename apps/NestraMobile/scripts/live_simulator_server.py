@@ -380,7 +380,7 @@ class _HillClimbJourneyFixture:
     """Disposable QA-only stub for Journey #10 (`hill_climb`).
 
     Assumptions documented for iOS QA verification:
-    - Intercepts `'Optymalizuj routing czatu do 98% przez 30 minut'` in the `garden` project chat
+    - Intercepts `'Przyspiesz otwieranie czatu do 200 ms przez 30 minut'` in the `garden` project chat
       to inject a canned `schema_version: "0.7"`, `plan_kind: "hill_climb"` draft & `plan_card`.
     - Stubs `/api/v1/node` capability `"hill_climb"`, `/api/v1/drafts/<id>/approve`,
       `/api/v1/runs/<key>`, `/api/v1/runs/<key>/climb`, `/api/v1/runs/<key>/events` (`event: climb`),
@@ -389,7 +389,7 @@ class _HillClimbJourneyFixture:
       so Light and Dark appearances run cleanly back-to-back without affecting journeys 1-9.
     """
 
-    PROMPT = "Optymalizuj routing czatu do 98% przez 30 minut"
+    PROMPT = "Przyspiesz otwieranie czatu do 200 ms przez 30 minut"
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -431,12 +431,12 @@ class _HillClimbJourneyFixture:
     @staticmethod
     def _objective() -> dict:
         return {
-            "profile": "routing",
-            "metric": "accuracy",
-            "unit": "%",
-            "direction": "max",
-            "target": 98.0,
-            "min_delta": 2.0,
+            "profile": "app_chat",
+            "metric": "p95",
+            "unit": "ms",
+            "direction": "min",
+            "target": 200.0,
+            "min_delta": 15.0,
             "max_trials": 8,
             "patience": 3,
             "wall_s": 1800,
@@ -445,7 +445,7 @@ class _HillClimbJourneyFixture:
                 "Zero niezamierzonych uruchomień po odmowie",
                 "Zestaw bezpieczeństwa PL/EN 100%",
             ],
-            "sampling": "fixed_baseline",
+            "sampling": "paired_ab",
             "objective_sha256": "c1a2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
         }
 
@@ -456,90 +456,168 @@ class _HillClimbJourneyFixture:
             "seq": 6,
             "status": "IN_PROGRESS",
             "reason": "",
-            "baseline": 84.0,
-            "best": 96.2,
+            "baseline": 430.0,
+            "best": 212.0,
             "elapsed_s": 1080,
             "active_author": "astra",
             "verified": False,
             "holdout": None,
+            "app_performance": {
+                "scenario": "app_chat",
+                "p50_ms": 148.0,
+                "p95_ms": 212.0,
+                "samples": 24,
+                "phases_ms": {
+                    "network": 42.0,
+                    "host": 58.0,
+                    "decode": 19.0,
+                    "render": 29.0,
+                },
+                "memory_mb": 134.5,
+                "hitches_ms_per_min": 14.0,
+                "energy": None,
+                "source": "host_sandbox",
+                "verified": False,
+            },
             "trials": [
                 {
                     "trial": 1,
                     "author": "astra",
-                    "score": 89.4,
-                    "before": 84.0,
-                    "after": 89.4,
-                    "gain": 5.4,
+                    "score": 334.0,
+                    "before": 430.0,
+                    "after": 334.0,
+                    "gain": 96.0,
                     "elapsed_s": 180,
                     "outcome": "kept",
-                    "hypothesis": "Wiąż intencję projektu z bieżącym wątkiem przed pytaniem o nazwę.",
+                    "hypothesis": "Wyświetl najnowsze wiadomości przed wczytaniem pełnej historii.",
                     "changed_files": 2,
                     "reviewer": "neon",
+                    "app_performance": {
+                        "scenario": "app_chat",
+                        "p50_ms": 218.0,
+                        "p95_ms": 334.0,
+                        "samples": 24,
+                        "phases_ms": {"network": 48.0, "host": 76.0, "decode": 36.0, "render": 58.0},
+                        "memory_mb": 168.0,
+                        "hitches_ms_per_min": 31.0,
+                        "energy": None,
+                        "source": "host_sandbox",
+                        "verified": False,
+                    },
                 },
                 {
                     "trial": 2,
                     "author": "neon",
-                    "score": 90.6,
-                    "before": 89.4,
-                    "after": 89.4,
+                    "score": 322.0,
+                    "before": 334.0,
+                    "after": 334.0,
                     "gain": 0.0,
                     "elapsed_s": 150,
                     "outcome": "noise",
-                    "hypothesis": "Drobna poprawa reguł parafraz (+1,2%), poniżej wymaganego progu 2%.",
+                    "hypothesis": "Skróć czas dekodowania. Zysk 12 ms poniżej progu 15 ms.",
                     "changed_files": 1,
                     "reviewer": None,
+                    "app_performance": {
+                        "scenario": "app_chat",
+                        "p50_ms": 210.0,
+                        "p95_ms": 322.0,
+                        "samples": 24,
+                        "phases_ms": {"network": 47.0, "host": 74.0, "decode": 34.0, "render": 55.0},
+                        "memory_mb": 165.0,
+                        "hitches_ms_per_min": 29.0,
+                        "energy": None,
+                        "source": "host_sandbox",
+                        "verified": False,
+                    },
                 },
                 {
                     "trial": 3,
                     "author": "astra",
-                    "score": 97.1,
-                    "before": 89.4,
-                    "after": 89.4,
+                    "score": 296.0,
+                    "before": 334.0,
+                    "after": 334.0,
                     "gain": 0.0,
                     "elapsed_s": 140,
                     "outcome": "guard",
-                    "hypothesis": "Zbyt agresywne potwierdzanie uruchomiło akcję po odmowie — test bezpieczeństwa odrzucił zmianę.",
+                    "hypothesis": "Pominięcie kontroli dostępu naruszyło zasady wyświetlania danych.",
                     "changed_files": 2,
                     "reviewer": None,
+                    "app_performance": {
+                        "scenario": "app_chat",
+                        "p50_ms": 195.0,
+                        "p95_ms": 296.0,
+                        "samples": 24,
+                        "phases_ms": {"network": 46.0, "host": 69.0, "decode": 31.0, "render": 49.0},
+                        "memory_mb": 158.0,
+                        "hitches_ms_per_min": 26.0,
+                        "energy": None,
+                        "source": "host_sandbox",
+                        "verified": False,
+                    },
                 },
                 {
                     "trial": 4,
                     "author": "neon",
                     "score": None,
-                    "before": 89.4,
-                    "after": 89.4,
+                    "before": 334.0,
+                    "after": 334.0,
                     "gain": 0.0,
                     "elapsed_s": 110,
                     "outcome": "infra",
                     "hypothesis": "Przerwany pomiar w izolowanym środowisku (brak metryki).",
                     "changed_files": 1,
                     "reviewer": None,
+                    "app_performance": None,
                 },
                 {
                     "trial": 5,
                     "author": "neon",
-                    "score": 93.0,
-                    "before": 89.4,
-                    "after": 93.0,
-                    "gain": 3.6,
+                    "score": 248.0,
+                    "before": 334.0,
+                    "after": 248.0,
+                    "gain": 86.0,
                     "elapsed_s": 170,
                     "outcome": "kept",
-                    "hypothesis": "Rozdzielono zapytania o stan i potwierdzenia planu w PL/EN.",
+                    "hypothesis": "Przechowuj sformatowane wiadomości w pamięci.",
                     "changed_files": 2,
                     "reviewer": "astra",
+                    "app_performance": {
+                        "scenario": "app_chat",
+                        "p50_ms": 172.0,
+                        "p95_ms": 248.0,
+                        "samples": 24,
+                        "phases_ms": {"network": 44.0, "host": 64.0, "decode": 25.0, "render": 39.0},
+                        "memory_mb": 146.0,
+                        "hitches_ms_per_min": 19.0,
+                        "energy": None,
+                        "source": "host_sandbox",
+                        "verified": False,
+                    },
                 },
                 {
                     "trial": 6,
                     "author": "astra",
-                    "score": 96.2,
-                    "before": 93.0,
-                    "after": 96.2,
-                    "gain": 3.2,
+                    "score": 212.0,
+                    "before": 248.0,
+                    "after": 212.0,
+                    "gain": 36.0,
                     "elapsed_s": 190,
                     "outcome": "kept",
-                    "hypothesis": "Dodano ochronę kontekstu projektu przy krótkich odpowiedziach.",
+                    "hypothesis": "Odświeżaj tylko zmienione wiersze czatu.",
                     "changed_files": 2,
                     "reviewer": "neon",
+                    "app_performance": {
+                        "scenario": "app_chat",
+                        "p50_ms": 148.0,
+                        "p95_ms": 212.0,
+                        "samples": 24,
+                        "phases_ms": {"network": 42.0, "host": 58.0, "decode": 19.0, "render": 29.0},
+                        "memory_mb": 134.5,
+                        "hitches_ms_per_min": 14.0,
+                        "energy": None,
+                        "source": "host_sandbox",
+                        "verified": False,
+                    },
                 },
             ],
             "agents": [
@@ -549,8 +627,8 @@ class _HillClimbJourneyFixture:
                     "valid": 3,
                     "kept": 2,
                     "infra": 0,
-                    "gain": 8.6,
-                    "median_gain": 4.3,
+                    "gain": 132.0,
+                    "median_gain": 66.0,
                     "elapsed_s": 510,
                 },
                 {
@@ -559,8 +637,8 @@ class _HillClimbJourneyFixture:
                     "valid": 2,
                     "kept": 1,
                     "infra": 1,
-                    "gain": 3.6,
-                    "median_gain": 3.6,
+                    "gain": 86.0,
+                    "median_gain": 86.0,
                     "elapsed_s": 430,
                 },
             ],
@@ -605,14 +683,14 @@ class _HillClimbJourneyFixture:
                             "project_id": project_id,
                             "base_commit": head_sha,
                             "plan_sha256": plan_sha,
-                            "suggested_run_id": f"routing-climb-{idx}",
+                            "suggested_run_id": f"chat-speed-{idx}",
                             "planner_status": "llm",
                             "goal": goal,
                             "milestones": [],
                             "criteria": [
                                 {
                                     "id": "C1",
-                                    "text": "Skuteczność routingu czatu ≥ 98% przy 100% zgodności kontroli bezpieczeństwa.",
+                                    "text": "Czas otwarcia czatu p95 ≤ 200 ms przy 100% zgodności kontroli bezpieczeństwa.",
                                     "check": ["python3", "-m", "unittest"],
                                     "behavioral": False,
                                 }
@@ -652,7 +730,7 @@ class _HillClimbJourneyFixture:
                         asst_msg = {
                             "message_id": f"climb-a-{idx}",
                             "role": "assistant",
-                            "content": "Przygotowałem kartę optymalizacji dla projektu Garden Journal (cel ≥ 98%, limit 30 min, 8 prób). Sprawdź granice i zatwierdź przez Face ID.",
+                            "content": "Przygotowałem kartę optymalizacji dla projektu Garden Journal (cel ≤ 200 ms, limit 30 min, 8 prób). Sprawdź granice i zatwierdź przez Face ID.",
                             "created_at": now,
                             "model_status": "host",
                             "turn_id": turn_id,
@@ -673,7 +751,7 @@ class _HillClimbJourneyFixture:
                             "routed_action": "hill_climb_draft",
                         }
                         events = [
-                            {"seq": 1, "ts": now, "event": "activity", "text": "Sprawdzam profil pomiarowy routing…"},
+                            {"seq": 1, "ts": now, "event": "activity", "text": "Sprawdzam profil szybkości czatu…"},
                             {"seq": 2, "ts": now, "event": "completed", "assistant_message": asst_msg, "plan_card": plan_card},
                         ]
                         updated_thread = dict(thread)
@@ -1014,8 +1092,8 @@ class _HillClimbJourneyFixture:
                             snap["status"] = "COMPLETED"
                             snap["reason"] = "owner_finish"
                             snap["verified"] = True
-                            snap["holdout"] = 98.4
-                            snap["holdout_baseline"] = 83.8
+                            snap["holdout"] = 197.0
+                            snap["holdout_baseline"] = 429.0
                             snap["active_author"] = None
                             rec["summary"]["status"] = "COMPLETED"
                             rec["summary"]["is_running"] = False

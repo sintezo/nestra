@@ -333,6 +333,34 @@ class TestClimbHostCompiler(unittest.TestCase):
         self.assertNotIn("0/0", ncc.format_climb_status_reply(snap, polish=True, author="astra"))
 
 
+    def test_app_latency_scenarios(self):
+        for text, profile, target in (
+            ("Przyspiesz otwieranie czatu do 25 ms przez 30 minut", "app_chat", 25),
+            ("Przyspiesz zimny start do 1,2 s", "app_start", 1200),
+            ("Speed up startup to 1200 ms", "app_start", 1200),
+            ("Zoptymalizuj uruchomienie aplikacji do 1.2 s", "app_start", 1200),
+            ("Optymalizuj otwieranie czatu do 0.25 s", "app_chat", 250),
+            ("Improve chat p95 to 25 ms", "app_chat", 25),
+            ("Popraw p95 czatu do 25 ms", "app_chat", 25),
+            ("Improve chat p95 for 30 minutes", "app_chat", None),
+            ("Popraw p95 czatu przez 30 minut", "app_chat", None),
+            ("Optimize chart p95 for 20 minutes", "app_chart", None),
+            ("Reduce chat p95 to 25 ms", "app_chat", 25),
+            ("Lower chart p95 to 350 ms", "app_chart", 350),
+            ("Reduce cold start p95 to 1200 ms", "app_start", 1200),
+            ("Obniż p95 czatu do 200 ms", "app_chat", 200),
+            ("Zmniejsz p95 wykresu do 350 ms", "app_chart", 350),
+            ("Skróć zimny start do 1.2 s", "app_start", 1200),
+            ("Launch optimization of chat to 25 ms", "app_chat", 25),
+            ("Launch optimization to 250 ms", "latency", 250),
+            ("Speed up app launch to 1200 ms", "app_start", 1200),
+            ("Przyspiesz wykres do 350 ms", "app_chart", 350),
+            ("Optimize chart p95 to 350 ms", "app_chart", 350),
+        ):
+            plan = ncc.parse_climb_draft_request(text)
+            self.assertEqual((plan["profile"], plan["target"]), (profile, target))
+        self.assertIsNone(ncc.parse_climb_draft_request("Nie przyspieszaj otwierania czatu."))
+
     def test_pl_and_en_draft_parsing(self) -> None:
         pl = ncc.parse_climb_draft_request(
             "Przyspiesz otwieranie listy do 500 ms. Masz 30 minut. Wszystkie wpisy mają pozostać widoczne."
@@ -1031,6 +1059,11 @@ vm.runInContext(`
 const minSnap = {json.dumps(min_snap)};
 const maxSnap = {json.dumps(max_snap)};
 const zeroSnap = {json.dumps(zero_snap)};
+const perf = {{scenario:'app_chat', source:'host_sandbox', p50_ms:4, p95_ms:7, samples:20, phases_ms:{{host:3}}}};
+const perfSnap = {{app_performance:perf, objective:{{target:25}}}};
+const bars = renderAppPerformance(perfSnap, null);
+if (!bars.includes("Mac sandbox") || !bars.includes("p95") || !bars.includes("No data")) throw Error(bars);
+if (!renderAppPerformance(perfSnap, {{trial:1}}).includes("no measurements")) throw Error("missing trial");
 
 // Test SVG rendering for min (with null missing score!) and max directions + time axis
 const svgMin = buildClimbSvg(minSnap, {{ selectedTrial: 3, focusAuthor: '', xAxis: 'trial' }});

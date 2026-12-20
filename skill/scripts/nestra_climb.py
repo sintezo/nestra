@@ -202,10 +202,40 @@ def _summary(trials, authors):
                    elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3))
 
 
+def _app_sample(raw, score):
+    """Project only known host counters. Never accept candidate text as a metric label."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise RuntimeError("invalid_app_sample")
+    p50, p95, n = (raw.get(k) for k in ("p50_ms", "p95_ms", "samples"))
+    if not (_number(p50) and _number(p95) and 0 <= p50 <= p95 and type(n) is int and n > 0
+            and score is not None and math.isclose(score, p95, abs_tol=0.001)):
+        raise RuntimeError("invalid_app_sample")
+    phases = raw.get("phases_ms", {})
+    if not isinstance(phases, dict):
+        raise RuntimeError("invalid_app_phases")
+    safe = dict(p50_ms=p50, p95_ms=p95, samples=n, verified=False,
+                phases_ms={k: v for k, v in phases.items() if k in
+                           ("host", "network", "decode", "render", "launch", "setup", "request", "encode",
+                            "handler", "transport", "server", "client", "processing") and _number(v) and v >= 0})
+    for key in ("scenario", "source"):
+        value = raw.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", value):
+            raise RuntimeError("invalid_app_sample")
+        safe[key] = value
+    for key in ("memory_mb", "hitches_ms_per_min", "energy"):
+        value = raw.get(key)
+        safe[key] = value if _number(value) and value >= 0 else None
+    return safe
+
+
 def _fold(approval, entries):
     spec = approval["plan_snapshot"]["climb"]
     start = _last(entries, "CLIMB_BEGIN")
-    baseline = _last(entries, "CLIMB_BASELINE").get("score")
+    base_entry = _last(entries, "CLIMB_BASELINE")
+    baseline = base_entry.get("score")
+    perf = _app_sample(base_entry.get("app_performance"), baseline)
     best, sha, misses = baseline, approval["base_sha"], 0
     active = None
     status, reason, request, decision = "READY", "", None, None
@@ -230,7 +260,10 @@ def _fold(approval, entries):
             _require(active and item["trial"] == active["attempt"] and item["author"] == active["author"]
                      and item["before"] == best, "climb_journal_trial")
             active = None
+            if e["result"].get("app_performance"):
+                item["app_performance"] = _app_sample(e["result"]["app_performance"], item["score"])
             if item["outcome"] == "kept":
+                perf = item.get("app_performance")
                 best, sha, misses = item["score"], e["candidate_sha"], 0
             elif item["outcome"] not in ("infra", "interrupted"):
                 misses += 1
@@ -262,6 +295,12 @@ def _fold(approval, entries):
                 final_reviewer=final_review.get("reviewer"),
                 verifying=bool(status == "IN_PROGRESS" and _last(entries, "CLIMB_SEARCH_STOP")),
                 updated_at=entries[-1]["ts"] if entries else None)
+    if perf:
+        view["app_performance"] = perf
+        view["app_baseline"] = _app_sample(base_entry.get("app_performance"), baseline)
+    if end.get("app_holdout"):
+        view["app_holdout"] = _app_sample(end["app_holdout"], end["holdout"])
+        # Snapshot verification describes the objective. Sandbox timings never certify an iPhone.
     return view, sha, active, misses
 
 
@@ -589,6 +628,7 @@ class _Run:
         self.final = False
         self.entries = []
         self.end = float("inf")
+        self.app_samples = {}
 
     def refresh(self):
         self.entries = nr._read_journal(self.state / "journal.jsonl")[0]
@@ -758,9 +798,17 @@ class _Run:
                     or (reading.get("score") is not None and not _number(reading["score"]))
                     or (reading.get("passed") and reading.get("score") is None)):
                 raise RuntimeError("invalid_reading")
+            if reading.get("app_performance") and reading["score"] is not None:
+                perf = _app_sample(reading["app_performance"], reading["score"])
+                self.app_samples[(sha, reading["score"])] = perf
             return reading["score"], reading["passed"]
 
+    def app_fields(self, sha, score, key="app_performance"):
+        sample = self.app_samples.get((sha, score))
+        return {key: sample} if sample else {}
+
     def compare(self, parent, candidate, best, *, holdout=False):
+        self.app_samples.clear()
         controls, scores = [], []
         paired = self.spec["sampling"] == "paired_ab"
         if paired:
@@ -828,7 +876,7 @@ class _Run:
         if outcome == "kept" and (nr._detect_diff_risks(self.repo, parent, sha)
                                   or self.plan["milestones"][0]["risk"]):
             reviewer = "neon" if author == "astra" else "astra"
-            measurement = dict(score=score, samples=samples, controls=controls)
+            measurement = dict(score=score, samples=samples, controls=controls, **self.app_fields(sha, score))
             if not self.review(reviewer, parent, sha, measurement):
                 outcome = "challenge"
         self.record(outcome, score, label, sha, count, reviewer, samples, controls)
@@ -841,6 +889,7 @@ class _Run:
                    elapsed_s=round(max(0, time.time()-self.active["at"]), 3), outcome=outcome,
                    hypothesis=label, changed_files=count, reviewer=reviewer,
                    spread=max(samples)-min(samples) if samples else None)
+        row.update(self.app_fields(sha, score))
         self.log("CLIMB_TRIAL", result=row, candidate_sha=sha, parent=self.sha,
                  samples=samples, controls=controls, attempt=row["trial"])
         _sync(self.approval, self.entries, self.sha)
@@ -861,6 +910,8 @@ class _Run:
             candidate = _last(self.entries, "CLIMB_CANDIDATE")
             _require(candidate.get("attempt") == self.active["attempt"])
             reading = call.get("measurement", {})
+            if reading.get("app_performance"):
+                self.app_samples[(candidate["candidate_sha"], reading["score"])] = reading["app_performance"]
             self.record("challenge", reading.get("score"), candidate["hypothesis"],
                         candidate["candidate_sha"], candidate["changed_files"], call["author"],
                         reading.get("samples", []), reading.get("controls", []))
@@ -911,7 +962,8 @@ class _Run:
         _sync(self.approval, self.entries, self.sha)
         if not self.target_met(score) and reason == "target":
             reason = "improved"
-        return self.end_run("COMPLETED", reason, verified=True, holdout=score, holdout_baseline=baseline)
+        return self.end_run("COMPLETED", reason, verified=True, holdout=score, holdout_baseline=baseline,
+                            **self.app_fields(self.sha, score, "app_holdout"))
 
     def target_met(self, score):
         return _delta(self.spec, self.spec["target"], score) >= 0
@@ -928,7 +980,8 @@ class _Run:
                 samples.append(score)
             if paired:
                 samples.pop(0)
-            self.log("CLIMB_BASELINE", score=statistics.median(samples), samples=samples)
+            baseline = statistics.median(samples)
+            self.log("CLIMB_BASELINE", score=baseline, samples=samples, **self.app_fields(self.sha, baseline))
         while True:
             self.refresh()
             self.check()
@@ -1061,6 +1114,11 @@ def digest_parts(view):
         lines.append(f"- {a['author']} · {rate} accepted · +{a['gain']:g} {gain_unit} · median {median} · "
                      f"{a['elapsed_s']:g} s · {a['attempts']} started · {a['infra']} lab failures · "
                      f"{a['interrupted']} interrupted · {a['reviews']} reviews · {a['vetoes']} vetoes")
+    for label, key in (("Baseline", "app_baseline"), ("Working", "app_performance"), ("Holdout", "app_holdout")):
+        data = view.get(key)
+        if data:
+            lines.append(f"{label} · {data['scenario']} ({data['source']}) · p50 {data['p50_ms']:g} ms · "
+                         f"p95 {data['p95_ms']:g} ms · n={data['samples']}")
     if view.get("calls"):
         lines.extend(["", "### Provider calls", *call_lines(view)])
     low, high = min(numbers), max(numbers)

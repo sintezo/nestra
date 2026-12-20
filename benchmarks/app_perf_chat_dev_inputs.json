@@ -1,0 +1,566 @@
+{
+  "version": 1,
+  "split": "dev",
+  "cases": [
+    {
+      "id": "app_chat_dev_01",
+      "family": "dev_otwieranie-czatu",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_a100000000000001",
+      "title": "Wątek otwieranie-czatu",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_100000000000",
+      "topic": "otwieranie-czatu",
+      "message_count": 240,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000001xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_02",
+      "family": "dev_chat-open",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000002",
+      "title": "Thread chat-open",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_100000000001",
+      "topic": "chat-open",
+      "message_count": 2000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000002xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_03",
+      "family": "dev_historia-wiadomosci",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000003",
+      "title": "Wątek historia-wiadomosci",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_100000000002",
+      "topic": "historia-wiadomosci",
+      "message_count": 280,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000003xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_04",
+      "family": "dev_history-scroll",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000004",
+      "title": "Thread history-scroll",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_100000000003",
+      "topic": "history-scroll",
+      "message_count": 2500,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000004xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_05",
+      "family": "dev_karta-planu",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_a100000000000005",
+      "title": "Wątek karta-planu",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_100000000004",
+      "topic": "karta-planu",
+      "message_count": 320,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000005xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_06",
+      "family": "dev_plan-drafting",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000006",
+      "title": "Thread plan-drafting",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_100000000005",
+      "topic": "plan-drafting",
+      "message_count": 3000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000006xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_07",
+      "family": "dev_przewijanie-listy",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_a100000000000007",
+      "title": "Wątek przewijanie-listy",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_100000000006",
+      "topic": "przewijanie-listy",
+      "message_count": 360,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000007xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_08",
+      "family": "dev_thread-summary",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000008",
+      "title": "Thread thread-summary",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_100000000007",
+      "topic": "thread-summary",
+      "message_count": 4000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000008xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_09",
+      "family": "dev_skrot-watku",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000009",
+      "title": "Wątek skrot-watku",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_100000000008",
+      "topic": "skrot-watku",
+      "message_count": 400,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000009xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_10",
+      "family": "dev_context-window",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a10000000000000a",
+      "title": "Thread context-window",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_100000000009",
+      "topic": "context-window",
+      "message_count": 5000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000010xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_11",
+      "family": "dev_wykres-prob",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_a10000000000000b",
+      "title": "Wątek wykres-prob",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_10000000000a",
+      "topic": "wykres-prob",
+      "message_count": 440,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000011xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_12",
+      "family": "dev_trial-chart",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a10000000000000c",
+      "title": "Thread trial-chart",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_10000000000b",
+      "topic": "trial-chart",
+      "message_count": 6000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000012xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_13",
+      "family": "dev_wyszukiwanie-projektow",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_a10000000000000d",
+      "title": "Wątek wyszukiwanie-projektow",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_10000000000c",
+      "topic": "wyszukiwanie-projektow",
+      "message_count": 480,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000013xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_14",
+      "family": "dev_project-switch",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a10000000000000e",
+      "title": "Thread project-switch",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_10000000000d",
+      "topic": "project-switch",
+      "message_count": 7000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000014xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_15",
+      "family": "dev_pamiec-sesji",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 12000,
+      "thread_id": "thread_a10000000000000f",
+      "title": "Wątek pamiec-sesji",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_10000000000e",
+      "topic": "pamiec-sesji",
+      "message_count": 500,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000015xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_16",
+      "family": "dev_memory-budget",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000010",
+      "title": "Thread memory-budget",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_10000000000f",
+      "topic": "memory-budget",
+      "message_count": 8000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000016xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_17",
+      "family": "dev_kolejka-zdarzen",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 14000,
+      "thread_id": "thread_a100000000000011",
+      "title": "Wątek kolejka-zdarzen",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_100000000010",
+      "topic": "kolejka-zdarzen",
+      "message_count": 520,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000017xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_18",
+      "family": "dev_event-stream",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000012",
+      "title": "Thread event-stream",
+      "project_id": "proj-dev-3",
+      "project_uid": "proj_100000000011",
+      "topic": "event-stream",
+      "message_count": 9000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000018xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_19",
+      "family": "dev_filtr-bledow",
+      "lang": "pl",
+      "mode": "plan_context",
+      "preserve_all_owner_reqs": true,
+      "max_chars": 10000,
+      "thread_id": "thread_a100000000000013",
+      "title": "Wątek filtr-bledow",
+      "project_id": "proj-dev-1",
+      "project_uid": "proj_100000000012",
+      "topic": "filtr-bledow",
+      "message_count": 540,
+      "user_templates": [
+        "Tura {turn} ({topic}): Przyspiesz ścieżkę czatu bez utraty historii i pozycji przewijania (msg {idx}).",
+        "Tura {turn} ({topic}): Zachowaj wszystkie wymagania właściciela oraz czytelność w jasnym i ciemnym motywie.",
+        "Tura {turn} ({topic}): Sprawdź opóźnienie p95 i pokaż rozbicie czasu na etapy bez sztucznych skrótów."
+      ],
+      "asst_templates": [
+        "Odpowiedź {turn} ({topic}): Przeanalizowałem wątek i zweryfikowałem pełny przebieg z zachowaniem kolejności chronologicznej. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. Szczegóły analizy wydajności i profilowania hosta. ",
+        "Odpowiedź {turn} ({topic}): Zestawiłem metryki p50 i p95 oraz strażniki poprawności historii i redakcji sekretów. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. Kontrola regresji pamięci i spójności danych. "
+      ],
+      "secret_token": "sk-live-devbench0000000000019xyz9",
+      "attached_title": "Misja bazowa",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    },
+    {
+      "id": "app_chat_dev_20",
+      "family": "dev_error-triage",
+      "lang": "en",
+      "mode": "chat_window",
+      "preserve_all_owner_reqs": false,
+      "max_chars": 12000,
+      "thread_id": "thread_a100000000000014",
+      "title": "Thread error-triage",
+      "project_id": "proj-dev-2",
+      "project_uid": "proj_100000000013",
+      "topic": "error-triage",
+      "message_count": 10000,
+      "user_templates": [
+        "Turn {turn} ({topic}): Speed up opening long chats while keeping history, scroll anchor, and accessibility (msg {idx}).",
+        "Turn {turn} ({topic}): Preserve every owner constraint across light and dark themes without dropping messages.",
+        "Turn {turn} ({topic}): Measure real p95 latency and phase timings without returning skeleton placeholders."
+      ],
+      "asst_templates": [
+        "Reply {turn} ({topic}): Profiled the host thread assembly path and verified chronological turn ordering and redaction. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. Detailed breakdown of host processing and serialization. ",
+        "Reply {turn} ({topic}): Checked p50 and p95 latency distribution along with memory and functional completeness guards. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. Regression verification across full conversation history. "
+      ],
+      "secret_token": "sk-live-devbench0000000000020xyz9",
+      "attached_title": "Baseline mission",
+      "secret_every": 40,
+      "context_every": 12,
+      "legacy_every": 18
+    }
+  ]
+}

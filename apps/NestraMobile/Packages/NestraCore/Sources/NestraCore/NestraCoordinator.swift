@@ -563,11 +563,16 @@ public final class NestraCoordinator {
         runsByNode[node.nodeId] = nodeRuns
         inboxByNode[node.nodeId] = nodeInbox
         reconcileProjectIdeaIdentities(nodeId: node.nodeId, incomingProjects: nodeProjects)
-        projectsByNode[node.nodeId] = nodeProjects
+        if projectsByNode[node.nodeId] != nodeProjects {
+            projectsByNode[node.nodeId] = nodeProjects
+        }
         if status.online, node.canViewDrafts, draftFetchGeneration[node.id] == draftGen {
             if let nodeDrafts {
                 unavailableDraftNodes.remove(node.id)
-                draftsByNode[node.id] = normalizeDrafts(nodeDrafts, for: node.id)
+                let normalized = normalizeDrafts(nodeDrafts, for: node.id)
+                if draftsByNode[node.id] != normalized {
+                    draftsByNode[node.id] = normalized
+                }
             } else {
                 unavailableDraftNodes.insert(node.id)
             }
@@ -646,13 +651,18 @@ public final class NestraCoordinator {
             }
         }
 
-        runs = allRuns.sorted { lhs, rhs in
+        let sortedRuns = allRuns.sorted { lhs, rhs in
             if lhs.run.ownerPriority != rhs.run.ownerPriority {
                 return lhs.run.ownerPriority < rhs.run.ownerPriority
             }
             return lhs.run.runId.localizedCaseInsensitiveCompare(rhs.run.runId) == .orderedAscending
         }
-        inboxItems = allInbox
+        if runs != sortedRuns {
+            runs = sortedRuns
+        }
+        if inboxItems != allInbox {
+            inboxItems = allInbox
+        }
     }
 
     private func recordCommittedDecision(
@@ -1034,7 +1044,9 @@ public final class NestraCoordinator {
                 climbUpdatedAtByRun[key] = Date()
                 return existing
             }
-            climbSnapshotsByRun[key] = fetched
+            if climbSnapshotsByRun[key] != fetched {
+                climbSnapshotsByRun[key] = fetched
+            }
             climbUpdatedAtByRun[key] = Date()
             return fetched
         } catch let error as NestraError {
