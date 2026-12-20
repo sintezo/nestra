@@ -1295,7 +1295,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
     committed_idempotency_keys: set[str] = set()
     unconsumed_answers_by_ms: set[str] = set()
 
-    for e in entries:
+    for idx, e in enumerate(entries):
         ev = e.get("event")
         ms = e.get("milestone")
         wall_used_s += float(e.get("elapsed_s") or 0.0)
@@ -1408,7 +1408,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
             if "architect" in plan:
                 import nestra_architect as arch
                 pending = next((m["id"] for m in milestones if m["id"] not in done_milestones), None)
-                if (ms != pending or not passed_history_by_ms.get(ms)
+                if (ms != pending or not _architect_check_failed(entries[:idx], ms)
                         or rp != arch.revision(plan, milestones, ms, len(revisions) + 1)):
                     raise ValueError("invalid ARCHITECT revision")
                 revisions.append(dict(task=ms, **{k: v for k, v in rp.items() if k != "updated_milestones"}))
@@ -1837,6 +1837,8 @@ def _run_verification_checks(
 
     t0 = time.monotonic()
     env = ns.build_minimal_subprocess_env(os.environ, overrides={"NESTRA_DEPTH": "1"})
+    if "architect" in plan:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
     results: list[dict[str, Any]] = []
     passed = 0
     failed = 0
@@ -3981,11 +3983,13 @@ def execute_run(
                             if rec_can_commit and _git_has_ignored_files(wt):
                                 with _clean_commit_checkout(wt, csha) as clean_wt:
                                     v_clean = verify(clean_wt, ms)
+                                if v_clean.get("changed_tree") or project_changed(csha, v_clean.get("candidate_tree")):
+                                    return project_block(mid, changed, v_clean["elapsed_s"])
                                 if verification_expired(v_clean):
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
                                     return time_stop("Run time limit reached during clean verification", mid, att_num, v_clean)
-                                if not v_clean["ok"] or v_clean.get("changed_tree"):
+                                if not v_clean["ok"]:
                                     if created_commit:
                                         _git(wt, ["reset", "--soft", prev_head])
                                     record("VERIFY_FAIL", milestone=mid, attempt=att_num, rc=1, elapsed_s=v_clean["elapsed_s"], evidence=v_clean, note="commit_missing_gitignored_artifact")
@@ -4505,6 +4509,8 @@ def execute_run(
                     if _git_has_ignored_files(wt):
                         with _clean_commit_checkout(wt, commit_sha) as clean_wt:
                             v_clean = verify(clean_wt, ms)
+                        if v_clean.get("changed_tree") or project_changed(commit_sha, v_clean.get("candidate_tree")):
+                            return project_block(mid, changed, v_clean["elapsed_s"])
                         if v_clean["interrupted"]:
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
@@ -4514,7 +4520,7 @@ def execute_run(
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
                             return time_stop("Run time limit reached during clean verification", mid, attempt_num, v_clean)
-                        if not v_clean["ok"] or v_clean.get("changed_tree"):
+                        if not v_clean["ok"]:
                             if created_commit:
                                 _git(wt, ["reset", "--soft", prev_head])
                             msg = "commit_missing_gitignored_artifact: committed tree failed verification without ignored local files"

@@ -98,6 +98,7 @@ class Project(unittest.TestCase):
             v = nr._run_verification_checks(wt=self.repo, plan=plan, milestones=[m],done_ids=set(),
                 current_ms=m,remaining_wall_s=60, interrupt_flag=[False], include_all_criteria=True)
         self.assertEqual(run.call_count,1)
+        self.assertEqual(run.call_args.kwargs["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         self.assertEqual(v["distinct_commands"],1)
         self.assertEqual(len(v["results"]),6)
         self.assertFalse(any(r["ok"] for r in v["results"]))
@@ -115,6 +116,37 @@ class Project(unittest.TestCase):
             self.assertEqual(invoke.call_count,1)
             call = a.ask("opening","neon","design",{},retry_timeout=True)
         self.assertEqual(a.planning_usage(dict(negotiations=[call]),[]),dict(calls=2,reported=1,tokens=None))
+
+    def test_infrastructure_cannot_authorize_fallback_on_replay(self):
+        plan = self.review()
+        approval = self.approve(plan)
+        mid = "library"
+        replan = dict(event="REPLAN", milestone=mid, replan=a.revision(plan,plan["milestones"],mid,1))
+        failure = dict(event="VERIFY_FAIL", milestone=mid, evidence=dict(results=[dict(ok=False,rc=1)]))
+        for flag in ("launch_error","timed_out","interrupted","WORKER_QUOTA","VERIFY_PASS"):
+            events = [json.loads(json.dumps(failure))]
+            if flag.isupper():
+                events.append(dict(event=flag,milestone=mid))
+            else:
+                events[0]["evidence"]["results"][0][flag] = True
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError,"invalid ARCHITECT"):
+                nr._derive_state(approval, events+[replan])
+
+    def test_clean_checkout_changes_stop_without_another_worker(self):
+        self.approve(self.review())
+        check = nr._run_verification_checks
+        def tamper(**kw):
+            result = check(**kw)
+            if kw["wt"] != self.state/"worktree":
+                (kw["wt"]/"side.tmp").write_text("unexpected")
+            return result
+        with patch.object(nr, "_run_verification_checks", tamper), patch.object(nr, "_git_has_ignored_files",return_value=True):
+            code, result = self.execute()
+        self.assertEqual(code, nr.EXIT_BLOCKED)
+        self.assertIn("architect_candidate_changed", result["reason"])
+        self.assertEqual(sum(r[0]=="build" for r in self.calls),1)
+        self.assertEqual(sum(r[0]=="critic" for r in self.calls),1)
+        self.assertEqual(nr.get_status(self.state)["architect"]["revisions"], [])
 
     def test_graph(self):
         tool, core = self.draft["blueprint"]["milestones"][::-1]
