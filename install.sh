@@ -204,6 +204,7 @@ install_target() {
     cp "$SKILL_SRC/scripts/nestra_climb_chat.py" "$skill_dir/scripts/nestra_climb_chat.py"
     mkdir -p "$skill_dir/benchmarks"
     cp "$SKILL_SRC/scripts/nestra_app_perf.py" "$skill_dir/scripts/nestra_app_perf.py"
+    cp "$SKILL_SRC/scripts/nestra_efficiency.py" "$skill_dir/scripts/nestra_efficiency.py"
     cp "$SCRIPT_DIR"/benchmarks/app_perf_chat_*.json "$skill_dir/benchmarks/"
     cp "$SCRIPT_DIR"/benchmarks/climb_routing_*.json "$skill_dir/benchmarks/"
     cp "$SKILL_SRC/scripts/nestra_climb_eval.py" "$skill_dir/scripts/nestra_climb_eval.py"
@@ -218,6 +219,7 @@ install_target() {
       "$skill_dir/scripts/nestra_baseline.py" \
       "$skill_dir/scripts/nestra_roadmap.py" \
       "$skill_dir/scripts/nestra_app_perf.py" \
+      "$skill_dir/scripts/nestra_efficiency.py" \
       "$skill_dir/scripts/nestra_climb_eval.py" \
       "$skill_dir/scripts/nestra_run.py" \
       "$skill_dir/scripts/nestra_ui.py"

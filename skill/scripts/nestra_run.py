@@ -4483,6 +4483,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     climb.add_argument("--goal", required=True)
     climb.add_argument("--profile")
     climb.add_argument("--target", type=float)
+    climb.add_argument("--context-policy", choices=("balanced", "compact", "full"), default="balanced",
+                       help="Proposal context. Review, holdout and safety gates are unchanged.")
     climb.add_argument("--wall-s", type=int, default=1800)
     climb.add_argument("--max-trials", type=int, default=8)
     climb.add_argument("--authors", choices=("astra,neon", "neon,astra", "astra", "neon"),
@@ -4539,7 +4541,8 @@ def main(argv: list[str] | None = None) -> int:
             repo = args.repo.expanduser().resolve()
             plan = hc.make_plan(repo, *hc.cli_identity(repo), args.goal,
                                 profile=args.profile, target=args.target, wall_s=args.wall_s,
-                                max_trials=args.max_trials, authors=args.authors.split(","))
+                                max_trials=args.max_trials, authors=args.authors.split(","),
+                                context_policy=args.context_policy)
             if os.path.lexists(args.out):
                 raise ValueError("Choose a new --out path")
             _atomic_write_json(args.out, plan)

@@ -204,6 +204,10 @@ struct HillClimbDraftCard: View {
                     Text(HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
                     Text("·")
                     Text(HillClimbPresentation.profileLabel(climb.profile, polish: polish))
+                    if let policy = climb.contextPolicy {
+                        Text("·")
+                        Text(HillClimbPresentation.contextPolicyLabel(policy, polish: polish))
+                    }
                     Text("·")
                     Text(String(climb.objectiveSha256.prefix(8)))
                         .font(.caption.monospaced())
@@ -751,6 +755,13 @@ struct HillClimbPlanAgreementCard: View {
                 LabeledContent(polish ? "Cel" : "Target", value: HillClimbPresentation.formatTarget(climb, polish: polish))
                 LabeledContent(polish ? "Min. poprawa" : "Min delta", value: HillClimbPresentation.formatMinDelta(climb, polish: polish))
                 LabeledContent(polish ? "Profil" : "Profile", value: HillClimbPresentation.profileLabel(climb.profile, polish: polish))
+                if let policy = climb.contextPolicy {
+                    LabeledContent(
+                        polish ? "Polityka kontekstu" : "Context policy",
+                        value: HillClimbPresentation.contextPolicyLabel(policy, polish: polish)
+                    )
+                    .accessibilityIdentifier("climb-context-policy-row")
+                }
                 LabeledContent(polish ? "Próbkowanie" : "Sampling", value: HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
                 LabeledContent(polish ? "Limit prób" : "Max trials", value: String(climb.maxTrials))
                 if climb.patience > 0 {
@@ -826,6 +837,8 @@ struct HillClimbDetailView: View {
     @State private var cachedSeries: ClimbChartSeries?
     @State private var cachedAuthors: [String] = []
     @State private var trialById: [Int: ClimbTrial] = [:]
+    @State private var cachedEfficiencySeries: ClimbEfficiencyChartSeries?
+    @State private var efficiencyPointsByTrial: [Int: ClimbEfficiencyPoint] = [:]
     @State private var cachedPerfPoints: [ClimbPerformanceTrialPoint] = []
 
     private var series: ClimbChartSeries {
@@ -867,6 +880,16 @@ struct HillClimbDetailView: View {
                     onSelectTrial: { selectTrial($0) }
                 )
             }
+            if let efficiency = snapshot.efficiency {
+                ClimbEfficiencyCard(
+                    snapshot: snapshot,
+                    efficiency: efficiency,
+                    series: cachedEfficiencySeries,
+                    selectedTrial: activeSelectedTrial,
+                    polish: polish,
+                    onSelectTrial: { selectTrial($0) }
+                )
+            }
             agentContributionCard
             accessibleHistoryTable
             ownerControlsCard
@@ -884,6 +907,10 @@ struct HillClimbDetailView: View {
             cachedAuthors = HillClimbPresentation.distinctAuthors(for: updated)
             trialById = Dictionary(updated.trials.map { ($0.trial, $0) }, uniquingKeysWith: { _, latest in latest })
             cachedPerfPoints = HillClimbPresentation.buildAppPerformancePoints(for: updated)
+            cachedEfficiencySeries = HillClimbPresentation.buildEfficiencyChartSeries(for: updated)
+            efficiencyPointsByTrial = Dictionary(
+                (updated.efficiency?.points ?? []).map { ($0.trial, $0) }, uniquingKeysWith: { _, latest in latest }
+            )
             selectedTrialID = HillClimbPresentation.trialSelection(
                 current: selectedTrialID, requested: initialTrial, trials: trialById,
                 latest: updated.trials.last?.trial
@@ -1316,6 +1343,13 @@ struct HillClimbDetailView: View {
                         polish ? "Recenzent" : "Reviewer",
                         value: HillClimbPresentation.authorDisplayName(reviewer)
                     )
+                }
+                if let effPoint = efficiencyPointsByTrial[trial.trial] {
+                    LabeledContent(
+                        polish ? "Tokeny próby" : "Trial tokens",
+                        value: HillClimbPresentation.formatTokenCount(effPoint.tokens, polish: polish)
+                    )
+                    .accessibilityIdentifier("climb-trial-efficiency-tokens")
                 }
             }
             .font(.footnote)
@@ -2024,6 +2058,322 @@ private struct ClimbAppPerformanceCard: View {
                 .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+// MARK: - 0.28 Efficiency Card (Quality vs Token Cost, Coverage, Role Breakdown)
+
+@AxisContentBuilder
+private func efficiencyXAxis(_ series: ClimbEfficiencyChartSeries, polish: Bool) -> some AxisContent {
+    AxisMarks(position: .bottom, values: .automatic(desiredCount: 4)) { value in
+        if let x = value.as(Double.self), series.isNumericTokenTick(x) {
+            AxisGridLine()
+            AxisValueLabel {
+                Text(compactTokenTick(x, polish: polish))
+                    .font(.caption2.monospacedDigit())
+            }
+        }
+    }
+    if let band = series.missingTokenBandX {
+        AxisMarks(position: .bottom, values: [band]) { _ in
+            AxisValueLabel(collisionResolution: .disabled) {
+                Text(polish ? "Brak" : "None")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(NestraTheme.amber)
+            }
+        }
+    }
+}
+
+@AxisContentBuilder
+private func efficiencyYAxis(_ series: ClimbEfficiencyChartSeries, polish: Bool) -> some AxisContent {
+    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+        if let y = value.as(Double.self), series.isNumericScoreTick(y) {
+            AxisGridLine()
+            AxisValueLabel()
+        }
+    }
+    if let band = series.missingScoreBandY {
+        AxisMarks(position: .leading, values: [band]) { _ in
+            AxisValueLabel(collisionResolution: .disabled) {
+                Text(polish ? "Brak" : "None")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(NestraTheme.amber)
+            }
+        }
+    }
+}
+
+private func compactTokenTick(_ value: Double, polish: Bool) -> String {
+    let rounded = max(0, value)
+    if rounded >= 1000 {
+        let k = rounded / 1000.0
+        let raw = String(format: "%.2g", locale: Locale(identifier: "en_US_POSIX"), k)
+        let localized = polish ? raw.replacingOccurrences(of: ".", with: ",") : raw
+        return "\(localized)k"
+    }
+    return String(Int(rounded.rounded()))
+}
+
+private struct ClimbEfficiencyCard: View {
+    let snapshot: ClimbSnapshot
+    let efficiency: ClimbEfficiency
+    let series: ClimbEfficiencyChartSeries?
+    let selectedTrial: ClimbTrial?
+    let polish: Bool
+    let onSelectTrial: (Int) -> Void
+
+    private var failedCallCount: Int {
+        snapshot.calls.filter { $0.failure != nil }.count
+    }
+
+    var body: some View {
+        let coverageNotice = HillClimbPresentation.efficiencyCoverageNotice(
+            for: efficiency,
+            calls: snapshot.calls,
+            polish: polish
+        )
+        let incompleteOrUnverified = !efficiency.hasCompleteTelemetry || efficiency.verifiedSuccesses == 0 || failedCallCount > 0
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 8) {
+                Label(
+                    polish ? "Jakość a koszt tokenów" : "Quality vs token cost",
+                    systemImage: "chart.dots.scatter"
+                )
+                .font(.headline)
+                .foregroundStyle(NestraTheme.ink)
+                Spacer()
+                if !efficiency.policy.isEmpty {
+                    Text(HillClimbPresentation.contextPolicyLabel(efficiency.policy, polish: polish))
+                        .font(.caption2.bold())
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
+                }
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: incompleteOrUnverified ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                    .foregroundStyle(incompleteOrUnverified ? NestraTheme.amber : NestraTheme.cyan)
+                    .font(.caption)
+                    .padding(.top, 2)
+                Text(coverageNotice)
+                    .font(.caption)
+                    .foregroundStyle(incompleteOrUnverified ? NestraTheme.amber : NestraTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                (incompleteOrUnverified ? NestraTheme.amber : NestraTheme.cyan).opacity(0.10),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .accessibilityIdentifier("climb-efficiency-coverage-notice")
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                kpiTile(
+                    title: polish ? "Tokeny" : "Tokens",
+                    value: HillClimbPresentation.formatEfficiencyTotalTokens(efficiency, polish: polish),
+                    tint: efficiency.hasCompleteTelemetry ? NestraTheme.ink : NestraTheme.amber
+                )
+                kpiTile(
+                    title: polish ? "Tokeny / sukces" : "Tokens / success",
+                    value: HillClimbPresentation.formatTokensPerSuccess(efficiency, polish: polish),
+                    tint: efficiency.canReportTokensPerSuccess ? NestraTheme.emerald : NestraTheme.muted
+                )
+                kpiTile(
+                    title: polish ? "Pokrycie telemetrią" : "Telemetry coverage",
+                    value: "\(efficiency.reported)/\(efficiency.calls)",
+                    tint: efficiency.hasCompleteTelemetry ? NestraTheme.emerald : NestraTheme.amber
+                )
+                kpiTile(
+                    title: polish ? "Koszt USD" : "Cost USD",
+                    value: HillClimbPresentation.formatCostUsd(efficiency, polish: polish),
+                    tint: efficiency.canReportCostUsd ? NestraTheme.ink : NestraTheme.muted
+                )
+            }
+
+            if let series {
+                qualityVsTokenChart(series: series)
+            }
+
+            if !efficiency.byRole.isEmpty {
+                roleBreakdownSection
+            }
+
+            if !snapshot.calls.isEmpty {
+                HStack(spacing: 8) {
+                    Label(
+                        polish
+                            ? "Wywołania dostawców: \(snapshot.calls.count) · Awarie: \(failedCallCount)"
+                            : "Provider calls: \(snapshot.calls.count) · Failures: \(failedCallCount)",
+                        systemImage: failedCallCount > 0 ? "exclamationmark.circle" : "checkmark.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(failedCallCount > 0 ? NestraTheme.amber : NestraTheme.muted)
+                }
+            }
+
+            Text(HillClimbPresentation.efficiencyNonRankingFootnote(polish: polish))
+                .font(.caption2)
+                .foregroundStyle(NestraTheme.muted)
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-efficiency-card")
+    }
+
+    private func qualityVsTokenChart(series: ClimbEfficiencyChartSeries) -> some View {
+        let unit = snapshot.objective.unit
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text("● Astra").foregroundStyle(NestraTheme.astra)
+                Text("◆ Neon").foregroundStyle(NestraTheme.neon)
+                Text("┄ \(polish ? "Cel" : "Target")").foregroundStyle(NestraTheme.emerald)
+                if series.hasMissingTokens || series.hasMissingScores {
+                    Text("× \(polish ? "Brak danych" : "Missing")").foregroundStyle(NestraTheme.amber)
+                }
+            }
+            .font(.caption2.weight(.medium))
+
+            Chart {
+                RuleMark(y: .value("Target", snapshot.objective.target))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [5, 3]))
+
+                if let baseline = snapshot.baseline {
+                    RuleMark(y: .value("Baseline", baseline))
+                        .foregroundStyle(NestraTheme.muted.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1.1, dash: [2, 3]))
+                }
+
+                if let sepX = series.missingTokenSeparatorX {
+                    RuleMark(x: .value("MissingTokenSep", sepX))
+                        .foregroundStyle(NestraTheme.amber.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+
+                if let sepY = series.missingScoreSeparatorY {
+                    RuleMark(y: .value("MissingScoreSep", sepY))
+                        .foregroundStyle(NestraTheme.amber.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+
+                ForEach(series.points) { item in
+                    let isSelected = selectedTrial?.trial == item.point.trial
+                    PointMark(
+                        x: .value("Tokens", item.plottedX),
+                        y: .value("Quality", item.plottedY)
+                    )
+                    .symbol {
+                        ClimbPointGlyph(
+                            author: item.point.author,
+                            outcome: item.point.parsedOutcome,
+                            isMissingMetric: item.isMissingTokens || item.isMissingScore,
+                            selected: isSelected,
+                            dimmed: false,
+                            compact: false
+                        )
+                    }
+                }
+            }
+            .chartXScale(domain: series.xMin...series.xMax)
+            .chartYScale(domain: series.yMin...series.yMax)
+            .chartXAxis { efficiencyXAxis(series, polish: polish) }
+            .chartYAxis { efficiencyYAxis(series, polish: polish) }
+            .chartXAxisLabel(polish ? "Tokeny próby" : "Trial tokens")
+            .chartYAxisLabel("\(HillClimbPresentation.metricLabel(snapshot.objective.metric, polish: polish)) (\(unit))")
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let frame = proxy.plotFrame else { return }
+                            let origin = geo[frame].origin
+                            let relX = location.x - origin.x
+                            let relY = location.y - origin.y
+                            guard let xVal: Double = proxy.value(atX: relX),
+                                  let yVal: Double = proxy.value(atY: relY),
+                                  let nearest = series.nearestTrial(toX: xVal, yVal: yVal) else { return }
+                            onSelectTrial(nearest)
+                        }
+                }
+            }
+            .frame(height: 184)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(polish ? "Wykres jakości względem kosztu tokenów" : "Quality versus token cost scatter chart")
+            .accessibilityValue(
+                polish
+                    ? "\(series.points.count) prób, pokrycie telemetrią \(efficiency.reported) z \(efficiency.calls) wywołań."
+                    : "\(series.points.count) trials, telemetry coverage \(efficiency.reported) of \(efficiency.calls) calls."
+            )
+            .accessibilityIdentifier("climb-efficiency-chart")
+        }
+    }
+
+    private var roleBreakdownSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(polish ? "Koszt według roli" : "Token breakdown by role")
+                .font(.subheadline.bold())
+
+            ForEach(efficiency.byRole) { row in
+                let authorName = HillClimbPresentation.authorDisplayName(row.author)
+                let color = ClimbAuthorStyle.color(for: row.author)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(HillClimbPresentation.efficiencyRoleLabel(row.role, polish: polish))
+                                .font(.caption.bold())
+                                .foregroundStyle(NestraTheme.ink)
+                            Text("\(ClimbAuthorStyle.symbolGlyph(for: row.author)) \(authorName)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(color)
+                        }
+                        Text(
+                            polish
+                                ? "Telemetria: \(row.reported)/\(row.calls) wywołań"
+                                : "Telemetry: \(row.reported)/\(row.calls) calls"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(row.reported < row.calls ? NestraTheme.amber : NestraTheme.muted)
+                    }
+                    Spacer()
+                    Text(
+                        row.hasCompleteCoverage
+                            ? HillClimbPresentation.formatTokenCount(row.tokens, polish: polish)
+                            : (row.tokens.map { "≥ \(HillClimbPresentation.formatTokenCount($0, polish: polish))" }
+                               ?? (polish ? "brak pełnych danych" : "Incomplete"))
+                    )
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundStyle(row.hasCompleteCoverage ? NestraTheme.ink : NestraTheme.amber)
+                }
+                .padding(10)
+                .background(NestraTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-efficiency-roles")
+    }
+
+    private func kpiTile(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+            Text(value)
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

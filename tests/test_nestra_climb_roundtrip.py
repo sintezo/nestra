@@ -56,9 +56,10 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual(terminal["turn"]["status"], "completed", terminal)
             return self.request(base + "/messages")["messages"][-1]
 
-        answer = say("Optymalizuj routing czatu do 40% przez 30 minut", 1)
+        answer = say("Optymalizuj routing czatu do 40% przez 30 minut, zwięzły kontekst", 1)
         card = answer["plan_card"]
         self.assertEqual(card["climb"]["target"], 40)
+        self.assertEqual(card["climb"]["context_policy"], "compact")
         self.assertEqual(card["project_id"], "garden")
         self.assertFalse(card["approved"])
         self.assertEqual(card["execution_gate"], "ready")
@@ -77,6 +78,9 @@ class RoundTrip(unittest.TestCase):
         self.assertTrue(view["verified"])
         self.assertEqual(view["best"], 40)
         self.assertEqual(view["trials"], result["climb"]["trials"])
+        self.assertEqual(view["efficiency"]["policy"], "compact")
+        self.assertEqual(view["efficiency"]["calls"], len(view["calls"]))
+        self.assertIsNone(view["efficiency"]["tokens"])
         self.assertEqual(self.request(f"runs/{key}")["climb"], view)
         self.assertNotIn(str(self.fixture.root), json.dumps(view))
         self.assertEqual(say("Jak idzie optymalizacja?", 2)["climb_control"]["run_key"], key)

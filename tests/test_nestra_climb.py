@@ -466,7 +466,7 @@ if 'exec' in sys.argv:
     assert 'read-only' in sys.argv
     open(sys.argv[sys.argv.index('-o')+1],'w').write(reply)
     print(json.dumps({'type':'item.completed','item':dict(type='command_execution',command='read',aggregated_output='=== earlier summary')}))
-    print(json.dumps({'type':'turn.completed', 'usage':dict(input_tokens=20,output_tokens=11)}))
+    print(json.dumps({'type':'turn.completed', 'usage':dict(input_tokens=20,output_tokens=11,cached_input_tokens=5)}))
 else:
     assert 'plan' in sys.argv and '--sandbox' in sys.argv
     print(json.dumps(dict(event='result',result=dict(status='SUCCESS',response=reply, usage=dict(input_tokens=40,output_tokens=2)))))
@@ -484,6 +484,10 @@ else:
         self.assertEqual([c["transport"] for c in calls[:2]], ["excerpts", "excerpts"])
         for c in calls:
             self.assertEqual(c["tokens"], 31 if c["author"] == "astra" else 42)
+            self.assertEqual(c["input_tokens"] + c["output_tokens"], c["tokens"])
+        summary = result["climb"]["efficiency"]
+        self.assertEqual(summary["tokens"], sum(c["tokens"] for c in calls))
+        self.assertEqual(summary["reported"], len(calls))
         self.assertTrue(result["climb"]["verified"])
 
     def test_outages_preserve_prior_gain_and_verify_only_once(self):
@@ -530,6 +534,21 @@ else:
         self.assertEqual(view["last_failure"], "review_veto")
         self.assertFalse(view["verified"])
         self.assertFalse(any(h for h, _ in self.readings))
+
+    def test_context_modes_and_legacy_approval(self):
+        spec = self.plan["climb"]
+        self.assertEqual(spec["context_policy"], "balanced")
+        spec["context_policy"] = "compact"
+        with self.assertRaises(ValueError):
+            hc.validate(self.plan)
+        del spec["context_policy"]
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        hc.validate(self.plan)
+        sources = {"large.py": "".join(f"def chat_{i}(): return '{'a'*200}'\n" for i in range(500))}
+        sizes = [len(hc._proposal_payload(sources, "chat", mode)[0].encode())
+                 for mode in ("compact", "balanced", "full")]
+        self.assertLess(sizes[0], sizes[1])
+        self.assertLess(sizes[1], sizes[2])
 
     def test_context_is_bounded_deterministic_and_generic(self):
         scope = {"b.py":"def render_pages():\n    return 'żółć'\n", "a.py":"# ą\n"*40000}

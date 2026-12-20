@@ -819,6 +819,256 @@ public enum HillClimbPresentation {
         }
         return points
     }
+
+    // MARK: - 0.28 Efficiency & Context Policy Presentation
+
+    public static func contextPolicyLabel(_ policy: String, polish: Bool) -> String {
+        let key = policy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return switch key {
+        case "full": polish ? "Pełny kontekst" : "Full context"
+        case "balanced": polish ? "Zbalansowana" : "Balanced"
+        case "compact": polish ? "Kompaktowa" : "Compact"
+        case "": polish ? "Domyślna" : "Default"
+        default: key.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    public static func efficiencyRoleLabel(_ role: String, polish: Bool) -> String {
+        let key = role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return switch key {
+        case "author", "propose", "proposal": polish ? "Autor" : "Author"
+        case "reviewer", "review", "critic": polish ? "Recenzent" : "Reviewer"
+        case "final_review", "holdout_review": polish ? "Recenzja końcowa" : "Final review"
+        case "planner", "plan": polish ? "Planowanie" : "Planning"
+        case "coordinator": polish ? "Koordynacja" : "Coordination"
+        case "": polish ? "Rola" : "Role"
+        default: key.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    public static func formatTokenCount(_ tokens: Int?, polish: Bool) -> String {
+        guard let tokens, tokens >= 0 else {
+            return polish ? "brak telemetrii" : "No telemetry"
+        }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = polish ? "\u{00A0}" : ","
+        return formatter.string(from: NSNumber(value: tokens)) ?? String(tokens)
+    }
+
+    public static func formatEfficiencyTotalTokens(_ efficiency: ClimbEfficiency, polish: Bool) -> String {
+        if efficiency.hasCompleteTelemetry, let total = efficiency.tokens {
+            return formatTokenCount(total, polish: polish)
+        }
+        if efficiency.knownTokens > 0 {
+            let known = formatTokenCount(efficiency.knownTokens, polish: polish)
+            return polish ? "≥ \(known) (niepełne)" : "≥ \(known) (partial)"
+        }
+        return polish ? "brak danych" : "No data"
+    }
+
+    public static func formatTokensPerSuccess(_ efficiency: ClimbEfficiency, polish: Bool) -> String {
+        guard efficiency.canReportTokensPerSuccess, let value = efficiency.tokensPerSuccess else {
+            return polish ? "niezweryfikowane" : "Unverified"
+        }
+        return formatTokenCount(Int(value.rounded()), polish: polish)
+    }
+
+    public static func formatCostUsd(_ efficiency: ClimbEfficiency, polish: Bool) -> String {
+        guard efficiency.canReportCostUsd, let usd = efficiency.costUsd else {
+            return polish ? "niezweryfikowane" : "Unverified"
+        }
+        let raw = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), usd)
+        return polish ? "$\(raw.replacingOccurrences(of: ".", with: ","))" : "$\(raw)"
+    }
+
+    public static func efficiencyCoverageNotice(
+        for efficiency: ClimbEfficiency,
+        calls: [ClimbCallRecord],
+        polish: Bool
+    ) -> String {
+        let failedCalls = calls.filter { $0.failure != nil }.count
+        if !efficiency.hasCompleteTelemetry {
+            return polish
+                ? "Niepełna telemetria (\(efficiency.reported) z \(efficiency.calls) wywołań) — oszczędności nie są ogłaszane."
+                : "Incomplete telemetry (\(efficiency.reported) of \(efficiency.calls) calls) — no savings claimed."
+        }
+        if efficiency.verifiedSuccesses == 0 {
+            return polish
+                ? "Brak zweryfikowanych sukcesów — oszczędności nie są ogłaszane."
+                : "No verified successes — no savings claimed."
+        }
+        if failedCalls > 0 {
+            return polish
+                ? "Zarejestrowano \(failedCalls) awarii wywołań — bez deklaracji oszczędności."
+                : "\(failedCalls) call failures recorded — shown without savings claims."
+        }
+        return polish
+            ? "Pełna telemetria w tej misji. Potwierdzenie oszczędności wymaga osobnego porównania 300 zadań w CLI."
+            : "Complete mission telemetry. Confirmed savings require the separate 300-task paired CLI evaluation."
+    }
+
+    public static func efficiencyNonRankingFootnote(polish: Bool) -> String {
+        polish
+            ? "Zestawienie według roli nie tworzy rankingu agentów wykonujących różne zadania."
+            : "Role breakdown does not rank agents performing different tasks."
+    }
+
+    /// Builds a 2D Quality vs Token Cost scatter series separating missing tokens (`tokens == nil`)
+    /// and missing scores (`score == nil`) into dedicated bands so neither is ever plotted as `0`.
+    public static func buildEfficiencyChartSeries(for snapshot: ClimbSnapshot) -> ClimbEfficiencyChartSeries? {
+        guard let efficiency = snapshot.efficiency, !efficiency.points.isEmpty else { return nil }
+        let points = efficiency.points
+
+        var tokenMin = Double.greatestFiniteMagnitude
+        var tokenMax = -Double.greatestFiniteMagnitude
+        var hasNumericTokens = false
+        var hasMissingTokens = false
+
+        var scoreMin = snapshot.objective.target
+        var scoreMax = snapshot.objective.target
+        if let baseline = snapshot.baseline, baseline.isFinite {
+            scoreMin = min(scoreMin, baseline)
+            scoreMax = max(scoreMax, baseline)
+        }
+        var hasMissingScores = false
+
+        for pt in points {
+            if let tok = pt.tokens {
+                let d = Double(tok)
+                hasNumericTokens = true
+                if d < tokenMin { tokenMin = d }
+                if d > tokenMax { tokenMax = d }
+            } else {
+                hasMissingTokens = true
+            }
+            if let score = pt.score, score.isFinite {
+                if score < scoreMin { scoreMin = score }
+                if score > scoreMax { scoreMax = score }
+            } else {
+                hasMissingScores = true
+            }
+        }
+
+        if !hasNumericTokens {
+            tokenMin = 1000
+            tokenMax = 2000
+        }
+        let tokenSpan = max(tokenMax - tokenMin, max(tokenMax * 0.2, 500.0))
+        let tokenPad = tokenSpan * 0.14
+        let validXMin = max(0, tokenMin - tokenPad)
+        let validXMax = tokenMax + tokenPad
+
+        let missingTokenSeparatorX: Double? = hasMissingTokens ? validXMin - tokenSpan * 0.08 : nil
+        let missingTokenBandX: Double? = hasMissingTokens ? validXMin - tokenSpan * 0.28 : nil
+        let xMin = hasMissingTokens ? validXMin - tokenSpan * 0.48 : validXMin
+        let xMax = validXMax
+
+        let scoreSpan = max(abs(scoreMax - scoreMin), max(abs(snapshot.objective.minDelta) * 2, 1.0))
+        let scorePad = scoreSpan * 0.14
+        let validYMin = scoreMin - scorePad
+        let validYMax = scoreMax + scorePad
+
+        let minimize = snapshot.objective.direction == .min
+        let edge = minimize ? validYMax : validYMin
+        let step = minimize ? scoreSpan : -scoreSpan
+        let missingScoreSeparatorY: Double? = hasMissingScores ? edge + step * 0.06 : nil
+        let missingScoreBandY: Double? = hasMissingScores ? edge + step * 0.27 : nil
+        let yMin = hasMissingScores && !minimize ? edge + step * 0.48 : validYMin
+        let yMax = hasMissingScores && minimize ? edge + step * 0.48 : validYMax
+
+        var plotted: [ClimbEfficiencyPlottedPoint] = []
+        plotted.reserveCapacity(points.count)
+        for pt in points {
+            let isMissingTok = pt.tokens == nil
+            let isMissingScore = pt.score == nil
+            let plottedX = pt.tokens.map(Double.init) ?? missingTokenBandX ?? validXMin
+            let plottedY = pt.score ?? missingScoreBandY ?? validYMin
+            plotted.append(
+                ClimbEfficiencyPlottedPoint(
+                    point: pt,
+                    plottedX: plottedX,
+                    plottedY: plottedY,
+                    isMissingTokens: isMissingTok,
+                    isMissingScore: isMissingScore
+                )
+            )
+        }
+
+        return ClimbEfficiencyChartSeries(
+            points: plotted,
+            xMin: xMin,
+            xMax: xMax,
+            yMin: yMin,
+            yMax: yMax,
+            missingTokenBandX: missingTokenBandX,
+            missingTokenSeparatorX: missingTokenSeparatorX,
+            missingScoreBandY: missingScoreBandY,
+            missingScoreSeparatorY: missingScoreSeparatorY,
+            hasMissingTokens: hasMissingTokens,
+            hasMissingScores: hasMissingScores
+        )
+    }
+}
+
+public struct ClimbEfficiencyPlottedPoint: Identifiable, Hashable, Sendable {
+    public var id: Int { point.trial }
+    public let point: ClimbEfficiencyPoint
+    public let plottedX: Double
+    public let plottedY: Double
+    public let isMissingTokens: Bool
+    public let isMissingScore: Bool
+
+    public init(
+        point: ClimbEfficiencyPoint,
+        plottedX: Double,
+        plottedY: Double,
+        isMissingTokens: Bool,
+        isMissingScore: Bool
+    ) {
+        self.point = point
+        self.plottedX = plottedX
+        self.plottedY = plottedY
+        self.isMissingTokens = isMissingTokens
+        self.isMissingScore = isMissingScore
+    }
+}
+
+public struct ClimbEfficiencyChartSeries: Equatable, Sendable {
+    public let points: [ClimbEfficiencyPlottedPoint]
+    public let xMin: Double
+    public let xMax: Double
+    public let yMin: Double
+    public let yMax: Double
+    public let missingTokenBandX: Double?
+    public let missingTokenSeparatorX: Double?
+    public let missingScoreBandY: Double?
+    public let missingScoreSeparatorY: Double?
+    public let hasMissingTokens: Bool
+    public let hasMissingScores: Bool
+
+    public func isNumericTokenTick(_ x: Double) -> Bool {
+        guard let separator = missingTokenSeparatorX else { return true }
+        return x > separator
+    }
+
+    public func isNumericScoreTick(_ y: Double) -> Bool {
+        guard let separator = missingScoreSeparatorY, let band = missingScoreBandY else { return true }
+        return band < separator ? y > separator : y < separator
+    }
+
+    public func nearestTrial(toX xVal: Double, yVal: Double) -> Int? {
+        guard !points.isEmpty else { return nil }
+        let xRange = max(1.0, xMax - xMin)
+        let yRange = max(1.0, yMax - yMin)
+        return points.min { lhs, rhs in
+            let ldx = (lhs.plottedX - xVal) / xRange
+            let ldy = (lhs.plottedY - yVal) / yRange
+            let rdx = (rhs.plottedX - xVal) / xRange
+            let rdy = (rhs.plottedY - yVal) / yRange
+            return (ldx * ldx + ldy * ldy) < (rdx * rdx + rdy * rdy)
+        }?.point.trial
+    }
 }
 
 public struct ClimbPerformancePhaseItem: Identifiable, Hashable, Sendable {

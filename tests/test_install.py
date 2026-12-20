@@ -42,6 +42,7 @@ class TestInstaller(unittest.TestCase):
             exe = home / ".local/bin/nestra"
             plan = home / "demo.json"
             for args in [
+                ["efficiency", "climb", "--help"],
                 ["app-perf", "compare", "--help"],
                 ["climb-plan", "--repo", str(REPO_ROOT), "--profile", "routing", "--goal",
                  "Improve chat routing", "--authors", "neon,astra", "--out", str(plan)],

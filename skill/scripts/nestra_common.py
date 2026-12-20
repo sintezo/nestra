@@ -563,7 +563,7 @@ def stop_child(pgid: int, grace_seconds: float = 0.15) -> None:
         os.killpg(pgid, signal.SIGKILL)
 
 
-def _terminal_usage(data, label):
+def _terminal_accounting(data, label):
     if label == "Astra" and data.get("type") == "turn.completed":
         usage = _dict(data.get("usage"))
     elif label == "Neon" and data.get("event") == "result":
@@ -571,7 +571,22 @@ def _terminal_usage(data, label):
     else:
         return None
     counts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
-    return sum(counts) if all(type(n) is int and 0 <= n < 10**12 for n in counts) else None
+    if not all(type(n) is int and 0 <= n < 10**12 for n in counts):
+        return None
+    info = dict(input_tokens=counts[0], output_tokens=counts[1])
+    for key, alias in (("cached_tokens", "cached_input_tokens"), ("reasoning_tokens", "thinking_tokens")):
+        n = usage.get(key, usage.get(alias))
+        if type(n) is int and 0 <= n < 10**12:
+            info[key] = n
+    cost = usage.get("cost_usd")
+    if type(cost) in (int, float) and 0 <= cost < 10**9:
+        info["cost_usd"] = cost
+    return info
+
+
+def _terminal_usage(data, label):
+    info = _terminal_accounting(data, label)
+    return info["input_tokens"] + info["output_tokens"] if info else None
 
 
 def _confirmation_denied(data):
@@ -652,8 +667,10 @@ def stream_partner(
                 print(f"[{label}] {summary if event.structured else 'log: ' + summary}", flush=True)
             if data:
                 if getattr(args, "lens", None) == "hill-climb":
-                    tokens = _terminal_usage(data, label)
-                    if tokens is not None and os.environ.get("NESTRA_RUNTIME_RELAY"):
+                    info = _terminal_accounting(data, label)
+                    if info is not None and os.environ.get("NESTRA_RUNTIME_RELAY"):
+                        tokens = info["input_tokens"] + info["output_tokens"]
+                        print(f"[{label}] accounting={json.dumps(info)}", flush=True)
                         print(f"[{label}] usage_tokens={tokens}", flush=True)
                     if label == "Neon" and _confirmation_denied(data):
                         print("[Neon] confirmation_denied", flush=True)
