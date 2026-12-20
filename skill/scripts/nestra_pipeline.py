@@ -199,7 +199,9 @@ def _project(state):
         phase = "verified"
     next_action = {"waiting": "answer_question", "completed": "local_result", "ready": "start", "interrupted": "resume",
                    "expired": "renew_budget", "blocked": "inspect_evidence"}.get(status, "monitor")
-    if view and view["status"] == "COMPLETED" and not verified:
+    if view and view.get("reason") == "owner_changed":
+        next_action = "owner_changed"
+    elif view and view["status"] == "COMPLETED" and not verified:
         next_action = "target_unconfirmed"
     passed = {cid for m in plan["milestones"] if m["id"] in st["done_milestones"] for cid in m["covers"]}
     action = _activity(state)
@@ -245,6 +247,7 @@ def main(argv=None):
     new = sub.add_parser("plan", help="Combine an existing plan with optional measured search and delivery")
     for option in ("repo","plan","optimize","grant","out"):
         new.add_argument("--"+option, type=Path, required=option not in ("optimize","grant"))
+    new.add_argument("--require-device",choices=("app_start","app_chat","app_chart","app_latency"))
     new.add_argument("--run-id",required=True)
     new.add_argument("--wall-s",type=int,required=True)
     new.add_argument("--reserve-s",type=int,required=True)
@@ -262,7 +265,7 @@ def main(argv=None):
             plan = delivery.draft(args.repo,args.run_id,_read(args.plan),
                                   optimize=_read(args.optimize) if args.optimize else None,
                                   grant=_read(args.grant) if args.grant else None,
-                                  wall_s=args.wall_s, reserve_s=args.reserve_s)
+                                  wall_s=args.wall_s, reserve_s=args.reserve_s, require_device=args.require_device)
             with args.out.open("x", encoding="utf-8") as file:
                 json.dump(plan,file,ensure_ascii=False,indent=2)
             data = dict(contract=plan, sha256=nr._canonical_hash(plan))

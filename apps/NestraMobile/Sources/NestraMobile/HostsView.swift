@@ -46,6 +46,32 @@ private struct HostsView: View {
                     .buttonStyle(NestraPrimaryButtonStyle())
                     Button("Enter code manually") { pairing = .manual }
                         .frame(minHeight: 44)
+                    NavigationLink {
+                        PerformanceExportView(polish: SharedFoldersPresentation.preferPolish(threadLanguage: nil))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "waveform.path.ecg")
+                                .foregroundStyle(NestraTheme.cyan)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Offline Performance Export")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(NestraTheme.ink)
+                                Text("Export physical Release JSONL observations for nestra_app_perf.py")
+                                    .font(.footnote)
+                                    .foregroundStyle(NestraTheme.muted)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(NestraTheme.muted)
+                                .accessibilityHidden(true)
+                        }
+                        .nestraCard()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("hosts-perf-export-button")
                     Label("Pairing stays in Keychain. Approvals require Face ID or Touch ID. Notifications hide project details.",
                           systemImage: "lock.shield")
                         .font(.footnote)

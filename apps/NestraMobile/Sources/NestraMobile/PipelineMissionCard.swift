@@ -14,6 +14,7 @@ struct PipelineMissionCard: View {
     let onOpenActivity: () -> Void
     let onOpenDiff: () -> Void
     let onResolveDecision: (() -> Void)?
+    let onOpenPerfExport: (() -> Void)?
 
     private var verdict: PipelineVerdictPresentation {
         PipelinePresentation.verdict(for: pipeline, polish: polish)
@@ -52,6 +53,15 @@ struct PipelineMissionCard: View {
                 criteriaSection
             }
             if !pipeline.deliveryItems.isEmpty { deliverySection }
+            if let deviceVerified = pipeline.deviceVerified {
+                deviceEvidenceSection(verified: deviceVerified)
+            }
+            if let queue = pipeline.queue {
+                queueSection(queue)
+            }
+            if let learning = pipeline.learning {
+                learningSection(learning)
+            }
             if pipeline.phase != "observe" { budgetAndTelemetrySection }
             if let activity = pipeline.activity {
                 t3ActivitySection(activity)
@@ -341,6 +351,127 @@ struct PipelineMissionCard: View {
         .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pipeline-delivery-section")
+    }
+
+    // MARK: - v0.31 Device Evidence, Queue & Policy Learning
+
+    private func deviceEvidenceSection(verified: Bool) -> some View {
+        let tint: Color = verified ? NestraTheme.emerald : NestraTheme.amber
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: verified ? "iphone.badge.checkmark" : "iphone.slash")
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                Text(PipelinePresentation.deviceEvidenceLabel(verified: verified, polish: polish))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer(minLength: 4)
+            }
+            Text(PipelinePresentation.deviceEvidenceDetail(verified: verified, polish: polish))
+                .font(.caption)
+                .foregroundStyle(NestraTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if let onOpenPerfExport {
+                Button(action: onOpenPerfExport) {
+                    Label(
+                        polish ? "Eksport pomiarów (offline)" : "Offline Performance Export",
+                        systemImage: "square.and.arrow.up"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.cyan)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 36, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pipeline-open-perf-export-button")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pipeline-device-evidence")
+    }
+
+    private func queueSection(_ queue: PipelineQueueSummary) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(polish ? "Kolejka zadań" : "Bounded queue", systemImage: "list.number")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NestraTheme.muted)
+            HStack(spacing: 8) {
+                queueMetricPill(
+                    title: polish ? "Oczekuje" : "Waiting",
+                    value: queue.waiting,
+                    tint: NestraTheme.cyan
+                )
+                queueMetricPill(
+                    title: polish ? "Zablokowane" : "Blocked",
+                    value: queue.blocked,
+                    tint: queue.blocked > 0 ? NestraTheme.rose : NestraTheme.muted
+                )
+                queueMetricPill(
+                    title: polish ? "Ukończone" : "Completed",
+                    value: queue.completed,
+                    tint: queue.completed > 0 ? NestraTheme.emerald : NestraTheme.muted
+                )
+            }
+            if queue.hasIndependentProgressAlongsideBlocked {
+                Text(PipelinePresentation.queueIndependenceNotice(polish: polish))
+                    .font(.caption2)
+                    .foregroundStyle(NestraTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pipeline-queue-section")
+    }
+
+    private func queueMetricPill(title: String, value: Int, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+            Text("\(value)")
+                .font(.headline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func learningSection(_ learning: PipelineLearningSummary) -> some View {
+        let tint: Color = learning.isProposalEligible ? NestraTheme.emerald : NestraTheme.muted
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(polish ? "Uczenie polityki" : "Policy learning", systemImage: "brain")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted)
+                Spacer()
+                Text(PipelinePresentation.learningBadge(learning, polish: polish))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(tint.opacity(0.12), in: Capsule())
+            }
+            ProgressView(value: learning.progressFraction)
+                .tint(learning.isProposalEligible ? NestraTheme.emerald : NestraTheme.cyan)
+            Text(PipelinePresentation.learningDetail(learning, polish: polish))
+                .font(.caption2)
+                .foregroundStyle(NestraTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pipeline-learning-section")
     }
 
     // MARK: - Budget & Token Coverage

@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.30.0"
+VERSION = "0.31.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -2620,6 +2620,9 @@ function pipelineSummary(p) {
     <strong>${p.verified ? "Goal verified" : esc(p.phase.toUpperCase())+" · "+esc(name)}</strong>
     ${signal ? `<p>T3 · ${esc(signal.actor)} · ${esc(signal.connected ? signal.phase : "Connection lost")} · ${esc(new Date(signal.updated_at).toLocaleTimeString())}</p>` : ""}
     ${p.wall_s ? `<p>${Math.ceil(p.elapsed_s)} / ${Math.ceil(p.wall_s)} s · ${measured} · Usage reported for ${intVal(p.reported)} of ${intVal(p.calls)} calls</p>` : ""}
+    ${p.queue ? `<p>Queue · ${intVal(p.queue.completed)} completed · ${intVal(p.queue.waiting)} waiting · ${intVal(p.queue.blocked)} blocked</p>` : ""}
+    ${p.learning ? `<p>Learning · ${intVal(p.learning.tasks)} ${intVal(p.learning.tasks) === 1 ? "task" : "tasks"} · ${p.learning.eligible === true ? "Ready for owner review" : "Policy unchanged"}</p>` : ""}
+    ${typeof p.device_verified === "boolean" ? `<p>Physical device · ${p.device_verified ? "Verified" : "Evidence required"}</p>` : ""}
     ${(p.delivery||[]).map(d=>`<p>${esc(d.action)} · ${esc(d.status)} ${/^https:\/\/(github\.com|appstoreconnect\.apple\.com)\//.test(d.url||"")?`<a href="${esc(d.url)}" rel="noopener noreferrer" target="_blank">Evidence</a>`:""}</p>`).join("")}
     ${(p.criteria||[]).map(c=>`<p>${c.passed?"✓":"○"} ${esc(c.name)}</p>`).join("")}
   </div>`;
@@ -7157,6 +7160,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--runs-root", default="", help="Runs root for staged observation import (default: ~/.nestra/runs).")
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    sub.add_parser("queue", add_help=False, help="Manage approved delivery queues and evidence.")
     sub.add_parser("pipeline", add_help=False, help="Track a mission or observe a T3 thread.")
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
     sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
@@ -7176,6 +7180,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "queue":
+        import nestra_queue
+        return nestra_queue.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "pipeline":
         return pipeline.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "efficiency":

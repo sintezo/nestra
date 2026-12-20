@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+import nestra_queue as queue
 import nestra_run as nr
 import nestra_climb as hc
 from nestra_pipeline import _account, _lock, _project, _read, _require
@@ -19,7 +20,7 @@ def _grant(data):
     return nestra_ship.validate_grant(data)
 
 
-def draft(repo, run_id, plan, *, optimize=None, grant=None, wall_s, reserve_s):
+def draft(repo, run_id, plan, *, optimize=None, grant=None, wall_s, reserve_s, require_device=None):
     repo = repo.expanduser().resolve()
     _require(nr._RUN_ID_RE.fullmatch(run_id) and run_id not in {".", ".."}, "invalid_id")
     plan = nr.normalize_and_validate_plan(plan)
@@ -41,7 +42,9 @@ def draft(repo, run_id, plan, *, optimize=None, grant=None, wall_s, reserve_s):
     _require(type(wall_s) is int and type(reserve_s) is int and 0 < reserve_s < wall_s, "invalid_reserve")
     if (optimize or plan).get("climb"):
         _require((optimize or plan)["climb"]["reserve_s"] < wall_s-reserve_s, "insufficient_search_budget")
-    return dict(schema_version=VERSION, pipeline_id=run_id, goal=plan["goal"], project=identity,
+    _require(require_device in (None, "app_start", "app_chat", "app_chart", "app_latency"), "device_scenario")
+    requirements = {"required_device_scenario": require_device} if require_device else {}
+    return dict(**requirements, schema_version=VERSION, pipeline_id=run_id, goal=plan["goal"], project=identity,
                 repo=str(repo), base_sha=base, plan=plan, optimize=optimize, grant=_grant(grant or {}),
                 wall_s=wall_s, reserve_s=reserve_s)
 
@@ -64,6 +67,7 @@ def approve(contract, digest, state):
     _require(nr._canonical_hash(contract) == digest, "contract_changed")
     repo = Path(contract["repo"])
     expected = draft(repo, contract["pipeline_id"], contract["plan"], optimize=contract["optimize"],
+                     require_device=contract.get("required_device_scenario"),
                      grant=contract["grant"], wall_s=contract["wall_s"], reserve_s=contract["reserve_s"])
     _require(nr._canonical_hash(expected) == digest, "contract_stale")
     nr._reject_symlink(state)
@@ -132,6 +136,9 @@ def snapshot(state):
                                  or receipt.get("grant") != c["grant"]
                                  or [x["action"] for x in card["delivery"] if x.get("status") == "completed"] != c["grant"]["actions"]):
             card.update(verified=False, status="blocked", next_action="inspect_evidence")
+    card.update(queue.extras(state))
+    if c.get("required_device_scenario") and card["verified"] and not card.get("device_verified"):
+        card.update(verified=False, status="blocked", next_action="import_device_evidence")
     return card
 
 
@@ -202,7 +209,7 @@ def _integrated_checks(c, head, deadline):
         _require(result["ok"] and result["total_checks"] > 0, "integrated_check_failed")
 
 
-def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_hooks=None):
+def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_hooks=None, queue_guard=None):
     """Advance to the next external wait, owner decision, or terminal proof. Hooks are for offline fixtures."""
     state = Path(state)
     with _lock(state):
@@ -219,11 +226,16 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
                 end = min(end, nr._parse_deadline_utc(plan["limits"]["deadline_utc"]))
         if deadline is not None:
             end = min(end, deadline)
+        scenario = c.get("required_device_scenario")
         def guard():
+            if queue_guard is not None:
+                queue_guard()
             _require(time.time() < end, "deadline")
             _require(_load(state)[0] == c, "contract_changed")
             _check_owner(c)
         def stopped(directory):
+            # A paused worker can return normally after losing its original authority.
+            _check_owner(c)
             outcome = _project(directory)[0]
             status = outcome["status"] if outcome["status"] in ("waiting","interrupted","expired") else "blocked"
             _event(state, "optimize" if directory != state or "climb" in c["plan"] else "build", status,
@@ -248,22 +260,33 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
                 _integrated_checks(c, head, end)
                 guard()
                 _event(state, "verify", "running", "check_delivery", candidate=head)
+            def evidence_ready():
+                return not scenario or queue.device_verified(state, head, scenario)
+            if not evidence_ready():
+                if rows[-1]["next_action"] != "import_device_evidence" or rows[-1].get("candidate") != head:
+                    _event(state, "verify", "waiting", "import_device_evidence", candidate=head)
+                return snapshot(state)
             if c["grant"]:
                 import nestra_ship
                 deadline_hit = False
+                owner_lost = False
                 def before_write():
-                    nonlocal deadline_hit
+                    nonlocal deadline_hit, owner_lost
                     try:
                         guard()
                     except ValueError as exc:
+                        if str(exc) == "owner_changed":
+                            owner_lost = True
                         if str(exc) == "deadline":
                             deadline_hit = True
                             raise TimeoutError("deadline") from exc
                         raise
+                    _require(evidence_ready(), "device_evidence_changed")
                     target, approved = (child, second) if c["optimize"] else (state, app)
                     _require(_verified_head(target, approved) == head, "candidate_changed")
                 result = nestra_ship.advance(state, Path(c["repo"]), head, c["grant"],
                                              recheck=before_write, adapter=adapter)
+                _require(not owner_lost, "owner_changed")
                 _require(not deadline_hit and time.time() < end, "deadline")
                 if result["status"] != "completed":
                     # Adapter diagnostics stay in the local ledger. Remote cards receive only a safe action.
@@ -271,6 +294,7 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
                     _event(state,"ship",result["status"],"check_" + pending,candidate=head)
                     return snapshot(state)
             guard()
+            _require(evidence_ready(), "device_evidence_changed")
             _event(state,"learn","completed","delivery_confirmed" if c["grant"] else "local_result",candidate=head)
         except ValueError as err:
             reason = str(err)

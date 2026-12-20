@@ -1,5 +1,9 @@
 # Nestra Mobile for iPhone and iPad
 
+## Queues and evidence in 0.31.0 (34)
+
+[Queue approved missions on the Mac](../../docs/queue.md) with dependencies and a shared deadline. Open Work on iPhone to check progress and see which missions need evidence. Use the offline export on a physical iPhone running a Release build to collect observations. Simulation data cannot certify a release. A policy change still requires measured reliability, paired evaluation and an explicit owner decision.
+
 ## Verified delivery in 0.30.0 (33)
 
 [Review one mission on Mac](../../docs/pipeline.md#composed-missions-in-030) to combine a build with optional optimization and final checks. The default result is a local branch. Authorize GitHub and internal TestFlight steps individually on the Mac. The phone shows progress, pending steps and delivery evidence. Internal distribution requires a trusted builder and confirmation from Apple.

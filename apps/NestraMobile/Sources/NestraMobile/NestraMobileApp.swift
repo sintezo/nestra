@@ -162,6 +162,7 @@ struct NestraMobileApp: App {
     init() {
         #if DEBUG && targetEnvironment(simulator)
         if qa != nil || CommandLine.arguments.contains("--qa-unpaired") {
+            AppPerformanceMonitor.shared.configureRuntimeEnvironment(.current(isSyntheticSession: true))
             preview = nil
             // Synthetic biometric approval is compiled out of Release/device builds and restricted
             // to explicit loopback XCUITest journeys that opt in with `--qa-journey --qa-mock-biometrics`.
@@ -181,6 +182,7 @@ struct NestraMobileApp: App {
         }
         #endif
         let demo = DemoPreviewState(process: .processInfo)
+        AppPerformanceMonitor.shared.configureRuntimeEnvironment(.current(isSyntheticSession: demo != nil))
         preview = demo
         _coordinator = State(initialValue: demo?.coordinator ?? NestraCoordinator())
         guard demo == nil else { return }
@@ -254,16 +256,10 @@ struct NestraMobileApp: App {
                 if !didRecordColdStart {
                     didRecordColdStart = true
                     let elapsedMs = AppPerformanceMonitor.milliseconds(from: launchStartedAt.duration(to: ContinuousClock.now))
-                    #if targetEnvironment(simulator)
-                    let source = "simulator"
-                    #else
-                    let source = "device"
-                    #endif
                     AppPerformanceMonitor.shared.record(
                         PerformanceSample(totalMs: elapsedMs, phasesMs: ["startup": elapsedMs]),
                         for: .appStart
                     )
-                    _ = source
                 }
                 await Task.yield()
                 BackgroundRefreshManager.scheduleNext()

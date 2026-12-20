@@ -430,4 +430,60 @@ final class PipelineTests: XCTestCase {
         XCTAssertFalse(decision.requiresMacAuthority)
         XCTAssertEqual(decision.detail, question.prompt)
     }
+
+    // MARK: - v0.31 Queue, Learning & Device Evidence
+
+    func testQueueLearningAndDeviceEvidenceDecodingAndThresholds() throws {
+        let json = #"""
+        {
+          "pipeline_id": "pipe-031",
+          "goal": "Praca ciągła w granicach budżetu i kolejki",
+          "phase": "learn",
+          "status": "RUNNING",
+          "verified": false,
+          "next_action": "Zbierz 100 par fizycznych pomiarów Release",
+          "elapsed_s": 1200,
+          "wall_s": 3600,
+          "calls": 14,
+          "reported": 14,
+          "tokens": 48200,
+          "criteria": [
+            {"name": "Niezależny postęp kolejki", "passed": true}
+          ],
+          "queue": {"waiting": 3, "blocked": 1, "completed": 4},
+          "learning": {"tasks": 240, "eligible": true},
+          "device_verified": false
+        }
+        """#
+        let snapshot = try JSONDecoder().decode(PipelineSnapshot.self, from: Data(json.utf8))
+        let queue = try XCTUnwrap(snapshot.queue)
+        XCTAssertEqual(queue.waiting, 3)
+        XCTAssertEqual(queue.blocked, 1)
+        XCTAssertEqual(queue.completed, 4)
+        XCTAssertEqual(queue.total, 8)
+        XCTAssertTrue(queue.hasIndependentProgressAlongsideBlocked)
+
+        let learning = try XCTUnwrap(snapshot.learning)
+        XCTAssertEqual(learning.tasks, 240)
+        XCTAssertTrue(learning.eligible)
+        // Below 300 matched tasks -> proposal eligibility gate must stay false!
+        XCTAssertFalse(learning.meetsMinimumMatchedTasks)
+        XCTAssertFalse(learning.isProposalEligible)
+        XCTAssertTrue(PipelinePresentation.learningDetail(learning, polish: true).contains("240 z 300"))
+        XCTAssertTrue(PipelinePresentation.learningDetail(learning, polish: false).contains("240 of 300"))
+
+        XCTAssertEqual(snapshot.deviceVerified, false)
+        XCTAssertTrue(PipelinePresentation.deviceEvidenceLabel(verified: false, polish: true).contains("Niezweryfikowane"))
+        XCTAssertTrue(PipelinePresentation.deviceEvidenceLabel(verified: true, polish: false).contains("Verified on physical iPhone"))
+
+        let eligibleLearning = PipelineLearningSummary(tasks: 320, eligible: true)
+        XCTAssertTrue(eligibleLearning.isProposalEligible)
+        XCTAssertTrue(PipelinePresentation.learningDetail(eligibleLearning, polish: false).contains("explicit owner approval"))
+
+        // Round-trip encode/decode preserves v0.31 fields.
+        let roundTripped = try JSONDecoder().decode(PipelineSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(roundTripped.queue, queue)
+        XCTAssertEqual(roundTripped.learning, learning)
+        XCTAssertEqual(roundTripped.deviceVerified, false)
+    }
 }

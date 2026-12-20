@@ -165,6 +165,62 @@ public struct PipelineDeliveryItem: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct PipelineQueueSummary: Codable, Hashable, Sendable {
+    public let waiting: Int
+    public let blocked: Int
+    public let completed: Int
+
+    public init(waiting: Int, blocked: Int, completed: Int) {
+        self.waiting = max(0, waiting)
+        self.blocked = max(0, blocked)
+        self.completed = max(0, completed)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        waiting = max(0, try c.decodeIfPresent(Int.self, forKey: .waiting) ?? 0)
+        blocked = max(0, try c.decodeIfPresent(Int.self, forKey: .blocked) ?? 0)
+        completed = max(0, try c.decodeIfPresent(Int.self, forKey: .completed) ?? 0)
+    }
+
+    public var total: Int { waiting + blocked + completed }
+
+    public var hasIndependentProgressAlongsideBlocked: Bool {
+        blocked > 0 && (waiting > 0 || completed > 0)
+    }
+}
+
+public struct PipelineLearningSummary: Codable, Hashable, Sendable {
+    public static let minimumMatchedTasks = 300
+
+    public let tasks: Int
+    public let eligible: Bool
+
+    public init(tasks: Int, eligible: Bool) {
+        self.tasks = max(0, tasks)
+        self.eligible = eligible
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = max(0, try c.decodeIfPresent(Int.self, forKey: .tasks) ?? 0)
+        eligible = try c.decodeIfPresent(Bool.self, forKey: .eligible) ?? false
+    }
+
+    public var meetsMinimumMatchedTasks: Bool {
+        tasks >= Self.minimumMatchedTasks
+    }
+
+    /// Proposal eligibility requires both host eligibility flag and >= 300 matched tasks.
+    public var isProposalEligible: Bool {
+        eligible && meetsMinimumMatchedTasks
+    }
+
+    public var progressFraction: Double {
+        min(1.0, max(0.0, Double(tasks) / Double(Self.minimumMatchedTasks)))
+    }
+}
+
 public struct PipelineSnapshot: Codable, Hashable, Sendable {
     public let pipelineId: String
     public let goal: String
@@ -181,6 +237,9 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
     public let activity: PipelineActivity?
     public let managed: Bool
     public let delivery: [PipelineDeliveryItem]?
+    public let queue: PipelineQueueSummary?
+    public let learning: PipelineLearningSummary?
+    public let deviceVerified: Bool?
 
     enum CodingKeys: String, CodingKey {
         case managed
@@ -189,7 +248,8 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         case nextAction = "next_action"
         case elapsedS = "elapsed_s"
         case wallS = "wall_s"
-        case calls, reported, tokens, criteria, activity, delivery
+        case calls, reported, tokens, criteria, activity, delivery, queue, learning
+        case deviceVerified = "device_verified"
     }
 
     public init(
@@ -206,7 +266,10 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         tokens: Int?,
         criteria: [PipelineCriterion] = [],
         activity: PipelineActivity? = nil,
-        delivery: [PipelineDeliveryItem]? = nil
+        delivery: [PipelineDeliveryItem]? = nil,
+        queue: PipelineQueueSummary? = nil,
+        learning: PipelineLearningSummary? = nil,
+        deviceVerified: Bool? = nil
     ) {
         self.pipelineId = pipelineId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -223,6 +286,9 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         self.activity = activity
         self.managed = false
         self.delivery = delivery
+        self.queue = queue
+        self.learning = learning
+        self.deviceVerified = deviceVerified
     }
 
     public init(from decoder: Decoder) throws {
@@ -242,6 +308,9 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         activity = try? c.decodeIfPresent(PipelineActivity.self, forKey: .activity)
         managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
         delivery = try? c.decodeIfPresent([PipelineDeliveryItem].self, forKey: .delivery)
+        queue = try? c.decodeIfPresent(PipelineQueueSummary.self, forKey: .queue)
+        learning = try? c.decodeIfPresent(PipelineLearningSummary.self, forKey: .learning)
+        deviceVerified = try? c.decodeIfPresent(Bool.self, forKey: .deviceVerified)
     }
 
     public var normalizedPhase: String {

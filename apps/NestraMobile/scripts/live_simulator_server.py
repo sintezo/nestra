@@ -1235,6 +1235,9 @@ class _AutonomousDeliveryJourneyFixture:
                     "url": "javascript:alert(1)",
                 },
             ],
+            "queue": {"waiting": 2, "blocked": 1, "completed": 3},
+            "learning": {"tasks": 240, "eligible": False},
+            "device_verified": False,
         }
 
     def _summary(self, node_id: str, now: str) -> dict:
