@@ -86,13 +86,15 @@ def _prior_misses(states, spec, families=None):
         entries, torn = nr._read_journal(state / "journal.jsonl")
         view = _fold(approval, entries)[0]
         _require(not torn and view["status"] in END and view["reason"] != "paused", "unfinished_prior_run")
+        experiments = view.get("strategy", {}).get("experiments", [])
+        corrected = {x["trial"] for x in experiments if x.get("repaired_by")}
         if families is not None:
-            for x in view.get("strategy", {}).get("experiments", []):
-                if x["result"] in ("no_effect", "repeated_effect", "rejected"):
+            for x in experiments:
+                if x["trial"] not in corrected and x["result"] in ("no_effect", "repeated_effect", "rejected"):
                     families[x["family"]] = families.get(x["family"], 0) + 1
-        for _, strategy, signal in search.observations(view, HYPOTHESES):
-            if signal:
-                counts[strategy, signal] += 1
+        for trial, method, signal in search.observations(view, HYPOTHESES):
+            if signal and trial["trial"] not in corrected:
+                counts[method, signal] += 1
     return [dict(strategy=k, signal=r, count=count) for (k, r), count in sorted(counts.items())]
 
 
@@ -474,7 +476,8 @@ def _fold(approval, entries):
         if spec["search_policy"] == strategy.POLICY:
             view["objective"]["study_seconds"] = spec["study_seconds"]
             view["strategy"] = strategy.project(entries, trials)
-            if any(c["stage"] == "study" and c["failure"] for c in calls):
+            if view["strategy"]["incomplete_diagnostics"] or any(
+                    c["stage"] == "study" and c["failure"] for c in calls):
                 view["degraded"] = True
         if spec.get("research_refs"):
             view["objective"]["research_refs"] = spec["research_refs"]
@@ -781,7 +784,8 @@ def _author_payload(sources, goal, spec, trial, *, research=()):
         # Include the live decision boundary alongside alternatives. Lexical
         # relevance alone can omit the dispatcher from even a balanced packet.
         anchors = _routing_dispatch(sources, goal) if spec.get("review_policy") else []
-        priority = [*anchors, *(research or strategy.context(sources, goal))]
+        priority = [*anchors, *strategy.nearby_decisions(sources, anchors),
+                    *(research or strategy.context(sources, goal))]
         return _proposal_payload(sources, goal, policy, priority=priority, ordered=True)
     if research:
         if spec.get("review_policy") == checks.POLICY and policy != "full":
@@ -1303,9 +1307,20 @@ class _Run:
 
     def trace(self, sha, score):
         if sha not in self.traces:
+            if any(e["event"] == "CLIMB_TRACE_UNAVAILABLE" and e["source_sha"] == sha for e in self.entries):
+                return None
             with nr._clean_commit_checkout(self.repo, sha) as tree:
                 self.refresh()
-                self.traces[sha] = strategy.routing_trace(tree, min(60, self.check()), score)
+                cap = min(60, self.check())
+                try:
+                    self.traces[sha] = strategy.routing_trace(tree, cap, score)
+                except RuntimeError as exc:
+                    # Only the optional replay can degrade. Never mask a changed
+                    # profile, unavailable sandbox, revocation or deadline.
+                    if str(exc) not in ("diagnosis_failed", "diagnosis_mismatch"):
+                        raise
+                    self.traces[sha] = None
+                    self.log("CLIMB_TRACE_UNAVAILABLE", source_sha=sha, reason=str(exc))
                 self.refresh()
                 self.check()
         return self.traces[sha]
@@ -1336,11 +1351,13 @@ class _Run:
                  for idea in e.get("ideas", [])]
         if not ideas:
             raise _Halt("study_unavailable")
-        tried = [e["choice"] for e in self.entries if e["event"] == "START" and e.get("choice")]
+        attempts = {e["attempt"]: e["choice"] for e in self.entries if e["event"] == "START" and e.get("choice")}
+        experiments = self.view["strategy"]["experiments"]
+        tried = [attempts[x["trial"]] for x in experiments
+                 if x["trial"] in attempts and x["result"] not in ("unknown", "pending")]
         current = self.view["strategy"]["diagnosis"]
         if self.spec.get("review_policy"):
             current = strategy.diagnosis(self.trace(self.sha, self.view["best"]))
-        experiments = self.view["strategy"]["experiments"]
         ranked = strategy.select(self.spec, self.view["best"], current, ideas, tried, experiments)
         if not ranked:
             return None
@@ -1348,7 +1365,10 @@ class _Run:
             self.log("CLIMB_HANDOFF", requests=[strategy.public(x) for x in ranked])
             return None
         winner = ranked[0]
-        if experiments and experiments[-1]["result"] in ("no_effect", "repeated_effect") and not winner["stale"]:
+        if any(x["result"] == "unknown" and x["trial"] in attempts and
+               strategy.key(attempts[x["trial"]]) == strategy.key(winner) for x in experiments):
+            reason = "retry"
+        elif experiments and experiments[-1]["result"] in ("no_effect", "repeated_effect") and not winner["stale"]:
             reason = "changed_component"
         elif experiments:
             reason = "untried_method"
@@ -1357,19 +1377,23 @@ class _Run:
         return dict(winner, reason=reason)
 
     def behavioral_evidence(self, sha, score):
-        if not self.active.get("choice") or score is None:
+        if score is None:
             return {}
         result = strategy.structural(self.repo, self.sha, sha)
         if not self.spec.get("review_policy"):
             return result
         before = self.trace(self.sha, self.view["best"])
         after = self.trace(sha, score)
+        if before is None or after is None:
+            return result
         result.update(strategy.evidence(before, after, None))
         for previous in reversed(self.entries):
             if (previous["event"] != "CLIMB_TRIAL" or previous["parent"] != self.sha
                     or "changed" not in previous.get("behavior", {})):
                 continue
             prior = self.trace(previous["candidate_sha"], previous["result"]["score"])
+            if prior is None:
+                continue
             comparison = strategy.evidence(before, after, prior)
             if comparison.get("overlap_pct", -1) > result.get("overlap_pct", -1):
                 result.update(comparison, compared_trial=previous["attempt"])
@@ -1459,7 +1483,7 @@ class _Run:
                     self.record("infra", None, label, sha, count)
                     raise _Halt("blocked")
                 self.log("CLIMB_REMEASURE", attempt=n)
-        if choice and outcome != "guard":
+        if self.strategic and outcome != "guard":
             behavior = self.behavioral_evidence(sha, score)
             self.log("CLIMB_DIAGNOSIS", attempt=n, candidate_sha=sha, behavior=behavior)
         reviewer = None
@@ -1784,7 +1808,7 @@ def digest_parts(view):
         for role in stats["by_role"]:
             lines.append(f"- {role['author']} / {role['role']} · {role['reported']}/{role['calls']} reported · "
                          f"{role['tokens'] if role['tokens'] is not None else 'unknown'} tokens")
-    if view.get("calls"):
+    if view.get("calls") or view.get("strategy"):
         lines.extend(["", "### Provider calls", *call_lines(view)])
     low, high = min(numbers), max(numbers)
     def y(v):

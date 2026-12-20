@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import itertools
 import json
 import re
@@ -37,8 +38,11 @@ def routing_trace(tree, timeout, score):
         denied_literals=[scripts / "nestra_climb_eval.py"], timeout_s=timeout)
     if rc or expired:
         raise RuntimeError("diagnosis_failed")
-    predictions = json.loads(raw)["results"]
-    verdict = ev._judge_routing_predictions(predictions, labels)
+    try:
+        predictions = json.loads(raw)["results"]
+        verdict = ev._judge_routing_predictions(predictions, labels)
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise RuntimeError("diagnosis_failed") from exc
     if not verdict["passed"] or verdict["score"] != score:
         raise RuntimeError("diagnosis_mismatch")
     return trace(predictions, labels)
@@ -63,6 +67,8 @@ def trace(predictions, labels):
 
 
 def diagnosis(current):
+    if current is None:
+        return {}
     counts = Counter(cause for cause, _ in current if cause)
     # Do not publish the expected action, even for an isolated failure.
     missed = sum(cause == "action" and decision[0] == "chat" for cause, decision in current)
@@ -181,14 +187,13 @@ def select(spec, best, diagnostic, ideas, history, outcomes=()):
             continue
         component = item["component"]
         predicted = gap * item["upside"] / 100
-        if gap <= floor:
-            predicted = floor
-        if component != "system":
-            if not missing or not missing[component]:
+        # A low expected value is not a hard upper bound. Only measured
+        # component capacity can rule a direction out before the experiment.
+        if component != "system" and missing:
+            capacity = 100 * missing.get(component, 0) / diagnostic["total"]
+            if capacity + 1e-9 < floor:
                 continue
-            predicted = min(predicted, 100 * missing[component] / diagnostic["total"])
-        if predicted + 1e-9 < floor and item["needs"] == "local":
-            continue
+            predicted = min(predicted, capacity)
         cost = COST.index(item["cost"]) + 1
         # A relabelled miss is evidence against the chosen *target*, too.
         # Prefer a different failure component when one remains plausible.
@@ -259,23 +264,34 @@ def public(idea):
 def project(entries, trials):
     baseline = next((e.get("diagnosis", {}) for e in entries if e["event"] == "CLIMB_BASELINE"), {})
     options, experiments, requests = [], [], []
+    choices = {}
     for e in entries:
         if e["event"] == "CLIMB_CALL" and e["stage"] == "study":
             for idea in e.get("ideas", []):
                 options.append(public(dict(idea, author=e["author"])))
-        elif e["event"] == "START" and e.get("choice"):
-            choice = e["choice"]
+        elif e["event"] == "START":
+            repair = e.get("repair_of")
+            choice = e.get("choice") or choices.get(repair)
+            if not choice:
+                continue
+            choices[e["attempt"]] = choice
             experiments.append(dict(public(choice), trial=e["attempt"], predicted=choice["predicted"],
-                                    choice_reason=choice["reason"],
-                                    result="pending"))
+                                    choice_reason="repair" if repair else choice["reason"],
+                                    **({"repair_of": repair} if repair else {}), result="pending"))
         elif e["event"] == "CLIMB_TRIAL" and experiments and experiments[-1]["trial"] == e["attempt"]:
             x = experiments[-1]
             trial = trials[e["attempt"]-1]
             x.update(e.get("behavior", {}))
             x["gain"] = trial["gain"]
-            if trial["score"] is None or trial["outcome"] in ("interrupted", "infra"):
+            if trial.get("score") is not None and trial.get("before") is not None:
+                x["measured_delta"] = trial["score"] - trial["before"]
+            if trial["outcome"] in ("interrupted", "infra"):
                 x["result"] = "unknown"
+            elif trial.get("hypothesis") == "Repeated implementation":
+                x.update(result="repeated_effect", duplicate_tree=True)
             elif trial["outcome"] == "kept":
+                if x.get("repair_of") and len(experiments) >= 2 and experiments[-2]["trial"] == x["repair_of"]:
+                    experiments[-2]["repaired_by"] = x["trial"]
                 x["result"] = "supported" if trial["gain"] + 1e-9 >= x["predicted"] else "below_forecast"
             elif x.get("overlap_pct", 0) >= 75:
                 x["result"] = "repeated_effect"
@@ -285,7 +301,29 @@ def project(entries, trials):
                 x["result"] = "rejected"
         elif e["event"] == "CLIMB_HANDOFF":
             requests = e["requests"]
-    return dict(diagnosis=baseline, options=options, experiments=experiments, requests=requests)
+    return dict(diagnosis=baseline, options=options, experiments=experiments, requests=requests,
+                incomplete_diagnostics=any(e["event"] == "CLIMB_TRACE_UNAVAILABLE" for e in entries))
+
+
+def nearby_decisions(sources, anchors):
+    """Include helpers called alongside a dispatcher even if its caller is too large."""
+    for path in sorted({a[0] for a in anchors}):
+        body = sources[path]
+        tree = ast.parse(body)
+        starts = {a[1] for a in anchors if a[0] == path}
+        functions = {f.name: f for f in tree.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        seeds = {name for name, f in functions.items()
+                 if min([f.lineno, *(d.lineno for d in f.decorator_list)]) in starts}
+        calls = [(n.lineno, n.func.id) for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Name) and n.func.id in functions]
+        sites = sorted(line for line, name in calls if name in seeds)
+        related = {name for line, name in calls if name not in seeds
+                   and bisect.bisect_left(sites, line - 80) < bisect.bisect_right(sites, line + 80)}
+        lines = body.splitlines(keepends=True)
+        for name, f in functions.items():
+            if name in related:
+                start = min([f.lineno, *(d.lineno for d in f.decorator_list)])
+                yield path, start, "".join(lines[start-1:f.end_lineno])
 
 
 def context(sources, goal, choice=None):
@@ -341,6 +379,9 @@ def lines(view, polish=False):
     unit = view["objective"]["unit"]
     if unit == "%":
         unit = "pp"
+    if data.get("incomplete_diagnostics"):
+        yield ("Brakuje części diagnostyki decyzji. Obowiązują wyniki pomiarów."
+               if polish else "Some decision diagnostics are unavailable. Original measurements still apply.")
     if data["diagnosis"]:
         values = data["diagnosis"]["components"]
         names = ("akcja", "projekt", "konflikt", "parametry") if polish else COMPONENTS
@@ -364,8 +405,18 @@ def lines(view, polish=False):
             yield f'{idea["author"].title()} · {name} · estimated {idea["upside"]}% of gap · {idea["cost"]} cost'
     for item in data["experiments"]:
         forecast = "prognoza" if polish else "forecast"
-        text = f'#{item["trial"]} · {caption(item, polish)} · {forecast} +{item["predicted"]:.2f} {unit}'
+        sign = -1 if view["objective"].get("direction") == "min" else 1
+        text = f'#{item["trial"]} · {caption(item, polish)} · {forecast} {sign * item["predicted"]:+.2f} {unit}'
+        if "measured_delta" in item:
+            actual = "pomiar" if polish else "measured"
+            text += f' · {actual} {item["measured_delta"]:+.2f} {unit}'
+        if item.get("repaired_by"):
+            text += (" · naprawiono w #" if polish else " · corrected in #") + str(item["repaired_by"])
+        if item.get("duplicate_tree"):
+            text += (" · identyczny kod, bez ponownego pomiaru" if polish else " · identical code, no remeasurement")
         reasons = {
+            "repair": ("correct the rejected change", "poprawka odrzuconej zmiany"),
+            "retry": ("previous attempt inconclusive", "poprzednia próba bez rozstrzygnięcia"),
             "changed_component": ("target another source of errors", "zmiana źródła błędu"),
             "untried_method": ("test an untried mechanism", "test innej metody"),
             "potential_per_cost": ("best estimated gain per cost", "najlepszy szacowany zysk względem kosztu"),

@@ -65,6 +65,24 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(best[-1]["predicted"], 2)
         self.assertEqual(strategy.select(spec, 80, data, choices, best[:1])[0]["family"], "decision")
 
+    def test_local_forecasts_do_not_disappear_near_the_target(self):
+        spec = dict(target=98, min_delta=2, noise_floor=0)
+        ideas = strategy.parse(json.dumps(IDEAS["astra"])) + IDEAS["neon"]
+        for best in (95, 95.9, 96, 97):
+            ranked = strategy.select(spec, best, {}, ideas, [])
+            self.assertEqual([x["family"] for x in ranked], ["vector", "decision", "open", "embedding"])
+            self.assertAlmostEqual(ranked[0]["predicted"], .6 * (98 - best))
+
+    def test_latency_reports_signed_forecast_and_measured_delta(self):
+        choice = dict(IDEAS["neon"][0], author="neon", predicted=7.5, reason="potential_per_cost")
+        events = [dict(event="START", choice=choice, attempt=1), dict(event="CLIMB_TRIAL", attempt=1)]
+        study = strategy.project(events, [dict(before=100, score=93, gain=7, outcome="kept")])
+        view = dict(strategy=study, objective=dict(unit="ms", direction="min"))
+        for polish in (False, True):
+            report = " ".join(strategy.lines(view, polish))
+            self.assertIn("-7.50 ms", report)
+            self.assertIn("-7.00 ms", report)
+
     def test_chat_opt_in_and_disclosure(self):
         import nestra_climb_chat as chat
         for request in ("Optymalizuj routing do 98% w trybie strategicznym",
@@ -99,7 +117,7 @@ class StrategicFlow(unittest.TestCase):
         path.write_text(json.dumps(self.plan))
         nr.approve_plan(self.repo, path, run_id="study", state_dir=self.state)
 
-    def execute(self, ideas=IDEAS, resume=False):
+    def execute(self, ideas=IDEAS, resume=False, second_method="feature splits"):
         from unittest.mock import patch
         import nestra_run as nr
         worker = f"""
@@ -114,9 +132,12 @@ if stage=="study":
     print(json.dumps({ideas!r}[os.environ["NESTRA_CLIMB_AUTHOR"]]))
 else:
     n=int(os.environ["NESTRA_CLIMB_TRIAL"])
-    assert ("character prototypes" if n==1 else "feature splits") in msg
+    assert ("character prototypes" if n==1 else {second_method!r}) in msg
     assert "one function" not in msg
-    print(json.dumps(dict(strategy="matching", edits={self.neutral!r} if n==1 else {self.good!r})))
+    edits={self.neutral!r} if n==1 else {self.good!r}
+    if edits is None:
+        sys.exit(1)
+    print(json.dumps(dict(strategy="matching", edits=edits)))
 """
         reviewer = "import sys; msg=sys.stdin.read(); assert 'character prototypes' not in msg; print('CHALLENGE_VERDICT: APPROVE')"
         with patch.object(nr, "_notify_run_event"):
@@ -146,6 +167,84 @@ else:
         self.assertEqual(ledger.count('"CLIMB_HOLDOUT"'), 1)
         self.assertEqual(ledger.count('"CLIMB_STUDY"'), 2)
 
+    def test_failure_does_not_consume_the_only_local_method(self):
+        self.approve()
+        replies = dict(IDEAS, neon=[dict(x, needs="network") for x in IDEAS["neon"]])
+        self.neutral = None
+        view = self.execute(replies, second_method="character prototypes")[1]["climb"]
+        self.assertTrue(view["verified"], view["reason"])
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["infra", "kept"])
+        self.assertEqual(view["strategy"]["experiments"][1]["choice_reason"], "retry")
+        self.assertEqual(sum(c["stage"] == "study" for c in view["calls"]), 2)
+
+    def test_interrupted_attempt_remains_eligible_on_resume(self):
+        import nestra_climb as hc
+        from unittest.mock import patch
+        self.approve()
+        original = hc._Run.invoke
+        def crash(run, *args, **kwargs):
+            if run.active:
+                raise KeyboardInterrupt
+            return original(run, *args, **kwargs)
+        with patch.object(hc._Run, "invoke", crash), self.assertRaises(KeyboardInterrupt):
+            self.execute()
+        view = self.execute(resume=True, second_method="character prototypes")[1]["climb"]
+        self.assertTrue(view["verified"], view["reason"])
+        self.assertEqual([t["outcome"] for t in view["trials"]], ["interrupted", "kept"])
+        self.assertEqual(sum(c["stage"] == "study" for c in view["calls"]), 2)
+
+    def test_accepted_repair_keeps_lineage_and_removes_prior_penalty(self):
+        import nestra_climb as hc
+        self.approve()
+        func = "def parse_shared_request(message: str) -> dict[str, str] | None:"
+        self.neutral = self.good + [dict(path="skill/scripts/nestra_shared_folders.py", old=func,
+                    new=func+'\n    if message.startswith("Add sorting"): return {"action": "browse"}')]
+        view = self.execute(second_method="folder-sort")[1]["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["guard", "kept"])
+        self.assertTrue(view["verified"])
+        a, b = view["strategy"]["experiments"]
+        self.assertEqual((a["repaired_by"], b["repair_of"]), (2, 1))
+        self.assertEqual(b["family"], "vector")
+        self.assertEqual(b["result"], "below_forecast")
+        self.assertGreater(b["fixed"], 0)
+        families = {}
+        self.assertEqual(hc._prior_misses([self.state], self.plan["climb"], families), [])
+        self.assertEqual(families, {})
+
+    def test_duplicate_tree_is_known_repetition_without_new_measurement(self):
+        import nestra_climb as hc
+        self.approve()
+        self.good = self.neutral
+        view = self.execute()[1]["climb"]
+        duplicate = view["strategy"]["experiments"][1]
+        self.assertEqual(duplicate["result"], "repeated_effect")
+        self.assertTrue(duplicate["duplicate_tree"])
+        self.assertIsNone(view["trials"][1]["score"])
+        families = {}
+        hc._prior_misses([self.state], self.plan["climb"], families)
+        self.assertEqual(families, {"vector": 1, "decision": 1})
+
+    def test_diagnostic_failure_preserves_accepted_gain_and_single_holdout(self):
+        from unittest.mock import patch
+        self.approve()
+        self.neutral, self.good = self.good, [dict(self.good[0], old=self.good[0]["new"],
+                                                  new=self.good[0]["new"] + "  # unchanged")]
+        original = strategy.routing_trace
+        calls = []
+        def trace(*args):
+            calls.append(1)
+            if len(calls) == 3:
+                raise RuntimeError("diagnosis_mismatch")
+            return original(*args)
+        with patch.object(strategy, "routing_trace", trace):
+            view = self.execute()[1]["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["kept", "noise"])
+        self.assertTrue(view["verified"])
+        self.assertTrue(view["degraded"])
+        self.assertIn("unavailable", " ".join(strategy.lines(view)))
+        self.assertNotIn("changed", view["strategy"]["experiments"][1])
+        self.assertEqual((self.state/"journal.jsonl").read_text().count('"CLIMB_HOLDOUT"'), 1)
+
     def test_capability_handoff_without_proposals(self):
         self.approve()
         blocked = {a: [dict(x, needs="dependency") for x in rows] for a,rows in IDEAS.items()}
@@ -166,6 +265,7 @@ else:
         with patch.object(hc._Run, "invoke", side_effect=AssertionError("repeated call")):
             view = self.execute(resume=True)[1]["climb"]
         self.assertEqual(view["reason"], "study_interrupted")
+        self.assertIn("Study incomplete", (self.state/"evidence/digest.md").read_text())
 
     def test_closed_and_legacy_plans_cannot_silently_acquire_study_costs(self):
         import nestra_climb as hc
@@ -188,7 +288,9 @@ else:
                 research=strategy.context(files, goal, dict(IDEAS["astra"][0], component="action")))
             self.assertEqual(mode, "excerpts")
             self.assertLessEqual(len(payload.encode()), hc._CONTEXT_LIMITS[policy])
-            self.assertIn("def _owner_command(", payload)
+            for name in ("_owner_command", "_named_target", "_accept_offer", "_matching_project",
+                         "_offers_plan", "_asks_for_negotiation_status"):
+                self.assertIn(f"def {name}(", payload, (policy, name))
             self.assertEqual({row[0] for row in json.loads(payload)}, set(files))
 
     def test_partial_study_discloses_missing_opening(self):
