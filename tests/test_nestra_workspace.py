@@ -199,3 +199,32 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len([b for b in report["blockers"] if b["key"] == "browser"]), 1)
         self.api(request)
         self.assertEqual(len(self.calls), 7)
+
+    def test_tool_suggestion_and_owner_decision(self):
+        import nestra_interventions as events
+        store = events.InterventionStore(self.auth_dir)
+        uid = self.api()["project_uid"]
+        for project in (uid, "private-other-project"):
+            store.record("env_setup", "internal request", "missing environment", project_uid=project,
+                         task_summary="private task", project_id="garden")
+        advice = self.api()["library"]
+        self.assertEqual(advice["status"], "available")
+        self.assertNotIn("private", json.dumps(advice))
+        directory = self.root / "private-library.git"
+        spec = dict(repo=str(directory), host="one", library="lab", peers=["two"], existing=False,
+                    folder="", remote="", visibility="private")
+        choice = dict(action="library", settings=spec, node_id=self.srv.node_id, project_uid=uid)
+        self.api(choice, 403)
+        origin = f"http://127.0.0.1:{self.port}"
+        headers = [("Host", f"127.0.0.1:{self.port}"), ("Origin", origin)]
+        _, _, data = http._raw_http(self.port, "GET", "/api/csrf", headers=headers)
+        headers.extend([("X-Nestra-CSRF", json.loads(data)["csrf_token"]), ("Content-Type", "application/json")])
+        self.api(dict(choice, settings={"decision":"defer"}), 200, headers)
+        self.assertEqual(self.api()["library"]["status"], "suppressed")
+        preview = self.api(choice, 200, headers)
+        self.assertFalse(directory.exists())
+        self.api(dict(choice, settings=dict(spec, visibility="public"), approval=preview["approval"]), 400, headers)
+        self.assertFalse(directory.exists())
+        state = self.api(dict(choice, approval=preview["approval"]), 200, headers)
+        self.assertTrue(state["configured"])
+        self.assertNotIn(str(directory), json.dumps(self.api()))

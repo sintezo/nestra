@@ -168,13 +168,56 @@ class Workspace:
                 job.update(stage="interrupted", error="interrupted")
         return job
 
+    @property
+    def library_home(self):
+        return Path(os.getenv("NESTRA_LIBRARY_HOME") or self.store.auth_dir.parent / "library")
+
+    def library_info(self):
+        """Show advice, without sending library paths or unrelated tools to paired clients."""
+        import nestra_library as lib
+        import nestra_improvements as imp
+        try:
+            state = lib.status(self.uid, home=self.library_home)
+            context = imp.conversation_context(self.uid, auth_dir=self.store.auth_dir, home=self.library_home)
+            opted_out = state["decision"] in ("project", "defer")
+            return dict(decision=state["decision"], configured=state["configured"], sync=state["sync"],
+                        conflicts=0 if opted_out else len(state["conflicts"]), summary=context["summary"],
+                        status=context["status"])
+        except (ValueError, KeyError, OSError, TypeError):
+            return None
+
+    def library_choice(self, body):
+        """Only local Mac UI may select storage or change persistent tool preferences."""
+        import nestra_library as lib
+        if not self.principal.is_loopback_owner:
+            raise PermissionError("manual_review_required_on_mac")
+        self._check()
+        if body.get("project_uid") != self.uid or body.get("node_id") != self.node:
+            raise Conflict("project_changed")
+        args = body.get("settings")
+        if not isinstance(args, dict):
+            raise ValueError("invalid_library_settings")
+        if set(args) == {"decision"}:
+            lib.decide(self.uid, args["decision"], home=self.library_home)
+            return self.library_info()
+        required = {"repo", "host", "library", "peers", "existing", "folder", "remote", "visibility"}
+        if (set(args) != required or type(args["existing"]) is not bool
+                or not isinstance(args["peers"], list)
+                or not all(isinstance(args[k], str) for k in required - {"peers", "existing"})
+                or not Path(args["repo"]).expanduser().is_absolute()):
+            raise ValueError("invalid_library_settings")
+        result = lib.setup(self.uid, **args, approve=body.get("approval"), home=self.library_home)
+        if "approval" in result:
+            return dict(approval=result["approval"], preview=json.dumps(result, indent=2, ensure_ascii=False))
+        return self.library_info()
+
     def view(self):
         with _lock(self.mutex):
             jobs = [self._read(p) for p in self.root.glob("job_*.json")]
         runs = self._runs()
         self._check()
         return dict(node_id=self.node, thread_id=self.tid, project_id=self.pid, project_uid=self.uid,
-                    runs=runs, jobs=[_public(j, self.repo, self.node) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
+                    library=self.library_info(), runs=runs, jobs=[_public(j, self.repo, self.node) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
 
     def submit(self, body):
         action, req = body.get("action"), body.get("request_id")

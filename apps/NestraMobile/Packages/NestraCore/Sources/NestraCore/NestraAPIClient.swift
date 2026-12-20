@@ -1243,3 +1243,40 @@ extension NestraAPIClient {
         return try await workspaceRequest(threadId, JSONSerialization.data(withJSONObject: fields))
     }
 }
+
+#if os(macOS)
+public struct GitLibrarySetup: Codable, Equatable, Sendable {
+    public var repo = "~/.nestra/tools.git"
+    public var host = ""
+    public var library = "personal"
+    public var peers: [String] = []
+    public var existing = false
+    public var folder = ""
+    public var remote = ""
+    public var visibility = "private"
+    public init() {}
+}
+
+public struct LibraryReview: Decodable, Sendable {
+    public let preview, approval: String?
+    public let decision: String?
+}
+
+extension NestraAPIClient {
+    public func libraryChoice(in workspace: ConversationWorkspace, setup: GitLibrarySetup? = nil,
+                              decision: String? = nil, approval: String? = nil) async throws -> LibraryReview {
+        guard tokenStore is LoopbackSession, workspace.nodeId == nodeId,
+              (setup == nil) != (decision == nil) else { throw NestraError.forbidden("local_owner_required") }
+        var body: [String: Any] = ["node_id": nodeId, "project_uid": workspace.projectUid, "action": "library"]
+        if let setup {
+            body["settings"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(setup))
+        } else if let decision {
+            body["settings"] = ["decision": decision]
+        }
+        if let approval { body["approval"] = approval }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(workspace.threadId))/workspace"
+        let data = try await sendJSON(method: "POST", path: path, body: JSONSerialization.data(withJSONObject: body))
+        return try decode(LibraryReview.self, from: data)
+    }
+}
+#endif

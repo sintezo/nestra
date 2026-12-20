@@ -89,6 +89,15 @@ struct Transcript: View {
                             }
                             if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
                         }
+                        if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
+                            VStack(alignment: .leading, spacing: 7) {
+                                Label("Suggested improvement", systemImage: "wrench.and.screwdriver").font(.headline)
+                                if !library.summary.isEmpty { Text(library.summary) }
+                                if library.conflicts > 0 { Text("Review divergent versions before activation · \(library.conflicts)") }
+                                if app.local { Button("Open tool library") { app.showWork = true } }
+                                else { Text("Use Work on the executing Mac to choose storage.") }
+                            }
+                        }
                         ForEach(unplacedJobs) { job in proposal(job) }
                         ForEach(activeWork) { work in
                             VStack(alignment: .leading, spacing: 9) {

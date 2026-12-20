@@ -7,10 +7,11 @@ public struct ConversationWorkspace: Codable, Hashable, Sendable {
     public let projectUid: String
     public let runs: [WorkspaceRun]
     public let jobs: [WorkspaceJob]
+    public var library: ToolLibraryInfo? = nil
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id", threadId = "thread_id", projectId = "project_id", projectUid = "project_uid"
-        case runs, jobs
+        case runs, jobs, library
     }
 }
 
@@ -68,4 +69,10 @@ public enum ConversationMode: String, CaseIterable, Sendable {
         if matches(#"^(?:wynegocjuj|przedyskutujcie|negotiate)\b"#) { return .negotiate }
         return .auto
     }
+}
+
+public struct ToolLibraryInfo: Codable, Hashable, Sendable {
+    public let decision, sync, summary, status: String
+    public let configured: Bool
+    public let conflicts: Int
 }

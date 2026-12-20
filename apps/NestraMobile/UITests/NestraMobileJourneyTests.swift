@@ -72,7 +72,10 @@ final class NestraMobileJourneyTests: XCTestCase {
         try launch("workspace")
 
         func visible(_ element: XCUIElement) -> XCUIElement {
-            XCTAssertTrue(element.waitForExistence(timeout: 12), "Missing control: \(element)")
+            if !element.waitForExistence(timeout: 12) {
+                print(app.debugDescription)
+                XCTFail("Missing control: \(element)")
+            }
             for _ in 0..<5 where !element.isHittable { app.swipeUp() }
             return ready(element)
         }
@@ -116,7 +119,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["Garden Journal"]).tap()
         enterGoal("Build an app for spring planting")
         create.tap()
-        let failure = app.descendants(matching: .any)["architect-error"]
+        let failure = app.descendants(matching: .any).matching(identifier: "architect-error").firstMatch
         _ = visible(failure)
         try capture("retry", "ARCHITECT", "Lose the reply after saving", "Keep the original brief for retry", showing: failure)
         visible(create).tap()

@@ -21,6 +21,9 @@ struct WorkInspector: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
+                    if app.local, let workspace = chat.workspace, workspace.library != nil {
+                        GitLibraryPanel(app: app, chat: chat, workspace: workspace).id(workspace.threadId)
+                    }
                     Text("Linked work").font(.headline).foregroundStyle(.secondary)
                     if let error = chat.workError { Notice(error) }
                     else if !app.supportsWork { Text("Upgrade this host to link work or use ARCHITECT.").foregroundStyle(.secondary) }
@@ -111,6 +114,8 @@ struct ProposalView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(original.goal).font(.headline)
                     Text(original.summary)
+                    TaskReadinessView(job: original) { decide("assess") }
+                        .disabled(!fresh || original.sha256.isEmpty)
                     Text("Commands, permissions and costs").font(.headline)
                     Text(original.details).font(.body.monospaced())
                     Text("Revision  " + original.sha256).font(.caption.monospaced())

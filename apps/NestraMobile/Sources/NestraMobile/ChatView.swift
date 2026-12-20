@@ -859,7 +859,7 @@ struct ChatView: View {
                     Text("\(name(chat.projectID)) · \(chat.node.displayName)")
                         .font(.caption).foregroundStyle(NestraTheme.muted)
                 }
-                .lineLimit(1).minimumScaleFactor(0.82)
+                .lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth: 134)
             }
             .accessibilityLabel("Project, \(name(chat.projectID)), \(chat.node.displayName), \(threadTitle)")
             .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil))
@@ -923,6 +923,19 @@ struct ChatView: View {
         let keys = chat.linkedKeys
         let jobs = chat.workspace?.jobs ?? []
         let pl = chat.polish
+        if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(pl ? "Propozycja usprawnienia" : "Suggested improvement", systemImage: "wrench.and.screwdriver")
+                    .font(.headline)
+                if !library.summary.isEmpty { Text(library.summary) }
+                if library.conflicts > 0 {
+                    Text(pl ? "Rozbieżne wersje w bibliotece Git · \(library.conflicts)" : "Git library conflicts · \(library.conflicts)")
+                }
+                Text(pl ? "Wybierz miejsce zapisu w panelu Work na Macu. Niczego jeszcze nie wysłano."
+                        : "Choose storage in Work on your Mac. Nothing has been sent.")
+                    .foregroundStyle(.secondary).font(.footnote)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
         if let message = chat.workError {
             MessageFailureBanner(message: message)
             Button(pl ? "Odśwież zadania" : "Reload work") { chat.refreshToken = UUID() }
@@ -1112,7 +1125,13 @@ struct ChatView: View {
                     }
                     if chat.loading || (chat.checking && chat.workspace == nil) { ProgressView() }
                     if let brief = chat.brief {
-                        ArchitectEditor(session: chat, brief: Binding(get: { chat.brief ?? brief }, set: { chat.brief = $0 }),
+                        // SwiftUI can send a final field edit while removing its keyboard.
+                        // A dismissed editor must never restore its draft or update a different thread.
+                        let session = chat
+                        ArchitectEditor(session: session, brief: Binding(get: { session.brief ?? brief }, set: {
+                            guard session.brief != nil, !session.authorizing else { return }
+                            session.brief = $0
+                        }),
                                         projects: projects, select: targetProject,
                                         create: { openProjectSetup(on: chat.node, instruction: nil, sourceMessageID: nil) })
                             .id("brief")
@@ -1716,7 +1735,7 @@ private struct ArchitectEditor: View {
                 if !brief.valid && !brief.paths.isEmpty {
                     MessageFailureBanner(message: pl ? "Sprawdź cel i ścieżki projektu." : "Check the goal and project paths.")
                 }
-                if let error = session.workError { MessageFailureBanner(message: error).accessibilityIdentifier("architect-error") }
+                if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
                 Button {
                     let request = OwnerRequest.plan(brief)
                     Task { _ = await session.perform(request) }
@@ -1767,7 +1786,7 @@ private struct ArchitectReview: View {
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         .accessibilityIdentifier("architect-commands")
                     Divider()
-                    if let error = session.workError { MessageFailureBanner(message: error).accessibilityIdentifier("architect-error") }
+                    if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
                     if !current {
                         MessageFailureBanner(message: pl ? "Plan się zmienił. Otwórz go ponownie." : "Plan changed. Reopen to review.")
                     } else if job.stage == "draft" || job.stage == "reviewed" {
