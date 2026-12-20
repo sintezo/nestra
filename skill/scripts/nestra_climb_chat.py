@@ -325,7 +325,7 @@ def parse_climb_draft_request(text: str, *, intent: str | None = None) -> dict[s
         "profile": params["profile"],
         "max_trials": params["max_trials"] if params["max_trials"] is not None else _DEFAULT_MAX_TRIALS,
         "context_policy": params["context_policy"] or "balanced",
-        **({"strategic": True} if re.search(r"\b(?:strategic mode|tryb(?:ie)? strategiczn(?:y|ym)|--strategic)\b", raw, re.I) else {}),
+        **({"strategic": True} if re.search(r"(?<!\S)--strategic\b|\b(?:strategic mode|tryb(?:ie)? strategiczn(?:y|ym))\b", raw, re.I) else {}),
         "is_refinement": False,
     }
 

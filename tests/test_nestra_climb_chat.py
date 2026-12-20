@@ -563,6 +563,23 @@ class TestClimbChatFlowsAndAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("hill_climb", info["capabilities"])
 
+    def test_polish_strategic_draft_recomputes_and_discloses_study_budget(self) -> None:
+        with mock.patch.object(sys, "path", [str(ROOT / "tests"), *sys.path]):
+            import test_nestra_climb_eval as fx
+        repo = fx._make_disposable_nestra_repo(self.tmp_dir, include_immutable=True)
+        self.server.project_registry.register(project_id="routing", repo_path=repo, label="Routing")
+        code, result, _ = self._req("POST", "/api/v1/chat/threads", {"project_id": "routing"})
+        self.assertEqual(code, 201)
+        with mock.patch.dict(os.environ, {"NESTRA_CHAT_LLM_DISABLED": "1"}):
+            for message, cap in [("Optymalizuj routing do 98% w trybie strategicznym", 120),
+                                 ("Daj im tylko 10 minut", 80)]:
+                turn, answer = self._post_turn_and_wait(result["thread"]["thread_id"], message)
+                self.assertEqual(turn["status"], "completed")
+                spec = answer["plan_card"]["climb"]
+                self.assertEqual(spec["search_policy"], "paradigm_v1")
+                self.assertEqual(spec["study_seconds"], cap)
+                self.assertIn(f"Dwa wywołania do {cap} s", answer["content"])
+
     def test_project_chat_draft_refine_approve_status_and_controls(self) -> None:
         snaps: dict[str, dict[str, Any] | None] = {}
         mock_hc, calls = _build_mock_climb_module(snapshots_by_dir=snaps)

@@ -182,6 +182,7 @@ _POLISH_MARKERS = (
     " na macu ", " przegladaj ", " wybierz ", " zarzadzaj ", " udostepnionymi ", " cofnij ", " udostepnianie ",
     " udostepnij ", " udostepnione ", " przestan ", " udostepniac ", " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
+    " optymalizuj", " trybie strategicznym",
     " przyspiesz", " zoptymalizuj", " optymalizacj", " wstrzymaj", " wznow", " anuluj", " zachowaj", " odrzuc", " pomiar", " minut ", " minuty", " prob ", " proby",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
     " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",

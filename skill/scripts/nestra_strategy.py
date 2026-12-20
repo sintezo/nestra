@@ -346,6 +346,13 @@ def lines(view, polish=False):
         names = ("akcja", "projekt", "konflikt", "parametry") if polish else COMPONENTS
         yield ("Błędy robocze · " if polish else "Development errors · ") + " · ".join(
             f"{name} {values[k]}" for name, k in zip(names, COMPONENTS))
+    for call in view.get("calls", []):
+        if call["stage"] == "study" and call["failure"]:
+            yield call["author"].title() + (" · brak użytecznej propozycji strategii" if polish else
+                                             " · no usable strategy proposal")
+    for key, doi in view["objective"].get("research_refs", {}).items():
+        import nestra_search as search
+        yield f'{search.TECHNIQUES[key][2]} · https://doi.org/{doi}'
     for idea in data["options"]:
         name = LABELS[idea["family"]][lang]
         if idea["needs"] != "local":

@@ -474,6 +474,8 @@ def _fold(approval, entries):
         if spec["search_policy"] == strategy.POLICY:
             view["objective"]["study_seconds"] = spec["study_seconds"]
             view["strategy"] = strategy.project(entries, trials)
+            if any(c["stage"] == "study" and c["failure"] for c in calls):
+                view["degraded"] = True
         if spec.get("research_refs"):
             view["objective"]["research_refs"] = spec["research_refs"]
         if spec["search_policy"] == search.POLICY and status in END and reason not in ("paused", "cancelled") and not view["verified"]:
@@ -776,7 +778,11 @@ def _investigate(files, plan, changed, experiment):
 def _author_payload(sources, goal, spec, trial, *, research=()):
     policy = spec.get("context_policy", "balanced")
     if spec.get("search_policy") == strategy.POLICY:
-        return _proposal_payload(sources, goal, policy, priority=research or strategy.context(sources, goal), ordered=True)
+        # Include the live decision boundary alongside alternatives. Lexical
+        # relevance alone can omit the dispatcher from even a balanced packet.
+        anchors = _routing_dispatch(sources, goal) if spec.get("review_policy") else []
+        priority = [*anchors, *(research or strategy.context(sources, goal))]
+        return _proposal_payload(sources, goal, policy, priority=priority, ordered=True)
     if research:
         if spec.get("review_policy") == checks.POLICY and policy != "full":
             # Use coordinates only. Always extract the actual text from scrubbed sources.

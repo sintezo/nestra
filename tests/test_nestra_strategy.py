@@ -68,7 +68,7 @@ class StrategyTests(unittest.TestCase):
     def test_chat_opt_in_and_disclosure(self):
         import nestra_climb_chat as chat
         for request in ("Optymalizuj routing do 98% w trybie strategicznym",
-                        "Optimize routing to 98% in strategic mode"):
+                        "Optimize routing to 98% in strategic mode", "Optimize routing to 98% --strategic"):
             self.assertTrue(chat.parse_climb_draft_request(request)["strategic"])
         self.assertNotIn("strategic", chat.parse_climb_draft_request("Optimize routing to 98%"))
 
@@ -77,8 +77,9 @@ class StrategyTests(unittest.TestCase):
 class StrategicFlow(unittest.TestCase):
     def setUp(self):
         import tempfile
-        sys.path.insert(0, str(Path(__file__).parent))
-        import test_nestra_climb_eval as fx
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(Path(__file__).parent), *sys.path]):
+            import test_nestra_climb_eval as fx
         import nestra_climb as hc
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -176,6 +177,27 @@ else:
         spec["objective_sha256"] = hc._spec_hash(spec)
         with self.assertRaises(ValueError):
             hc.validate(self.plan)
+
+    def test_real_scope_keeps_dispatcher_and_alternatives(self):
+        import nestra_climb as hc
+        spec = self.plan["climb"]
+        files = hc._sources(self.repo, spec["base_sha"], spec)
+        goal = "Optymalizuj routing do 98% w trybie strategicznym"
+        for policy in ("compact", "balanced"):
+            payload, mode, _ = hc._author_payload(files, goal, dict(spec, context_policy=policy), 2,
+                research=strategy.context(files, goal, dict(IDEAS["astra"][0], component="action")))
+            self.assertEqual(mode, "excerpts")
+            self.assertLessEqual(len(payload.encode()), hc._CONTEXT_LIMITS[policy])
+            self.assertIn("def _owner_command(", payload)
+            self.assertEqual({row[0] for row in json.loads(payload)}, set(files))
+
+    def test_partial_study_discloses_missing_opening(self):
+        self.approve()
+        replies = dict(IDEAS, neon=[])
+        view = self.execute(replies)[1]["climb"]
+        self.assertTrue(view["degraded"])
+        self.assertEqual({idea["author"] for idea in view["strategy"]["options"]}, {"astra"})
+        self.assertIn("Neon · brak", "\n".join(strategy.lines(view, polish=True)))
 
     def test_strategy_excerpts_span_scope_and_lift_narrow_constraints(self):
         import nestra_climb as hc
