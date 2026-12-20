@@ -1065,14 +1065,19 @@ struct NestraLiveTests {
         let sseTask = Task {
             for try await ev in api.streamEvents(runKey: runKey) {
                 receivedSSE.append(ev)
-                if receivedSSE.count >= 2 { break }
+                if receivedSSE.contains(where: { $0.event == "pipeline" }) && receivedSSE.contains(where: { $0.shouldTriggerDetailRefresh }) { break }
             }
         }
         try await Task.sleep(nanoseconds: 700_000_000)
         sseTask.cancel()
         #expect(!receivedSSE.isEmpty, "SSE stream must emit initial journal events")
         #expect(receivedSSE.first?.id != nil)
-        #expect(receivedSSE.allSatisfy { $0.shouldTriggerDetailRefresh }, "Server snapshot/activity events must trigger live refresh!")
+        #expect(receivedSSE.contains { $0.shouldTriggerDetailRefresh })
+        let card = try #require(detail.pipeline)
+        let frame = try #require(receivedSSE.first { $0.event == "pipeline" })
+        #expect(!frame.shouldTriggerDetailRefresh)
+        #expect(frame.pipelineUpdate(nodeId: paired.nodeId, runKey: runKey)?.pipelineId == card.pipelineId)
+        #expect(receivedSSE.allSatisfy { $0.event == "pipeline" || $0.shouldTriggerDetailRefresh })
 
         // 5) Consult (`chat` scope) & Plan Draft (`Vision -> Plan`)
         let consult = try await api.sendConsult(runKey: runKey, message: "What is the current status?")
