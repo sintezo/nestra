@@ -144,6 +144,17 @@ final class NestraAppDelegate: NSObject, UIApplicationDelegate, ObservableObject
     }
 }
 
+// A mock is available only in Debug, on a simulator, for explicit loopback QA journeys.
+func mobileBiometricGate() -> any BiometricAuthorizer {
+    #if DEBUG && targetEnvironment(simulator)
+    let args = CommandLine.arguments
+    if LiveQA(arguments: args) != nil && args.contains("--qa-journey") && args.contains("--qa-mock-biometrics") {
+        return MockBiometricGate(shouldApprove: true)
+    }
+    #endif
+    return LocalAuthBiometricGate()
+}
+
 @main
 struct NestraMobileApp: App {
     private let launchStartedAt = ContinuousClock.now
@@ -164,17 +175,9 @@ struct NestraMobileApp: App {
         if qa != nil || CommandLine.arguments.contains("--qa-unpaired") {
             AppPerformanceMonitor.shared.configureRuntimeEnvironment(.current(isSyntheticSession: true))
             preview = nil
-            // Synthetic biometric approval is compiled out of Release/device builds and restricted
-            // to explicit loopback XCUITest journeys that opt in with `--qa-journey --qa-mock-biometrics`.
-            let useSyntheticBiometrics = qa != nil
-                && CommandLine.arguments.contains("--qa-journey")
-                && CommandLine.arguments.contains("--qa-mock-biometrics")
-            let gate: any BiometricAuthorizer = useSyntheticBiometrics
-                ? MockBiometricGate(shouldApprove: true)
-                : LocalAuthBiometricGate()
             _coordinator = State(initialValue: NestraCoordinator(
                 tokenStore: InMemoryTokenStore(), metadataStore: LiveQA.EmptyStore(),
-                biometricGate: gate,
+                biometricGate: mobileBiometricGate(),
                 cache: OfflineSummaryCache(directory: FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString))
             ))

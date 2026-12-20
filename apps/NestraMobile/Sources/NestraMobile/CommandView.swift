@@ -166,7 +166,15 @@ struct CommandView: View {
         rows("Recent Wins", runs.filter { $0.run.status == "COMPLETED" }
             .sorted { ($0.run.approvedAt ?? "") > ($1.run.approvedAt ?? "") })
         if runs.isEmpty && !filtering {
-            Text("No runs yet.").foregroundStyle(NestraTheme.muted)
+            if filterFailed || coordinator.nodes.contains(where: {
+                (filter == nil || filter?.node == $0) && coordinator.nodeStatuses[$0.id]?.online != true
+            }) {
+                Text("Pull to refresh work when the Mac is available.").foregroundStyle(NestraTheme.muted)
+            } else if filter != nil {
+                Button("No matching missions · Show all projects") { filter = nil }
+            } else {
+                Text("No missions yet.").foregroundStyle(NestraTheme.muted)
+            }
         }
     }
 
