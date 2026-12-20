@@ -1,0 +1,236 @@
+"""Offline model doubles. Real Git, approval, experiment, checks, recovery and release gates."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_nestra_run import _init_git_repo, nr
+import nestra_architect as a
+import nestra_pipeline as pipeline
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "architect.json"
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "project"
+        _init_git_repo(self.repo)
+        self.state = self.root / "state"
+        self.path = self.root / "reviewed.json"
+        self.blueprint = json.loads(EXAMPLE.read_text())
+        self.calls = []
+        self.veto = None
+        for mock in (patch.object(a, "_invoke", self.reply), patch.dict(os.environ, HOME=str(self.root),
+                     NESTRA_AUTH_DIR=str(self.root/"auth"))):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.draft = a.prepare(self.repo, "Filter names", ["names.py", "cli.py"],
+                               dict(wall_s=1200, session_s=120, sessions=5, retries=2))
+
+    def reply(self, actor, mode, prompt):
+        self.calls.append((actor, mode, prompt))
+        if mode == "CHALLENGE":
+            return "CHALLENGE_VERDICT: " + ("FIX_REQUIRED" if self.veto == "review" else "APPROVE"), 5
+        if "SIGN_OFF:" in prompt:
+            return "SIGN_OFF: " + ("VETO" if self.veto == actor else "APPROVE"), 5
+        if "Synthesize" in prompt:
+            return json.dumps(self.blueprint), 30
+        return actor + " position", 20
+
+    def review(self):
+        plan = a.review(self.repo, self.draft, a.digest(self.draft))
+        self.path.write_text(json.dumps(plan))
+        return plan
+
+    def approve(self, plan):
+        return nr.approve_plan(self.repo, self.path, run_id="project", state_dir=self.state,
+                               expected_plan_sha256=a.digest(plan), architect_consent=True)
+
+    def test_graph(self):
+        tool, core = self.draft["blueprint"]["milestones"][::-1]
+        other = dict(core["tasks"][0], id="other", est_s=20)
+        core["tasks"].append(other)
+        self.draft["blueprint"]["milestones"].reverse()
+        g = a.inspect(self.draft,"other")
+        self.assertEqual(g["graph"]["waves"], [["library","other"],["cli"]])
+        self.assertEqual(g["graph"]["critical_path"], ["library","cli"])
+        self.assertEqual(g["graph"]["slack_s"]["other"], 40)
+        self.assertEqual(g["impact"]["tasks"], ["other","cli"])
+        self.assertEqual(g["graph"]["gates"]["other"], ["integration-core","acceptance-unique"])
+        core["depends_on"] = ["tool"]
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            a.analyze(self.draft)
+
+    def test_invalid_contracts(self):
+        for field, value in (("scope",["../names.py"]),("scope",["cli.py/../names.py"]),
+                             ("scope",["names"]),("depends_on",["missing"]),("decisions",[]),
+                             ("covers",["unicode"]),("est_s",True),("est_s",9999),
+                             ("check",["true"]),("check",["sh","-c","something"])):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                draft = json.loads(json.dumps(self.draft))
+                draft["blueprint"]["milestones"][0]["tasks"][0][field] = value
+                a.analyze(draft)
+        self.draft["blueprint"]["decisions"][0]["experiment"] = None
+        with self.assertRaisesRegex(ValueError, "critical"):
+            a.analyze(self.draft)
+
+    def test_approval_and_revision_binding(self):
+        with patch.object(a, "_experiment") as run:
+            with self.assertRaisesRegex(ValueError,"draft changed"):
+                a.review(self.repo, self.draft, "wrong")
+            self.veto = "review"
+            with self.assertRaisesRegex(ValueError,"safety refused"):
+                self.review()
+            run.assert_not_called()
+        self.veto = "neon"
+        with self.assertRaisesRegex(ValueError,"sign refused"):
+            self.review()
+        self.veto = None
+        plan = self.review()
+        self.assertEqual(len(plan["architect"]["proofs"]),1)
+        with self.assertRaisesRegex(ValueError,"architect approve"):
+            nr.approve_plan(self.repo,self.path,run_id="test",state_dir=self.state)
+        plan["milestones"][0]["check"] = ["echo","tampered"]
+        with self.assertRaisesRegex(ValueError,"mismatch"):
+            nr.normalize_and_validate_plan(plan)
+        plan = self.review()
+        plan["architect"]["reviews"][0]["input_sha256"] = "0"*64
+        self.path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError,"receipt"):
+            self.approve(plan)
+
+    def test_dirty_probe(self):
+        self.draft["blueprint"]["decisions"][0]["experiment"]["argv"] = [
+            "python3","-c","open('stale','w').close()"]
+        with self.assertRaisesRegex(ValueError,"draft changed after negotiation"):
+            self.review()
+        self.draft = a.prepare(self.repo, self.draft["goal"], self.draft["scope"], self.draft["limits"],
+                               blueprint=self.draft["blueprint"])
+        with self.assertRaisesRegex(ValueError,"experiment failed"):
+            self.review()
+        self.assertFalse((self.repo/"stale").exists())
+
+    def execute(self, resume=False, failure=None):
+        bounded = nr._run_bounded_argv
+        def provider(cmd, **kw):
+            env = kw["env"]
+            if "exec" in cmd and "gpt-6.3-astra" in cmd:
+                mid = env["NESTRA_MILESTONE_ID"]
+                self.calls.append(("build",mid,kw["stdin_text"]))
+                wt = Path(kw["cwd"])
+                if failure == "scope":
+                    (wt/"cli.py").write_text("wrong task")
+                elif failure == "invalidate":
+                    Path(env["NESTRA_REPLAN_OUT_FILE"]).write_text('{"invalidated":"order"}')
+                elif mid == "library":
+                    content = ("def unique(items): return []" if failure == "retry" and env["NESTRA_ATTEMPT"] == "1"
+                               else "def unique(items): return list(dict.fromkeys(items))")
+                    (wt/"names.py").write_text(content+"\n")
+                else:
+                    (wt/"cli.py").write_text("import sys\nfrom names import unique\nfor v in unique(sys.stdin.read().splitlines()): print(v)\n")
+                return nr.BoundedResult(0,"","",0.1,None,False,None)
+            if len(cmd)>1 and Path(cmd[1]).name == "run_neon.py":
+                self.calls.append(("critic",env.get("NESTRA_MILESTONE_ID"),""))
+                verdict = "FIX_REQUIRED" if failure == "veto" else "APPROVE"
+                return nr.BoundedResult(0,"CHALLENGE_VERDICT: "+verdict+"\n","",0.1,None,False,None)
+            return bounded(cmd, **kw)
+        with patch.object(nr, "_run_bounded_argv", provider), patch.object(nr.shutil, "which",return_value=sys.executable):
+            return nr.execute_run(state_dir=self.state,is_resume=resume)
+
+    def test_project(self):
+        app = self.approve(self.review())
+        code, result = self.execute(failure="retry")
+        self.assertEqual(code,0,str(result)[:800])
+        info = nr.get_status(self.state)["architect"]
+        self.assertEqual(info["groups"],{"core":True,"tool":True})
+        self.assertEqual(info["pending_gates"],[])
+        self.assertEqual(info["revisions"][0]["impact"]["tasks"],["library","cli"])
+        self.assertEqual(pipeline.snapshot(self.state)["architect"],info)
+        builds = [x for x in self.calls if x[0]=="build"]
+        self.assertEqual([x[1] for x in builds],["library","library","cli"])
+        self.assertIn("filled in a loop",builds[1][2])
+        self.assertEqual(len([x for x in self.calls if x[0]=="critic"]),2)
+        self.assertTrue(self.execute(True)[1]["noop"])
+        self.assertFalse((self.repo/"names.py").exists())
+        self.assertTrue((Path(app["worktree_path"])/"cli.py").exists())
+
+    def test_out_of_bounds(self):
+        self.approve(self.review())
+        self.assertEqual(self.execute(failure="invalidate")[0],nr.EXIT_BLOCKED)
+        self.assertEqual(self.execute(True)[1]["reason"],"new_blueprint_required")
+
+    def test_scope_and_roles(self):
+        self.approve(self.review())
+        with self.assertRaisesRegex(ValueError,"built-in"):
+            nr.execute_run(state_dir=self.state,is_resume=False,challenge_argv=["true"])
+        self.assertEqual(self.execute(failure="scope")[0],nr.EXIT_BLOCKED)
+        self.assertEqual(nr.get_status(self.state)["milestones_done"],0)
+
+    def test_veto(self):
+        self.approve(self.review())
+        self.assertNotEqual(self.execute(failure="veto")[0],0)
+        self.assertEqual(nr.get_status(self.state)["milestones_done"],0)
+        self.assertFalse(any(c[:2]==("build","cli") for c in self.calls))
+
+    def test_cli_bridges(self):
+        """Use the installed command shape and the real stream parsers without using model quota."""
+        import subprocess
+        ui = EXAMPLE.parents[1] / "skill" / "scripts" / "nestra_ui.py"
+        for name in ("codex","agy"):
+            tool = self.root/name
+            tool.write_text(f"""#!{sys.executable}
+import json,sys
+text=sys.stdin.read()
+if 'Synthesize both positions' in text:
+    reply=open({str(EXAMPLE)!r}).read()
+elif 'SIGN_OFF:' in text:
+    reply='SIGN_OFF: APPROVE'
+elif 'CHALLENGE_VERDICT:' in text:
+    reply='CHALLENGE_VERDICT: APPROVE'
+else:
+    reply='An independent blueprint'
+if {name!r}=='agy':
+    print(json.dumps(dict(event='result',result=dict(status='SUCCESS',response=reply))))
+else:
+    print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=reply))))
+""")
+            tool.chmod(0o700)
+        def cli(*args):
+            env = dict(os.environ, PATH=str(self.root)+":/usr/bin:/bin", NESTRA_DEPTH="0")
+            p = subprocess.run([sys.executable,str(ui),"architect",*args],cwd=self.repo,
+                               env=env,capture_output=True,text=True,timeout=18)
+            self.assertEqual(p.returncode,0,p.stderr)
+            return json.loads(p.stdout)
+        draft_path = self.root/"draft.json"
+        draft = cli("plan","--scope","names.py","--scope","cli.py","--vision","Names","--out",draft_path)
+        self.assertEqual(draft["planning"]["calls"],5)
+        reviewed = cli("review","--file",draft_path,"--expect-sha256",draft["sha256"],"--out",self.path)
+        self.assertEqual(reviewed["planning"]["calls"],9)
+        sha = cli("inspect","--file",self.path)["sha256"]
+        self.assertEqual(sha,reviewed["sha256"])
+        cli("approve","--file",self.path,"--expect-sha256",sha,"--run-id","demo","--state-dir",self.state)
+        self.assertEqual(cli("status","--state-dir",self.state)["architect"]["next_task"],"library")
+
+    def test_resume_at_revision(self):
+        self.approve(self.review())
+        append = nr._append_journal_entry
+        def crash(path, entry):
+            append(path, entry)
+            if entry.get("event") == "REPLAN":
+                raise RuntimeError("simulated shutdown")
+        with patch.object(nr, "_append_journal_entry", crash), self.assertRaisesRegex(RuntimeError,"shutdown"):
+            self.execute(failure="retry")
+        self.assertEqual(self.execute(True)[0],0)
+        self.assertEqual(len(nr.get_status(self.state)["architect"]["revisions"]),1)
+        entries, _ = nr._read_journal(self.state/"journal.jsonl")
+        entry = next(e for e in entries if e["event"]=="REPLAN")
+        entry["replan"]["updated_milestones"][0]["check"] = ["true"]
+        with self.assertRaisesRegex(ValueError,"invalid ARCHITECT"):
+            nr._derive_state(nr._load_and_verify_approval(self.state)[1],entries)

@@ -453,6 +453,10 @@ def normalize_and_validate_plan(data: Any) -> dict[str, Any]:
         import nestra_climb as hc
         out_plan.update(schema_version=version, plan_kind=data.get("plan_kind"), climb=data.get("climb"))
         hc.validate(out_plan)
+    if "architect" in data or data.get("plan_kind") == "architect":
+        import nestra_architect as arch
+        out_plan.update(plan_kind=data.get("plan_kind"), architect=data.get("architect"))
+        arch.validate(out_plan)
     return out_plan
 
 
@@ -489,6 +493,8 @@ def _load_and_verify_approval(state_dir: Path) -> tuple[Path, dict[str, Any]]:
     if "climb" in snap and (approval.get("objective_sha256") != snap["climb"]["objective_sha256"]
                             or approval.get("base_sha") != snap["climb"]["base_sha"]):
         raise _ApprovalIntegrityError("climb objective changed", approval)
+    if "architect" in snap and approval.get("base_sha") != snap["architect"]["draft"]["base_sha"]:
+        raise _ApprovalIntegrityError("architect base changed", approval)
     approval["plan_snapshot"] = snap
     return resolved_state, approval
 
@@ -1002,6 +1008,7 @@ def approve_plan(
     bind_cli_owner: bool = False,
     pipeline_sha256: str | None = None,
     handoff_head: str | None = None,
+    architect_consent: bool = False,
 ) -> dict[str, Any]:
     """Validate `.nestra/plan.json`, freeze approval hashes outside worktree, and create persistent worktree."""
     if not _RUN_ID_RE.match(run_id):
@@ -1072,6 +1079,11 @@ def approve_plan(
             raise ValueError("Redraft the routing plan to include public regression checks.")
         if plan["climb"]["base_sha"] != base_sha:
             raise ValueError("climb base changed")
+    if "architect" in plan or architect_consent:
+        import nestra_architect as arch
+        if not architect_consent or "architect" not in plan or pipeline_sha256:
+            raise ValueError("use nestra architect approve for a reviewed project")
+        arch.authorize(plan, resolved_repo, expected_plan_sha256, base_sha)
     branch_name = branch or f"nestra/autopilot-{run_id}"
     resolved_state.mkdir(parents=True, exist_ok=True)
     evidence_dir = resolved_state / "evidence"
@@ -1082,7 +1094,7 @@ def approve_plan(
     _git(resolved_repo, ["worktree", "add", "-b", branch_name, str(resolved_wt), base_sha])
 
     plan_rel = ""
-    if "climb" not in plan and _is_relative_to(resolved_plan, resolved_repo):
+    if "climb" not in plan and "architect" not in plan and _is_relative_to(resolved_plan, resolved_repo):
         plan_rel = resolved_plan.relative_to(resolved_repo).as_posix()
         wt_plan = resolved_wt / plan_rel
         if not wt_plan.is_file():
@@ -1237,6 +1249,7 @@ def _load_challenge_feedback_from_evidence(evidence: dict[str, Any], state_dir: 
 def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, state_dir: Path | None = None) -> dict[str, Any]:
     """Deterministically reconstruct complete run state from approval + journal."""
     plan = json.loads(json.dumps(approval["plan_snapshot"]))
+    revisions = []
     milestones: list[dict[str, Any]] = list(plan["milestones"])
     done_milestones: dict[str, dict[str, Any]] = {}
     attempts_by_ms: dict[str, int] = {}
@@ -1372,6 +1385,13 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
                 last_error_by_ms[ms] = str(e.get("note") or ev.lower())
         elif ev == "REPLAN":
             rp = e.get("replan") or {}
+            if "architect" in plan:
+                import nestra_architect as arch
+                pending = next((m["id"] for m in milestones if m["id"] not in done_milestones), None)
+                if (ms != pending or not passed_history_by_ms.get(ms)
+                        or rp != arch.revision(plan, milestones, ms, len(revisions) + 1)):
+                    raise ValueError("invalid ARCHITECT revision")
+                revisions.append(dict(task=ms, **{k: v for k, v in rp.items() if k != "updated_milestones"}))
             if isinstance(rp.get("updated_milestones"), list):
                 milestones = list(rp["updated_milestones"])
             replan_added += int(rp.get("added_count") or 0)
@@ -1387,6 +1407,7 @@ def _derive_state(approval: dict[str, Any], entries: list[dict[str, Any]], *, st
         terminal_reason = view["reason"]
     return {
         "plan": plan,
+        "revisions": revisions,
         "milestones": milestones,
         "done_milestones": done_milestones,
         "last_done_sha": last_done_sha,
@@ -2642,6 +2663,14 @@ def _build_worker_prompt(
         if question_out_path is not None
         else ""
     )
+    replan_rule = (
+        "3. This is a frozen ARCHITECT project. Edit only the listed scope. Do not change the plan. "
+        f"If a decision is invalidated or scope insufficient, write a JSON object with invalidated "
+        f"and reason to {replan_out_path} and stop for fresh approval.\n"
+        if "architect" in plan else
+        f"3. Optional bounded retrospection: if you discover a missing technical step for a FUTURE milestone, you may write a JSON object to `{replan_out_path}` "
+        "with `add_milestones` and/or `adjust_milestones` (max 3 added steps total; no new unapproved check commands; immutable criteria/risk/limits/scope).\n"
+    )
     return (
         f"You are executing milestone `{ms['id']}` ({ms['title']}) inside Nestra v0.6 Autopilot.\n"
         f"Worktree: `{wt}`\n\n"
@@ -2654,8 +2683,7 @@ def _build_worker_prompt(
         "## Rules\n"
         "1. Implement the milestone cleanly and verify your changes locally.\n"
         "2. Do NOT run `git reset --hard`, do NOT modify `.nestra/plan.json`, and do NOT perform irreversible production deploys.\n"
-        f"3. Optional bounded retrospection: if you discover a missing technical step for a FUTURE milestone, you may write a JSON object to `{replan_out_path}` "
-        "with `add_milestones` and/or `adjust_milestones` (max 3 added steps total; no new unapproved check commands; immutable criteria/risk/limits/scope).\n"
+        f"{replan_rule}"
         f"{q_rule}"
         f"{_OBSERVATION_RULE}"
     )
@@ -2686,6 +2714,9 @@ def get_status(state_dir: Path) -> dict[str, Any]:
     total_count = len(st["milestones"])
     status_label = st["terminal_status"] or ("READY" if st["sessions_used"] == 0 else "IN_PROGRESS")
     additional = {}
+    if "architect" in st["plan"]:
+        import nestra_architect as arch
+        additional["architect"] = arch.progress(st["plan"], st["done_milestones"], st["revisions"])
     if "climb" in st["plan"]:
         import nestra_climb as hc
         additional["climb"] = hc._fold(approval, entries)[0]
@@ -3071,6 +3102,14 @@ def execute_run(
                                   interrupt_flag, idle_timeout_seconds)
             st = _derive_state(approval, entries, state_dir=resolved_state)
             plan = st["plan"]
+            project_tasks = {}
+            if "architect" in plan:
+                import nestra_architect as arch
+                project_tasks = arch.task_map(plan)
+                if any(hook is not None for hook in (worker_argv, challenge_argv, challenge_justify_argv,
+                                                       challenge_approver_argv)) or sandbox_mode != "workspace-write" or any(
+                        os.environ.get(k) for k in ("NESTRA_CODEX_BIN", "NESTRA_AGY_BIN")):
+                    raise ValueError("ARCHITECT requires built-in Astra and Neon and workspace-write")
             limits = plan["limits"]
             allowed_scope = plan["permissions"]["allowed_scope"]
             run_id = approval["run_id"]
@@ -3165,6 +3204,8 @@ def execute_run(
                     "human_summary": f"RESULT: Run '{run_id}' already COMPLETED (strict no-op; 0 new sessions).",
                 }
 
+            if project_tasks and any(e.get("event") == "ARCHITECT_INVALIDATED" for e in entries):
+                return EXIT_BLOCKED, dict(status="BLOCKED", reason="new_blueprint_required", run_id=run_id)
             if not is_resume and st["sessions_used"] > 0:
                 raise ValueError(f"run '{run_id}' already started ({st['sessions_used']} sessions); use `resume`")
 
@@ -3558,6 +3599,9 @@ def execute_run(
                 # A known quota exit needs a retry, even if it left a trailer commit.
                 if mid in quota_slept_by_ms or mid not in trailer_map:
                     continue
+                if project_tasks and mid != milestones[len(done_milestones)]["id"]:
+                    record("BLOCKED", milestone=mid, note="architect_dependency_violation")
+                    return EXIT_BLOCKED, dict(status="BLOCKED", reason="architect_dependency_violation", run_id=run_id)
                 latest_sha = trailer_map[mid][0]["sha"]
                 att_num = trailer_map[mid][0]["attempt"] or attempts_by_ms.get(mid, 1)
                 if remaining_wall() <= _CHECK_START_MARGIN_S:
@@ -3578,7 +3622,8 @@ def execute_run(
                         record("BLOCKED", milestone=mid, note=c_tamper)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": c_tamper}
 
-                    c_scope = _check_allowed_scope(wt, last_done_sha, allowed_scope, end_ref=latest_sha)
+                    task_scope = project_tasks[mid]["scope"] if project_tasks else allowed_scope
+                    c_scope = _check_allowed_scope(wt, last_done_sha, task_scope, end_ref=latest_sha)
                     if c_scope:
                         record("BLOCKED", milestone=mid, note=c_scope)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": c_scope}
@@ -3665,6 +3710,7 @@ def execute_run(
                     }
 
                 # Baseline for diff-risk & scope checks is ALWAYS the last completed milestone SHA (never reset by failed attempts!)
+                task_scope = project_tasks[mid]["scope"] if project_tasks else allowed_scope
                 ms_base_sha = last_done_sha
                 red_block = enforce_base_red(ms, ms_base_sha)
                 if red_block is not None:
@@ -3675,7 +3721,7 @@ def execute_run(
                     attempt = attempts_by_ms[mid]
                     # Resume may find new or unresolved edits. Report them before
                     # spending more time or replacing a BLOCKED status with a budget stop.
-                    scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    scope_err = _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if scope_err:
                         record("BLOCKED", milestone=mid, attempt=attempt, note=scope_err)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
@@ -3704,7 +3750,7 @@ def execute_run(
                             continue  # main loop records INTERRUPTED before any further work
 
                     # The worktree may have changed during a long wait or interruption.
-                    error = _check_worktree_plan_integrity(wt, approval) or _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    error = _check_worktree_plan_integrity(wt, approval) or _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if _git_current_branch(wt, read_only=True) != approval["branch"]:
                         error = "branch_mismatch: branch changed during quota backoff"
                     if error:
@@ -3728,14 +3774,14 @@ def execute_run(
                     prior_diff_sha = prior_ch_fail.get("diff_sha")
                     legacy_with_retries_left = (prior_diff_sha is None and attempts_by_ms.get(mid, 0) < limits["retries"])
                     if legacy_with_retries_left or (prior_diff_sha is not None and prior_diff_sha == cur_diff_sha):
-                        scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                        scope_err = _check_allowed_scope(wt, ms_base_sha, task_scope)
                         if scope_err:
                             record("BLOCKED", milestone=mid, note=scope_err)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
                         recover_dirty = False
 
                 if recover_dirty:
-                    scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    scope_err = _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if scope_err:
                         record("BLOCKED", milestone=mid, note=scope_err)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_err}
@@ -3758,7 +3804,7 @@ def execute_run(
                         record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
-                    scope_after_rec = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    scope_after_rec = _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if scope_after_rec:
                         record("BLOCKED", milestone=mid, elapsed_s=v_rec["elapsed_s"], evidence=v_rec, note=scope_after_rec)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": scope_after_rec}
@@ -3872,6 +3918,14 @@ def execute_run(
                         "human_summary": f"STALLED on {mid}: {msg}",
                     }
 
+                # A verification failure can only select the pre-reviewed alternative.
+                if (project_tasks and passed_history_by_ms.get(mid) and len(st["revisions"]) < 3
+                        and not any(r["task"] == mid for r in st["revisions"])):
+                    rp = arch.revision(plan, milestones, mid, len(st["revisions"]) + 1)
+                    record("REPLAN", milestone=mid, replan=rp, note="Switch to approved fallback")
+                    st["revisions"].append(dict(task=mid, version=rp["version"]))
+                    milestones = rp["updated_milestones"]
+                    ms = milestones[idx]
                 attempt_num = attempts_by_ms.get(mid, 0) + 1
                 tmp_io = Path(tempfile.mkdtemp(prefix=f"nestra-io-{mid}-"))
                 prompt_file = tmp_io / "prompt.txt"
@@ -4030,7 +4084,16 @@ def execute_run(
                             "human_summary": f"BLOCKED: {tamper_err}",
                         }
 
-                    scope_err = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    if project_tasks and os.path.lexists(replan_out):
+                        # No worker-supplied commands, scope or changes to the task graph.
+                        affected = arch.impact(plan["architect"]["graph"], mid)
+                        record("ARCHITECT_INVALIDATED", milestone=mid, attempt=attempt_num,
+                               evidence=affected, elapsed_s=w_dur, note="new_blueprint_required")
+                        record("BLOCKED", milestone=mid, evidence=affected, note="new_blueprint_required")
+                        return EXIT_BLOCKED, dict(status="BLOCKED", reason="new_blueprint_required",
+                                                  impact=affected, run_id=run_id)
+
+                    scope_err = _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if scope_err:
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=w_dur, note=scope_err)
                         return EXIT_BLOCKED, {
@@ -4132,7 +4195,7 @@ def execute_run(
                             msg = f"branch_mismatch: branch changed to '{br_after_to or 'DETACHED'}' during post-timeout verify"
                             record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=msg)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
-                        sc_after_to = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                        sc_after_to = _check_allowed_scope(wt, ms_base_sha, task_scope)
                         if sc_after_to:
                             record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=v_after_to["elapsed_s"], evidence=v_after_to, note=sc_after_to)
                             return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_to}
@@ -4202,7 +4265,7 @@ def execute_run(
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note=msg)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": msg}
 
-                    sc_after_v = _check_allowed_scope(wt, ms_base_sha, allowed_scope)
+                    sc_after_v = _check_allowed_scope(wt, ms_base_sha, task_scope)
                     if sc_after_v:
                         record("BLOCKED", milestone=mid, attempt=attempt_num, elapsed_s=verify_res["elapsed_s"], evidence=verify_res, note=sc_after_v)
                         return EXIT_BLOCKED, {"status": "BLOCKED", "run_id": run_id, "milestone": mid, "reason": sc_after_v}
@@ -4347,7 +4410,7 @@ def execute_run(
                     last_done_sha = commit_sha
 
                     # Optional bounded REPLAN after milestone completion
-                    if replan_out.is_file():
+                    if not project_tasks and replan_out.is_file():
                         try:
                             proposal = json.loads(replan_out.read_text(encoding="utf-8"))
                             is_empty_replan = (

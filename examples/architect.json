@@ -1,0 +1,49 @@
+{
+  "requirements": [
+    {
+      "id": "unique", "kind": "functional", "text": "Collapse repeated names in input order.",
+      "scenario": "A stream with duplicates returns each name at its first position.",
+      "check": ["python3", "-B", "-c", "from names import unique; assert list(unique(['b','a','b'])) == ['b','a']"]
+    },
+    {
+      "id": "unicode", "kind": "quality", "text": "Preserve Polish spelling and case.",
+      "scenario": "The CLI keeps both Łódź and łódź when reading UTF-8.",
+      "check": ["python3", "-B", "-c", "import subprocess as s; assert s.check_output(['python3','-B','cli.py'],input='Łódź\\nłódź\\nŁódź\\n',text=True)=='Łódź\\nłódź\\n'"]
+    }
+  ],
+  "decisions": [{
+    "id": "order", "question": "How to retain order?",
+    "alternatives": [
+      {"name":"dict", "evidence":"Python 3.7+ specifies insertion order.", "tradeoff":"Buffers unique keys."},
+      {"name":"generator", "evidence":"A set can track prior values.", "tradeoff":"More control flow, earlier output."}
+    ],
+    "selected":"dict", "why":"Small input and concise implementation.", "consequences":"Memory grows with distinct names.",
+    "revisit":"Inputs exceed memory or require first result before EOF.", "critical": true,
+    "experiment":{"id":"runtime","argv":["python3","-B","-c","import sys; assert sys.version_info >= (3,7); assert list(dict.fromkeys('bab'))==['b','a']; print(sys.version)"],"timeout_s":5,"expected":"The local Python preserves first occurrence order."}
+  }],
+  "milestones": [
+    {
+      "id":"core", "title":"Deduplicate", "depends_on":[],
+      "check":["python3","-B","-c","from names import unique; assert list(unique(iter('xyx')))==['x','y']"],
+      "tasks":[{
+        "id":"library","title":"Name filter","work":"Implement unique(items) in names.py with dict.fromkeys.",
+        "fallback":"Return the ordered keys of a dictionary filled in a loop.",
+        "depends_on":[],"est_s":60,"scope":["names.py"],"covers":["unique"],"decisions":["order"],
+        "risk":"Accidental sorting","mitigation":"Exercise reverse order",
+        "check":["python3","-B","-c","from names import unique; assert list(unique([]))==[]"]
+      }]
+    },
+    {
+      "id":"tool", "title":"Terminal input", "depends_on":["core"],
+      "check":["python3","-B","-c","import subprocess as s; assert s.check_output(['python3','-B','cli.py'],input=b'b\\na\\nb\\n')==b'b\\na\\n'"],
+      "tasks":[{
+        "id":"cli","title":"Standard input","work":"Read lines, remove newline terminators and print unique names using names.unique in cli.py.",
+        "fallback":"Wrap standard streams explicitly in UTF-8 and feed names.unique with a generator.",
+        "depends_on":[],"est_s":90,"scope":["cli.py"],"covers":["unicode"],"decisions":["order"],
+        "risk":"Empty line created at EOF","mitigation":"Verify empty input",
+        "check":["python3","-B","-c","import subprocess as s; assert not s.check_output(['python3','-B','cli.py'],input=b'')"]
+      }]
+    }
+  ],
+  "system_check":["python3","-B","-c","import subprocess as s; assert s.check_output(['python3','-B','cli.py'],input=b'x\\nx')==b'x\\n'"]
+}

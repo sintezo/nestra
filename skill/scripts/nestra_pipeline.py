@@ -283,6 +283,9 @@ def _project(state):
                 wall_s=plan["limits"]["wall_s"], criteria=[
                     dict(name=c["text"], passed=verified if view else c["id"] in passed)
                     for c in plan["criteria"]])
+    if "architect" in plan:
+        import nestra_architect as arch
+        card["architect"] = arch.progress(plan, st["done_milestones"], st["revisions"])
     if action:
         card["activity"] = action
     return card, _calls(state, view)
