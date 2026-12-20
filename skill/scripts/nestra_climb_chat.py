@@ -830,11 +830,11 @@ def format_climb_status_reply(
         a_stat = next((a for a in agents if isinstance(a, dict) and str(a.get("author") or "").lower() == a_low), None)
         a_trials = [t for t in trials if isinstance(t, dict) and str(t.get("author") or "").lower() == a_low]
         if not a_stat and not a_trials:
-            authors = (snapshot.get("objective") or {}).get("authors")
-            if authors == (["astra"] if a_low == "neon" else ["neon"]):
-                reviews = [c for c in snapshot.get("calls", []) if c["author"] == a_low
-                           and c["stage"] in ("review", "final")]
-                vetoes = sum(c["failure"] == "review_veto" for c in reviews)
+            authors = obj.get("authors")
+            if (authors, a_low) in ((["astra"], "neon"), (["neon"], "astra")):
+                reviews = [c for c in snapshot.get("calls") or [] if isinstance(c, dict)
+                           and c.get("author") == a_low and c.get("stage") in ("review", "final")]
+                vetoes = sum(c.get("failure") == "review_veto" for c in reviews)
                 return (f"{a_label} · recenzent · wywołania {len(reviews)} · weta {vetoes}.{ts_note}" if polish else
                         f"{a_label} · reviewer · calls {len(reviews)} · vetoes {vetoes}.{ts_note}")
             return (

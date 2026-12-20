@@ -326,6 +326,19 @@ def _wait_turn_done(store: nc.ChatAndDraftStore, thread_id: str, turn_id: str, t
 
 
 class TestClimbHostCompiler(unittest.TestCase):
+    def test_reviewer_totals_exclude_strategy_calls(self):
+        for author, reviewer in (("astra", "neon"), ("neon", "astra")):
+            snap = {"objective": {"authors": [author]}, "calls": [
+                {"author": reviewer, "stage": "study"},
+                {"author": reviewer, "stage": "review", "failure": "review_veto"},
+                {"author": reviewer, "stage": "review"},
+            ]}
+            self.assertIn("recenzent · wywołania 2 · weta 1",
+                          ncc.format_climb_status_reply(snap, author=reviewer, polish=True))
+            self.assertIn("reviewer · calls 2 · vetoes 1",
+                          ncc.format_climb_status_reply(snap, author=reviewer, polish=False))
+            self.assertNotIn("reviewer", ncc.format_climb_status_reply(snap, author="other", polish=False))
+
     def test_chat_distinguishes_accuracy_from_gain(self):
         snap = _sample_climb_snapshot(seq=9, status="completed", direction="max")
         self.assertIn("5 p.p.", ncc.format_climb_status_reply(snap, polish=True, trial=1))
