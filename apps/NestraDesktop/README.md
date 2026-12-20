@@ -1,0 +1,44 @@
+# Nestra Desktop
+
+Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. It does not need T3 Code, Xcode project generation, a web view, or a global Nestra installation.
+
+## Build and launch
+
+From the checkout root with a Swift 6 toolchain and the macOS SDK, run
+
+```sh
+apps/NestraDesktop/Scripts/build-app.sh
+open apps/NestraDesktop/dist/Nestra.app
+```
+
+The build produces a local, ad hoc signed app for the build machine's architecture. It includes the Nestra icon from NestraMobile and a copy of this checkout's Python host scripts. Rebuild after updating the host. This build is for local use and has no distribution signature or notarization.
+
+The app initially tries the existing local owner session at `127.0.0.1:8787`. In **Manage hosts** you can change the port, start the bundled loopback host, or pair a different Mac with its single-use HTTPS pairing link. Confirm the origin and scopes before pairing. Credentials for paired hosts go to the macOS Keychain. Forget removes the local credential. Revoke the device on the host if needed.
+
+Starting the bundled host requires Python 3 and Git. Set up and authenticate the model CLIs on the executing Mac for model-backed work. The host uses normal Nestra folders under `~/.nestra` and remains available after the app closes. The bootstrap binds loopback only. To serve other devices use an independently configured private HTTPS gateway as described in the [repository guide](../../README.md). For shell development with an existing host use `swift run --package-path apps/NestraDesktop NestraDesktop`.
+
+## Work in a conversation
+
+- Use the folder-plus button or Shift-Command-N to create or register a project within the host's named workspaces. Check the target folder and Git changes before accepting. A successful registration opens a conversation. Use the pencil or Command-N for parallel conversations.
+- **Auto** leaves standard routing to the host. A suggested or explicit **Architect** request opens the goal, path scope and budget editor. Enter paths relative to the project, one per line. Planning, review with experiments, approval and Start are separate actions. Inspect the host, details and revision before authorizing. The host must advertise `conversation_workspace` for these operations and project-specific linking. A 0.37 host still supports ordinary conversations and run inspection.
+- Local decisions use macOS owner authentication, including password authentication on Macs without Touch ID. Paired decisions require the shared biometric gate. Full workspace access needs read, chat, code_read and decide scopes. Mac-only proposals require the executing Mac for review and approval.
+- The plus button attaches explicitly selected UTF-8 text. Inspect or remove attachments before sending. The combined message, names and contents must fit the host's 4,000-character limit. Binary uploads are unavailable.
+- Use **Work** to inspect linked results, answer questions, link existing project work, and review Git changes or evidence. **All work** shows the selected host's runs. Start, stop and resume go to that host. Closing the client does not cancel a turn or run.
+- The host keeps the transcript. In-memory drafts survive switching hosts and threads within the app session. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
+
+## Local workspace
+
+The local tools use the registered project ID and UID in `~/.nestra/auth/projects.json` or the process's `NESTRA_AUTH_DIR`. For a custom host auth directory start the executable with the same environment. Remote projects expose host-provided evidence and diffs only.
+
+Files supports UTF-8 editing up to 1 MB, stale-write detection, Markdown inline formatting, images, PDFs and text preview up to 8 MB. Save with Command-S. Git offers status, working and staged diffs, and recent history. Use the terminal for other Git operations. The terminal starts only on request. It uses macOS `script` to provide a PTY to interactive zsh with line-oriented input and bounded output. It does not emulate full-screen terminal programs. Commands run under the current Mac account with access outside the project. Only open trusted repositories and avoid entering passwords in the visible input field.
+
+## Verification
+
+```sh
+swift test --package-path apps/NestraDesktop
+codesign --verify --strict apps/NestraDesktop/dist/Nestra.app
+```
+
+Tests use temporary home directories, isolated preferences and ephemeral loopback ports. They exercise project setup, Git, thread continuity through client and host restart, duplicate submission, attachment bounds, stale edits, and a real PTY. The ARCHITECT lifecycle test needs the workspace host module. It uses simulated provider responses and a disposable project, checks decline, stale approvals and linking, and stops before execution. With a 0.37 checkout that test is skipped. To test newer host sources separately, set `NESTRA_DESKTOP_TEST_SCRIPTS` to the absolute path of a trusted checkout's `skill/scripts` directory.
+
+These checks do not drive the GUI, invoke real providers, authenticate with Touch ID, or test a live second Mac or iPhone.
