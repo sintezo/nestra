@@ -1068,6 +1068,8 @@ def approve_plan(
         if climb_owner is not None:
             hc.check_owner(climb_owner, resolved_repo, plan["climb"])
         hc.check_profile(resolved_repo, plan)
+        if hc.checks.supported(plan["climb"]) and not plan["climb"].get("review_policy"):
+            raise ValueError("Redraft the routing plan to include public regression checks.")
         if plan["climb"]["base_sha"] != base_sha:
             raise ValueError("climb base changed")
     branch_name = branch or f"nestra/autopilot-{run_id}"
@@ -4534,6 +4536,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                        default="astra,neon", help="Trial proposer order. Independent review remains required.")
     climb.add_argument("--out", type=Path, required=True)
 
+    replay = sub.add_parser("climb-replay", help="Replay public routing checks on a recorded trial.")
+    replay.add_argument("--state-dir", type=Path, required=True)
+    replay.add_argument("--trial", type=int, required=True)
     ctrl = sub.add_parser("climb-control", help="Confirm an action against an observed climb revision.")
     ctrl.add_argument("--state-dir", required=True, type=Path)
     ctrl.add_argument("--seq", required=True, type=int)
@@ -4590,6 +4595,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Choose a new --out path")
             _atomic_write_json(args.out, plan)
             print(f"Draft created at {args.out}. Review it before approval.")
+            return EXIT_OK
+
+        if args.command == "climb-replay":
+            import nestra_climb as hc
+            print(json.dumps(hc.replay(args.state_dir, args.trial), ensure_ascii=False, indent=2))
             return EXIT_OK
 
         if args.command == "climb-control":

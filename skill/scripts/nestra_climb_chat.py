@@ -686,6 +686,9 @@ def format_climb_draft_reply(
                 else "This plan requires Mac review before launching from mobile."
             ),
         ]
+    if climb.get("review_policy"):
+        lines.insert(-1, "Mac odtwarza błędy. Poprawka tego samego autora zużywa kolejną z zatwierdzonych prób."
+                     if polish else "The Mac replays regressions. A repair by the same author uses the next approved trial.")
     policy = climb.get("context_policy", "balanced")
     if polish:
         name = {"balanced": "zrównoważony", "compact": "zwięzły", "full": "pełny"}.get(policy, policy)
@@ -710,6 +713,24 @@ def format_calibration_offer_reply(goal: str, *, polish: bool) -> str:
         "to build a reproducible benchmark and variance report (without starting optimization trials).\n"
         "Running optimization later requires approving its own plan after calibration. Shall I prepare this calibration draft?"
     )
+
+
+def _review_note(item, polish):
+    parts = []
+    if item.get("repair_of"):
+        parts.append(("Poprawka próby" if polish else "Repair of trial") + f' #{item["repair_of"]}')
+    case_list = item.get("cases") or []
+    if item.get("verdict") == "veto":
+        parts.append(("Weto" if polish else "Veto") + f' · {item["reviewer"].capitalize()}')
+    if item.get("evidence") == "unconfirmed":
+        parts.append("Nie potwierdzono wskazanego błędu" if polish else "Reported issue not reproduced")
+    if case_list:
+        example = case_list[0]
+        parts.append((f'Odtworzone błędy ({len(case_list)})' if polish else f'Regressions ({len(case_list)})')
+                     + f' · “{example["message"]}” · chat → {example["actual"]}')
+    if item.get("repair_of") and item.get("outcome") == "kept":
+        parts.append("Przyjęto po ponownej recenzji" if polish else "Accepted after fresh review")
+    return " · ".join(parts)
 
 
 def format_climb_status_reply(
@@ -738,6 +759,7 @@ def format_climb_status_reply(
     agents = snapshot.get("agents") if isinstance(snapshot.get("agents"), list) else []
     ts_note = f"\nOstatnia aktualizacja: {updated_at}" if (polish and updated_at) else (f"\nLast updated: {updated_at}" if updated_at else "")
 
+    checks = snapshot.get("review_checks") or []
     # 1. Specific trial explanation
     if trial is not None:
         hit = next((t for t in trials if isinstance(t, dict) and int(t.get("trial") or 0) == trial), None)
@@ -747,6 +769,9 @@ def format_climb_status_reply(
                 if polish
                 else f"Trial #{trial} is not in the journal yet ({len(trials)} recorded).{ts_note}"
             )
+        record = next((row for row in checks if row["trial"] == trial), None)
+        if record and (note := _review_note(record, polish)):
+            ts_note = "\n" + note + ts_note
         t_author = str(hit.get("author") or "unknown").capitalize()
         outcome = _fmt_outcome(str(hit.get("outcome") or ""), polish=polish)
         score_txt = _fmt_num(hit.get("score"), unit) if hit.get("score") is not None else ("brak pomiaru" if polish else "no metric")
@@ -848,6 +873,9 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    for check in checks[-2:]:
+        if note := _review_note(check, polish):
+            lines.append(f'#{check["trial"]} · {note}')
     usage = snapshot.get("efficiency")
     if usage and usage["calls"]:
         coverage = f"{usage['reported']}/{usage['calls']}"
@@ -865,7 +893,11 @@ def format_climb_status_reply(
     if snapshot.get("degraded"):
         lines.append("Niepełne próby. Pomiń tę misję w porównaniach." if polish else
                      "Incomplete trials. Exclude this mission from comparisons.")
-    if snapshot.get("last_failure") and not verified:
+    if reason_txt in ("repair_limit", "repair_failed", "veto_unconfirmed", "review_probe"):
+        engine = load_climb_engine()
+        if engine:
+            lines.append(engine.failure_hint(reason_txt, polish))
+    elif snapshot.get("last_failure") and not verified:
         engine = load_climb_engine()
         if engine:
             lines.append(engine.failure_hint(snapshot["last_failure"], polish))

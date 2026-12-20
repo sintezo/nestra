@@ -74,6 +74,7 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "verify_delivery.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_run.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_climb.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_review.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_climb_eval.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_climb_chat.py").is_file())
                 self.assertTrue((base / "benchmarks" / "climb_routing_manifest.json").is_file())

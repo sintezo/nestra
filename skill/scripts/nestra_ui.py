@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.32.0"
+VERSION = "0.33.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -2063,6 +2063,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .climb-track { height:9px; border-radius:5px; background:var(--paper); border:1px solid var(--line); overflow:hidden }
   .climb-track div { height:100%; border-radius:4px }
   .climb-stat small { grid-column:2/-1; margin-top:-4px; color:var(--muted); font-size:12px }
+  .review-check { margin:12px 0; padding:14px; border:1px solid var(--line); border-radius:14px; overflow-wrap:anywhere }
+  .review-check ul { padding-left:20px; margin:8px 0 }
+  .review-check .climb-head { margin-bottom:8px }
+  .review-check .climb-tags { margin-top:10px }
   .climb-controls { justify-content:flex-start; margin-top:16px; padding-top:14px; border-top:1px solid var(--line) }
   .climb-controls button { padding:8px 13px; font-size:13px }
   .climb-confirm { margin-top:12px; padding:12px 14px; border-radius:10px; background:#FCEDE5; border:1px solid #DFBDAE; color:#7A2F17; font-size:13px }
@@ -3094,6 +3098,32 @@ function renderAppPerformance(climb, trial) {
   </section>`;
 }
 
+function renderReviewChecks(climb, selected) {
+  const checks = Array.isArray(climb.review_checks) ? climb.review_checks : [];
+  if (!checks.length) return "";
+  const item = checks.find(c => c.trial === selected?.trial) || (!selected && checks[checks.length-1]);
+  if (!item) return "";
+  const previous = checks.find(c => c.trial === item.repair_of);
+  const next = checks.find(c => c.repair_of === item.trial);
+  const cases = Array.isArray(item.cases) ? item.cases : [];
+  const passed = item.evidence === "passed";
+  const evidence = {passed:"Public checks passed", reproduced:"Regression reproduced",
+                    unconfirmed:"Veto not reproduced", unavailable:"Check unavailable"}[item.evidence] || "Pending";
+  const verdict = {veto:"Veto", approved:"Approved", unavailable:"No verdict"}[item.verdict] || "No verdict";
+  const nav = (n, title) => n ? `<button type="button" data-climb-trial="${esc(n)}">${title} #${esc(n)}</button>` : "";
+  const line = c => `<li>“${esc(c.message)}”<br><small>Expected conversation · Got ${esc(String(c.actual).replaceAll("_"," "))}</small></li>`;
+  return `<section class="review-check" aria-label="Review and repair">
+    <div class="climb-head"><strong>Review · #${esc(item.trial)}</strong>
+    <span>${esc(item.author)} → ${esc(item.reviewer)} · ${esc(verdict)}</span></div>
+    <strong>${esc(evidence)}</strong>${item.veto_code ? " · " + esc(item.veto_code.replaceAll("_"," ")) : ""}
+    ${previous && passed && item.outcome === "kept" ? `<p>Repair accepted after a fresh review of the revised code.</p>` : ""}
+    ${cases.length ? `<ul>${line(cases[0])}</ul>` : ""}
+    ${cases.length > 1 ? `<details><summary>All ${cases.length} examples</summary><ul>${cases.map(line).join("")}</ul></details>` : ""}
+    ${item.evidence === "unconfirmed" ? "<p>The change is blocked. Inspect the objection on the Mac.</p>" : ""}
+    ${previous || next ? `<div class="climb-tags">${nav(previous?.trial,"Original trial")}${nav(next?.trial,"Repair")}</div>` : ""}
+  </section>`;
+}
+
 function renderClimbSection() {
   const box = root.querySelector(".climb-panel");
   if (!box) return;
@@ -3275,6 +3305,7 @@ function renderClimbSection() {
       }).join("")}
     </div>
     ${inspectorHtml}
+    ${renderReviewChecks(climb, selTrial)}
     ${renderAppPerformance(climb, selTrial)}
     ${renderClimbEfficiency(climb, selTrial)}
     <h4>Agent contributions</h4>
@@ -7165,7 +7196,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
     sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
     # Delegate core Autopilot commands seamlessly
-    for name in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
+    for name in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-replay", "climb-control"):
         p_del = sub.add_parser(name, add_help=False, help=f"Forward `{name}` directly to nestra_run.py.")
         p_del.add_argument("rest", nargs=argparse.REMAINDER)
 
@@ -7192,7 +7223,7 @@ def main(argv: list[str] | None = None) -> int:
         import nestra_app_perf
         return nestra_app_perf.main(raw_argv[1:])
     # Forward Autopilot and v0.18 Product Baseline subcommands verbatim
-    if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
+    if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-replay", "climb-control"):
         return nr.main(raw_argv)
     if raw_argv and raw_argv[0] == "product":
         import nestra_baseline as nbase
