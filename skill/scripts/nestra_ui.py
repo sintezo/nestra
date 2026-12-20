@@ -3114,10 +3114,10 @@ function renderReviewChecks(climb, selected) {
   const verdict = {veto:"Veto", approved:"Approved", unavailable:"No verdict"}[item.verdict] || "No verdict";
   const nav = (n, title) => n ? `<button type="button" data-climb-trial="${esc(n)}">${title} #${esc(n)}</button>` : "";
   const action = value => value === "chat" ? "conversation" : String(value).replaceAll("_"," ");
-  const line = c => `<li>“${esc(c.message)}”<br><small>Expected ${esc(action(c.expected))} · Got ${esc(action(c.actual))}</small></li>`;
+  const line = c => `<li>“${esc(c.message)}”<br><small>Expected ${esc(action(c.expected ?? "chat"))} · Got ${esc(action(c.actual))}</small></li>`;
   const groups = new Map();
   for (const c of cases) {
-    const key = JSON.stringify([c.expected, c.actual]);
+    const key = JSON.stringify([c.expected ?? "chat", c.actual]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(c);
   }

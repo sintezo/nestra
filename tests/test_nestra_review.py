@@ -147,6 +147,12 @@ class Contract(unittest.TestCase):
         repair.update(rejected_sha="first", edit_base_sha="base")
         self.assertTrue(separated())
         self.assertFalse(separated(workspace_id="B"))
+        self.assertFalse(separated(rejected_sha="older"))
+        repair.pop("edit_base_sha")
+        self.assertFalse(separated())
+        repair.update(edit_base_sha="")
+        self.assertFalse(separated())
+        repair.update(edit_base_sha="base")
         repair.update(rejected_sha="other")
         self.assertFalse(separated())
         repair.update(rejected_sha="first", edit_base_sha="other")
@@ -261,7 +267,14 @@ print({verdict!r} if n==1 else {APPROVE!r})
             code, result = nr.execute_run(state_dir=self.state, is_resume=False)
         return code, result, requests
 
+    def test_full_rebuild_discloses_only_editable_parent_files(self):
+        self.plan["climb"]["context_policy"] = "full"
+        self._multi_action_rebuild()
+
     def test_multi_action_rewrite_is_discarded_before_fresh_scoped_repair(self):
+        self._multi_action_rebuild()
+
+    def _multi_action_rebuild(self):
         self.lose_mixed_command()
         self.bad[-1]["new"] += '\n    if text.lower() == "show idee": return None, ""'
         code, result, requests = self.run_delta_repair(
@@ -274,6 +287,9 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.assertIn("Show projekty", prompt)
         self.assertIn("Show idee", prompt)
         self.assertIn("def _owner_command", prompt)
+        self.assertIn("skill/scripts/nestra_chat.py", prompt)
+        self.assertNotIn('"skill/scripts/nestra_agent_tools.py":', prompt)
+        self.assertNotIn('"skill/scripts/nestra_shared_folders.py":', prompt)
         self.assertNotIn("rejected_diff", prompt)
         self.assertNotIn("edit only its added lines", prompt.lower())
         original, repair = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
@@ -442,6 +458,24 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.assertEqual(len(result["climb"]["calls"]),4)
         self.assertEqual(result["climb"]["review_checks"][1]["repair_of"],1)
 
+    def test_crash_after_approval_of_failed_probe_recovers_guard_and_repairs_once(self):
+        self.approve()
+        append = nr._append_journal_entry
+        def crash(path, entry):
+            append(path, entry)
+            if entry.get("stage") == "review" and entry["failure"] is None:
+                raise KeyboardInterrupt
+        with patch.object(nr, "_append_journal_entry", side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.execute(APPROVE)
+        code, result = self.execute(APPROVE, resume=True)
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["guard", "kept"])
+        self.assertIsNotNone(view["trials"][0]["score"])
+        self.assertEqual(len(view["calls"]), 4)
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
+
     def test_mismatched_case_does_not_confirm_a_reviewers_claim(self):
         self.approve()
         _, result = self.execute(VETO.replace("folder-sort", "project-settings"))
@@ -482,8 +516,22 @@ print({APPROVE!r} if os.environ["NESTRA_CLIMB_TRIAL"]=="1" else {verdict!r})
             _, result = nr.execute_run(state_dir=self.state, is_resume=False,
                     worker_argv=[sys.executable, "-c", worker],
                     challenge_argv=[sys.executable, "-c", reviewer])
-        self.assertEqual([t["outcome"] for t in result["climb"]["trials"]], ["kept", "challenge"])
+        self.assertEqual([t["outcome"] for t in result["climb"]["trials"]],
+                         ["kept", "guard" if verdict == APPROVE else "challenge"])
         return result
+
+    def test_guard_after_approval_at_search_deadline_keeps_only_approved_parent(self):
+        log = hc._Run.log
+        def expire_search(run, event, **fields):
+            log(run, event, **fields)
+            if event == "CLIMB_CALL" and fields["attempt"] == 2 and fields["stage"] == "review":
+                run.mono_end = hc.time.monotonic() + run.spec["reserve_s"]
+        with patch.object(hc._Run, "log", expire_search):
+            self._later_veto(APPROVE)
+        first, rejected = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
+        self.assertNotEqual(first["candidate_sha"], rejected["candidate_sha"])
+        self.assertEqual([e["head"] for e in self.events() if e["event"] == "CLIMB_HOLDOUT"],
+                         [first["candidate_sha"]])
 
     def test_reproduced_last_slot_regression_checks_only_previous_approved_gain(self):
         result = self._later_veto("CHALLENGE_VERDICT: FIX_REQUIRED regression cmd-show-projekty")

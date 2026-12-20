@@ -220,10 +220,12 @@ def _review_evidence(approval, entries):
     complete = approval.get("pipeline_origin", origin) == origin
     review = None
     screened = approval.get("plan_snapshot", {}).get("climb", {}).get("review_policy")
-    reviews, rejected = {}, {}
+    reviews, rejected, repairs = {}, {}, {}
     for event in entries:
         kind = event["event"]
-        if kind == "CLIMB_CALL":
+        if kind == "START" and event.get("repair_of") is not None:
+            repairs[event["attempt"]] = event["repair_of"]
+        elif kind == "CLIMB_CALL":
             if event["stage"] == "propose":
                 proposed[event["attempt"]] = event
             elif screened and event["stage"] == "review":
@@ -241,7 +243,7 @@ def _review_evidence(approval, entries):
                             and call.get("bridge") == _BRIDGES[author][0]
                             and not call.get("failure") and session and session not in sessions
                             and call.get("source_sha") == event.get("parent") == head)
-            if call.get("edit_base_sha"):
+            if "edit_base_sha" in call or "rejected_sha" in call or row["trial"] in repairs:
                 # The correction inherits code from its rejected predecessor.
                 # A custom or unbound first proposal cannot acquire provenance
                 # by being edited later through a built-in bridge.
@@ -251,12 +253,15 @@ def _review_evidence(approval, entries):
                 original_session = prior.get("workspace_id")
                 rebased = "rejected_sha" in call
                 complete = bool(complete and screened in checks.FOCUSED_POLICIES
+                                and repairs.get(row["trial"], previous) == previous
+                                and call.get("edit_base_sha") and basis.get("candidate_sha")
                                 and (not rebased or (screened == checks.POLICY and call["edit_base_sha"] == head))
-                                and basis.get("candidate_sha") == call.get("rejected_sha", call["edit_base_sha"])
+                                and basis["candidate_sha"] == call.get("rejected_sha", call["edit_base_sha"])
                                 and basis.get("parent") == prior.get("source_sha") == head
                                 and prior.get("author") == basis.get("result", {}).get("author") == author
                                 and prior.get("bridge") == _BRIDGES[author][0]
-                                and not prior.get("failure") and not prior.get("edit_base_sha")
+                                and not prior.get("failure") and "edit_base_sha" not in prior
+                                and "rejected_sha" not in prior and previous not in repairs
                                 and original_session and original_session not in sessions and original_session != session)
                 sessions.add(original_session)
             head = event["candidate_sha"]
@@ -913,14 +918,14 @@ class _Run:
     def recheck(self):
         check_approval_owner(self.approval)
 
-    def check_control(self):
+    def check_control(self, *, closing_rejection=False):
         self.recheck()
         request = self.pending()
         if request == "cancel":
             raise _Halt("cancelled")
         if request == "pause":
             raise _Halt("paused")
-        if request == "finish" and not self.final:
+        if request == "finish" and not self.final and not closing_rejection:
             raise _Halt("owner_finish")
 
     def check(self):
@@ -935,8 +940,8 @@ class _Run:
     def log(self, event, **fields):
         with _ledger(self.state) as entries:
             self.view = _fold(self.approval, entries)[0]
-            if event == "CLIMB_TRIAL" and fields["result"]["outcome"] == "challenge":
-                self.check_control()
+            if event == "CLIMB_TRIAL" and fields["result"]["outcome"] in ("challenge", "guard"):
+                self.check_control(closing_rejection=True)
             elif not fields.get("interrupted") and event in ("START", "CLIMB_TRIAL", "CLIMB_HOLDOUT", "CLIMB_CANDIDATE"):
                 self.check()
             _append(self.state, entries, event, **fields)
@@ -958,7 +963,7 @@ class _Run:
             guard = ns.RedactionGuard()
             prompt = guard.scrub_text(prompt)
             visible = files
-            if edit_base and self.spec.get("context_policy") == "full":
+            if edit_base and not rejected_sha and self.spec.get("context_policy") == "full":
                 visible = _sources(self.repo, edit_base, self.spec)
             sources = {name: guard.scrub_text(content)
                        for name, content in (visible or _sources(self.repo, sha, self.spec)).items()}
@@ -1036,6 +1041,7 @@ class _Run:
                     failure = "empty_repair"
             except ValueError:
                 failure = "scope_violation"
+        guard_rejected = review and not self.final and not failure and self.failed_probe(trial, sha)
         self.log("CLIMB_CALL", attempt=trial, author=author, stage=env["NESTRA_CLIMB_STAGE"],
                  bridge=_bridge_proof(author, prefix, env), workspace_id=workspace_id,
                  source_sha=sha, review_base=review_base, veto_code=veto_code,
@@ -1045,14 +1051,16 @@ class _Run:
                  transport=transport, prompt_bytes=len(prompt.encode()), elapsed_s=result.elapsed_s,
                  progress=result.telemetry["credited_progress_events"], failure=failure,
                  tokens=usage_count, **_accounting(result, author, usage_count),
-                 **({"measurement": measurement} if measurement and failure == "review_veto" else {}))
+                 **({"measurement": measurement} if measurement and (failure == "review_veto" or guard_rejected) else {}))
         # A session ending at the search deadline cannot downgrade a hard stop
         # to a budget stop, which would otherwise start final verification.
         if failure:
             self.enforce_call_stop(failure, review)
-            self.check_control()
+            self.check_control(closing_rejection=failure == "review_veto")
             if failure != "review_veto":
                 raise _Halt("review" if review else "provider")
+        elif guard_rejected:
+            self.check_control(closing_rejection=True)
         else:
             self.check()
         return answer
@@ -1262,6 +1270,11 @@ class _Run:
                  samples=samples, controls=controls, attempt=row["trial"])
         _sync(self.approval, self.entries, self.sha)
 
+    def failed_probe(self, trial, sha):
+        probe = _last(self.entries, "CLIMB_PROBE")
+        return (probe.get("attempt") == trial and probe.get("candidate_sha") == sha
+                and bool(probe.get("failures")))
+
     def recover_call(self):
         """Apply a durable stop even if the process died while closing the trial."""
         call = _last(self.entries, "CLIMB_CALL")
@@ -1272,15 +1285,19 @@ class _Run:
         self.enforce_call_stop(failure, call.get("stage") in ("review", "final"))
         if not self.active:
             return
-        if call.get("attempt") != self.active["attempt"] or failure in (None, "interrupted"):
+        guard_rejected = (call.get("stage") == "review" and failure is None
+                          and self.failed_probe(self.active["attempt"], call.get("source_sha")))
+        if call.get("attempt") != self.active["attempt"] or (failure in (None, "interrupted") and not guard_rejected):
             self.close_open_trial("interrupted")
-        elif failure == "review_veto" and call["stage"] == "review":
+        elif guard_rejected or (failure == "review_veto" and call["stage"] == "review"):
             candidate = _last(self.entries, "CLIMB_CANDIDATE")
             _require(candidate.get("attempt") == self.active["attempt"])
+            if guard_rejected:
+                _require(candidate.get("candidate_sha") == call["source_sha"], "candidate_changed")
             reading = call.get("measurement", {})
             if reading.get("app_performance"):
                 self.app_samples[(candidate["candidate_sha"], reading["score"])] = reading["app_performance"]
-            self.record("challenge", reading.get("score"), candidate["hypothesis"],
+            self.record("guard" if guard_rejected else "challenge", reading.get("score"), candidate["hypothesis"],
                         candidate["candidate_sha"], candidate["changed_files"], call["author"],
                         reading.get("samples", []), reading.get("controls", []))
         else:
