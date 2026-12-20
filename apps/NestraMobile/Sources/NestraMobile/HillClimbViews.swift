@@ -824,6 +824,7 @@ struct HillClimbDetailView: View {
     let initialTrial: Int?
     let initialAuthor: String?
     let onRefresh: () async -> Void
+    var managed = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var axisMode: XAxisMode = .trial
@@ -892,7 +893,7 @@ struct HillClimbDetailView: View {
             }
             agentContributionCard
             accessibleHistoryTable
-            ownerControlsCard
+            if !managed { ownerControlsCard }
         }
         .onAppear {
             if focusedAuthor == nil, let initialAuthor {

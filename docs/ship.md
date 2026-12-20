@@ -192,3 +192,10 @@ python3 skill/scripts/nestra_ship.py advance \
 # 3. Read-only snapshot
 python3 skill/scripts/nestra_ship.py snapshot --state ~/.nestra/runs/mission-42/delivery
 ```
+
+
+## Signing a build after the mission starts
+
+For an approved build whose binary does not exist yet, set the exact absolute IPA and provenance paths in the grant and use the explicit value `"sha256": "attested"`. This selects the configured trusted builder as the source of the digest. For a build that already exists, pin its SHA-256 directly. Both modes require a valid signature that covers the IPA digest, candidate commit, source tree, app, team, marketing version, build number and internal distribution. Keep the builder and keys outside the project. The trusted builder must deposit the IPA first and atomically publish the signed provenance file last. The pipeline waits for that handoff within the original deadline. A build number already present in Apple without a recorded upload cannot complete the deferred handoff.
+
+Use `nestra pipeline` for approved missions. The lower-level adapter CLI is a separate local administrator operation and does not inherit mission consent.

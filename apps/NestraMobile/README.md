@@ -1,5 +1,9 @@
 # Nestra Mobile for iPhone and iPad
 
+## Verified delivery in 0.30.0 (33)
+
+[Review one mission on Mac](../../docs/pipeline.md#composed-missions-in-030) to combine a build with optional optimization and final checks. The default result is a local branch. Authorize GitHub and internal TestFlight steps individually on the Mac. The phone shows progress, pending steps and delivery evidence. Internal distribution requires a trusted builder and confirmation from Apple.
+
 ## Mission outcomes in 0.29.0 (32)
 
 Open **Work** on iPhone or select a run in Mission Control to see the goal, acceptance checks, next step, time and token coverage. A verified outcome requires intact Git evidence. Missing usage stays unknown. [Link a T3 observation](../../docs/pipeline.md) from the Mac to see its current activity without copying messages or granting control. If the source disconnects, Nestra keeps the last observation and marks it stale.

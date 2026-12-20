@@ -321,4 +321,113 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(coordinator.pipelineUpdatedAt(nodeId: node.id, runKey: "pipeline-chat-speed"))
         XCTAssertFalse(coordinator.applyPipelineStreamSnapshot(updated, nodeId: node.id, runKey: "pipeline-chat-speed"))
     }
+
+    // MARK: - v0.30 Delivery Evidence, Safe Links & Blocking Decisions
+
+    func testDeliverySafeURLValidationAndEvidenceDecoding() throws {
+        let validCases = [
+            "https://github.com/sintezo/nestra/pull/52",
+            "https://appstoreconnect.apple.com/apps/123456/testflight/ios",
+            "https://github.com/sintezo/nestra/releases/tag/v0.30.0",
+        ]
+        for raw in validCases {
+            XCTAssertNotNil(PipelineDeliveryItem.safeExternalURL(from: raw), "Expected safe URL: \(raw)")
+        }
+
+        let unsafeCases: [String?] = [
+            nil,
+            "",
+            "   ",
+            "http://github.com/sintezo/nestra/pull/52",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "nestra://pair?code=123",
+            "tel:+1234567890",
+            "https://user:pass@github.com/sintezo/nestra",
+            "https://github.com@evil.example/phish",
+            "https://localhost/internal",
+            "https://github.com/org/repo\\evil",
+            "https://github.com/org/repo\nSet-Cookie: a=b",
+        ]
+        for raw in unsafeCases {
+            XCTAssertNil(PipelineDeliveryItem.safeExternalURL(from: raw), "Expected unsafe URL to be blocked: \(String(describing: raw))")
+        }
+
+        let json = #"""
+        {
+          "pipeline_id": "pipe-030",
+          "goal": "Dostarcz sprawdzony PR i wersję TestFlight",
+          "phase": "deliver",
+          "status": "BLOCKED",
+          "verified": false,
+          "next_action": "Potwierdź przypisanie grupy wewnętrznej TestFlight na Macu",
+          "elapsed_s": 900,
+          "wall_s": 1800,
+          "calls": 8,
+          "reported": 8,
+          "tokens": 31200,
+          "criteria": [
+            {"name": "CI zielone", "passed": true},
+            {"name": "Dostęp grupy TestFlight potwierdzony", "passed": false}
+          ],
+          "delivery": [
+            {"action": "open_pr", "status": "confirmed", "url": "https://github.com/sintezo/nestra/pull/52"},
+            {"action": "testflight_upload", "status": "uploaded", "url": "https://appstoreconnect.apple.com/apps/12345/testflight/ios"},
+            {"action": "testflight_group", "status": "blocked", "url": "javascript:alert(1)"}
+          ]
+        }
+        """#
+
+        let snapshot = try JSONDecoder().decode(PipelineSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(snapshot.deliveryItems.count, 3)
+        XCTAssertEqual(snapshot.confirmedDeliveryCount, 1)
+        XCTAssertTrue(snapshot.hasPartialDelivery)
+        XCTAssertTrue(snapshot.hasBlockingDecision)
+        XCTAssertEqual(snapshot.blockingDeliveryItems.map(\.action), ["testflight_group"])
+
+        XCTAssertNotNil(snapshot.deliveryItems[0].safeExternalURL)
+        XCTAssertFalse(snapshot.deliveryItems[0].hasUnsafeURL)
+        XCTAssertTrue(snapshot.deliveryItems[1].isIntermediate)
+        XCTAssertTrue(PipelinePresentation.deliveryStatusLabel("uploaded", polish: true).contains("oczekuje"))
+        XCTAssertTrue(PipelinePresentation.deliveryStatusLabel("uploaded", polish: false).contains("awaiting"))
+
+        XCTAssertNil(snapshot.deliveryItems[2].safeExternalURL)
+        XCTAssertTrue(snapshot.deliveryItems[2].hasUnsafeURL)
+
+        let decisionPL = try XCTUnwrap(PipelinePresentation.blockingDecision(for: snapshot, openQuestion: nil, polish: true))
+        XCTAssertTrue(decisionPL.requiresMacAuthority)
+        XCTAssertFalse(decisionPL.canResolveInApp)
+        XCTAssertTrue(decisionPL.detail.contains("Macu"))
+
+        let decisionEN = try XCTUnwrap(PipelinePresentation.blockingDecision(for: snapshot, openQuestion: nil, polish: false))
+        XCTAssertTrue(decisionEN.requiresMacAuthority)
+        XCTAssertEqual(decisionEN.unlockStep, snapshot.nextAction)
+
+        // Round-trip encode/decode preserves delivery array.
+        let roundTripped = try JSONDecoder().decode(PipelineSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(roundTripped.delivery, snapshot.delivery)
+    }
+
+    func testBlockingDecisionWithOpenQuestionAllowsInAppResolution() throws {
+        let qData = Data(#"{"question_id":"q1","prompt":"Approve internal TestFlight group?","seq":2,"options":["Keep branch only","Wait for Mac"]}"#.utf8)
+        let question = try JSONDecoder().decode(OpenQuestion.self, from: qData)
+        let snapshot = PipelineSnapshot(
+            pipelineId: "pipe-q",
+            goal: "Ship build",
+            phase: "deliver",
+            status: "WAITING_FOR_OWNER",
+            verified: false,
+            nextAction: "Choose delivery end state",
+            elapsedS: 300,
+            wallS: 1800,
+            calls: 2,
+            reported: 2,
+            tokens: 4000
+        )
+        let decision = try XCTUnwrap(PipelinePresentation.blockingDecision(for: snapshot, openQuestion: question, polish: false))
+        XCTAssertTrue(decision.canResolveInApp)
+        XCTAssertFalse(decision.requiresMacAuthority)
+        XCTAssertEqual(decision.detail, question.prompt)
+    }
 }

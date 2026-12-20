@@ -219,8 +219,16 @@ def snapshot(state):
         return dict(pipeline_id=state.name, goal="T3 · " + state.name, phase="observe", status="observing",
                     verified=False, next_action="read_only", elapsed_s=0, wall_s=0, criteria=[],
                     activity=_activity(state), **_account([]))
+    if (state / "pipeline.json").exists():
+        from nestra_delivery import snapshot as read_pipeline
+        return read_pipeline(state)
     card, calls = _project(state)
     return dict(**card, **_account(calls))
+
+
+def advance(state, *, deadline=None, **kwargs):
+    from nestra_delivery import advance as run_pipeline
+    return run_pipeline(state, deadline=deadline, **kwargs)
 
 
 def main(argv=None):
@@ -234,14 +242,44 @@ def main(argv=None):
     watch.add_argument("--state-dir", type=Path, required=True)
     watch.add_argument("--once", action="store_true")
     watch.add_argument("--interval", type=float, default=0.6)
+    new = sub.add_parser("plan", help="Combine an existing plan with optional measured search and delivery")
+    for option in ("repo","plan","optimize","grant","out"):
+        new.add_argument("--"+option, type=Path, required=option not in ("optimize","grant"))
+    new.add_argument("--run-id",required=True)
+    new.add_argument("--wall-s",type=int,required=True)
+    new.add_argument("--reserve-s",type=int,required=True)
+    approve = sub.add_parser("approve")
+    approve.add_argument("--contract",type=Path,required=True)
+    approve.add_argument("--sha256",required=True)
+    approve.add_argument("--state-dir",type=Path,required=True)
+    run = sub.add_parser("run", help="Start or resume from durable evidence")
+    run.add_argument("--state-dir",type=Path,required=True)
+    run.add_argument("--follow",action="store_true",help="Reconcile external waits until deadline")
     args = cli.parse_args(argv)
     try:
-        if args.action == "mirror":
+        import nestra_delivery as delivery
+        if args.action == "plan":
+            plan = delivery.draft(args.repo,args.run_id,_read(args.plan),
+                                  optimize=_read(args.optimize) if args.optimize else None,
+                                  grant=_read(args.grant) if args.grant else None,
+                                  wall_s=args.wall_s, reserve_s=args.reserve_s)
+            with args.out.open("x", encoding="utf-8") as file:
+                json.dump(plan,file,ensure_ascii=False,indent=2)
+            data = dict(contract=plan, sha256=nr._canonical_hash(plan))
+        elif args.action == "approve":
+            data = delivery.approve(_read(args.contract),args.sha256,args.state_dir)
+        elif args.action == "run":
+            while True:
+                data = advance(args.state_dir.expanduser())
+                if not args.follow or data["status"] != "waiting" or data["phase"] != "ship":
+                    break
+                time.sleep(min(15, max(0,data["wall_s"]-data["elapsed_s"])))
+        elif args.action == "mirror":
             data = mirror(args.repo, args.thread, args.state_dir, once=args.once, interval=args.interval)
         else:
             data = snapshot(args.state_dir)
         print(json.dumps(data, ensure_ascii=False, indent=2))
-        return 0
+        return int(args.action == "run" and not data["verified"])
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         print(str(err), file=sys.stderr)
         return 1

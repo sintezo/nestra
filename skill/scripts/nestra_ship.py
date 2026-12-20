@@ -380,8 +380,8 @@ def validate_grant(grant: dict[str, Any]) -> dict[str, Any]:
         prov_path = art.get("provenance_path")
         if not isinstance(art_path, str) or not art_path.strip() or not Path(art_path).expanduser().is_absolute():
             raise ValueError("artifact.path must be a non-empty absolute path to a prebuilt IPA outside checkout")
-        if not isinstance(art_sha, str) or not _HEX64_RE.fullmatch(art_sha.strip()):
-            raise ValueError("artifact.sha256 must be a 64-character lowercase hex SHA-256 digest")
+        if not isinstance(art_sha, str) or (art_sha != "attested" and not _HEX64_RE.fullmatch(art_sha.strip())):
+            raise ValueError("artifact.sha256 must be a 64-character lowercase hex SHA-256 digest or attested")
         if not isinstance(prov_path, str) or not prov_path.strip() or not Path(prov_path).expanduser().is_absolute():
             raise ValueError("artifact.provenance_path must be a non-empty absolute path to an attested provenance file")
         normalized["artifact"] = {
@@ -1545,6 +1545,8 @@ def _step_testflight_upload(
 
     # 1) ALWAYS reconcile against App Store Connect FIRST (prevents duplicate upload on restart!).
     bstate = adapter.get_testflight_build(bundle_id, version, build)
+    if bstate.get("exists") and expected_sha256 == "attested" and not (op.get("evidence") or {}).get("provenance_verified"):
+        return "blocked", "Build number already exists without a recorded signed upload"
     if bstate.get("exists"):
         pstate = str(bstate.get("processing_state") or "UNKNOWN").upper()
         build_id = str(bstate.get("build_id") or "")
@@ -1634,6 +1636,9 @@ def _step_testflight_upload(
         op["updated_at"] = _utc_now()
         return "blocked", op["error"]
 
+    if expected_sha256 == "attested" and not (artifact_path.exists() and provenance_path.exists()):
+        # No upload intent yet. Wait for the trusted builder to publish its signed manifest last.
+        return "waiting", "Waiting for a signed build of the verified commit"
     # 3) Pre-upload verification of trusted prebuilt artifact + attested provenance (BEFORE intent!).
     try:
         prov_info = adapter.verify_testflight_artifact(

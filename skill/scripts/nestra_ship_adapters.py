@@ -524,7 +524,7 @@ def verify_artifact_provenance(
     reject_symlink_chain(verify_key_path, label="provenance verification key")
 
     actual_sha256 = sha256_file(art_resolved, label="prebuilt artifact")
-    if actual_sha256 != expected_sha256:
+    if expected_sha256 != "attested" and actual_sha256 != expected_sha256:
         raise ValueError(
             f"prebuilt artifact SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}"
         )

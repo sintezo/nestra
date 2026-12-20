@@ -1195,10 +1195,10 @@ class _AutonomousDeliveryJourneyFixture:
         return {
             "pipeline_id": "pipe-029-chat",
             "goal": cls.GOAL,
-            "phase": "optimize",
-            "status": "RUNNING",
+            "phase": "deliver",
+            "status": "BLOCKED",
             "verified": False,
-            "next_action": "Sprawdź porównanie A/B przed końcową weryfikacją",
+            "next_action": "Potwierdź przypisanie grupy wewnętrznej TestFlight na Macu",
             "elapsed_s": 540.0,
             "wall_s": 1800.0,
             "calls": 6,
@@ -1206,15 +1206,33 @@ class _AutonomousDeliveryJourneyFixture:
             "tokens": 19400,
             "criteria": [
                 {"name": "Zachowana pełna historia i pozycja przewijania", "passed": True},
-                {"name": "Czas otwierania czatu p95 <= 250 ms", "passed": False},
+                {"name": "Czas otwierania czatu p95 <= 250 ms", "passed": True},
+                {"name": "Potwierdzony dostęp grupy TestFlight", "passed": False},
             ],
             "activity": {
                 "source": "T3",
                 "actor": "neon",
-                "phase": "optimize",
+                "phase": "deliver",
                 "updated_at": now,
                 "connected": False,
             },
+            "delivery": [
+                {
+                    "action": "open_pr",
+                    "status": "confirmed",
+                    "url": "https://github.com/sintezo/nestra/pull/52",
+                },
+                {
+                    "action": "testflight_upload",
+                    "status": "uploaded",
+                    "url": "https://appstoreconnect.apple.com/apps/12345/testflight/ios",
+                },
+                {
+                    "action": "testflight_group",
+                    "status": "blocked",
+                    "url": "javascript:alert(1)",
+                },
+            ],
         }
 
     def _summary(self, node_id: str, now: str) -> dict:

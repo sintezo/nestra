@@ -40,6 +40,7 @@ private struct MissionDetail: View {
     @State private var detail: RunDetail?
     @State private var pulse: LiveActivityUpdate?
     @State private var consulting = false
+    @State private var resolvingDecision = false
     @State private var expanded = false
     @ScaledMetric(relativeTo: .title2) private var headingLimit: CGFloat = 125
     @State private var connected = false
@@ -94,6 +95,15 @@ private struct MissionDetail: View {
         return PipelinePresentation.preferPolish(text: sample)
     }
 
+    private var matchingInboxItem: FederatedInboxItem? {
+        guard let qid = detail?.openQuestion?.questionId else { return nil }
+        return coordinator.inboxItems.first {
+            $0.node.id == item.node.id
+                && $0.item.runKey == item.run.runKey
+                && $0.item.openQuestion.questionId == qid
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -101,6 +111,8 @@ private struct MissionDetail: View {
                 if let pipeline = pipelineSnapshot {
                     let card = PipelineMissionCard(
                         pipeline: pipeline,
+                        openQuestion: detail?.openQuestion,
+                        canResolveOpenQuestion: matchingInboxItem != nil && item.node.hasScope("decide"),
                         updatedAt: pipelineUpdatedAt,
                         online: online,
                         connected: connected && online && loadError == nil,
@@ -108,9 +120,10 @@ private struct MissionDetail: View {
                         hasCharts: climbSnapshot != nil,
                         onOpenCharts: climbSnapshot != nil ? { studio = .climb } : nil,
                         onOpenActivity: { studio = .activity },
-                        onOpenDiff: { studio = .diff }
+                        onOpenDiff: { studio = .diff },
+                        onResolveDecision: matchingInboxItem != nil ? { resolvingDecision = true } : nil
                     )
-                    if pipeline.activity == nil && ["build", "optimize", "verified"].contains(pipeline.phase) {
+                    if !pipeline.managed && pipeline.activity == nil && ["build", "optimize", "verified"].contains(pipeline.phase) {
                         DisclosureGroup(climbPolish ? "Wynik i koszt misji" : "Outcome and usage") { card }
                             .font(.subheadline.weight(.medium))
                     } else {
@@ -195,6 +208,18 @@ private struct MissionDetail: View {
                 .toolbar { Button("Done") { consulting = false } }
             }
         }
+        .sheet(isPresented: $resolvingDecision) {
+            if let inboxItem = matchingInboxItem {
+                NavigationStack {
+                    SeamResolveView(coordinator: coordinator, item: inboxItem)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(climbPolish ? "Zamknij" : "Done") { resolvingDecision = false }
+                            }
+                        }
+                }
+            }
+        }
     }
 
     private var hero: some View {
@@ -245,7 +270,7 @@ private struct MissionDetail: View {
             if climbSnapshot == nil, !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
                 Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-            let promoteLaunch = !running && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide")
+            let promoteLaunch = pipelineSnapshot?.managed != true && !running && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide")
             HStack(spacing: 10) {
                 if promoteLaunch && (climbSnapshot == nil || climbSnapshot?.normalizedStatus == "READY") {
                     Button {
@@ -270,7 +295,7 @@ private struct MissionDetail: View {
                     }
                     .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(!item.node.hasScope("chat"))
-                    if climbSnapshot == nil && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide") {
+                    if pipelineSnapshot?.managed != true && climbSnapshot == nil && status != "OBSERVING" && status != "COMPLETED" && item.node.hasScope("decide") {
                         Button {
                             Task { await runAction("stop") }
                         } label: {
@@ -314,7 +339,8 @@ private struct MissionDetail: View {
                     polish: climbPolish,
                     initialTrial: initialTrial,
                     initialAuthor: initialAuthor,
-                    onRefresh: { await reload() }
+                    onRefresh: { await reload() },
+                    managed: pipelineSnapshot?.managed == true
                 )
             } else {
                 ContentUnavailableView(

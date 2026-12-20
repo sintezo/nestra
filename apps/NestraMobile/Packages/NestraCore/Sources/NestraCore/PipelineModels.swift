@@ -85,6 +85,86 @@ public struct PipelineActivity: Codable, Hashable, Sendable {
     }
 }
 
+public struct PipelineDeliveryItem: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(action)::\(status)::\(url ?? "")" }
+    public let action: String
+    public let status: String
+    public let url: String?
+
+    public init(action: String, status: String, url: String? = nil) {
+        self.action = action.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.status = status.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.url = trimmedURL?.isEmpty == false ? trimmedURL : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        action = try c.requiredPipelineText(.action)
+        status = try c.requiredPipelineText(.status)
+        if let rawURL = try c.decodeIfPresent(String.self, forKey: .url) {
+            let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            url = trimmed.isEmpty ? nil : trimmed
+        } else {
+            url = nil
+        }
+    }
+
+    public var normalizedAction: String {
+        action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    public var normalizedStatus: String {
+        status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Strict safe-link validator: allows ONLY `https://` URLs with a valid public-style host,
+    /// no embedded credentials, no control characters, and no backslashes.
+    public static func safeExternalURL(from raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("\\"),
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty,
+              host.contains("."),
+              !host.hasPrefix("."),
+              !host.hasSuffix("."),
+              !host.contains(".."),
+              let resolved = components.url,
+              resolved.scheme?.lowercased() == "https" else {
+            return nil
+        }
+        return resolved
+    }
+
+    public var safeExternalURL: URL? {
+        Self.safeExternalURL(from: url)
+    }
+
+    public var hasUnsafeURL: Bool {
+        url != nil && safeExternalURL == nil
+    }
+
+    public var isConfirmed: Bool {
+        ["confirmed", "delivered", "passed", "published", "verified", "done", "completed", "approved"].contains(normalizedStatus)
+    }
+
+    public var isIntermediate: Bool {
+        ["pending", "in_progress", "running", "uploaded", "processing", "waiting", "waiting_apple", "waiting_ci", "queued", "partial"].contains(normalizedStatus)
+    }
+
+    public var isBlocking: Bool {
+        ["blocked", "failed", "denied", "rejected", "needs_decision", "waiting_owner", "error"].contains(normalizedStatus)
+    }
+}
+
 public struct PipelineSnapshot: Codable, Hashable, Sendable {
     public let pipelineId: String
     public let goal: String
@@ -99,14 +179,17 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
     public let tokens: Int?
     public let criteria: [PipelineCriterion]
     public let activity: PipelineActivity?
+    public let managed: Bool
+    public let delivery: [PipelineDeliveryItem]?
 
     enum CodingKeys: String, CodingKey {
+        case managed
         case pipelineId = "pipeline_id"
         case goal, phase, status, verified
         case nextAction = "next_action"
         case elapsedS = "elapsed_s"
         case wallS = "wall_s"
-        case calls, reported, tokens, criteria, activity
+        case calls, reported, tokens, criteria, activity, delivery
     }
 
     public init(
@@ -122,7 +205,8 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         reported: Int,
         tokens: Int?,
         criteria: [PipelineCriterion] = [],
-        activity: PipelineActivity? = nil
+        activity: PipelineActivity? = nil,
+        delivery: [PipelineDeliveryItem]? = nil
     ) {
         self.pipelineId = pipelineId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,6 +221,8 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         self.tokens = tokens.flatMap { $0 >= 0 ? $0 : nil }
         self.criteria = criteria
         self.activity = activity
+        self.managed = false
+        self.delivery = delivery
     }
 
     public init(from decoder: Decoder) throws {
@@ -154,6 +240,8 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
         tokens = (try c.decodeIfPresent(Int.self, forKey: .tokens)).flatMap { $0 >= 0 ? $0 : nil }
         criteria = try c.decodeIfPresent([PipelineCriterion].self, forKey: .criteria) ?? []
         activity = try? c.decodeIfPresent(PipelineActivity.self, forKey: .activity)
+        managed = try c.decodeIfPresent(Bool.self, forKey: .managed) ?? false
+        delivery = try? c.decodeIfPresent([PipelineDeliveryItem].self, forKey: .delivery)
     }
 
     public var normalizedPhase: String {
@@ -201,6 +289,31 @@ public struct PipelineSnapshot: Codable, Hashable, Sendable {
     public var tokenCoverageFraction: Double? {
         guard calls > 0 else { return nil }
         return min(1.0, max(0.0, Double(reported) / Double(calls)))
+    }
+
+    public var deliveryItems: [PipelineDeliveryItem] {
+        delivery ?? []
+    }
+
+    public var confirmedDeliveryCount: Int {
+        deliveryItems.filter(\.isConfirmed).count
+    }
+
+    public var hasPartialDelivery: Bool {
+        guard !deliveryItems.isEmpty else { return false }
+        if deliveryItems.contains(where: { $0.normalizedStatus == "partial" }) {
+            return true
+        }
+        return confirmedDeliveryCount > 0 && confirmedDeliveryCount < deliveryItems.count
+    }
+
+    public var blockingDeliveryItems: [PipelineDeliveryItem] {
+        deliveryItems.filter(\.isBlocking)
+    }
+
+    public var hasBlockingDecision: Bool {
+        ["BLOCKED", "WAITING_FOR_OWNER", "NEEDS_DECISION", "STALLED"].contains(normalizedStatus)
+            || !blockingDeliveryItems.isEmpty
     }
 }
 
