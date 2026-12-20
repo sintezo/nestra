@@ -78,6 +78,7 @@ class Outcome(unittest.TestCase):
         self.assertTrue(ui.get_run_detail(self.state.parent,key)["pipeline"]["activity"]["connected"])
         with patch.object(p.time, "time", return_value=2**34):
             self.assertFalse(p.snapshot(self.state)["activity"]["connected"])
+        self.assertFalse(ui.get_run_changes(self.state.parent, key)["available"])
         self.assertEqual(ui.launch_detached_run(self.state.parent, key)[0],409)
 
     def test_remote_view_and_stream(self):

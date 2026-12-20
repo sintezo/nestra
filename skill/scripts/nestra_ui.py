@@ -1404,6 +1404,9 @@ _DIFF_LIMIT = 65536
 def get_run_changes(runs_root: Path, run_key: str) -> dict[str, Any]:
     """Read one committed range and list dirty paths separately, without taking a run lock."""
     st_dir = resolve_run_dir(runs_root, run_key)
+    if pipeline.is_mirror(st_dir):
+        return {"available": False, "reason": "read_only", "base_sha": "", "head_sha": "", "commits": [], "files": [],
+                "total_insertions": 0, "total_deletions": 0, "dirty_files": [], "diff_preview": "", "diff_truncated": False}
     _, approval = nr._load_and_verify_approval(st_dir)
     base = approval["base_sha"]
     if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base):
@@ -2449,10 +2452,10 @@ function projectName(d) {
 }
 function tone(status) {
   if (status === "COMPLETED" || status === "RUNNING") return "good";
-  return status === "READY" ? "ready" : "attention";
+  return status === "READY" || status === "OBSERVING" ? "ready" : "attention";
 }
 function pill(status) {
-  const labels = {RUNNING:"Working", READY:"Ready", COMPLETED:"Completed", INTERRUPTED:"Paused", IN_PROGRESS:"Paused"};
+  const labels = {OBSERVING:"Read only", RUNNING:"Working", READY:"Ready", COMPLETED:"Completed", INTERRUPTED:"Paused", IN_PROGRESS:"Paused"};
   return `<span class="pill ${tone(status)}">${labels[status] || "Needs decision"}</span>`;
 }
 function reason(d) {
@@ -2493,7 +2496,7 @@ function renderRuns(list) {
     <button class="run-card ${ckey === selectedKey ? 'active' : ''}" data-key="${esc(ckey)}"
             aria-current="${ckey === selectedKey}">
       <span class="row"><span class="run-name">${projectName(r)}</span>${pill(r.status)}</span>
-      <span class="meta"><span>${intVal(r.milestones_done)} / ${intVal(r.milestones_total)} steps</span><span>on ${esc(r.host_name)}</span>${nodeBadge}</span>
+      <span class="meta"><span>${r.status === "OBSERVING" ? "T3 activity" : intVal(r.milestones_done)+" / "+intVal(r.milestones_total)+" steps"}</span><span>on ${esc(r.host_name)}</span>${nodeBadge}</span>
     </button>`;
   }).join("") || "<p>No approved projects yet.</p>";
   update(byId("runs-list"), html);
@@ -2576,11 +2579,11 @@ async function copyBrainstorm(d) {
 
 function pipelineSummary(p) {
   if (!p) return "";
-  const measured = p.tokens == null ? "No total" : intVal(p.tokens).toLocaleString() + " tokens";
+  const measured = p.tokens == null ? "Token total unknown" : intVal(p.tokens).toLocaleString() + " tokens";
   const signal = p.activity;
   const name = p.verified ? "Goal verified" : p.next_action.replaceAll("_"," ");
   return `<div class="pipeline-summary" aria-live="polite">
-    <strong>${esc(p.phase.toUpperCase())} · ${esc(name)}</strong>
+    <strong>${p.verified ? "Goal verified" : esc(p.phase.toUpperCase())+" · "+esc(name)}</strong>
     ${signal ? `<p>T3 · ${esc(signal.actor)} · ${esc(signal.connected ? signal.phase : "Connection lost")} · ${esc(new Date(signal.updated_at).toLocaleTimeString())}</p>` : ""}
     ${p.wall_s ? `<p>${Math.ceil(p.elapsed_s)} / ${Math.ceil(p.wall_s)} s · ${measured} · Usage reported for ${intVal(p.reported)} of ${intVal(p.calls)} calls</p>` : ""}
     ${(p.criteria||[]).map(c=>`<p>${c.passed?"✓":"○"} ${esc(c.name)}</p>`).join("")}
@@ -2725,7 +2728,7 @@ function renderChanges(card, data) {
 
 async function loadChanges(d, request) {
   const card = root.querySelector(".changes");
-  if (d.status === "CORRUPT") {
+  if (d.status === "CORRUPT" || d.status === "OBSERVING") {
     card.hidden = true;
     changesCache = null;
     return;
