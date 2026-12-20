@@ -1,6 +1,7 @@
 """Cross-review tests with disposable Git, real Seatbelt and scripted provider replies."""
 import json
 from pathlib import Path
+import re
 import sys
 import subprocess
 import tempfile
@@ -20,6 +21,88 @@ VETO = "CHALLENGE_VERDICT: FIX_REQUIRED regression folder-sort"
 
 
 class Contract(unittest.TestCase):
+    def test_public_review_prompts_are_disjoint_from_both_scoring_splits(self):
+        def normalized(message):
+            return re.sub(r"[^\w]+", " ", message.casefold()).strip()
+
+        benchmarks = Path(__file__).resolve().parents[1] / "benchmarks"
+        public = {normalized(message) for message in checks.CASES.values()}
+        self.assertEqual(len(public), len(checks.CASES))
+        for split in ("dev", "holdout"):
+            inputs = benchmarks / f"climb_routing_{split}_inputs.json"
+            cases = json.loads(inputs.read_text(encoding="utf-8"))["cases"]
+            self.assertTrue(public.isdisjoint(normalized(case["message"]) for case in cases), split)
+
+    def test_v1_archive_and_signed_v2_are_distinct(self):
+        self.assertEqual(checks.suite_digest(checks.LEGACY),
+                         "cdd1824067d16f2556a5c3898ce6bb3d68d4623e345b9c10c703c31fb2f2a368")
+        self.assertEqual(len(checks.catalog(checks.LEGACY)), 23)
+        sample = "CHALLENGE_VERDICT: FIX_REQUIRED regression idea-toolbar"
+        self.assertIsNone(checks.parse_veto(sample, checks.LEGACY))
+        self.assertEqual(checks.parse_veto(sample), ("regression", "idea-toolbar"))
+        self.assertNotIn("idea-toolbar", checks.review_prompt(checks.LEGACY))
+        self.assertIn("idea-toolbar", checks.review_prompt())
+        with self.assertRaises(ValueError):
+            checks.catalog("unknown")
+        before = dict.fromkeys(checks.CASES, "chat")
+        after = dict(before)
+        after.update({"idea-toolbar": "save_idea", "plan-renderer": "draft_plan"})
+        self.assertEqual(checks.regressions(before, after, checks.LEGACY), [])
+        self.assertEqual([x["id"] for x in checks.regressions(before, after)], ["idea-toolbar", "plan-renderer"])
+
+    def test_dispatch_does_not_depend_on_file_names_or_fixtures(self):
+        sources = {"elsewhere.py": "UNUSED = 1\nWORDS = ('list', 'show')\n"
+                   "def route(text):\n    if text in WORDS: return 'list_projects', ''\n    return 'chat'\n",
+                   "big.py": "# unrelated\n"*7000}
+        goal = "Improve list of projects"
+        spec = dict(review_policy=checks.POLICY)
+        payload, transport, _ = hc._author_payload(sources, goal, spec, 1)
+        self.assertEqual(transport, "excerpts")
+        self.assertIn("def route", payload)
+        self.assertIn("WORDS =", payload)
+        self.assertNotIn("UNUSED", payload)
+        self.assertNotIn("unrelated", payload)
+        for policy in ("full", "balanced", "compact"):
+            agreed = dict(spec, context_policy=policy)
+            for trial in (1, 2):
+                if trial == 1 and policy != "full":
+                    continue
+                self.assertEqual(hc._author_payload(sources, goal, agreed, trial),
+                                 hc._proposal_payload(sources, goal, policy))
+        self.assertEqual(hc._author_payload(sources, goal, {"review_policy": checks.LEGACY}, 1),
+                         hc._proposal_payload(sources, goal))
+
+    def test_original_proposal_is_part_of_incremental_review_proof(self):
+        first = dict(event="CLIMB_CALL", stage="propose", attempt=1, author="neon",
+                     bridge="agy", workspace_id="A", source_sha="base")
+        rejected = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="first",
+                        result=dict(outcome="challenge", trial=1, author="neon"))
+        repair = dict(first, attempt=2, workspace_id="B", edit_base_sha="first")
+        review = dict(event="CLIMB_CALL", stage="review", attempt=2, author="astra",
+                      bridge="codex", workspace_id="C", source_sha="fixed", review_base="base")
+        kept = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="fixed",
+                    result=dict(outcome="kept", trial=2, author="neon"))
+        approval = dict(base_sha="base", plan_snapshot=dict(climb=dict(review_policy=checks.POLICY)))
+        def separated(**change):
+            rows = [dict(first, **change), rejected, repair, review, kept]
+            return hc._review_evidence(approval, rows)["separated"]
+        self.assertTrue(separated())
+        for change in (dict(bridge=None), dict(source_sha="other"), dict(author="astra"),
+                       dict(workspace_id="B"), dict(workspace_id="C"), dict(failure="quota")):
+            self.assertFalse(separated(**change))
+        repair["edit_base_sha"] = "other"
+        self.assertFalse(separated())
+
+    def test_repair_hint_uses_this_call_only(self):
+        view = dict(reason="repair_failed", review_checks=[dict(trial=2, repair_of=1, author="neon",
+                    reviewer="astra", cases=[], evidence="unavailable", verdict="unavailable",
+                    veto_code=None, outcome="infra")],
+                    calls=[dict(attempt=2, failure="wall_timeout", author="neon", stage="propose",
+                                transport="excerpts", prompt_bytes=100, elapsed_s=30, tokens=None, progress=1)])
+        self.assertIn(hc.failure_hint("wall_timeout"), list(hc.call_lines(view)))
+        view["calls"][0].update(attempt=1, failure="review_veto")
+        self.assertIsNone(hc.repair_failure(view))
+
     def test_strict_witnesses(self):
         self.assertEqual(checks.parse_veto(VETO), ("regression", "folder-sort"))
         for tail in (" made-up", "\n"+APPROVE, "/other", " ", "\r"):
@@ -54,7 +137,7 @@ class ReviewFlow(unittest.TestCase):
 
     def approve(self, slots=2):
         spec = self.plan["climb"]
-        self.assertEqual(spec["review_policy"], "evidence_v1")
+        self.assertEqual(spec["review_policy"], "evidence_v2")
         self.plan["limits"]["sessions"] = spec["max_trials"] = slots
         spec["objective_sha256"] = hc._spec_hash(spec)
         path = self.root/"plan.json"
@@ -88,6 +171,85 @@ print({verdict!r} if n==1 else {APPROVE!r})
 
     def events(self):
         return nr._read_journal(self.state/"journal.jsonl")[0]
+
+    def run_delta_repair(self, revert_all=False):
+        self.approve()
+        first = self.bad
+        correction = [dict(edit, old=edit["new"], new=edit["old"])
+                      for edit in (first if revert_all else first[-1:])]
+        requests = []
+        def bridge(argv, **kwargs):
+            env = kwargs["env"]
+            n = int(env["NESTRA_CLIMB_TRIAL"])
+            who = env["NESTRA_CLIMB_AUTHOR"]
+            requests.append((who, kwargs["stdin_text"]))
+            if who == "neon":
+                reply = json.dumps(dict(strategy="matching", edits=first if n == 1 else correction))
+            else:
+                reply = VETO if n == 1 else APPROVE
+            label = who.upper()
+            return nr.BoundedResult(0, f"=== {label} RESPONSE ===\n{reply}\n=== END {label} RESPONSE ===",
+                                    "", 0.1, None, False, None)
+        with patch.object(nr, "_notify_run_event"), patch.object(nr, "_run_bounded_argv", side_effect=bridge):
+            code, result = nr.execute_run(state_dir=self.state, is_resume=False)
+        return code, result, requests
+
+    def test_complete_reversion_is_reported_without_review_or_holdout(self):
+        code, result, requests = self.run_delta_repair(revert_all=True)
+        self.assertEqual((code, result["reason"]), (nr.EXIT_BLOCKED, "repair_failed"))
+        self.assertEqual([x[0] for x in requests], ["neon", "astra", "neon"])
+        view = result["climb"]
+        self.assertEqual(hc.repair_failure(view), "empty_repair")
+        self.assertIn(hc.failure_hint("empty_repair"), list(hc.call_lines(view)))
+        self.assertIn("cofnęła", hc.failure_hint("empty_repair", True))
+        self.assertEqual(view["best"], view["baseline"])
+        self.assertFalse(any(e["event"] == "CLIMB_HOLDOUT" for e in self.events()))
+
+    def test_delta_repair_carries_only_scoped_changes_and_rechecks_full_result(self):
+        code, result, requests = self.run_delta_repair()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["climb"]["verified"])
+        self.assertEqual([x[0] for x in requests], ["neon", "astra"]*2)
+        self.assertIn("one function", requests[0][1])
+        self.assertNotIn("idea-toolbar", requests[0][1])
+        for guard in self.plan["climb"]["guards"]:
+            self.assertIn(guard, requests[0][1])
+            self.assertIn(guard, requests[1][1])
+        self.assertIn("incremental optimization", requests[1][1])
+        self.assertIn("idea-toolbar", requests[1][1])
+        self.assertIn("against the rejected version", requests[2][1])
+        self.assertNotIn("complete replacement", requests[2][1])
+        self.assertNotIn("rejected_diff", requests[3][1])
+        self.assertIn("kontynuuj", requests[3][1])
+        self.assertNotIn("message.startswith", requests[3][1])
+        entries = self.events()
+        original, repair = [e for e in entries if e["event"] == "CLIMB_TRIAL"]
+        self.assertEqual(original["parent"], repair["parent"])
+        self.assertEqual(fx._git(self.repo, ["rev-parse", repair["candidate_sha"]+"^"]), original["parent"])
+        self.assertEqual(fx._git(self.repo, ["diff", "--name-only", repair["parent"], repair["candidate_sha"]]),
+                         self.good[0]["path"])
+        calls = [e for e in entries if e["event"] == "CLIMB_CALL"]
+        self.assertEqual(calls[2]["edit_base_sha"], original["candidate_sha"])
+        self.assertEqual(calls[3]["source_sha"], repair["candidate_sha"])
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in entries), 1)
+        self.assertEqual(hc.replay(self.state,2)["checked"], len(checks.CASES))
+        self.assertEqual(hc.replay(self.state,2)["cases"], [])
+        with self.assertRaisesRegex(ValueError, "candidate_changed"):
+            hc._repair_sources(self.repo, repair["candidate_sha"], self.plan["climb"], {}, original["candidate_sha"])
+        with self.assertRaisesRegex(ValueError, "immutable_path"):
+            hc._repair_sources(self.repo, original["parent"], self.plan["climb"], {}, original["candidate_sha"])
+
+    def test_previous_policy_replay_and_new_policy_downgrade(self):
+        spec = self.plan["climb"]
+        spec["review_policy"] = checks.LEGACY
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        with self.assertRaisesRegex(ValueError, "review_suite_changed"):
+            hc.validate(self.plan)
+        spec["project_id"], spec["project_uid"], spec["node_id"] = hc.cli_identity(self.repo)
+        spec["review_suite_sha256"] = checks.suite_digest(checks.LEGACY)
+        spec["objective_sha256"] = hc._spec_hash(spec)
+        self.assertEqual(hc.preflight(self.repo,self.plan)["public_cases"], 23)
+        self.assertNotIn("one function", hc._proposal_prompt(self.plan, 80, [], 0, False, False))
 
     def test_repair_recheck_and_single_holdout(self):
         self.approve()

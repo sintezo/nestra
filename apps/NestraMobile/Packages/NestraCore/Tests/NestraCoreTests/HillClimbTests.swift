@@ -1005,6 +1005,9 @@ final class HillClimbTests: XCTestCase {
     func testReviewEvidencePresentationPLAndEN() throws {
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true), "Weryfikacja weta i poprawka")
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: false), "Evidence-backed review & repair")
+        XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v2", polish: true),
+                       HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true))
+        XCTAssertNotNil(HillClimbPresentation.reviewPolicySummary("evidence_v2", polish: false))
         let policyNotePL = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: true))
         let policyNoteEN = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: false))
         XCTAssertEqual(HillClimbPresentation.routingActionLabel("shared_folders", polish: true), "udostępnione foldery")
