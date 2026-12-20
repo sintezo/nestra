@@ -30,7 +30,34 @@ ARCHITECT fixes the planning and execution roles to GPT-6.3 Astra High and Gemin
 
 The two planning models receive the vision, the first 16,000 characters of the tracked path list, the scope and limits, and optional research supplied with `--research notes.txt`. Provide relevant constraints, interface contracts and sources there. Only include material both providers may read. There is no automatic web research. Astra and Neon make independent proposals, then each critiques both. Astra assembles one blueprint. To review a hand-written blueprint, add `--blueprint examples/architect.json` to the planning command. That keeps the supplied design through the same independent review.
 
-Review the requirements, alternate designs, assumptions and proposed commands. The complete exchanges are in the draft. To change it, submit the revised inner blueprint to a fresh planning round. The SHA-256 printed by inspect binds the complete negotiated document. A changed base or missing local negotiation receipt requires a new plan.
+Review the requirements, alternate designs, assumptions and proposed commands. The complete exchanges are in the draft. To change it, submit the revised inner blueprint to a fresh planning round. A changed base or missing local negotiation receipt requires a new plan.
+
+## Inspect a draft or reviewed plan offline
+
+Use `nestra architect inspect --file PATH --outline` with an ARCHITECT draft or reviewed plan. Inspection validates the file locally without changing it, contacting providers, running checks or starting a mission. For a bare blueprint, use `architect analyze --blueprint` as shown above.
+
+If you already have the files, set `D` to their directory and skip planning. Run only the commands for the files you have.
+
+```sh
+nestra architect inspect --file "$D/draft.json" --outline
+nestra architect inspect --file "$D/reviewed.json" --outline
+nestra architect inspect --file "$D/reviewed.json" --outline --task library
+```
+
+The first line identifies the document as `Draft` or `Reviewed`. **Review does not mean approval.** The outline shows dependencies, waves, the critical path, decisions and check names.
+
+Add `--task ID` to a draft or reviewed outline to see downstream impact. Pick an ID from a wave. The full schedule stays visible and a **Change impact** section lists the selected task, its dependents and affected requirements. In the example, `--task library` lists both `library` and `cli` and the requirements `unique` and `unicode`. With `--task cli`, only `cli` and `unicode` appear in that section.
+
+If the file is missing, malformed or fails validation, or the task ID is unknown, inspection exits with status 1 and writes the error to stderr. It prints no partial outline. For an unknown ID, omit `--task` to see the available tasks.
+
+**Omit `--outline` to view the full JSON before consent.** You can keep `--task` to include impact in the JSON.
+
+```sh
+nestra architect inspect --file "$D/draft.json"
+nestra architect inspect --file "$D/reviewed.json" --task library
+```
+
+Read the exact commands before deciding whether to proceed. The `sha256` field identifies the complete document even when you select a task. Use the draft digest for review and the reviewed plan digest for approval. The outline omits the digest, command arguments, negotiations, research, proof output and token counts.
 
 ## Validate assumptions, then authorize the build
 

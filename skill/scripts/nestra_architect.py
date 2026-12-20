@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -493,6 +494,33 @@ def outline(graph, blueprint, affected=None):
     return "\n".join(lines)
 
 
+def _inspect_outline(result):
+    """Render a validated inspection without passing commands or evidence to outline()."""
+    def select(row, *keys):
+        return {key: deepcopy(row[key]) for key in keys}
+
+    graph = select(result["graph"], "coverage", "critical_path", "critical_s", "serial_s",
+                   "waves", "groups", "dependencies", "slack_s", "gates", "shared_writes")
+    blueprint = result["blueprint"]
+    milestones = []
+    for group in blueprint["milestones"]:
+        tasks = [select(t, "id", "title", "est_s", "covers", "decisions") for t in group["tasks"]]
+        milestones.append(dict(id=group["id"], title=group["title"], tasks=tasks))
+    decisions = []
+    for decision in blueprint["decisions"]:
+        item = select(decision, "id", "selected", "why", "revisit")
+        probe = decision["experiment"]
+        item["experiment"] = select(probe, "id", "expected") if probe else None
+        decisions.append(item)
+
+    affected = select(result["impact"], "tasks", "requirements") if "impact" in result else None
+    summary = outline(graph, dict(milestones=milestones, decisions=decisions), affected)
+    status = "Reviewed" if result["reviewed"] else "Draft"
+    return (f"{status} · Review does not mean approval.\n"
+            "Omit --outline to view the full JSON before consent.\n\n"
+            f"{summary}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="nestra architect")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -524,6 +552,7 @@ def main(argv=None):
         if name in ("inspect", "review", "approve"):
             p.add_argument("--file", type=Path, required=True)
         if name == "inspect":
+            p.add_argument("--outline", action="store_true", help="Summarize the validated draft or reviewed plan.")
             p.add_argument("--task")
         if name in ("review", "approve"):
             p.add_argument("--expect-sha256", required=True)
@@ -562,6 +591,9 @@ def main(argv=None):
             result = dict(run_id=args.run_id, state_dir=str((args.state_dir or nr._default_state_dir(repo, args.run_id)).resolve()), plan_sha256=args.expect_sha256)
         elif args.cmd == "inspect":
             result = inspect(json.loads(args.file.read_text()), args.task)
+            if args.outline:
+                print(_inspect_outline(result))
+                return 0
         else:
             if args.cmd == "plan":
                 limits = dict(wall_s=args.wall_s, sessions=args.sessions, session_s=args.session_s, retries=args.retries)
