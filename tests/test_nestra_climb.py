@@ -417,6 +417,45 @@ print("invalid")
         self.assertIn("native read-only file tools", task)
         self.assertNotIn("ą", task)
 
+    def test_review_proof_requires_distinct_sessions_and_a_bound_candidate(self):
+        for author, reviewer in (("astra", "neon"), ("neon", "astra")):
+            proposal = dict(event="CLIMB_CALL", stage="propose", attempt=1, author=author,
+                            bridge=hc._BRIDGES[author][0], workspace_id="A", source_sha="origin")
+            trial = dict(event="CLIMB_TRIAL", parent="origin", candidate_sha="new",
+                         result=dict(outcome="kept", trial=1, author=author))
+            final = dict(event="CLIMB_CALL", stage="final", attempt=0, author=reviewer,
+                         bridge=hc._BRIDGES[reviewer][0], workspace_id="B", source_sha="new",
+                         review_base="origin", failure=None)
+            def evidence(**change):
+                return hc._review_evidence(dict(base_sha="origin"), [
+                    proposal, trial, dict(event="CLIMB_REVIEW", reviewer=reviewer), dict(final, **change)])
+            self.assertTrue(evidence()["separated"])
+            for change in (dict(author=author), dict(bridge=None), dict(bridge=proposal["bridge"]),
+                           dict(workspace_id="A"), dict(source_sha="other"), dict(review_base="other"),
+                           dict(failure="review_malformed")):
+                self.assertFalse(evidence(**change)["separated"], change)
+            self.assertTrue(evidence(failure="review_veto")["separated"])
+            proposal["bridge"] = None
+            self.assertFalse(evidence()["separated"])
+
+    def test_review_proof_only_uses_known_read_only_bridge_header(self):
+        for author, (provider, model) in hc._BRIDGES.items():
+            text = f"[{author.title()}] model={model} mode=read-only (sandbox) nestra=CHALLENGE lens=hill-climb"
+            self.assertEqual(hc._bridge_proof(author, text, {}), provider)
+            self.assertIsNone(hc._bridge_proof(author, text, {"NESTRA_CODEX_BIN": "custom"}))
+            self.assertIsNone(hc._bridge_proof(author, text.replace(model, "other"), {}))
+            self.assertIsNone(hc._bridge_proof(author, "other\n" + text, {}))
+
+    def test_typed_veto_does_not_authorize_holdout_or_certify_custom_workers(self):
+        self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "Improve accuracy", max_trials=1)
+        self.approve()
+        self.critic[-1] = "print('CHALLENGE_VERDICT: FIX_REQUIRED regression')"
+        self.assertEqual(self.execute()[0], nr.EXIT_BLOCKED)
+        proof = hc.snapshot(self.state)["cross_review"]
+        self.assertEqual(proof, dict(authors=["astra"], reviewer="neon", separated=False,
+                                     decision="veto", veto_code="regression"))
+        self.assertFalse(any(flag for flag, _ in self.readings))
+
     def test_read_only_model_bridges_without_provider_access(self):
         self._exercise_bridges(["astra", "neon"])
 
@@ -475,9 +514,24 @@ else:
         fake.chmod(0o700)
         self.worker=self.critic=None
         self.approve()
+        # Parse the actual wrappers' first lines while the provider processes
+        # are test doubles. The session itself must remain unconfirmed.
+        original = hc._bridge_proof
+        matched = []
+        def check_header(author, prefix, env):
+            self.assertIsNone(original(author, prefix, env))
+            self.assertEqual(original(author, prefix, {}), hc._BRIDGES[author][0])
+            matched.append(author)
+            return None
+
         with patch.dict(os.environ, {"NESTRA_CODEX_BIN":str(fake),"NESTRA_AGY_BIN":str(fake),
-                                     "NESTRA_DEPTH":"0","NESTRA_SECRET_SYNTHETIC":"test-value"}):
+                                     "NESTRA_ASTRA_MODEL":"gpt-6.3-astra","NESTRA_NEON_MODEL":"gemini-4-neon-high",
+                                     "NESTRA_DEPTH":"0","NESTRA_SECRET_SYNTHETIC":"test-value"}), \
+                patch.object(hc, "_bridge_proof", side_effect=check_header):
             code, result=self.execute()
+        self.assertEqual(matched, [*authors, authors[0]])
+        self.assertFalse(result["climb"]["cross_review"]["separated"])
+        self.assertEqual(set(result["climb"]["cross_review"]["authors"]), set(authors))
         self.assertEqual(code,0,result)
         self.assertEqual([r["author"] for r in result["climb"]["trials"]],authors)
         self.assertEqual(result["climb"]["final_reviewer"], authors[0])

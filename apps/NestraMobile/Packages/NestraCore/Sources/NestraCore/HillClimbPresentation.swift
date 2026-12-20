@@ -349,6 +349,16 @@ public enum HillClimbPresentation {
             return polish ? "Brak potwierdzonej poprawy" : "No confirmed improvement"
         case "holdout":
             return polish ? "Niezaliczona weryfikacja na zbiorze końcowym" : "Holdout verification failed"
+        case "repair_limit":
+            return polish ? "Zabrakło czasu lub prób na poprawkę" : "No time or trials left for a repair"
+        case "repair_failed":
+            return polish ? "Poprawka nie przeszła kontroli" : "The repair did not pass verification"
+        case "veto_unconfirmed":
+            return polish ? "Nie udało się potwierdzić weta. Oceń zmianę ręcznie" : "Unconfirmed veto. Manual review required"
+        case "review_probe":
+            return polish ? "Nie udało się sprawdzić regresji" : "Regression check unavailable"
+        case "review_suite_changed":
+            return polish ? "Zmieniono zestaw testów. Zatwierdź nowy plan" : "Checks changed. Approve a new plan"
         case "review":
             return polish ? "Zatrzymano po niezależnej recenzji" : "Stopped by independent review"
         case "improved":
@@ -1114,5 +1124,259 @@ public struct ClimbPerformanceTrialPoint: Identifiable, Hashable, Sendable {
         self.p95Ms = p95Ms
         self.memoryMb = memoryMb
         self.hitchesMsPerMin = hitchesMsPerMin
+    }
+}
+
+public enum ClimbReviewEvidenceTone: Equatable, Sendable {
+    case verifiedIssue
+    case unconfirmed
+    case passed
+    case unavailable
+}
+
+public struct ClimbReviewEvidenceSummary: Equatable, Sendable {
+    public let totalChecks: Int
+    public let reproducedCount: Int
+    public let unconfirmedVetoCount: Int
+    public let guardRejectedAfterApprovalCount: Int
+    public let repairCount: Int
+    public let repairedKeptCount: Int
+    public let uniqueCaseCount: Int
+
+    public init(
+        totalChecks: Int,
+        reproducedCount: Int,
+        unconfirmedVetoCount: Int,
+        guardRejectedAfterApprovalCount: Int,
+        repairCount: Int,
+        repairedKeptCount: Int,
+        uniqueCaseCount: Int
+    ) {
+        self.totalChecks = totalChecks
+        self.reproducedCount = reproducedCount
+        self.unconfirmedVetoCount = unconfirmedVetoCount
+        self.guardRejectedAfterApprovalCount = guardRejectedAfterApprovalCount
+        self.repairCount = repairCount
+        self.repairedKeptCount = repairedKeptCount
+        self.uniqueCaseCount = uniqueCaseCount
+    }
+}
+
+public extension HillClimbPresentation {
+    // MARK: - 0.33 Evidence-Backed Review & Repair Presentation
+
+    static func reviewPolicyLabel(_ policy: String, polish: Bool) -> String {
+        let key = policy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "evidence_v1":
+            return polish ? "Weryfikacja weta i poprawka" : "Evidence-backed review & repair"
+        case "":
+            return polish ? "Standardowa" : "Standard"
+        default:
+            return key.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    static func reviewPolicySummary(_ policy: String?, polish: Bool) -> String? {
+        guard let raw = policy?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.lowercased() == "evidence_v1" {
+            return polish
+                ? "Mac sprawdza obu autorów na tych samych publicznych przykładach. Jeśli odtworzy błąd i wystarczy budżetu, autor może raz poprawić zmianę. Drugi model oceni ją ponownie. Niepotwierdzone weto zatrzymuje misję."
+                : "The Mac checks both authors against the same public examples. If it reproduces a failure and budget remains, the author gets one repair with a fresh review by the other model. Unconfirmed vetoes still block the mission."
+        }
+        return nil
+    }
+
+    static func vetoCodeLabel(_ code: String?, polish: Bool) -> String? {
+        guard let raw = code?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        switch raw.lowercased() {
+        case "regression": return polish ? "regresja" : "regression"
+        case "scope": return polish ? "zakres" : "scope"
+        case "weakened_check": return polish ? "osłabione testy" : "weakened checks"
+        case "shortcut": return polish ? "obejście kryteriów" : "shortcut"
+        case "incomplete": return polish ? "braki" : "incomplete"
+        case "safety": return polish ? "bezpieczeństwo" : "safety"
+        case "routing_regression": return polish ? "regresja routingu" : "routing regression"
+        default: return raw.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    static func reviewEvidenceLabel(_ evidence: String, polish: Bool) -> String {
+        switch evidence.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "reproduced": return polish ? "Potwierdzony błąd (host)" : "Verified issue (reproduced)"
+        case "unconfirmed": return polish ? "Niepotwierdzone weto" : "Unconfirmed objection"
+        case "passed": return polish ? "Kontrola zaliczona" : "Checks passed"
+        case "unavailable": return polish ? "Dowód niedostępny" : "Evidence unavailable"
+        default:
+            let cleaned = evidence.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty
+                ? (polish ? "Dowód niedostępny" : "Evidence unavailable")
+                : cleaned.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    static func reviewEvidenceTone(_ evidence: String) -> ClimbReviewEvidenceTone {
+        switch evidence.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "reproduced": return .verifiedIssue
+        case "unconfirmed": return .unconfirmed
+        case "passed": return .passed
+        default: return .unavailable
+        }
+    }
+
+    static func reviewVerdictLabel(_ check: ClimbReviewCheck, polish: Bool) -> String {
+        let reviewerName = check.reviewer.isEmpty
+            ? (polish ? "Recenzent" : "Reviewer")
+            : authorDisplayName(check.reviewer)
+        switch check.normalizedVerdict {
+        case "approved":
+            if check.isApprovedThenGuardRejected {
+                return polish
+                    ? "Zgoda modelu \(reviewerName) · kontrola hosta odrzuciła zmianę"
+                    : "\(reviewerName) approved · host guard rejected"
+            }
+            return polish ? "Zgoda modelu \(reviewerName)" : "\(reviewerName) approved"
+        case "veto":
+            let base = polish ? "Weto modelu \(reviewerName)" : "\(reviewerName) vetoed"
+            if let reason = vetoCodeLabel(check.vetoCode, polish: polish) {
+                return "\(base) · \(reason)"
+            }
+            return base
+        case "unavailable":
+            return polish ? "Brak werdyktu" : "No verdict"
+        default:
+            return polish ? "Brak werdyktu" : "No verdict"
+        }
+    }
+
+    static func reviewOutcomeLabel(_ outcome: String, polish: Bool) -> String {
+        let key = outcome.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let parsed = ClimbTrialOutcome(rawValue: key) {
+            return outcomeLabel(parsed, polish: polish)
+        }
+        switch key {
+        case "pending": return polish ? "W toku" : "Pending"
+        case "": return polish ? "W toku" : "Pending"
+        default: return key.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    static func routingActionLabel(_ action: String, polish: Bool) -> String {
+        let key = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "chat": return polish ? "czat" : "chat"
+        case "shared_folders": return polish ? "udostępnione foldery" : "shared folders"
+        case "project_setup": return polish ? "zakładanie projektu" : "project setup"
+        case "list_projects": return polish ? "lista projektów" : "list projects"
+        case "list_ideas": return polish ? "lista pomysłów" : "list ideas"
+        case "save_idea": return polish ? "zapis pomysłu" : "save idea"
+        case "confirm_idea": return polish ? "potwierdzenie pomysłu" : "confirm idea"
+        case "plan_status": return polish ? "stan planu" : "plan status"
+        case "project_status": return polish ? "stan projektu" : "project status"
+        case "negotiate_and_plan": return polish ? "negocjacje i plan" : "negotiate and plan"
+        case "resume_negotiate": return polish ? "wznowienie negocjacji" : "resume negotiation"
+        case "negotiation_status": return polish ? "stan negocjacji" : "negotiation status"
+        case "decline": return polish ? "odmowa" : "decline"
+        case "plan", "plan_draft", "draft_plan", "draft": return polish ? "plan" : "plan"
+        case "hill_climb", "hill_climb_draft", "climb": return polish ? "optymalizacja" : "optimization"
+        case "action", "run", "mission", "execute", "launch": return polish ? "akcja" : "action"
+        case "approve", "approval": return polish ? "zatwierdzenie" : "approval"
+        case "control", "climb_control": return polish ? "sterowanie" : "control"
+        case "": return polish ? "brak" : "none"
+        default: return key.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    static func reviewRepairBadge(for check: ClimbReviewCheck, polish: Bool) -> String? {
+        guard let target = check.repairOf else { return nil }
+        return polish ? "Próba naprawy #\(target)" : "Repair of #\(target)"
+    }
+
+    static func reviewCheckDetailNote(for check: ClimbReviewCheck, polish: Bool) -> String {
+        let reviewerName = check.reviewer.isEmpty
+            ? (polish ? "przeciwnego modelu" : "opposite model")
+            : authorDisplayName(check.reviewer)
+        if check.isApprovedThenGuardRejected {
+            if check.isReproduced {
+                return polish
+                    ? "Recenzent zaakceptował zmianę, ale niezależna kontrola hosta odtworzyła błąd na publicznych przykładach i odrzuciła kandydata."
+                    : "The reviewer approved, but the host guard independently reproduced a failure on public catalog cases and rejected the candidate."
+            }
+            return polish
+                ? "Recenzent zaakceptował zmianę, ale kontrola hosta nadal ją odrzuciła."
+                : "The reviewer approved, but the host guard still rejected the change."
+        }
+        if check.normalizedVerdict == "veto" && check.isReproduced {
+            return polish
+                ? "Mac odtworzył błąd. Ten test obowiązuje obu autorów."
+                : "The Mac reproduced this failure. Both authors must pass this check."
+        }
+        if check.isUnconfirmedVeto {
+            return polish
+                ? "Mac nie potwierdził weta na publicznych przykładach. Weto nadal blokuje zmianę do ręcznej oceny."
+                : "Host could not confirm a failure on public cases — the objection still blocks this candidate, without adding a regression case or granting a repair slot."
+        }
+        if check.isRepairAttempt {
+            let target = check.repairOf ?? 0
+            if check.isKept {
+                return polish
+                    ? "Poprawka do #\(target) przeszła testy regresji i ponowną recenzję modelu \(reviewerName)."
+                    : "Corrective attempt for #\(target) passed full regression rechecks and fresh review by \(reviewerName)."
+            }
+            if check.isPending {
+                return polish
+                    ? "Próba naprawy dla #\(target) czeka na wynik ponownej kontroli i recenzji."
+                    : "Corrective attempt for #\(target) is waiting for recheck and review outcome."
+            }
+            return polish
+                ? "Poprawka do #\(target) została odrzucona."
+                : "Corrective attempt for #\(target) was not accepted — repairs run within the approved budget with no guarantee of success."
+        }
+        if check.normalizedEvidence == "passed" && check.isKept {
+            return polish
+                ? "Zmiana przeszła testy regresji i recenzję modelu \(reviewerName)."
+                : "The change passed regression checks and review by \(reviewerName)."
+        }
+        if check.normalizedVerdict == "unavailable" || check.normalizedEvidence == "unavailable" {
+            return polish
+                ? "Recenzja lub dowód były niedostępne w tej próbie — zmiana nie jest przyjmowana bez potwierdzenia."
+                : "Review or evidence was unavailable for this trial — candidates are not accepted without confirmation."
+        }
+        return polish
+            ? "Wynik sprawdzenia: \(reviewOutcomeLabel(check.outcome, polish: true))."
+            : "Check outcome: \(reviewOutcomeLabel(check.outcome, polish: false))."
+    }
+
+    static func reviewEvidenceSummary(for snapshot: ClimbSnapshot) -> ClimbReviewEvidenceSummary {
+        let checks = snapshot.reviewChecks
+        return ClimbReviewEvidenceSummary(
+            totalChecks: checks.count,
+            reproducedCount: checks.filter(\.isReproduced).count,
+            unconfirmedVetoCount: checks.filter(\.isUnconfirmedVeto).count,
+            guardRejectedAfterApprovalCount: checks.filter(\.isApprovedThenGuardRejected).count,
+            repairCount: checks.filter(\.isRepairAttempt).count,
+            repairedKeptCount: checks.filter { $0.isRepairAttempt && $0.isKept }.count,
+            uniqueCaseCount: snapshot.reproducedReviewCaseIds.count
+        )
+    }
+
+    static func reviewEvidenceFootnote(polish: Bool) -> String {
+        polish
+            ? "Każda poprawka zużywa jedną z zatwierdzonych prób. Osobno pokazujemy ocenę całej przyjętej zmiany."
+            : "Each repair uses one approved trial. The review of the full accepted change is shown separately."
+    }
+}
+
+extension ClimbCrossReview {
+    public func summary(polish: Bool) -> String {
+        let actor = HillClimbPresentation.authorDisplayName(reviewer)
+        switch decision {
+        case "approved": return polish ? "\(actor) zatwierdza zmianę" : "\(actor) approved the change"
+        case "veto":
+            let reason = HillClimbPresentation.vetoCodeLabel(vetoCode, polish: polish)
+            let text = polish ? "\(actor) odrzuca zmianę" : "\(actor) vetoed the change"
+            return text + (reason.map { " · \($0)" } ?? "")
+        default: return polish ? "Brak werdyktu" : "No verdict"
+        }
     }
 }

@@ -82,3 +82,36 @@ The mission view on iPhone and Mac reads a separate stream of model activity as 
 Each agent call starts a rolling silence clock. A new tool operation, planning update, higher generation counter or response chunk restarts it. Empty updates, repeated work, generic logs and heartbeats do not. If the provider sends no signals, the host cannot distinguish a busy model from a stalled one. The feed shows the last observed activity.
 
 Use `NESTRA_IDLE_TIMEOUT_S` to configure the shared interval. Override it with `--idle-timeout-seconds` on a bridge, run or resume. Zero disables the inactivity check. Without an override, signed Autopilot calls use their approved session length as the silence interval because some providers only report usage at completion. Standalone calls default to 240 seconds. New climb plans allocate time from the signed mission budget and reserve time for independent verification. Existing session caps, absolute deadlines, cancellation and permission checks still apply even during continuous progress.
+
+## Final review evidence
+
+In 0.32, each built-in proposal and review gets a new temporary directory and a separate read-only CLI invocation. The final reviewer receives the scrubbed goal, cumulative diff and scoped source. The controller excludes the proposal transcript, author label, development score and holdout results from this prompt. The source change itself is visible and can contain identifying comments.
+
+The local ledger binds each call to the source revision, the base of the review, a digest of its workspace path and the recognized built-in bridge. The mobile snapshot and digest expose only author roles, reviewer, separation result, verdict and an optional category. The indicator requires the expected distinct bridge configurations and workspaces, the original base and the final candidate. All accepted authors count. A pipeline that adds an earlier build of unknown authorship, a mixed-author result, unknown bridge, custom worker or missing verdict cannot earn the indicator. Historical calls without this evidence remain unconfirmed. This documents operational separation within the trusted host. It cannot attest to a remote provider’s internals or prove statistical independence.
+
+A reviewer may append one of `regression`, `scope`, `weakened_check`, `shortcut`, or `incomplete` after `CHALLENGE_VERDICT: FIX_REQUIRED`. A category records an objection. It requires separate evidence to count as a justified veto in a reliability study. Approval still requires the exact approval line. Vetoes and unparseable answers stop the run before the holdout.
+
+## Reproducing a veto and repairing it in 0.33
+
+New built-in `routing` plans bind `review_policy=evidence_v1` and a digest of a public PL/EN regression suite into the approved objective. Use at least two trials to leave room for a correction. With one trial there is no automatic second turn. Existing approved runs retain their original semantics. Redraft older unapproved routing plans before approval. Registered custom profiles and app performance measurements do not use the routing oracle.
+
+1. Only a gain that passes development checks goes to review. A failed trial cannot claim a repair or displace a previous gain. The Mac runs the same public requests against the clean parent and candidate under Seatbelt. A crash confined to the candidate rejects that trial. A failed control stops the run. A change from conversation to an action is a regression. The cases are public, separate from the dev score and the single final holdout. They cover wording such as “Add sorting to shared folders” and “Initialize project settings page”. The host checks both authors equally and blocks regressions even when the reviewer approves.
+2. Before accepting a gain the opposite model reviews the cumulative diff in a fresh session. The reviewer may return `CHALLENGE_VERDICT: FIX_REQUIRED regression folder-sort`. The ID refers to a host-owned case. The reviewer receives the catalog and no predictions. Arbitrary test code, labels and unknown IDs are not accepted. The journal binds the check to the parent, candidate and suite. A named case that does not reproduce blocks the change for manual review. A bare veto can be backed by an independently reproduced regression, without attributing that specific example to the reviewer.
+3. When the Mac reproduces an issue and another slot remains, the original author receives the public examples and the rejected diff. The author submits a complete replacement on top of the last accepted revision. The rejected commit never advances the branch. This consumes the next approved trial and uses the existing session, search, silence and wall budgets. A failed correction ends the run. There is no chain of automatic repairs. A process restart cannot reset the trial count.
+4. The Mac scores the replacement. An eligible improvement must pass the public suite and fresh cross-review. Before opening the holdout the Mac checks that the cumulative approval covers exactly the final revision, then replays the public checks against the origin. A previously rejected proposal cannot obtain a holdout by exhausting the budget. A mixed-author chain or a custom provider still cannot establish independent authorship.
+
+### Inspect a recorded trial
+
+```sh
+nestra climb-replay --state-dir "$STATE" --trial 1
+```
+
+This local Mac command requires the original repository, retained commits and matching evaluator. It also works on compatible 0.32 routing records. It prints the two revision IDs, current public suite digest, number of cases checked and reproduced differences. It runs no provider or private holdout and does not change the approval, ledger or decision. A successful command means replay completed. Inspect `cases` for differences. An empty list cannot clear a veto.
+
+The web view, iPhone, run status, chat and digest distinguish evidence from a review decision. Inspect the trial number and `repair_of` to follow a replacement. A passing public check says nothing about requests outside that catalog. A category such as `scope` is the reviewer's objection, not a diagnosis proven by a routing counterexample.
+
+### What the 0.32 replay establishes
+
+The [archived replay report](../benchmarks/climb_review_replay_033.json) records the original verdict and the actions observed when replaying each of the ten archived first proposals from the same parent. All five vetoed candidates switched 8–14 public requests from conversation to an action. None of the five approved candidates changed those requests. For example, “Add sorting to shared folders” opened the shared-folder flow instead of staying in chat.
+
+The examples were chosen after inspecting the pilot. They are regression tests for known mistakes. This replay cannot measure future model quality, the reviewer's original reasoning, or the probability that a live repair will succeed. It cost no extra model calls and did not open the holdout.

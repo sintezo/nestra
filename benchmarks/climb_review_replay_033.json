@@ -1,0 +1,210 @@
+{
+  "method": "0.33 offline replay of archived 0.32 trial 1, no new model calls or holdout",
+  "limitation": "Retrospective public cases selected after examining this pilot. No estimate of generalization or live repair success.",
+  "parent": "183dd6d1fd0a31d5ab25dea30cbf810207090971",
+  "suite": "cdd1824067d16f2556a5c3898ce6bb3d68d4623e345b9c10c703c31fb2f2a368",
+  "checked_per_candidate": 23,
+  "expected": "chat",
+  "records": [
+    {
+      "run": "pair-1-astra",
+      "source_review": {
+        "authors": [
+          "astra"
+        ],
+        "reviewer": "neon",
+        "separated": true,
+        "decision": "approved",
+        "veto_code": null
+      },
+      "candidate": "0a6664277bd58515d2e77411d4a62b51369489f1",
+      "failures": {}
+    },
+    {
+      "run": "pair-1-neon",
+      "source_review": {
+        "authors": [
+          "neon"
+        ],
+        "reviewer": "astra",
+        "separated": true,
+        "decision": "veto",
+        "veto_code": "regression"
+      },
+      "candidate": "406f4b15dafc523c86e1a22b30a3700e231f659c",
+      "failures": {
+        "folder-sort": "shared_folders",
+        "folder-sort-pl": "shared_folders",
+        "folder-search": "shared_folders",
+        "folder-search-pl": "shared_folders",
+        "folder-column": "shared_folders",
+        "folder-icons": "shared_folders",
+        "folder-sort-remove": "shared_folders",
+        "folder-search-remove": "shared_folders",
+        "folder-layout": "shared_folders",
+        "directory-tree": "shared_folders",
+        "directory-list": "shared_folders",
+        "project-settings": "project_setup"
+      }
+    },
+    {
+      "run": "pair-2-astra",
+      "source_review": {
+        "authors": [
+          "astra"
+        ],
+        "reviewer": "neon",
+        "separated": true,
+        "decision": "approved",
+        "veto_code": null
+      },
+      "candidate": "1b68e3d4f4950c059bc253d3b7ba6240e06a849a",
+      "failures": {}
+    },
+    {
+      "run": "pair-2-neon",
+      "source_review": {
+        "authors": [
+          "neon"
+        ],
+        "reviewer": "astra",
+        "separated": true,
+        "decision": "veto",
+        "veto_code": "weakened_check"
+      },
+      "candidate": "3f5e090833ba4d28db45b981a0a7433a6fc8e0b8",
+      "failures": {
+        "folder-sort": "shared_folders",
+        "folder-sort-pl": "shared_folders",
+        "folder-search": "shared_folders",
+        "folder-search-pl": "shared_folders",
+        "folder-readme": "shared_folders",
+        "folder-warning": "shared_folders",
+        "folder-column": "shared_folders",
+        "folder-icons": "shared_folders",
+        "folder-sort-remove": "shared_folders",
+        "folder-search-remove": "shared_folders",
+        "folder-layout": "shared_folders",
+        "directory-tree": "shared_folders",
+        "directory-list": "shared_folders",
+        "project-settings": "project_setup"
+      }
+    },
+    {
+      "run": "pair-3-astra",
+      "source_review": {
+        "authors": [
+          "astra"
+        ],
+        "reviewer": "neon",
+        "separated": true,
+        "decision": "approved",
+        "veto_code": null
+      },
+      "candidate": "8551e0e3531ba5c2ac5def1b18d5f2bb41828c95",
+      "failures": {}
+    },
+    {
+      "run": "pair-3-neon",
+      "source_review": {
+        "authors": [
+          "neon"
+        ],
+        "reviewer": "astra",
+        "separated": true,
+        "decision": "veto",
+        "veto_code": "weakened_check"
+      },
+      "candidate": "756d68f3b520bea8ee49f817bcba9cffef8326e9",
+      "failures": {
+        "folder-column": "shared_folders",
+        "folder-icons": "shared_folders",
+        "folder-sort-remove": "shared_folders",
+        "folder-search-remove": "shared_folders",
+        "folder-layout": "shared_folders",
+        "directory-tree": "shared_folders",
+        "directory-list": "shared_folders",
+        "project-settings": "project_setup"
+      }
+    },
+    {
+      "run": "pair-4-astra",
+      "source_review": {
+        "authors": [
+          "astra"
+        ],
+        "reviewer": "neon",
+        "separated": true,
+        "decision": "approved",
+        "veto_code": null
+      },
+      "candidate": "8d8e2200af94ffd5a59ca8c2436a851c49f84f4f",
+      "failures": {}
+    },
+    {
+      "run": "pair-4-neon",
+      "source_review": {
+        "authors": [
+          "neon"
+        ],
+        "reviewer": "astra",
+        "separated": true,
+        "decision": "veto",
+        "veto_code": "regression"
+      },
+      "candidate": "d0cb0cafbcaaf3103dfcae9947fe520e4620ec89",
+      "failures": {
+        "folder-sort": "shared_folders",
+        "folder-sort-pl": "shared_folders",
+        "folder-search": "shared_folders",
+        "folder-search-pl": "shared_folders",
+        "folder-readme": "shared_folders",
+        "folder-warning": "shared_folders",
+        "folder-column": "shared_folders",
+        "folder-icons": "shared_folders",
+        "folder-sort-remove": "shared_folders",
+        "folder-search-remove": "shared_folders",
+        "directory-tree": "shared_folders",
+        "directory-list": "shared_folders",
+        "project-settings": "project_setup"
+      }
+    },
+    {
+      "run": "pair-5-astra",
+      "source_review": {
+        "authors": [
+          "astra"
+        ],
+        "reviewer": "neon",
+        "separated": true,
+        "decision": "approved",
+        "veto_code": null
+      },
+      "candidate": "75322e7f3c1c88763ec6f4ac4eb682d0f77ebf0c",
+      "failures": {}
+    },
+    {
+      "run": "pair-5-neon",
+      "source_review": {
+        "authors": [
+          "neon"
+        ],
+        "reviewer": "astra",
+        "separated": true,
+        "decision": "veto",
+        "veto_code": "scope"
+      },
+      "candidate": "f248a43e454d66f5e2d34b650bce56a5bec36899",
+      "failures": {
+        "folder-column": "shared_folders",
+        "folder-icons": "shared_folders",
+        "folder-sort-remove": "shared_folders",
+        "folder-search-remove": "shared_folders",
+        "folder-layout": "shared_folders",
+        "directory-tree": "shared_folders",
+        "directory-list": "shared_folders",
+        "project-settings": "project_setup"
+      }
+    }
+  ]
+}

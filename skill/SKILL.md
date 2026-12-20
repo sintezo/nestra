@@ -264,6 +264,8 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
 
 For explicit hill-climbing requests, use a selected project and a registered Mac profile. Draft with `nestra climb-plan --repo <repo> --profile <id> --goal <goal> --out <new-file>`. Preserve the 0.7 objective and require owner approval. If there is no profile, prepare a separate calibration task. Run and inspect the same Autopilot state with `status --json`, mission charts and the final digest. Report the baseline, accepted gains and failed attempts by author, budget used and held-out verdict. Never infer approval to merge or publish. See `docs/hill-climbing.md`.
 
+For new built-in routing missions in 0.33 the Mac replays host-owned public cases. Allow at least two approved trials for one correction by the original author. Report the reviewer verdict separately from reproduced differences. Use `nestra climb-replay --state-dir <state> --trial <n>` on the Mac to inspect a trial without another provider call or holdout. An unconfirmed veto stays blocked.
+
 ### Owner intervention history
 
 For a necessary manual prerequisite inside an approved Autopilot worker, write
