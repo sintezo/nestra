@@ -619,7 +619,7 @@ def _sources(repo, commit, spec):
     return files
 
 
-def _proposal_context(sources, goal, limit=64 * 1024, *, priority=(), ordered=False):
+def _proposal_context(sources, goal, limit=64 * 1024, *, priority=(), ordered=False, focused=False):
     """Same byte-bounded, complete definitions for both authors. Never inspect fixtures."""
     def words(value):
         return {word.rstrip("s") for word in re.findall(r"[^\W_]{4,}", value.casefold())}
@@ -648,6 +648,8 @@ def _proposal_context(sources, goal, limit=64 * 1024, *, priority=(), ordered=Fa
     for i, (path, start, _) in enumerate(priority):
         order.setdefault((path, start), i if ordered else 0)
     for _, path, start, block in sorted(candidates, key=lambda row: (order.get(row[1:3], len(priority)), row)):
+        if focused and (path, start) not in order:
+            continue
         row = json.dumps([path, start, block], ensure_ascii=False)
         size = len(row.encode()) + bool(rows)
         if used + size <= limit:
@@ -673,7 +675,7 @@ def preflight(repo, plan):
     priority = ()
     if spec.get("prior_misses"):
         item = search.decide(dict(trials=[], best=spec["target"]), spec, HYPOTHESES, 1, None)
-        priority = search.research(files, {}, item)
+        priority = _investigate(files, plan, {}, item)
     payload, mode, _ = _author_payload(sources, guard.scrub_text(plan["goal"]), spec, 1, research=priority)
     return dict(**({"review_policy": spec["review_policy"], "public_cases": len(checks.catalog(spec["review_policy"]))}
                    if spec.get("review_policy") else {}),
@@ -736,13 +738,22 @@ def _routing_dispatch(sources, goal):
     return max(candidates, key=lambda x: x[:2])[2]
 
 
+def _investigate(files, plan, changed, experiment):
+    anchors = (_routing_dispatch(files, plan["goal"])
+               if plan["climb"].get("review_policy") == checks.POLICY else ())
+    return search.research(files, changed, experiment, anchors=anchors)
+
+
 def _author_payload(sources, goal, spec, trial, *, research=()):
     policy = spec.get("context_policy", "balanced")
     if research:
-        priority = list(research)
         if spec.get("review_policy") == checks.POLICY and policy != "full":
-            priority[1:1] = _routing_dispatch(sources, goal)
-        return _proposal_payload(sources, goal, policy, priority=priority, ordered=True)
+            # Use coordinates only. Always extract the actual text from scrubbed sources.
+            excerpt = _proposal_context(sources, goal, _CONTEXT_LIMITS[policy], priority=research,
+                                        ordered=True, focused=True)
+            if excerpt != "[]":
+                return excerpt, "excerpts", "Dispatcher and related definitions [path, first line, exact source]"
+        return _proposal_payload(sources, goal, policy, priority=research, ordered=True)
     # Start with one coherent surface. Subsequent independent trials can explore
     # other areas. Full-context plans always receive the complete source.
     version = spec.get("review_policy")
@@ -1258,7 +1269,7 @@ class _Run:
                 diff = nr._git(self.repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0",
                                previous["parent"], previous["candidate_sha"], "--"], read_only=True).stdout
                 changed = search.changed_lines(diff)
-            priority = search.research(files, changed, experiment)
+            priority = _investigate(files, self.plan, changed, experiment)
             self.refresh()
             self.check()
         self.log("START", attempt=n, author=author, parent=parent,

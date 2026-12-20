@@ -107,9 +107,10 @@ def decide(view, spec, hypotheses, n, repair):
                 threshold=max(spec["min_delta"], spec["noise_floor"]), gap=gap)
 
 
-def research(sources, changed, experiment):
+def research(sources, changed, experiment, *, anchors=()):
     """Inspect scoped definitions and neighbors. Identifiers remain local to the proposal."""
     definitions = []
+    focus = {(path, start) for path, start, _ in anchors}
     for path, text in sources.items():
         if not path.endswith(".py"):
             continue
@@ -133,14 +134,19 @@ def research(sources, changed, experiment):
                 touched = any(start <= line <= fn.end_lineno for line in changed.get(path, ()))
                 definitions.append((fn.name, calls, loops, touched,
                                     (path, start, "".join(lines[start-1:fn.end_lineno]))))
-    touched = {name for name, _, _, hit, _ in definitions if hit}
-    dependencies = set().union(*(calls for _, calls, _, hit, _ in definitions if hit))
+    seeds = [(name, calls) for name, calls, _, hit, block in definitions if hit or block[:2] in focus]
+    touched = {name for name, _ in seeds}
+    dependencies = set().union(*(calls for _, calls in seeds))
     neighbors, original, hints = [], [], []
     for name, calls, loops, hit, block in definitions:
         if hit:
             original.append(block)
+        elif block[:2] in focus:
+            continue
         elif name in dependencies or calls & touched:
             neighbors.append(block)
+        elif focus:
+            continue
         elif ((loops and experiment["direction"] in ("batching", "allocation", "cache"))
               or (experiment["direction"] == "parsing" and calls & {"strip", "lower", "casefold", "split", "sub"})
               or (experiment["direction"] == "validation" and calls & {"match", "fullmatch", "search", "is_valid"})):
@@ -150,7 +156,7 @@ def research(sources, changed, experiment):
     # and there's no local evidence for the proposed low-level mechanism.
     if neighbors and not hints and experiment["alternative"] == "ordering" and experiment["signal"] == "noise":
         experiment["direction"], experiment["alternative"] = experiment["alternative"], experiment["direction"]
-    return (neighbors[:6] + original[:4] + hints[:6])
+    return list(anchors) + neighbors[:6] + original[:4] + hints[:6]
 
 
 def changed_lines(diff):

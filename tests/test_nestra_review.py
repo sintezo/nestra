@@ -98,6 +98,24 @@ class Contract(unittest.TestCase):
         self.assertEqual(hc._author_payload(sources, goal, {"review_policy": checks.LEGACY}, 1),
                          hc._proposal_payload(sources, goal))
 
+    def test_research_prefers_real_neighbors_and_extracts_only_scrubbed_text(self):
+        sources = {"topic.py": "def route(x): return 'list_ideas' if allowed(x) else 'chat'\n"
+                   "def allowed(x): return x != 'private_raw_value'\n"
+                   "def classify(x): return route(x)\n"
+                   "def unrelated_regex(x): return re.match('x', x)\n"}
+        plan = dict(climb=dict(review_policy=checks.POLICY), goal="Improve routing")
+        experiment = dict(direction="validation", alternative="parsing", signal="challenge")
+        priority = hc._investigate(sources, plan, {}, experiment)
+        safe = {k: v.replace("private_raw_value", "SCRUBBED") for k,v in sources.items()}
+        payload, _, _ = hc._author_payload(safe, plan["goal"], plan["climb"], 1, research=priority)
+        self.assertIn("def allowed", payload)
+        self.assertIn("def classify", payload)
+        self.assertIn("SCRUBBED", payload)
+        self.assertNotIn("private_raw_value", payload)
+        self.assertNotIn("unrelated_regex", payload)
+        self.assertEqual(experiment["neighbors"], 2)
+        self.assertEqual(experiment["touched"], 0)
+
     def test_later_trials_retain_dispatch_and_rank_remaining_excerpts(self):
         sources = {"main.py": "def dispatch(x): return 'list_ideas' if x else 'chat'\n",
                    "b.py": "".join(f"def search_{i}(): return '{'x'*600}'\n" for i in range(160))}
