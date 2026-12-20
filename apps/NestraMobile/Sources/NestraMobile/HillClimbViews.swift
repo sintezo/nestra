@@ -907,6 +907,7 @@ struct HillClimbDetailView: View {
                                    : "Final reviewer independence is unconfirmed."))
                         .font(.footnote).foregroundStyle(NestraTheme.muted)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .nestraCard()
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("climb-cross-review")

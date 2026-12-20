@@ -514,9 +514,24 @@ else:
         fake.chmod(0o700)
         self.worker=self.critic=None
         self.approve()
+        # Parse the actual wrappers' first lines while the provider processes
+        # are test doubles. The session itself must remain unconfirmed.
+        original = hc._bridge_proof
+        matched = []
+        def check_header(author, prefix, env):
+            self.assertIsNone(original(author, prefix, env))
+            self.assertEqual(original(author, prefix, {}), hc._BRIDGES[author][0])
+            matched.append(author)
+            return None
+
         with patch.dict(os.environ, {"NESTRA_CODEX_BIN":str(fake),"NESTRA_AGY_BIN":str(fake),
-                                     "NESTRA_DEPTH":"0","NESTRA_SECRET_SYNTHETIC":"test-value"}):
+                                     "NESTRA_ASTRA_MODEL":"gpt-6.3-astra","NESTRA_NEON_MODEL":"gemini-4-neon-high",
+                                     "NESTRA_DEPTH":"0","NESTRA_SECRET_SYNTHETIC":"test-value"}), \
+                patch.object(hc, "_bridge_proof", side_effect=check_header):
             code, result=self.execute()
+        self.assertEqual(matched, [*authors, authors[0]])
+        self.assertFalse(result["climb"]["cross_review"]["separated"])
+        self.assertEqual(set(result["climb"]["cross_review"]["authors"]), set(authors))
         self.assertEqual(code,0,result)
         self.assertEqual([r["author"] for r in result["climb"]["trials"]],authors)
         self.assertEqual(result["climb"]["final_reviewer"], authors[0])
