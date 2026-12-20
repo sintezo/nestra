@@ -819,11 +819,16 @@ class HostLLMAdapter:
                     return ((cancel_event is not None and cancel_event.is_set())
                             or (cancel_check is not None and cancel_check()))
 
+                import nestra_pipeline as pipeline
+                call = dict(id=secrets.token_hex(16), role="plan", author=actor.lower(), tokens=None)
+                if hasattr(self, "planning_calls"):
+                    self.planning_calls.append(call)
                 result = nr._run_bounded_argv(
                     argv, cwd=Path(workspace) if workspace else None, env=env,
                     stdin_text=prompt, timeout_seconds=self.wall_s, idle_timeout_seconds=self.timeout_s,
                     cancel_check=cancelled, proc_holder=proc_holder, on_progress=progress,
                 )
+                call["tokens"] = pipeline.usage(result, actor.lower())
                 if result.interrupted or cancelled():
                     return None, "cancelled"
                 if result.launch_error:
@@ -2198,6 +2203,7 @@ class ChatAndDraftStore:
             try:
                 use_pl = thread_lang == "pl"
                 turn_adapter = copy.copy(self.llm_adapter)
+                turn_adapter.planning_calls = []
                 turn_adapter.activity = _emit_act
                 turn_adapter.polish = use_pl
                 eff_pid = project_id or thread_summary.get("project_id")
@@ -2831,6 +2837,7 @@ class ChatAndDraftStore:
                             self._append_turn_event_unlocked(tdir, "answer.delta", {"delta": clean_reply[start:start + 90]})
                         latest_thread["pending_action"] = None
                     elif staged_draft is not None:
+                        staged_draft["planning_calls"] = turn_adapter.planning_calls
                         self._persist_draft_unlocked(staged_draft)
                         latest_thread["linked_draft_ids"].append(staged_draft["draft_id"])
                         gate = evaluate_plan_execution_gate(staged_draft["plan"])

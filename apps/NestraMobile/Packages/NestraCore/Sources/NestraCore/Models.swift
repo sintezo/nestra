@@ -815,6 +815,7 @@ public struct RunDetail: Codable, Sendable {
     public let consensusStatus: ConsensusStatus
     public let seamComparison: SeamComparison?
     public let climb: ClimbSnapshot?
+    public let pipeline: PipelineSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -825,7 +826,7 @@ public struct RunDetail: Codable, Sendable {
         case status
         case persistedStatus = "persisted_status"
         case isRunning = "is_running"
-        case reason, goal, branch, milestones, evidence, journal, digest, climb
+        case reason, goal, branch, milestones, evidence, journal, digest, climb, pipeline
         case liveActivity = "live_activity"
         case milestonesDone = "milestones_done"
         case milestonesTotal = "milestones_total"
@@ -882,6 +883,7 @@ public struct RunDetail: Codable, Sendable {
         consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .unverified
         seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
         climb = try? c.decodeIfPresent(ClimbSnapshot.self, forKey: .climb)
+        pipeline = try? c.decodeIfPresent(PipelineSnapshot.self, forKey: .pipeline)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -916,6 +918,7 @@ public struct RunDetail: Codable, Sendable {
         try c.encode(consensusStatus, forKey: .consensusStatus)
         try c.encodeIfPresent(seamComparison, forKey: .seamComparison)
         try c.encodeIfPresent(climb, forKey: .climb)
+        try c.encodeIfPresent(pipeline, forKey: .pipeline)
     }
 
     /// Strict fail-closed readiness predicate for initial Start / Retry Start:
@@ -1433,6 +1436,16 @@ public struct SSEEvent: Equatable, Sendable {
             return nil
         }
         return payload.climb
+    }
+
+    public func pipelineUpdate(nodeId: String, runKey: String) -> PipelineSnapshot? {
+        guard event == "pipeline",
+              let payload = try? JSONDecoder().decode(PipelineStreamPayload.self, from: Data(data.utf8)),
+              payload.runKey == runKey else { return nil }
+        if let payloadNodeId = payload.nodeId, !payloadNodeId.isEmpty, payloadNodeId != nodeId {
+            return nil
+        }
+        return payload.pipeline
     }
 
     /// Worker frames advance the replay cursor. Only journal changes need a new detail request.

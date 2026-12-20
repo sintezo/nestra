@@ -2157,6 +2157,8 @@ def _challenge_prompt(
         f"## git diff {base_ref}\n```diff\n{diff_txt}\n```\n"
         f"{untracked_block}\n"
         f"{_OBSERVATION_RULE}"
+        "For a veto, include three separate lines before the verdict with the prefixes "
+        "EXPECTED:, OBSERVED:, REPRODUCE:. Never include private data.\n"
         f"End your response with exactly one line: {verdict_choices}."
     )
 
@@ -2269,6 +2271,9 @@ def _run_challenge_gate(
             cmd = hook
         suffix = f"{ms['id']}_{stage}_{time.time_ns()}"
         event_path = state_dir / "evidence" / f"events_{suffix}.jsonl"
+        import nestra_pipeline as pipeline
+        actor = ("astra" if stage == "approve" else "neon") if hook is None else "custom"
+        call = pipeline.start_call(state_dir, stage, actor)
         result = _run_bounded_argv(
             cmd, cwd=wt, env=env, timeout_seconds=min(cap, left()),
             deadline_ts=deadline_ts,
@@ -2276,6 +2281,7 @@ def _run_challenge_gate(
             event_log_path=event_path, custom_launcher=review and hook is not None,
             stdin_text=prompt or None, interrupt_flag=interrupt_flag,
         )
+        pipeline.finish_call(state_dir, call, result, actor)
         path = state_dir / "evidence" / f"challenge_{suffix}.txt"
         _atomic_write_text(path, (
             f"RC={result.rc} TIMEOUT={result.timeout_kind} IDLE_S={idle} WALL_S={cap}\n"
@@ -2505,7 +2511,10 @@ def _challenge_verdict(
             reason = "challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict"
             default_st = "UNVERIFIED"
         fb = _extract_challenge_feedback(stdout, stderr)
+        findings = {k.lower(): v.strip()[:360] for k, v in
+                    re.findall(r"(?m)^(EXPECTED|OBSERVED|REPRODUCE):[ \t]*([^\n]+)$", stdout)}
         return attach_profiles({
+            "objection": findings if len(findings) == 3 else None,
             "ok": False,
             "unavailable": False,
             "unverified": has_unverified and not has_fix,
@@ -2638,16 +2647,26 @@ def _build_worker_prompt(
     )
 
 
+def _worktree_metadata(wt: Path) -> tuple[str | None, str | None, bool]:
+    """Never use a parent repository as proof of a missing or damaged worktree."""
+    marker = wt / ".git"
+    if not wt.is_dir() or wt.is_symlink() or marker.is_symlink() or not marker.is_file():
+        return None, None, False
+    return (_git_head(wt, read_only=True), _git_current_branch(wt, read_only=True),
+            bool(_git_status_porcelain(wt, read_only=True).strip()))
+
+
 def get_status(state_dir: Path) -> dict[str, Any]:
     """Strictly READ-ONLY inspection of an Autopilot run (never mutates journal, approval, or Git index)."""
     resolved_state, approval = _load_and_verify_approval(state_dir)
     entries, truncated_tail = _read_journal(resolved_state / "journal.jsonl")
     st = _derive_state(approval, entries)
     wt = Path(approval["worktree_path"])
-    wt_exists = wt.is_dir() and not wt.is_symlink()
-    wt_head = _git_head(wt, read_only=True) if wt_exists else None
-    wt_branch = _git_current_branch(wt, read_only=True) if wt_exists else None
-    wt_dirty = bool(_git_status_porcelain(wt, read_only=True).strip()) if wt_exists else False
+    try:
+        wt_head, wt_branch, wt_dirty = _worktree_metadata(wt)
+    except (RuntimeError, OSError):
+        wt_head, wt_branch, wt_dirty = None, None, False
+    wt_exists = wt_head is not None
 
     completed_count = len(st["done_milestones"])
     total_count = len(st["milestones"])
@@ -3025,7 +3044,8 @@ def execute_run(
             if os.path.lexists(resolved_state / "archived.json"):
                 raise ValueError("run_is_archived: restore with nestra archive --undo --state-dir <DIR>")
             entries, truncated_tail = _read_journal(journal_path)
-            idle_timeout_seconds = idle_window(idle_timeout_seconds)
+            idle_timeout_seconds = idle_window(
+                idle_timeout_seconds, approved_session_s=approval["plan_snapshot"]["limits"]["session_s"])
             if "climb" in approval["plan_snapshot"]:
                 import nestra_climb as hc
                 return hc.execute(resolved_state, approval, is_resume, worker_argv, challenge_argv,
@@ -3920,6 +3940,9 @@ def execute_run(
                         launch_env = dict(env)
                         launch_env.update(sec_env)
                         launch_env["NESTRA_OBSERVATIONS_OUT_FILE"] = observation_output()
+                        import nestra_pipeline as pipeline
+                        actor = "codex" if worker_argv is None else "custom"
+                        call = pipeline.start_call(resolved_state, "build", actor)
                         worker = _run_bounded_argv(
                             cmd,
                             cwd=wt,
@@ -3935,6 +3958,7 @@ def execute_run(
                             pass_fds=sec_fds,
                             scrub_fn=redactor.scrub_text,
                         )
+                    pipeline.finish_call(resolved_state, call, worker, actor)
                     rc, stdout, stderr, w_dur, timeout_kind, interrupted, launch_err = worker
                     wall_used_s = round(wall_used_s + w_dur, 3)
 

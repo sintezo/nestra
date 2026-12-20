@@ -202,6 +202,7 @@ struct StatusPill: View {
         case "QUEUED", "SENDING": ("Sending…", NestraTheme.cyan, "paperplane.fill")
         case "COMMITTED", "CAPTURED", "SAVED": ("Saved", NestraTheme.emerald, "checkmark")
         case "SUPERSEDED": ("Replaced", NestraTheme.amber, "arrow.triangle.2.circlepath")
+        case "OBSERVING": ("Read only", NestraTheme.cyan, "eye")
         case "READY", "APPROVED_READY": ("Ready to launch", NestraTheme.cyan, "play.fill")
         case "APPROVED_UNLINKED": ("Approved", NestraTheme.emerald, "checkmark")
         case "IN_PROGRESS", "INTERRUPTED", "PAUSED": ("Paused", NestraTheme.amber, "pause.fill")

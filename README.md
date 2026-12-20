@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## Mission outcomes in 0.29.0 (32)
+
+Open **Work** on iPhone or select a run in Mission Control to see the goal, acceptance checks, next step, time and token coverage. A verified outcome requires intact Git evidence. Missing usage stays unknown. [Link a T3 observation](docs/pipeline.md) from the Mac to see its current activity without copying messages or granting control. If the source disconnects, Nestra keeps the last observation and marks it stale.
+
 ## Agent quality and token use in 0.28.0 (31)
 
 Ask **Optymalizuj routing czatu do 98% przez 30 minut, zwięzły kontekst** in a selected project. Change the draft with **Pełny kontekst** or **Balanced context** before approval. The mission chart shows trial scores, token counts, and coverage by role. Missing measurements stay separate. See the [policy comparison guide](docs/efficiency.md) to compare matched tasks and inspect the evidence required for a savings claim.
@@ -576,3 +580,7 @@ nestra/
 ## License
 
 MIT © 2026 [Sintezo](https://github.com/sintezo)
+
+### Autonomous delivery
+
+See [mission outcomes and T3 observation](docs/pipeline.md) for the read-only activity view and verification rules.

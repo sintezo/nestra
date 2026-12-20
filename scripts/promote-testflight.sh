@@ -296,14 +296,20 @@ if [[ "$PREFLIGHT_ONLY" -eq 1 ]]; then
   DEV_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
   BUILD_TMP="$WORK_ROOT/swift6-dev"
   mkdir -p "$BUILD_TMP"
-  xcrun swiftc -swift-version 6 -wmo -sdk "$DEV_SDK" -target arm64-apple-ios17.0 \
+  xcrun --sdk iphoneos swiftc -swift-version 6 -wmo -sdk "$DEV_SDK" -target arm64-apple-ios17.0 \
     -module-name NestraCore -emit-module -emit-module-path "$BUILD_TMP/NestraCore.swiftmodule" \
     -emit-library -o "$BUILD_TMP/libNestraCore.dylib" \
     "$MOBILE_DIR"/Packages/NestraCore/Sources/NestraCore/*.swift
-  xcrun swiftc -swift-version 6 -wmo -sdk "$DEV_SDK" -target arm64-apple-ios17.0 \
+  # The iOS target shares its vector artwork with the icon generator.
+  # Older releases predate this source in the app target.
+  app_sources=("$MOBILE_DIR"/Sources/NestraMobile/*.swift)
+  if grep -Fq 'render_app_icon.swift in Sources' "$MOBILE_DIR/NestraMobile.xcodeproj/project.pbxproj"; then
+    app_sources+=("$MOBILE_DIR/scripts/render_app_icon.swift")
+  fi
+  xcrun --sdk iphoneos swiftc -swift-version 6 -wmo -sdk "$DEV_SDK" -target arm64-apple-ios17.0 \
     -I "$BUILD_TMP" -L "$BUILD_TMP" -lNestraCore \
     -o "$BUILD_TMP/NestraMobile" \
-    "$MOBILE_DIR"/Sources/NestraMobile/*.swift
+    "${app_sources[@]}"
   echo "  [ok] Swift 6 arm64-apple-ios17.0 compile & link passed."
 
   # Non-blocking host readiness diagnostics for Xcode signing & iOS platform runtime

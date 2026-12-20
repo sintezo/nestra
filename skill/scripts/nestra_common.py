@@ -39,11 +39,14 @@ def configured_seconds(name: str, fallback: float | None = None) -> float | None
     return timeout_seconds(configured) if configured else fallback
 
 
-def idle_window(explicit: float | None = None) -> float:
+def idle_window(explicit: float | None = None, *, approved_session_s: float | None = None) -> float:
     """One configurable silence interval for every agent. Zero explicitly opts out."""
     if explicit is not None:
         return timeout_seconds(explicit)
-    return configured_seconds("NESTRA_IDLE_TIMEOUT_S", DEFAULT_IDLE_TIMEOUT_SECONDS)
+    # Providers can batch usage until return. A quiet stream alone should not
+    # shorten a signed session. The independent wall deadline always applies.
+    default = DEFAULT_IDLE_TIMEOUT_SECONDS if approved_session_s is None else timeout_seconds(approved_session_s)
+    return configured_seconds("NESTRA_IDLE_TIMEOUT_S", default)
 
 
 def timeout_seconds(value: str | float) -> float:
@@ -666,12 +669,12 @@ def stream_partner(
             elif summary:
                 print(f"[{label}] {summary if event.structured else 'log: ' + summary}", flush=True)
             if data:
+                info = _terminal_accounting(data, label)
+                if info is not None and os.environ.get("NESTRA_RUNTIME_RELAY"):
+                    tokens = info["input_tokens"] + info["output_tokens"]
+                    print(f"[{label}] accounting={json.dumps(info)}", flush=True)
+                    print(f"[{label}] usage_tokens={tokens}", flush=True)
                 if getattr(args, "lens", None) == "hill-climb":
-                    info = _terminal_accounting(data, label)
-                    if info is not None and os.environ.get("NESTRA_RUNTIME_RELAY"):
-                        tokens = info["input_tokens"] + info["output_tokens"]
-                        print(f"[{label}] accounting={json.dumps(info)}", flush=True)
-                        print(f"[{label}] usage_tokens={tokens}", flush=True)
                     if label == "Neon" and _confirmation_denied(data):
                         print("[Neon] confirmation_denied", flush=True)
                         return 77

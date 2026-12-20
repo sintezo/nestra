@@ -6,7 +6,7 @@ set +x
 umask 077
 
 usage() {
-    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7,8,9,10] [--appearances light,dark]" >&2
+    echo "Usage: $0 --output-dir DIR [--journeys all|1,2,3,4,5,6,7,8,9,10,11] [--appearances light,dark]" >&2
     exit 64
 }
 
@@ -146,6 +146,7 @@ all_journeys=(
     shared_folders
     folder_browser
     hill_climb
+    autonomous_delivery
 )
 test_flags=()
 selected_journeys=()
@@ -182,6 +183,9 @@ if [[ "$journeys_arg" != "all" ]]; then
                 ;;
             10|hill_climb)
                 flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testHillClimb"
+                ;;
+            11|autonomous_delivery)
+                flag="-only-testing:NestraMobileUITests/NestraMobileJourneyTests/testAutonomousDelivery"
                 ;;
             *)
                 echo "Unknown journey selector: $item" >&2

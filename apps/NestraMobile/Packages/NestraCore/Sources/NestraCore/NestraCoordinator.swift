@@ -122,6 +122,8 @@ public final class NestraCoordinator {
     public private(set) var ideaCaptureMutedByProject: [String: Bool] = [:]
     public private(set) var climbSnapshotsByRun: [String: ClimbSnapshot] = [:]
     public private(set) var climbUpdatedAtByRun: [String: Date] = [:]
+    public private(set) var pipelineSnapshotsByRun: [String: PipelineSnapshot] = [:]
+    public private(set) var pipelineUpdatedAtByRun: [String: Date] = [:]
     public private(set) var isRefreshing: Bool = false
     public var lastError: String?
 
@@ -329,6 +331,8 @@ public final class NestraCoordinator {
             knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
             climbSnapshotsByRun = climbSnapshotsByRun.filter { !$0.key.hasPrefix(prefix) }
             climbUpdatedAtByRun = climbUpdatedAtByRun.filter { !$0.key.hasPrefix(prefix) }
+            pipelineSnapshotsByRun = pipelineSnapshotsByRun.filter { !$0.key.hasPrefix(prefix) }
+            pipelineUpdatedAtByRun = pipelineUpdatedAtByRun.filter { !$0.key.hasPrefix(prefix) }
         }
         if !retainAllowed || !node.canManageSharedFolders {
             sharedFoldersByNode[node.id] = nil
@@ -940,6 +944,7 @@ public final class NestraCoordinator {
         runsByNode[node.id]?.removeAll { $0.runKey == runKey }
         inboxByNode[node.id]?.removeAll { $0.runKey == runKey }
         clearClimbSnapshot(nodeId: node.id, runKey: runKey)
+        clearPipelineSnapshot(nodeId: node.id, runKey: runKey)
         // The host keeps queued answers on disk. Stop showing a delivery notice for a hidden run.
         submittedDecisions = submittedDecisions.filter {
             $0.value.nodeId != node.id || $0.value.runKey != runKey
@@ -982,6 +987,60 @@ public final class NestraCoordinator {
         let key = climbRunKey(nodeId: nodeId, runKey: runKey)
         climbSnapshotsByRun.removeValue(forKey: key)
         climbUpdatedAtByRun.removeValue(forKey: key)
+    }
+
+    // MARK: - Autonomous Delivery Pipeline (`read` scope)
+
+    public func pipelineSnapshot(nodeId: String, runKey: String) -> PipelineSnapshot? {
+        pipelineSnapshotsByRun[climbRunKey(nodeId: nodeId, runKey: runKey)]
+    }
+
+    public func pipelineUpdatedAt(nodeId: String, runKey: String) -> Date? {
+        pipelineUpdatedAtByRun[climbRunKey(nodeId: nodeId, runKey: runKey)]
+    }
+
+    public func clearPipelineSnapshot(nodeId: String, runKey: String) {
+        let key = climbRunKey(nodeId: nodeId, runKey: runKey)
+        pipelineSnapshotsByRun.removeValue(forKey: key)
+        pipelineUpdatedAtByRun.removeValue(forKey: key)
+    }
+
+    /// Record or clear the additive `RunDetail.pipeline` snapshot for an authorized pairing.
+    public func recordPipelineSnapshotFromDetail(_ detail: RunDetail, nodeId: String, now: Date = Date()) {
+        guard let node = nodes.first(where: { $0.id == nodeId }),
+              isCurrent(node),
+              node.hasScope("read") else {
+            clearPipelineSnapshot(nodeId: nodeId, runKey: detail.runKey)
+            return
+        }
+        let key = climbRunKey(nodeId: nodeId, runKey: detail.runKey)
+        if let pipeline = detail.pipeline {
+            pipelineSnapshotsByRun[key] = pipeline
+            pipelineUpdatedAtByRun[key] = now
+        } else {
+            pipelineSnapshotsByRun.removeValue(forKey: key)
+            pipelineUpdatedAtByRun.removeValue(forKey: key)
+        }
+    }
+
+    /// Apply a live SSE `event: pipeline` update when the pairing still holds `read` access.
+    @discardableResult
+    public func applyPipelineStreamSnapshot(
+        _ snapshot: PipelineSnapshot,
+        nodeId: String,
+        runKey: String,
+        now: Date = Date()
+    ) -> Bool {
+        guard let node = nodes.first(where: { $0.id == nodeId }),
+              isCurrent(node),
+              node.hasScope("read") else {
+            clearPipelineSnapshot(nodeId: nodeId, runKey: runKey)
+            return false
+        }
+        let key = climbRunKey(nodeId: nodeId, runKey: runKey)
+        pipelineSnapshotsByRun[key] = snapshot
+        pipelineUpdatedAtByRun[key] = now
+        return true
     }
 
     /// Monotonically merge a `ClimbSnapshot` from an authoritative `RunDetail` GET.
