@@ -67,6 +67,7 @@ public enum PipelinePresentation {
     public static func actionLabel(_ action: String, polish: Bool) -> String {
         switch action {
         case "answer_question": polish ? "Odpowiedz na pytanie" : "Answer the open question"
+        case "import_device_evidence": polish ? "Zaimportuj pomiary z fizycznego iPhone’a" : "Import physical iPhone measurements"
         case "local_result": polish ? "Sprawdź gałąź lokalną" : "Inspect the local branch"
         case "start": polish ? "Uruchom misję" : "Start mission"
         case "resume": polish ? "Wznów misję" : "Resume mission"

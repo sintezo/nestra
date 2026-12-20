@@ -1352,7 +1352,15 @@ def _advance_once_locked(
     is_owner_err = False
 
     try:
-        raw_snap = pmod.advance(state_path, deadline=effective_deadline)
+        def recheck_dispatch():
+            current, log, torn = _load_and_verify_queue_readonly(queue_dir)
+            stops = {"QUEUE_CANCELLED", "QUEUE_EXPIRED", "QUEUE_OWNER_REVOKED", "QUEUE_BUDGET_EXHAUSTED"}
+            if (torn or current != approval or any(row["event"] in stops for row in log)
+                    or learning._file_sha256(state_path / "pipeline.json") != chosen_spec["pipeline_json_sha256"]):
+                raise ValueError("queue_stopped")
+
+        options = {"queue_guard": recheck_dispatch} if getattr(pmod, "__name__", "") == "nestra_pipeline" else {}
+        raw_snap = pmod.advance(state_path, deadline=effective_deadline, **options)
         new_snap = _normalize_pipeline_snapshot(raw_snap, expected_pipeline_id=pid)
     except Exception as exc:
         err_str = f"{type(exc).__name__}:{exc}"

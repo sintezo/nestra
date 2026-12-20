@@ -251,7 +251,7 @@ def _extract_current_pipeline_head_readonly(state: Path, approval: Mapping[str, 
     pjsonl = state / "pipeline.jsonl"
     entries, _ = _read_jsonl_readonly(pjsonl)
     for entry in entries:
-        for key in ("candidate_head", "candidate_sha", "head", "commit_sha", "commit"):
+        for key in ("candidate", "candidate_head", "candidate_sha", "head", "commit_sha", "commit"):
             cand = _normalize_sha(entry.get(key))
             if cand is not None:
                 head = cand
@@ -513,6 +513,11 @@ def import_device_evidence(
     if norm_cand == norm_base:
         raise ValueError("invalid_heads:candidate_head_equals_baseline_head")
 
+    if "base_sha" in approval_data:
+        if (approval_data["base_sha"] != norm_base or
+                _extract_current_pipeline_head_readonly(state_dir, approval_data) != norm_cand):
+            raise ValueError("device_heads_do_not_match_pipeline")
+
     expected_controls: dict[str, Any] = dict(provenance_controls or {})
     for k, v in (
         ("device", expected_device),
@@ -707,6 +712,9 @@ def device_verified(state: Path, head: str, scenario: str) -> bool:
     if not matching:
         return False
     latest = matching[-1]
+    if "base_sha" in approval and (latest.get("baseline_head") != approval["base_sha"] or
+            _extract_current_pipeline_head_readonly(state_dir, approval) != norm_head):
+        return False
     return _is_record_physically_verified(latest, pipeline_sha)
 
 
@@ -1039,7 +1047,8 @@ def record_reliability(
         raise ValueError("invalid_reliability:negative_counts")
     prov_norm = str(provenance or "unknown").strip().lower()
     rate = round(complete_pairs / planned_pairs, 6)
-    passed = bool(prov_norm in _MEASURED_PROVENANCES and rate + 1e-12 >= MIN_RELIABILITY_PAIR_RATE)
+    passed = bool(prov_norm in _MEASURED_PROVENANCES and planned_pairs >= 5
+                  and complete_pairs * 5 >= planned_pairs * 4)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "recorded_at": _utc_now(),
@@ -1307,7 +1316,7 @@ def evaluate_learning_gates(
     min_holdout_tasks: int = eff.MIN_HOLDOUT_TASKS,
     bootstrap_resamples: int = 2000,
     seed: int = 20261220,
-    require_reliability: bool = False,
+    require_reliability: bool = True,
     required_device_checks: Sequence[tuple[Path, str, str]] = (),
     holdout_receipt_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -1345,7 +1354,7 @@ def evaluate_learning_gates(
     elif rel_data is not None:
         if rel_data.get("passed") is not True:
             prereq_blockers.append("reliability_gate_failed")
-    elif require_reliability:
+    else:
         prereq_blockers.append("missing_reliability_experiment")
 
     device_checks_summary: list[dict[str, Any]] = []
@@ -1359,6 +1368,10 @@ def evaluate_learning_gates(
         })
         if not ok_dev:
             prereq_blockers.append(f"device_evidence_unverified:{scen}")
+
+    if prereq_blockers:
+        holdout_records = None
+        holdout_receipt_path = None
 
     # One-shot holdout receipt inside learning_dir/holdout_receipts/
     receipt_path: Path | None = holdout_receipt_path
@@ -1523,7 +1536,9 @@ def learning_status(learning_dir: Path, *, min_holdout_tasks: int = eff.MIN_HOLD
     latest_prop = proposals[-1] if proposals else None
     blockers: list[str] = []
 
-    if rel_data is not None and rel_data.get("passed") is not True:
+    if rel_data is None:
+        blockers.append("missing_reliability_experiment")
+    elif rel_data.get("passed") is not True:
         blockers.append("reliability_gate_failed")
 
     if latest_prop is not None:
@@ -1550,7 +1565,7 @@ def learning_status(learning_dir: Path, *, min_holdout_tasks: int = eff.MIN_HOLD
         except ValueError as exc:
             ready, matched_h, read_blockers = False, 0, [str(exc)]
         blockers.extend(read_blockers)
-        eligible = bool(ready and not blockers)
+        eligible = False  # Readiness alone never proves a successful evaluation.
         tasks_count = max(all_unique_tasks, matched_h)
 
     return {
