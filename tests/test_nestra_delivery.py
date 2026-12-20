@@ -136,6 +136,35 @@ class Integrated(unittest.TestCase):
         self.assertEqual(p.snapshot(second)["status"], "ready")
         self.assertIn("QUEUE_OWNER_REVOKED",(queue/"queue.jsonl").read_text())
 
+    def test_queue_halts_on_durable_owner_loss_during_optimization(self):
+        import nestra_queue as q
+        self.approve(self.draft())
+        root = self.fixture.root
+        second = root/"second"
+        other = d.draft(self.fixture.repo, "second", self.plan, wall_s=120, reserve_s=15)
+        d.approve(other, p.nr._canonical_hash(other), second)
+        q.approve_queue(root/"queue", [self.state, second], wall_s=100)
+        real = p.advance
+        def offline(state, **options):
+            return real(state, **self.args, **options)
+        # Only the optimizer observes the loss. A later successful registry read
+        # must not erase the durable reason recorded by that worker.
+        with patch.object(p, "advance", side_effect=offline), patch.object(
+                d.hc._Run, "recheck", side_effect=ValueError("owner_changed")):
+            result = q.run_queue(root/"queue")
+        self.assertEqual(p.snapshot(self.state)["next_action"], "owner_changed")
+        self.assertTrue(result["owner_revoked"])
+        self.assertIn("QUEUE_OWNER_REVOKED", (root/"queue"/"queue.jsonl").read_text())
+        self.assertEqual(p.snapshot(second)["status"], "ready")
+        self.assertFalse((second/"calls.jsonl").exists())
+
+    def test_owner_rechecked_after_worker_stops(self):
+        self.approve(self.draft(False))
+        with patch.object(d, "_execute", return_value=False), patch.object(
+                d, "_check_owner", side_effect=[None, ValueError("owner_changed")]):
+            out = p.advance(self.state)
+        self.assertEqual((out["status"], out["next_action"]), ("blocked", "owner_changed"))
+
     def test_queue_cannot_add_a_late_device_check_to_external_grant(self):
         import nestra_queue as q
         env = self.services()

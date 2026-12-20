@@ -1578,7 +1578,7 @@ def learning_status(learning_dir: Path, *, min_holdout_tasks: int = eff.MIN_HOLD
             ready, matched_h, read_blockers = False, 0, [str(exc)]
         blockers.extend(read_blockers)
         eligible = False  # Readiness alone never proves a successful evaluation.
-        matched_progress = 0 if any(b.startswith("non_measured_provenance") for b in blockers) else matched_h
+        matched_progress = 0 if any(b.startswith(("non_measured_provenance", "dev_holdout_overlap")) for b in blockers) else matched_h
         tasks_count = max(all_unique_tasks, matched_progress)
 
     return {

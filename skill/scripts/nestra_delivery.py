@@ -234,6 +234,8 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
             _require(_load(state)[0] == c, "contract_changed")
             _check_owner(c)
         def stopped(directory):
+            # A paused worker can return normally after losing its original authority.
+            _check_owner(c)
             outcome = _project(directory)[0]
             status = outcome["status"] if outcome["status"] in ("waiting","interrupted","expired") else "blocked"
             _event(state, "optimize" if directory != state or "climb" in c["plan"] else "build", status,

@@ -199,7 +199,9 @@ def _project(state):
         phase = "verified"
     next_action = {"waiting": "answer_question", "completed": "local_result", "ready": "start", "interrupted": "resume",
                    "expired": "renew_budget", "blocked": "inspect_evidence"}.get(status, "monitor")
-    if view and view["status"] == "COMPLETED" and not verified:
+    if view and view.get("reason") == "owner_changed":
+        next_action = "owner_changed"
+    elif view and view["status"] == "COMPLETED" and not verified:
         next_action = "target_unconfirmed"
     passed = {cid for m in plan["milestones"] if m["id"] in st["done_milestones"] for cid in m["covers"]}
     action = _activity(state)
