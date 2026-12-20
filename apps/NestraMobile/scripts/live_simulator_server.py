@@ -160,6 +160,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
         "shared_folders",
         "folder_browser",
         "hill_climb",
+        "autonomous_delivery",
     ):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
@@ -372,6 +373,10 @@ def serve(root: Path, journey: bool = False) -> int:
             # purely inside this test server without modifying host files or launching real workers.
             climb_fixture = _HillClimbJourneyFixture(root)
             climb_fixture.install(stack, nestra_ui._MissionControlHandler)
+
+            # QA-only disposable fixture for Journey #11 (`autonomous_delivery`, v0.29-0.31).
+            pipeline_fixture = _AutonomousDeliveryJourneyFixture(root)
+            pipeline_fixture.install(stack, nestra_ui._MissionControlHandler)
         return nestra_ui.main(["ui", "--port", "0", "--runs-root", str(root / "runs"),
                                "--auth-dir", str(root / "auth")])
 
@@ -1145,6 +1150,211 @@ class _HillClimbJourneyFixture:
         stack.enter_context(patch.object(handler_cls, "do_POST", patched_do_post))
 
 
+class _AutonomousDeliveryJourneyFixture:
+    """Disposable QA-only stub for Journey #11 (`autonomous_delivery`).
+
+    Exposes a read-only pipeline run (`pipeline-chat-speed`) with additive `RunDetail.pipeline`
+    and live SSE `event: pipeline` updates without touching git worktrees or host permissions.
+    """
+
+    RUN_KEY = "pipeline-chat-speed"
+    GOAL = "Przyspiesz otwieranie czatu z 10 000 wiadomości do 250 ms"
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    @classmethod
+    def _initial_pipeline(cls, now: str) -> dict:
+        return {
+            "pipeline_id": "pipe-029-chat",
+            "goal": cls.GOAL,
+            "phase": "build",
+            "status": "RUNNING",
+            "verified": False,
+            "next_action": "Potwierdź wynik p95 na fizycznym iPhonie po zmianach w oknie czatu",
+            "elapsed_s": 420.0,
+            "wall_s": 1800.0,
+            "calls": 5,
+            "reported": 4,
+            "tokens": None,
+            "criteria": [
+                {"name": "Zachowana pełna historia i pozycja przewijania", "passed": True},
+                {"name": "Czas otwierania czatu p95 <= 250 ms", "passed": False},
+            ],
+            "activity": {
+                "source": "T3",
+                "actor": "astra",
+                "phase": "build",
+                "updated_at": now,
+                "connected": True,
+            },
+        }
+
+    @classmethod
+    def _sse_pipeline(cls, now: str) -> dict:
+        return {
+            "pipeline_id": "pipe-029-chat",
+            "goal": cls.GOAL,
+            "phase": "optimize",
+            "status": "RUNNING",
+            "verified": False,
+            "next_action": "Sprawdź porównanie A/B przed końcową weryfikacją",
+            "elapsed_s": 540.0,
+            "wall_s": 1800.0,
+            "calls": 6,
+            "reported": 5,
+            "tokens": 19400,
+            "criteria": [
+                {"name": "Zachowana pełna historia i pozycja przewijania", "passed": True},
+                {"name": "Czas otwierania czatu p95 <= 250 ms", "passed": False},
+            ],
+            "activity": {
+                "source": "T3",
+                "actor": "neon",
+                "phase": "optimize",
+                "updated_at": now,
+                "connected": False,
+            },
+        }
+
+    def _summary(self, node_id: str, now: str) -> dict:
+        return {
+            "node_id": node_id,
+            "run_key": self.RUN_KEY,
+            "host_name": "Garden Mac",
+            "run_id": self.RUN_KEY,
+            "status": "RUNNING",
+            "persisted_status": "RUNNING",
+            "is_running": True,
+            "goal": self.GOAL,
+            "reason": None,
+            "milestones_done": 1,
+            "milestones_total": 2,
+            "sessions_used": 1,
+            "sessions_limit": 8,
+            "wall_used_s": 420,
+            "approved_at": now,
+        }
+
+    def _detail(self, node_id: str, now: str) -> dict:
+        return {
+            **self._summary(node_id, now),
+            "project_id": "garden",
+            "branch": "nestra/pipeline-chat-speed",
+            "milestones": [
+                {"id": "M1", "title": "Okno 10 000 wiadomości", "task": "Zachowaj historię i przewijanie", "status": "DONE"},
+                {"id": "M2", "title": "Pomiar p95", "task": "Potwierdź wynik <= 250 ms", "status": "IN_PROGRESS"},
+            ],
+            "wall_limit_s": 1800,
+            "evidence": {
+                "images": [],
+                "challenges": [],
+                "worker_logs": [],
+                "has_final_report": False,
+                "has_digest": False,
+            },
+            "journal": [
+                {"seq": 1, "ts": now, "event": "START", "milestone": "M1", "note": "Rozpoczęto budowę okna czatu."},
+                {"seq": 2, "ts": now, "event": "DONE", "milestone": "M1", "note": "Zachowano historię i pozycję przewijania."},
+            ],
+            "live_activity": [
+                {"id": "pipe-step-1", "ts": now, "actor": "Astra", "phase": "running", "summary": "Working · 2 updates"}
+            ],
+            "pending_answers": [],
+            "answered_questions": {},
+            "committed_answers_by_idem": {},
+            "pipeline": self._initial_pipeline(now),
+        }
+
+    def install(self, stack: ExitStack, handler_cls) -> None:
+        fixture = self
+        orig_do_get = handler_cls.do_GET
+
+        def patched_do_get(handler) -> None:
+            path = urlsplit(handler.path).path
+            parts = [p for p in path.strip("/").split("/") if p]
+            now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+            if path == "/api/v1/runs":
+                orig_send = handler._send_json
+
+                def send_with_pipeline_run(code, payload, ctx=None):
+                    if code == 200 and isinstance(payload, dict) and isinstance(payload.get("runs"), list):
+                        runs = list(payload["runs"])
+                        if not any(r.get("run_key") == fixture.RUN_KEY for r in runs):
+                            runs.append(fixture._summary(handler.server.node_id, now))
+                        payload = {**payload, "runs": runs}
+                    return orig_send(code, payload, ctx=ctx)
+
+                handler._send_json = send_with_pipeline_run
+                try:
+                    return orig_do_get(handler)
+                finally:
+                    handler._send_json = orig_send
+
+            if len(parts) == 4 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY:
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                handler._send_json(200, fixture._detail(handler.server.node_id, now), ctx=ctx)
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY and parts[4] == "changes":
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                handler._send_json(
+                    200,
+                    {
+                        "available": True,
+                        "base_sha": "abc1234",
+                        "head_sha": "def5678",
+                        "commits": [{"sha": "def5678", "subject": "Window long chat transcript"}],
+                        "files": [{"path": "ChatView.swift", "insertions": 18, "deletions": 4}],
+                        "total_insertions": 18,
+                        "total_deletions": 4,
+                        "dirty_files": [],
+                        "diff_preview": "diff --git a/ChatView.swift b/ChatView.swift\n@@ -1,2 +1,4 @@\n+let window = ChatMessageWindow(totalCount: messages.count, visibleLimit: 80)\n",
+                        "diff_truncated": False,
+                    },
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[3] == fixture.RUN_KEY and parts[4] == "events":
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                handler.send_header("Cache-Control", "no-cache")
+                handler.end_headers()
+                try:
+                    time.sleep(0.35)
+                    live_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    payload = json.dumps(
+                        {
+                            "node_id": handler.server.node_id,
+                            "run_key": fixture.RUN_KEY,
+                            "pipeline": fixture._sse_pipeline(live_now),
+                        },
+                        ensure_ascii=False,
+                    )
+                    frame = f"id: 2\nevent: pipeline\ndata: {payload}\n\n".encode("utf-8")
+                    handler.wfile.write(frame)
+                    handler.wfile.flush()
+                    deadline = time.monotonic() + 20.0
+                    while time.monotonic() < deadline:
+                        time.sleep(0.5)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+
+            return orig_do_get(handler)
+
+        stack.enter_context(patch.object(handler_cls, "do_GET", patched_do_get))
+
+
 PAIR = "/api/v1/pair/complete"
 REQUIRED = {PAIR, "/api/v1/runs", "/api/v1/projects", "/api/v1/projects/garden/ideas", "/api/v1/chat/threads"}
 
@@ -1197,8 +1407,14 @@ def check_journey_turns(root: Path) -> None:
     shared_count = len(list((root / "raw").glob("*/shared_folders/steps.jsonl")))
     browser_count = len(list((root / "raw").glob("*/folder_browser/steps.jsonl")))
     climb_count = len(list((root / "raw").glob("*/hill_climb/steps.jsonl")))
+    pipeline_count = len(list((root / "raw").glob("*/autonomous_delivery/steps.jsonl")))
     expected_threads = chat_count + neg_count + general_count + 2 * setup_count + shared_count + browser_count + climb_count
     requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
+    if pipeline_count:
+        if [200, f"/api/v1/runs/{_AutonomousDeliveryJourneyFixture.RUN_KEY}"] not in requests:
+            sys.exit("Expected autonomous_delivery journey to fetch pipeline run detail.")
+        if [200, f"/api/v1/runs/{_AutonomousDeliveryJourneyFixture.RUN_KEY}/events"] not in requests:
+            sys.exit("Expected autonomous_delivery journey to subscribe to live pipeline SSE events.")
     climb_meta_path = root / "hill_climb_fixture.json"
     climb_meta = json.loads(climb_meta_path.read_text(encoding="utf-8")) if climb_meta_path.is_file() else {"threads": {}, "actions": []}
     climb_threads = climb_meta.get("threads", {})

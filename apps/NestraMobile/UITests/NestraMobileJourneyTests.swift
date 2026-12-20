@@ -903,4 +903,59 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("inline_chat_card", "Garden Journal", "Return to Garden Journal chat",
                     "Display live inline climb card with Swift Chart in the conversation", showing: inlineCard)
     }
+
+    func testAutonomousDelivery() throws {
+        try launch("autonomous_delivery")
+
+        func ensureVisible(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: timeout), "Missing control: \(element)")
+            let viewport = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.12)
+            for _ in 0..<10 {
+                let frame = element.frame
+                let visible = frame.intersection(viewport)
+                if !visible.isEmpty, visible.height >= min(frame.height, viewport.height) * 0.6 {
+                    return
+                }
+                if frame.midY < viewport.midY { app.swipeDown(velocity: .slow) }
+                else { app.swipeUp(velocity: .slow) }
+            }
+        }
+
+        try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
+        ready(work).tap()
+        ready(app.navigationBars["Work"])
+
+        let pipelineMission = button(containing: "Przyspiesz otwieranie czatu")
+        ensureVisible(pipelineMission)
+        try capture("work_list", "Work", "Open Work", "List autonomous delivery mission", showing: pipelineMission)
+        pipelineMission.tap()
+
+        let card = app.descendants(matching: .any)["pipeline-mission-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "Expected single mission outcome card on ProjectDetailView")
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-phase-badge"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-criteria-list"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-budget-row"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-telemetry-row"].exists)
+        try capture("mission_outcome_card", "Mission", "Open autonomous mission detail",
+                    "Render Polish/English single mission outcome card with phase, criteria, budget, and telemetry coverage",
+                    showing: card)
+
+        // Wait for live SSE `event: pipeline` refresh updating phase and showing disconnected T3 read-only banner.
+        let t3Disconnected = app.descendants(matching: .any)["pipeline-t3-disconnected-banner"]
+        ensureVisible(t3Disconnected, timeout: 15)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-t3-activity"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["pipeline-mac-permissions-note"].exists)
+        try capture("t3_live_sse_update", "Mission", "Receive live pipeline SSE event",
+                    "Show T3 read-only freshness and disconnected notice without cancelling agent",
+                    showing: t3Disconnected)
+
+        // Verify quick link jumps to Diff studio panel.
+        let diffLink = app.buttons["pipeline-link-diff"]
+        ensureVisible(diffLink)
+        ready(diffLink).tap()
+        let diffFile = app.buttons["ChatView.swift"]
+        ensureVisible(diffFile)
+        try capture("linked_diff", "Mission · Diff", "Tap Diff link on mission card",
+                    "Jump directly to mission changes panel", showing: diffFile)
+    }
 }

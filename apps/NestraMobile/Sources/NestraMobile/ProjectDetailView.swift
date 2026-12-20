@@ -67,6 +67,16 @@ private struct MissionDetail: View {
         coordinator.climbUpdatedAt(nodeId: item.node.id, runKey: item.run.runKey)
     }
 
+    private var pipelineSnapshot: PipelineSnapshot? {
+        guard !accessDenied else { return nil }
+        if preview != nil { return detail?.pipeline }
+        return coordinator.pipelineSnapshot(nodeId: item.node.id, runKey: item.run.runKey) ?? detail?.pipeline
+    }
+
+    private var pipelineUpdatedAt: Date? {
+        coordinator.pipelineUpdatedAt(nodeId: item.node.id, runKey: item.run.runKey)
+    }
+
     private var availableStudios: [Studio] {
         climbSnapshot != nil
             ? [.climb, .activity, .diff, .eyes, .digest]
@@ -74,14 +84,33 @@ private struct MissionDetail: View {
     }
 
     private var climbPolish: Bool {
-        let sample = [detail?.goal ?? item.run.goal, climbSnapshot?.objective.guards.joined(separator: " ") ?? ""].joined(separator: " ")
-        return HillClimbPresentation.preferPolish(text: sample)
+        let sample = [
+            detail?.goal ?? item.run.goal,
+            pipelineSnapshot?.goal ?? "",
+            pipelineSnapshot?.nextAction ?? "",
+            pipelineSnapshot?.criteria.map(\.name).joined(separator: " ") ?? "",
+            climbSnapshot?.objective.guards.joined(separator: " ") ?? "",
+        ].joined(separator: " ")
+        return PipelinePresentation.preferPolish(text: sample)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 hero
+                if let pipeline = pipelineSnapshot {
+                    PipelineMissionCard(
+                        pipeline: pipeline,
+                        updatedAt: pipelineUpdatedAt,
+                        online: online,
+                        connected: connected && online && loadError == nil,
+                        polish: climbPolish,
+                        hasCharts: climbSnapshot != nil,
+                        onOpenCharts: climbSnapshot != nil ? { studio = .climb } : nil,
+                        onOpenActivity: { studio = .activity },
+                        onOpenDiff: { studio = .diff }
+                    )
+                }
                 Picker("Mission studio", selection: $studio) {
                     ForEach(availableStudios, id: \.self) { segment in
                         Text(segment == .climb && climbPolish ? "Wykres" : segment.rawValue).tag(segment)
@@ -362,6 +391,7 @@ private struct MissionDetail: View {
         detail = nil
         pulse = nil
         coordinator.clearClimbSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
+        coordinator.clearPipelineSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
         loadError = mobileMessage(error)
     }
 
@@ -385,6 +415,7 @@ private struct MissionDetail: View {
             }
             detail = value
             coordinator.recordClimbSnapshotFromDetail(value, nodeId: item.node.id)
+            coordinator.recordPipelineSnapshotFromDetail(value, nodeId: item.node.id)
             if value.climb != nil || coordinator.climbSnapshot(nodeId: item.node.id, runKey: item.run.runKey) != nil {
                 _ = try await coordinator.refreshClimbSnapshot(on: item.node, runKey: item.run.runKey)
                 guard !Task.isCancelled, requestID == request else { return }
@@ -421,7 +452,9 @@ private struct MissionDetail: View {
                     guard !Task.isCancelled, !accessDenied else { return }
                     connected = true
                     if let id = event.id { cursor = id }
-                    if let climb = event.climbUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                    if let pipeline = event.pipelineUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                        coordinator.applyPipelineStreamSnapshot(pipeline, nodeId: item.node.id, runKey: item.run.runKey)
+                    } else if let climb = event.climbUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
                         let merge = coordinator.applyClimbStreamSnapshot(climb, nodeId: item.node.id, runKey: item.run.runKey)
                         if !didSelectInitialStudio {
                             didSelectInitialStudio = true
