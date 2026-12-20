@@ -1359,8 +1359,7 @@ def _advance_once_locked(
                     or learning._file_sha256(state_path / "pipeline.json") != chosen_spec["pipeline_json_sha256"]):
                 raise ValueError("queue_stopped")
 
-        options = {"queue_guard": recheck_dispatch} if getattr(pmod, "__name__", "") == "nestra_pipeline" else {}
-        raw_snap = pmod.advance(state_path, deadline=effective_deadline, **options)
+        raw_snap = pmod.advance(state_path, deadline=effective_deadline, queue_guard=recheck_dispatch)
         new_snap = _normalize_pipeline_snapshot(raw_snap, expected_pipeline_id=pid)
     except Exception as exc:
         err_str = f"{type(exc).__name__}:{exc}"

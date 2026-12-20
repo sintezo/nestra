@@ -228,6 +228,7 @@ private struct MissionDetail: View {
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(climbPolish ? "Zamknij" : "Done") { exportingPerf = false }
+                                .accessibilityIdentifier("pipeline-close-perf-export")
                         }
                     }
             }

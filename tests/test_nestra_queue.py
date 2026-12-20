@@ -112,7 +112,9 @@ class MockPipelineService:
             _ = nq.extras(Path(state))
         return dict(self.states[resolved])
 
-    def advance(self, state: Path, *, deadline: float | None = None) -> dict[str, Any]:
+    def advance(self, state: Path, *, deadline: float | None = None, queue_guard=None) -> dict[str, Any]:
+        if queue_guard:
+            queue_guard()
         resolved = str(Path(state).resolve())
         snap = self.states[resolved]
         self.advance_calls.append((snap["pipeline_id"], deadline))

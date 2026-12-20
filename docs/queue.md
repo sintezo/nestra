@@ -26,6 +26,10 @@ At `approve_queue(...)` / `nestra queue approve` time:
 
 ### Scheduling, Independent Progress & Boundaries
 
+Add `--require-device app_chat` to `nestra pipeline plan` to bind a physical check before delivery. Import paired observations for the approved base and the candidate recorded during verification. Run the queue with `--poll-waiting` to reconcile the evidence. Removing the evidence invalidates the displayed result.
+
+The queue checks token and call thresholds between advances. A running mission can exceed either threshold before the next check. Use the absolute deadline and each mission's own limits to bound work in progress. Cancellation prevents further steps and external writes once observed. It cannot retract a request already sent.
+
 - **Lazy `nestra_pipeline` integration**: `nestra_queue` lazily imports `nestra_pipeline as p` and calls:
   - `p.snapshot(state: Path) -> dict` returning `{pipeline_id, goal, phase, status, verified, next_action, elapsed_s, wall_s, calls, reported, tokens}` (`status` in `ready | running | waiting | blocked | completed | interrupted | expired`).
   - `p.advance(state: Path, *, deadline: float | None = None) -> snapshot`, where `deadline` is absolute Unix seconds computed as the minimum of active queue, wall-budget, item, and caller deadlines. `p.advance` internally rechecks owner authority.
@@ -74,7 +78,7 @@ ok: bool = nq.device_verified(Path("/path/to/pipeline_state"), head, "app_chat")
 - `evaluate_learning_gates(learning_dir, ...)` delegates paired evaluation and bounded dev hill climbing to `nestra_efficiency.py`:
   - Enforces `>= 300` disjoint blind balanced PL/EN 5-category holdout pairs (`AB`/`BA` order, complete telemetry, zero provider failures, intact guardrails, 95% CIs, `>= 50%` token reduction, `>= 95%` pass / `>= 50%` failure halving, `>= 90%` first-pass).
   - Enforces one-shot holdout receipts under `learning_dir/holdout_receipts/` (re-evaluating the same holdout raises `HoldoutReplayError`).
-  - Optionally enforces 0.29 reliability (`>= 80%` complete measured pairs) and 0.31 physical device verification (`device_verified`).
+  - Requires measured reliability of at least 80% across at least five planned pairs before consuming the holdout. Optionally checks physical device verification (`device_verified`).
   - Records versioned proposals in `learning_dir/proposals.jsonl` with rollback lineage, `auto_deploy: false`, `policy_edited: false`, and `requires_owner_approval: true`.
 
 ---

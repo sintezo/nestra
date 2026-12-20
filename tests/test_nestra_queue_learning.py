@@ -410,6 +410,11 @@ class TestLearningFeedbackAndGates(unittest.TestCase):
         nq.import_device_evidence(st_dev, obs_ok, candidate_head=CAND_HEAD, baseline_head=BASE_HEAD)
 
         ds_ok = _make_balanced_efficiency_dataset(dev_tasks=20, holdout_tasks=300)
+        missing = self.root / "learn-missing"
+        pending = nq.evaluate_learning_gates(missing, dataset=ds_ok, require_reliability=False)
+        self.assertIn("missing_reliability_experiment", pending["prerequisite_blockers"])
+        self.assertFalse((missing / "holdout_receipts").exists())
+        self.assertFalse(nq.learning_status(missing)["eligible"])
         res_ok = nq.evaluate_learning_gates(
             ldir_pass,
             dataset=ds_ok,

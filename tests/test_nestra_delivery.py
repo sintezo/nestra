@@ -83,6 +83,60 @@ class Integrated(unittest.TestCase):
         self.assertTrue(out["verified"],out)
         self.assertEqual(out["calls"],2)
 
+    def test_real_queue_holds_delivery_for_exact_device_comparison(self):
+        import nestra_queue as q
+        from test_nestra_queue_learning import _write_physical_pairs
+        env = self.services()
+        grant = dict(actions=["push_branch"], repo="sintezo/nestra", target_branch="main",
+                     head_branch="nestra/night")
+        c = d.draft(env.repo, "combined", self.plan, grant=grant, wall_s=120, reserve_s=15,
+                    require_device="app_chat")
+        self.approve(c)
+        root = self.fixture.root
+        queue = root / "queue"
+        q.approve_queue(queue, [dict(state_dir=str(self.state))], wall_s=110, learning_dir=root/"learn")
+        real = p.advance
+        def offline(state, **options):
+            return real(state, adapter=env._make_adapter(), **self.args, **options)
+        with patch.object(p, "advance", side_effect=offline):
+            pending = q.run_queue(queue)
+            self.assertEqual(pending["counts"]["waiting"], 1, pending)
+            self.assertIsNone(env.svc._bare_ref_sha("refs/heads/nestra/night"))
+            self.assertFalse(p.snapshot(self.state)["device_verified"])
+            head = p.nr._git_head(self.state/"worktree")
+            env.svc.head_sha = head
+            env.svc.gh_commit_trees[head] = p.nr._git_tree(self.state/"worktree")
+            obs = _write_physical_pairs(root/"pairs.jsonl", baseline_head=c["base_sha"], candidate_head=head)
+            with self.assertRaisesRegex(ValueError, "device_heads_do_not_match"):
+                q.import_device_evidence(self.state, obs, candidate_head=head, baseline_head="8"*40)
+            q.import_device_evidence(self.state, obs, candidate_head=head, baseline_head=c["base_sha"])
+            done = q.run_queue(queue, poll_waiting=True)
+            self.assertEqual(done["counts"]["completed"], 1, done)
+            self.assertEqual(env.svc._bare_ref_sha("refs/heads/nestra/night"), head)
+            card = p.snapshot(self.state)
+            self.assertTrue(card["verified"] and card["device_verified"])
+            self.assertEqual(card["queue"]["completed"], 1)
+            (self.state/"device_evidence.jsonl").unlink()
+            self.assertFalse(p.snapshot(self.state)["verified"])
+
+    def test_queue_cancel_during_checks_stops_delivery(self):
+        import nestra_queue as q
+        env = self.services()
+        grant = dict(actions=["push_branch"], repo="sintezo/nestra", target_branch="main",
+                     head_branch="nestra/night")
+        self.approve(d.draft(env.repo, "combined", self.plan, grant=grant, wall_s=120, reserve_s=15))
+        queue = self.fixture.root/"queue"
+        q.approve_queue(queue, [dict(state_dir=str(self.state))], wall_s=100)
+        real = p.advance
+        def offline(state, **options):
+            return real(state, adapter=env._make_adapter(), **self.args, **options)
+        with patch.object(p, "advance", side_effect=offline), patch.object(
+                d, "_integrated_checks", side_effect=lambda *args: q.cancel_queue(queue)):
+            stopped = q.run_queue(queue)
+        self.assertEqual(stopped["status"], "cancelled")
+        self.assertIsNone(env.svc._bare_ref_sha("refs/heads/nestra/night"))
+        self.assertFalse(p.snapshot(self.state)["verified"])
+
     def test_expired_before_build(self):
         self.approve(self.draft(False))
         self.assertEqual(p.advance(self.state,deadline=1)["status"],"expired")

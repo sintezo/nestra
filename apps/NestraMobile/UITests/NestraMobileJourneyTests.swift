@@ -990,7 +990,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("offline_perf_export", "Eksport pomiarów", "Open Offline Performance Export",
                     "Show strict simulator/Debug separation and locked Physical Release JSONL export",
                     showing: provenanceCard)
-        ready(app.navigationBars.buttons.firstMatch).tap()
+        ready(app.buttons["pipeline-close-perf-export"]).tap()
 
         // Verify quick link jumps to Diff studio panel.
         let diffLink = app.buttons["pipeline-link-diff"]
