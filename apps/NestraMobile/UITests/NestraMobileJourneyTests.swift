@@ -147,6 +147,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["Start"]).tap()
         try capture("started", "Mission", "Start the approved plan", "Show the live Stop control", showing: app.buttons["Stop"])
         ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        try capture("returned", "Conversation", "Back from work", "Keep the unsent draft", showing: work)
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(work).tap()
         ready(app.buttons["conversation-link"]).tap()

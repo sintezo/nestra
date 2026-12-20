@@ -62,3 +62,15 @@ nestra improvements compare --source "$SOURCE_UID" --project "$TARGET_UID" \
 Both projects must allow library use. The candidate must still be active and conflict-free. The host inspects both revisions and rejects extra permissions. It rechecks the evidence and calls `library.rollback` only for that target project, exact candidate and immediate prior approved baseline. The library checks the pin again under its lock. Running jobs retain their snapshots. This command never grants access, edits policy, publishes code or activates a new revision.
 
 Inspect private receipts under `AUTH_DIR/improvements/`. The digest binds the project UIDs, library location, tool, revisions, jobs, measurements and eligibility. Identifiers other than commit IDs are hashed. Files have mode 0600. A review creates `DIGEST.json`, authorization exclusively creates `DIGEST.authorized.json` before mutation, and the result goes to `DIGEST.result.json`. A consumed authorization cannot be replayed. If a crash leaves authorization without a result, check the current library pin manually. An incomplete report is a successful measurement query. CLI exit 1 indicates an unavailable suggestion or refused/unconfirmed rollback. Exit 2 indicates invalid arguments, ineligible authorization or a local receipt error.
+
+## Run a local before and after experiment
+
+The Mac can measure an activated Python tool directly on a second project's independent acceptance cases. Supply the same local JSON array of 2–16 objects with distinct `context`, `input` and `expected` values as in [the package format](tool-library.md). Use neutral data that the activated code is allowed to see.
+
+```sh
+nestra improvements measure --project "$TARGET_UID" --tool offset --cases "$CASES"
+```
+
+Record the returned pipeline ID. Activate the approved candidate separately, repeat the command and compare the two pipeline IDs using the procedure above. A failed check exits with status 1 and still produces a measured record. The runner captures the active revision and loads those exact committed bytes once, passes only the input to each isolated process and binds the scenario to a digest of the suite. Only references, measurements and digests are recorded. The runner checks the source of each measurement and the host before comparison.
+
+This experiment measures one local batch, including interpreter startup, with zero provider charges and no interactive prompts. It does not measure a full coding mission or its cost. Small elapsed-time differences may be noise. Repeat the pair with independent inputs before drawing conclusions. A regression requires explicit approval of the comparison receipt to restore the previous version.

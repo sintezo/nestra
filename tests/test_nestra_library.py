@@ -379,5 +379,33 @@ class ToolLibraryTests(unittest.TestCase):
         self.assertEqual(cli("status", *project)["recommendation"], "")
 
 
+
+    def test_actual_second_project_trial_and_restore(self):
+        import nestra_improvements as imp
+        self.configure(self.a)
+        lib.decide("second", "library", home=self.a)
+        old = self.publish(self.a)
+        self.activate(self.a, old, "second")
+        cases = self.root / "neutral.json"
+        cases.write_text(json.dumps([dict(context="first", input=31, expected=32),
+                                     dict(context="second", input=41, expected=42)]))
+        options = dict(home=self.a, auth_dir=self.root / "auth")
+        first = imp.measure("second", "offset", cases, **options)
+        self.assertTrue(first["passed"])
+        self.stage(n=2)
+        new = self.publish(self.a)
+        self.activate(self.a, new, "second")
+        last = imp.measure("second", "offset", cases, **options)
+        self.assertFalse(last["passed"])
+        args = ("p", "second", "offset", old, new, [(first["pipeline_id"], last["pipeline_id"])])
+        report = imp.compare(*args, **options)
+        self.assertEqual(report["verdict"], "regressed", report)
+        self.assertEqual(report["rollback"], "owner_approval_required")
+        self.assertEqual(lib.pin("second", "offset", home=self.a)["sha"], new)
+        result = imp.compare(*args, authorize_rollback=report["trial_sha256"], **options)
+        self.assertEqual(result["rollback"], "restored")
+        self.assertEqual(lib.pin("second", "offset", home=self.a)["sha"], old)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -678,6 +678,9 @@ struct ChatView: View {
                     },
                     onNewChat: { newChat(chat.node, chat.projectID) }
                 )
+                .onChange(of: path.count) { _, depth in
+                    if depth > 0 { editing = false }
+                }
             }
         }
         .background(NestraTheme.canvas.ignoresSafeArea())

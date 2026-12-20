@@ -249,6 +249,10 @@ def _measure(jobs, pairs, tool, before_sha, after_sha):
                 missing.add("scenario_mismatch")
             if not _identifier(a.get("policy_id")) or a["policy_id"] != b.get("policy_id"):
                 missing.add("policy_mismatch")
+            if a.get("policy_id") == "isolated-local-v1":
+                hosts = [x.get("host_hash") for row in (a,b) for x in row.get("calls") or [] if isinstance(x,dict)]
+                if len(hosts) != 2 or not hosts[0] or hosts[0] != hosts[1]:
+                    missing.add("host_mismatch")
             if a["seq"] >= b["seq"] or a.get("pipeline_json_sha256") == b.get("pipeline_json_sha256"):
                 missing.add("independent_ordered_runs")
         samples.append(sample)
@@ -376,6 +380,48 @@ def compare(source: str, project: str, tool: str, before_sha: str, after_sha: st
     return report
 
 
+def measure(project, tool, cases, *, auth_dir=None, home=None, learning_dir=None):
+    """Run a local acceptance probe against one activated Git revision. No provider calls."""
+    import nestra_library as lib
+    import time
+    import uuid
+    if not _identifier(project):
+        raise ValueError("project required")
+    base, home, directory = _paths(auth_dir, home, learning_dir)
+    # Copy once and check against the immutable commit before invoking anything.
+    binding = lib.pin(project, tool, home=home)
+    sha = binding["sha"]
+    package = lib._available(lib._state(home), tool, sha)
+    suite = lib._read(Path(cases), 128 * 1024).decode("utf-8")
+    inputs = lib._loads(suite)
+    package["tests.json"] = suite
+    lib._validate(package)
+    scenario = _digest([tool, inputs])
+    run = "measure-" + uuid.uuid4().hex
+    state = base / "tool-trials" / run
+    policy = "isolated-local-v1"
+    host = auth.DeviceStore(base).get_node_id()
+    _save_once(state / "pipeline.json", dict(pipeline_id=run, project=project, tool=tool,
+               revision=sha, task_id=scenario, policy_id=policy, host=host))
+    started = time.monotonic()
+    passed = True
+    try:
+        lib._test(package)
+    except lib.LibraryError:
+        passed = False
+    elapsed = time.monotonic() - started
+    # This is one local process batch, with zero provider charges. No prompts or inputs are retained.
+    snapshot = dict(pipeline_id=run, status="completed" if passed else "blocked",
+                    verified=passed, elapsed_s=elapsed, calls=1, reported=1, tokens=0)
+    detail = dict(role="local_acceptance", cost_usd=0, tokens=0, tool_pins={tool: sha},
+                  host_hash=_digest(host), cases=len(inputs))
+    learning.record_pipeline_outcome(directory, state, snapshot=snapshot, project=project,
+                                     task_id=scenario, policy_id=policy, calls_detail=[detail],
+                                     owner_interventions=0, provenance="measured", link_state=False)
+    return dict(pipeline_id=run, scenario=scenario, sha=sha, passed=passed, elapsed_s=elapsed,
+                provider_cost_usd=0, owner_interventions=0)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="nestra improvements", description=__doc__, allow_abbrev=False)
     parser.add_argument("--auth-dir", type=Path)
@@ -384,6 +430,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     suggest = commands.add_parser("suggest", help="read-only project suggestions")
     suggest.add_argument("--project", required=True, help="stable project UID")
+    measure_cmd = commands.add_parser("measure", help="Check the active tool on independent project cases")
+    for arg in ("project", "tool", "cases"):
+        measure_cmd.add_argument("--" + arg, required=True)
     trial = commands.add_parser("compare", help="owner-only measured comparison", allow_abbrev=False)
     for arg in ("source", "project", "tool", "before-sha", "after-sha"):
         trial.add_argument("--" + arg, required=True)
@@ -393,9 +442,9 @@ def main(argv=None):
     kwargs = vars(parser.parse_args(argv))
     command = kwargs.pop("command")
     try:
-        result = (conversation_context if command == "suggest" else compare)(**kwargs)
+        result = {"suggest": conversation_context, "measure": measure, "compare": compare}[command](**kwargs)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True))
-        if result.get("status") == "unavailable" or result.get("rollback") in ("refused", "unconfirmed"):
+        if result.get("passed") is False or result.get("status") == "unavailable" or result.get("rollback") in ("refused", "unconfirmed"):
             return 1
         return 0
     except _ERRORS:
