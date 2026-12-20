@@ -267,11 +267,14 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
             if c["grant"]:
                 import nestra_ship
                 deadline_hit = False
+                owner_lost = False
                 def before_write():
-                    nonlocal deadline_hit
+                    nonlocal deadline_hit, owner_lost
                     try:
                         guard()
                     except ValueError as exc:
+                        if str(exc) == "owner_changed":
+                            owner_lost = True
                         if str(exc) == "deadline":
                             deadline_hit = True
                             raise TimeoutError("deadline") from exc
@@ -281,6 +284,7 @@ def advance(state, *, deadline=None, adapter=None, build_hooks=None, optimize_ho
                     _require(_verified_head(target, approved) == head, "candidate_changed")
                 result = nestra_ship.advance(state, Path(c["repo"]), head, c["grant"],
                                              recheck=before_write, adapter=adapter)
+                _require(not owner_lost, "owner_changed")
                 _require(not deadline_hit and time.time() < end, "deadline")
                 if result["status"] != "completed":
                     # Adapter diagnostics stay in the local ledger. Remote cards receive only a safe action.

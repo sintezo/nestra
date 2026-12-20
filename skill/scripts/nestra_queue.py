@@ -533,6 +533,11 @@ def approve_queue(
         if req_dev_scen is not None:
             req_dev_scen = str(req_dev_scen).strip() or None
 
+        bound_scenario = p_approval.get("required_device_scenario")
+        if req_dev_scen and req_dev_scen != bound_scenario and (bound_scenario or p_approval.get("grant")):
+            raise QueueError(f"device_requirement_must_be_in_delivery_contract:{pid}")
+        req_dev_scen = bound_scenario or req_dev_scen
+
         policy_id = spec.get("policy_id")
         if policy_id is not None:
             policy_id = str(policy_id).strip() or None
@@ -1244,6 +1249,10 @@ def _advance_once_locked(
                 continue
             try:
                 snap = _normalize_pipeline_snapshot(pmod.snapshot(st_dir), expected_pipeline_id=pid)
+                if snap.get("next_action") == "owner_changed" and not any(
+                        e["event"] == "QUEUE_OWNER_REVOKED" for e in entries):
+                    _append_queue_event(queue_dir, entries, "QUEUE_OWNER_REVOKED", now=now,
+                                        pipeline_id=pid, reason="owner_changed")
                 live_snaps[pid] = snap
                 prev = last_recorded_snaps.get(pid)
                 if prev is None or (
@@ -1369,6 +1378,10 @@ def _advance_once_locked(
                 new_snap = _normalize_pipeline_snapshot(pmod.snapshot(state_path), expected_pipeline_id=pid)
             except Exception:
                 new_snap = None
+
+    if new_snap is not None and new_snap.get("next_action") == "owner_changed":
+        is_owner_err = True
+        err_str = "owner_changed"
 
     t1 = float(clock())
     duration_s = round(max(0.0, t1 - t0), 4)
@@ -1645,7 +1658,7 @@ def extras(state: Path) -> dict[str, Any]:
             lstat = learning.learning_status(ldir)
             if lstat.get("exists"):
                 result["learning"] = {
-                    "tasks": int(lstat["tasks"]),
+                    "tasks": int(lstat.get("matched_tasks", 0)),
                     "eligible": bool(lstat["eligible"]),
                 }
         except (OSError, ValueError):

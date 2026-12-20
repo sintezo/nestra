@@ -52,6 +52,11 @@ Queue `usage` aggregates across **all** items (including completed, blocked, can
 
 ## 2. Physical Device Evidence Provenance (`device_verified`)
 
+In a physical Release build, open the offline performance export. Use a single device, network profile, dataset and warmup protocol. For each batch, capture both builds in the stated order. Use the same first pair number for both builds and advance it by the batch size for the next batch in that order. AB and BA have separate number ranges. For cold starts export one observation per launch and advance by one. Clear the observation buffer before collecting the next batch. Combine the resulting JSONL files without editing rows. A balanced comparison requires at least 100 matched pairs.
+
+Only a scenario bound to the approved mission may gate an external action. A queue inherits the mission’s requirement. Approving a queue with a conflicting or additional delivery requirement fails before dispatch. The Mac links imported records to the supplied commit IDs and checks the approved baseline and verified candidate. The owner is responsible for matching each exported build to its commit.
+
+
 `import_device_evidence(state, input_path, *, candidate_head, baseline_head, ...)` invokes `nestra_app_perf` offline and appends a tamper-evident (`evidence_sha256`) record to `state/device_evidence.jsonl` bound to:
 - `candidate_head` and `baseline_head` (strict 40- or 64-hex Git commit SHAs; must differ; any embedded head metadata in observations must match).
 - `pipeline_json_sha256` (raw SHA-256 of `state/pipeline.json`) and `input_sha256` (raw SHA-256 of the observation file).
@@ -147,5 +152,5 @@ nestra queue device-verify \
 # Record completed outcomes, inspect status, and run 0.28/0.31 learning gates (no auto policy edits)
 nestra queue learn-record --learning-dir /path/to/learning --queue-dir /path/to/queue
 nestra queue learn-status --learning-dir /path/to/learning
-nestra queue learn-evaluate --learning-dir /path/to/learning --dataset /path/to/dataset.json
+nestra queue learn-evaluate --learning-dir /path/to/learning --dataset /path/to/dataset.json --reliability-json /path/to/reliability.json
 ```

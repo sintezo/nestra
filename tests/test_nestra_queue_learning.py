@@ -356,7 +356,7 @@ class TestLearningFeedbackAndGates(unittest.TestCase):
         fp_l = _tree_fingerprint(ldir)
         ex = nq.extras(p_ok)
         self.assertEqual(ex["queue"], {"waiting": 0, "blocked": 1, "completed": 1})
-        self.assertEqual(ex["learning"], {"tasks": 2, "eligible": False})
+        self.assertEqual(ex["learning"], {"tasks": 0, "eligible": False})
         self.assertEqual(fp_l, _tree_fingerprint(ldir))
 
     def test_learning_gates_300_disjoint_blind_pairs_one_shot_and_no_auto_edit(self) -> None:
@@ -379,6 +379,7 @@ class TestLearningFeedbackAndGates(unittest.TestCase):
         ds_syn = _make_balanced_efficiency_dataset(dev_tasks=20, holdout_tasks=300, provenance="synthetic")
         res_syn = nq.evaluate_learning_gates(ldir_syn, dataset=ds_syn, bootstrap_resamples=200)
         self.assertFalse(res_syn["eligible"])
+        self.assertEqual(nq.learning_status(ldir_syn)["matched_tasks"], 0)
         self.assertIn(res_syn["proposal"]["status"], ("KEEP_BASELINE", "INCONCLUSIVE"))
 
         # 3b. Immutable policy invariant violation -> hard-rejected!
@@ -431,6 +432,9 @@ class TestLearningFeedbackAndGates(unittest.TestCase):
         self.assertEqual(res_ok["proposal"]["rollback_policy_id"], "v027-full")
         self.assertEqual(nq.learning_status(ldir_pass)["eligible"], True)
         self.assertEqual(nq.learning_status(ldir_pass)["tasks"], 300)
+        self.assertEqual(nq.learning_status(ldir_pass)["matched_tasks"], 300)
+        with self.assertRaises(eff.HoldoutReplayError):
+            nq.evaluate_learning_gates(ldir_pass, dataset=ds_ok, holdout_receipt_path=ldir_pass/"different.json")
 
         # Re-evaluating the exact same frozen holdout MUST raise HoldoutReplayError!
         with self.assertRaises(eff.HoldoutReplayError):
@@ -537,7 +541,7 @@ class TestLearningFeedbackAndGates(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             self.assertEqual(
                 json.loads(out),
-                {"learning": {"tasks": 1, "eligible": False}, "device_verified": True},
+                {"learning": {"tasks": 0, "eligible": False}, "device_verified": True},
             )
 
             # Verify CLI learn-evaluate with reliability + device prerequisites + md/json outputs

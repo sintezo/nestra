@@ -554,6 +554,24 @@ final class AppPerformanceTests: XCTestCase {
             networkProfile: "LAN",
             directory: exportDir
         )
+        func batch(_ variant: PerformanceVariant, _ order: PerformancePairOrder, start: Int,
+                   network: String = "LAN") throws -> String {
+            try AppPerformanceOfflineExporter.buildPhysicalReleaseJSONL(
+                observations: (variant == .baseline ? baseMonitor : candMonitor).physicalReleaseObservations(),
+                environment: physicalReleaseEnv, variant: variant, order: order,
+                datasetId: "chat-10k-v1", datasetSplit: .holdout, networkProfile: network, firstPair: start
+            ).content
+        }
+        XCTAssertThrowsError(try batch(.baseline, .ab, start: 1, network: " "))
+        XCTAssertThrowsError(try batch(.baseline, .ab, start: 0))
+        var combined = baseArtifact.jsonlContent + candArtifact.jsonlContent
+        for start in stride(from: 1, through: 49, by: 4) {
+            for order in [PerformancePairOrder.ab, .ba] where !(start == 1 && order == .ab) {
+                for variant in [PerformanceVariant.baseline, .candidate] {
+                    combined += try batch(variant, order, start: start)
+                }
+            }
+        }
         XCTAssertTrue(baseArtifact.isPhysicalRelease)
         XCTAssertTrue(baseArtifact.fileName.hasPrefix("nestra-physical-release-perf-baseline-"))
         XCTAssertEqual(baseArtifact.observationCount, 4)
@@ -585,7 +603,7 @@ final class AppPerformanceTests: XCTestCase {
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"),
            FileManager.default.fileExists(atPath: scriptURL.path) {
             let combinedURL = exportDir.appendingPathComponent("combined_physical.jsonl")
-            try Data((baseArtifact.jsonlContent + candArtifact.jsonlContent).utf8).write(to: combinedURL, options: .atomic)
+            try Data(combined.utf8).write(to: combinedURL, options: .atomic)
 
             func runValidate(_ fileURL: URL) throws -> [String: Any] {
                 let proc = Process()
@@ -605,7 +623,7 @@ final class AppPerformanceTests: XCTestCase {
             XCTAssertEqual(physVal["ok"] as? Bool, true)
             let physScenarios = try XCTUnwrap(physVal["scenarios"] as? [String: [String: Any]])
             let physChat = try XCTUnwrap(physScenarios["app_chat"])
-            XCTAssertEqual(physChat["pairs"] as? Int, 4)
+            XCTAssertEqual(physChat["pairs"] as? Int, 104)
             XCTAssertEqual(physChat["source"] as? String, "physical_device")
             XCTAssertEqual(physChat["physical_status"] as? String, "pass")
 

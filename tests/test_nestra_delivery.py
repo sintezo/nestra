@@ -117,7 +117,35 @@ class Integrated(unittest.TestCase):
             self.assertTrue(card["verified"] and card["device_verified"])
             self.assertEqual(card["queue"]["completed"], 1)
             (self.state/"device_evidence.jsonl").unlink()
-            self.assertFalse(p.snapshot(self.state)["verified"])
+            withdrawn = p.snapshot(self.state)
+            self.assertFalse(withdrawn["verified"])
+            self.assertEqual(withdrawn["queue"]["completed"], 0)
+            self.assertEqual(withdrawn["queue"]["blocked"], 1)
+
+    def test_queue_revoked_project_halts_remaining_missions(self):
+        import nestra_queue as q
+        self.approve(self.draft(False))
+        second = self.fixture.root/"second"
+        other = d.draft(self.fixture.repo, "second", self.plan, wall_s=120,reserve_s=15)
+        d.approve(other,p.nr._canonical_hash(other),second)
+        queue = self.fixture.root/"queue"
+        q.approve_queue(queue, [self.state, second], wall_s=100)
+        with patch.object(d, "_check_owner", side_effect=ValueError("owner_changed")):
+            result = q.run_queue(queue)
+        self.assertTrue(result["owner_revoked"])
+        self.assertEqual(p.snapshot(second)["status"], "ready")
+        self.assertIn("QUEUE_OWNER_REVOKED",(queue/"queue.jsonl").read_text())
+
+    def test_queue_cannot_add_a_late_device_check_to_external_grant(self):
+        import nestra_queue as q
+        env = self.services()
+        grant = dict(actions=["push_branch"], repo="sintezo/nestra", target_branch="main",
+                     head_branch="nestra/night")
+        self.approve(d.draft(env.repo, "combined", self.plan, grant=grant, wall_s=120, reserve_s=15))
+        with self.assertRaisesRegex(q.QueueError, "device_requirement_must_be_in_delivery_contract"):
+            q.approve_queue(self.fixture.root/"queue", [dict(state_dir=self.state,
+                            required_device_scenario="app_chat")], wall_s=100)
+        self.assertIsNone(env.svc._bare_ref_sha("refs/heads/nestra/night"))
 
     def test_queue_cancel_during_checks_stops_delivery(self):
         import nestra_queue as q

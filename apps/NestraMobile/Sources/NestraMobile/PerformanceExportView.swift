@@ -9,7 +9,8 @@ struct PerformanceExportView: View {
     @State private var order: PerformancePairOrder = .ab
     @State private var datasetSplit: PerformanceDatasetSplit = .holdout
     @State private var datasetId: String = "ios-release-holdout-v1"
-    @State private var networkProfile: String = "LAN"
+    @State private var networkProfile: String = ""
+    @State private var firstPair = "1"
     @State private var artifact: PhysicalPerfExportArtifact?
     @State private var exportError: String?
     @State private var refreshTick = 0
@@ -195,6 +196,18 @@ struct PerformanceExportView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                Text(polish ? "Numer pierwszej pary" : "First pair number")
+                    .font(.caption.weight(.semibold))
+                TextField("1", text: $firstPair)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("perf-first-pair")
+                Text(polish ? "Wpisz ten sam numer dla obu wersji. Zwiększ go po każdej serii w tej samej kolejności."
+                            : "Use the same number for both builds. Advance it after each batch in the same order.")
+                    .font(.caption).foregroundStyle(NestraTheme.muted)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Text(polish ? "Podział zbioru" : "Dataset split")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NestraTheme.muted)
@@ -216,7 +229,7 @@ struct PerformanceExportView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(polish ? "Profil sieci (opcjonalny)" : "Network profile (optional)")
+                Text(polish ? "Profil sieci (wymagany)" : "Network profile (required)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NestraTheme.muted)
                 TextField("LAN / LTE / offline", text: $networkProfile)
@@ -229,6 +242,8 @@ struct PerformanceExportView: View {
 
     private var exportActionsCard: some View {
         let canExportPhysical = environment.isPhysicalRelease && !physicalObservations.isEmpty
+            && (Int(firstPair) ?? 0) > 0 && !networkProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !datasetId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 10) {
             Button {
                 runPhysicalExport()
@@ -336,7 +351,8 @@ struct PerformanceExportView: View {
                 order: order,
                 datasetId: datasetId,
                 datasetSplit: datasetSplit,
-                networkProfile: networkProfile
+                networkProfile: networkProfile,
+                firstPair: Int(firstPair) ?? 0
             )
         } catch {
             artifact = nil

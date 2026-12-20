@@ -1374,10 +1374,15 @@ def evaluate_learning_gates(
         holdout_receipt_path = None
 
     # One-shot holdout receipt inside learning_dir/holdout_receipts/
-    receipt_path: Path | None = holdout_receipt_path
-    if receipt_path is None and isinstance(holdout_records, list) and holdout_records:
+    receipt_path: Path | None = None
+    if isinstance(holdout_records, list) and holdout_records:
         holdout_sha = eff._holdout_tasks_sha256(holdout_records)
         receipt_path = ldir / "holdout_receipts" / f"{holdout_sha}.json"
+
+        if holdout_receipt_path is not None and Path(holdout_receipt_path).absolute() != receipt_path.absolute():
+            if receipt_path.exists():
+                raise eff.HoldoutReplayError("holdout_already_evaluated")
+            raise ValueError("use_canonical_holdout_receipt")
 
     climb_report = eff.hill_climb_policies(
         policies=policies,
@@ -1412,6 +1417,10 @@ def evaluate_learning_gates(
         and not prereq_blockers
     )
 
+    matched = 0
+    if (holdout_records and audit["provenance"] in _MEASURED_PROVENANCES
+            and (climb_report.get("splits") or {}).get("disjoint_verified") is True):
+        _, matched, _ = _check_holdout_readiness_readonly(ds, min_holdout_tasks=min_req)
     with _write_lock(ldir, LEARNING_LOCK):
         proposals_path = ldir / LEARNING_PROPOSALS_FILENAME
         existing_props, props_ok = _read_proposals_readonly(ldir)
@@ -1431,6 +1440,7 @@ def evaluate_learning_gates(
             "baseline_policy_id": rec["baseline_policy_id"],
             "rollback_policy_id": rec["rollback_policy_id"],
             "rollback_chain": rec["rollback_chain"],
+            "matched_tasks": matched,
             "dev_tasks": (climb_report.get("splits") or {}).get("dev_tasks", 0),
             "holdout_tasks": (climb_report.get("splits") or {}).get("holdout_tasks", 0),
             "disjoint_verified": bool((climb_report.get("splits") or {}).get("disjoint_verified")),
@@ -1557,7 +1567,9 @@ def learning_status(learning_dir: Path, *, min_holdout_tasks: int = eff.MIN_HOLD
         )
         if not eligible and not blockers:
             blockers.append(f"latest_proposal_status:{latest_prop.get('status')}")
-        tasks_count = max(all_unique_tasks, int(latest_prop.get("holdout_tasks") or 0))
+        matched_progress = int(latest_prop.get("matched_tasks") or 0) if (
+            latest_prop.get("provenance") in _MEASURED_PROVENANCES and latest_prop.get("disjoint_verified")) else 0
+        tasks_count = max(all_unique_tasks, matched_progress)
     else:
         try:
             ds = export_learning_dataset(ldir)
@@ -1566,11 +1578,13 @@ def learning_status(learning_dir: Path, *, min_holdout_tasks: int = eff.MIN_HOLD
             ready, matched_h, read_blockers = False, 0, [str(exc)]
         blockers.extend(read_blockers)
         eligible = False  # Readiness alone never proves a successful evaluation.
-        tasks_count = max(all_unique_tasks, matched_h)
+        matched_progress = 0 if any(b.startswith("non_measured_provenance") for b in blockers) else matched_h
+        tasks_count = max(all_unique_tasks, matched_progress)
 
     return {
         "exists": True,
         "tasks": tasks_count,
+        "matched_tasks": matched_progress,
         "eligible": eligible,
         "measured_tasks": len(measured_ids),
         "synthetic_tasks": len(synthetic_ids),

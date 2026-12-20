@@ -983,13 +983,16 @@ final class NestraMobileJourneyTests: XCTestCase {
         let provenanceCard = app.descendants(matching: .any)["perf-export-provenance-card"]
         XCTAssertTrue(provenanceCard.waitForExistence(timeout: 12))
         XCTAssertTrue(app.descendants(matching: .any)["perf-export-separation-notice"].exists)
+        XCTAssertTrue(app.textFields["perf-first-pair"].exists)
+        try capture("offline_perf_metadata", "Eksport pomiarów", "Inspect source and pairing controls",
+                    "Display source, AB or BA, and the first pair number", showing: provenanceCard)
         let physicalExportBtn = app.buttons["perf-export-physical-button"]
         ensureVisible(physicalExportBtn)
         XCTAssertFalse(physicalExportBtn.isEnabled, "Physical Release export must be disabled on Simulator/Debug/synthetic runs")
         XCTAssertTrue(app.descendants(matching: .any)["perf-export-physical-locked-note"].exists)
         try capture("offline_perf_export", "Eksport pomiarów", "Open Offline Performance Export",
                     "Show strict simulator/Debug separation and locked Physical Release JSONL export",
-                    showing: provenanceCard)
+                    showing: physicalExportBtn)
         ready(app.buttons["pipeline-close-perf-export"]).tap()
 
         // Verify quick link jumps to Diff studio panel.

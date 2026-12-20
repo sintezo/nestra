@@ -269,6 +269,7 @@ public enum PhysicalPerfExportError: Error, LocalizedError, Equatable, Sendable 
     case noPhysicalObservations
     case noDiagnosticObservations
     case contaminatedObservationDetected
+    case invalidPairMetadata
     case emptyDatasetId
 
     public var errorDescription: String? {
@@ -285,6 +286,8 @@ public enum PhysicalPerfExportError: Error, LocalizedError, Equatable, Sendable 
             return "No non-physical diagnostic observations have been captured yet."
         case .contaminatedObservationDetected:
             return "Export blocked: non-physical, Debug, or synthetic data cannot be mixed into physical Release evidence."
+        case .invalidPairMetadata:
+            return "Enter a network profile and a positive first pair number."
         case .emptyDatasetId:
             return "Enter a dataset identifier before exporting observations."
         }
@@ -316,7 +319,8 @@ public enum AppPerformanceOfflineExporter {
         order: PerformancePairOrder,
         datasetId: String,
         datasetSplit: PerformanceDatasetSplit,
-        networkProfile: String? = nil
+        networkProfile: String? = nil,
+        firstPair: Int = 1
     ) throws -> (content: String, scenarios: [String]) {
         if environment.isSyntheticSession {
             throw PhysicalPerfExportError.syntheticSessionBlocked
@@ -340,6 +344,10 @@ public enum AppPerformanceOfflineExporter {
                 throw PhysicalPerfExportError.contaminatedObservationDetected
             }
         }
+        guard networkProfile?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+              firstPair > 0, firstPair <= Int.max - observations.count else {
+            throw PhysicalPerfExportError.invalidPairMetadata
+        }
         return try encodeJSONL(
             observations: observations,
             variant: variant,
@@ -347,6 +355,7 @@ public enum AppPerformanceOfflineExporter {
             datasetId: cleanDataset,
             datasetSplit: datasetSplit,
             networkProfile: networkProfile,
+            firstPair: firstPair,
             forceNonPhysicalSource: nil
         )
     }
@@ -359,6 +368,7 @@ public enum AppPerformanceOfflineExporter {
         datasetId: String,
         datasetSplit: PerformanceDatasetSplit,
         networkProfile: String? = nil,
+        firstPair: Int = 1,
         directory: URL = FileManager.default.temporaryDirectory
     ) throws -> PhysicalPerfExportArtifact {
         let (content, scenarios) = try buildPhysicalReleaseJSONL(
@@ -368,7 +378,8 @@ public enum AppPerformanceOfflineExporter {
             order: order,
             datasetId: datasetId,
             datasetSplit: datasetSplit,
-            networkProfile: networkProfile
+            networkProfile: networkProfile,
+            firstPair: firstPair
         )
         let stamp = Self.filenameTimestamp(Date())
         let fileName = "nestra-physical-release-perf-\(variant.rawValue)-\(stamp).jsonl"
@@ -435,6 +446,7 @@ public enum AppPerformanceOfflineExporter {
         datasetId: String,
         datasetSplit: PerformanceDatasetSplit,
         networkProfile: String?,
+        firstPair: Int = 1,
         forceNonPhysicalSource: PerformanceObservationSource?
     ) throws -> (content: String, scenarios: [String]) {
         let encoder = JSONEncoder()
@@ -466,7 +478,7 @@ public enum AppPerformanceOfflineExporter {
             let roundedEnergy = obs.sample.energy.map { ($0 * 1000.0).rounded() / 1000.0 }
 
             let record = NestraAppPerfJSONLRecord(
-                pairId: String(nextIndex),
+                pairId: "\(order.rawValue)-\(firstPair + nextIndex - 1)",
                 scenario: scenario,
                 variant: variant,
                 order: order,
