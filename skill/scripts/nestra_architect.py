@@ -594,6 +594,7 @@ def main(argv=None):
         "analyze": "Check a local blueprint and calculate its schedule offline.",
         "plan": "Negotiate a vision and save a draft. Calls Astra and Neon.",
         "inspect": "Show exact checks, dependencies and the impact of a task change.",
+        "readiness": "Check task prerequisites on this host. No provider calls by default.",
         "review": "Authorize draft experiments by digest, run them and request sign-off.",
         "approve": "Create a local mission from a reviewed plan by digest. No worker starts.",
         "status": "Read project progress, next task and revisions.",
@@ -604,7 +605,7 @@ def main(argv=None):
             p.add_argument("--blueprint", required=True, type=Path)
             p.add_argument("--outline", action="store_true", help="Print a short schedule and decision summary.")
             p.add_argument("--task")
-        if name in ("plan", "review", "approve"):
+        if name in ("plan", "review", "approve", "readiness"):
             p.add_argument("--repo", type=Path, default=Path.cwd())
         if name == "plan":
             p.add_argument("--vision", required=True)
@@ -617,8 +618,11 @@ def main(argv=None):
                 p.add_argument("--" + key, type=int, default=default)
         if name in ("plan", "review"):
             p.add_argument("--out", type=Path, required=True)
-        if name in ("inspect", "review", "approve"):
+        if name in ("inspect", "review", "approve", "readiness"):
             p.add_argument("--file", type=Path, required=True)
+        if name == "readiness":
+            p.add_argument("--models", action="store_true", help="Ask Astra and Neon once each about every task.")
+            p.add_argument("--outline", action="store_true", help="Summarize grouped preparations and blockers.")
         if name == "inspect":
             p.add_argument("--outline", action="store_true", help="Summarize the validated draft or reviewed plan.")
             p.add_argument("--task")
@@ -657,6 +661,12 @@ def main(argv=None):
                 expected_plan_sha256=args.expect_sha256, expected_base_sha=plan["architect"]["draft"]["base_sha"],
                 architect_consent=True)
             result = dict(run_id=args.run_id, state_dir=str((args.state_dir or nr._default_state_dir(repo, args.run_id)).resolve()), plan_sha256=args.expect_sha256)
+        elif args.cmd == "readiness":
+            import nestra_readiness
+            result = nestra_readiness.cli(repo, args.file, args.models)
+            if args.outline:
+                print(nestra_readiness.summary(result))
+                return 0
         elif args.cmd == "inspect":
             result = inspect(json.loads(args.file.read_text()), args.task)
             if args.outline:
