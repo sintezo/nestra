@@ -3139,6 +3139,51 @@ class ChatAndDraftStore:
                 return str(lr["run_key"])
         return None
 
+    def import_transcript(self, data, project):
+        """One explicit local text import. Ignore tool calls, IDs, actions and approvals."""
+        if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+            raise ValueError("expected exported messages")
+        rows = data["messages"]
+        if not 1 <= len(rows) <= 500:
+            raise ValueError("expected 1 to 500 messages")
+        messages = []
+        guard = ns.RedactionGuard()
+        now = _thread_timestamp()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("invalid message")
+            if row.get("role") not in ("user", "assistant"):
+                continue
+            text = row.get("content", row.get("text"))
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("expected text content")
+            text = guard.scrub_text(text)
+            for part in range(0, len(text), _MAX_MESSAGE_CHARS):
+                messages.append(dict(message_id="import_" + secrets.token_hex(12), role=row["role"],
+                    content=text[part:part + _MAX_MESSAGE_CHARS],
+                    created_at=now, code_read_used=True))
+        if not messages:
+            raise ValueError("no text messages")
+        title = data.get("title") or "Conversation"
+        if not isinstance(title, str):
+            raise ValueError("invalid title")
+        key = nr._canonical_hash([project["project_uid"], [(m["role"],m["content"]) for m in messages]])
+        tid = "thread_" + key[:16]
+        with self._locked():
+            path = self._thread_file(tid)
+            if path.exists():
+                if self._read_thread(tid).get("import_digest") != key:
+                    raise ValueError("conversation identifier conflict")
+                return dict(thread_id=tid, reused=True)
+            record = dict(thread_id=tid, title="T3 · " + " ".join(guard.scrub_text(title).split())[:150],
+                          project_id=project["project_id"], project_uid=project["project_uid"],
+                          created_at=now, updated_at=now, message_count=len(messages),
+                          last_message_preview=messages[-1]["content"][:140], linked_draft_ids=[],
+                          linked_runs=[], language=None, pending_action=None, has_code_read_turns=True,
+                          import_digest=key, messages=messages)
+            na._atomic_write_json_0600(path, record)
+        return dict(thread_id=tid, messages=len(messages), reused=False)
+
     def create_thread(
         self, *, title: str = "", project_id: str | None = None, project_uid: str | None = None,
         redactor: ns.RedactionGuard | None = None,

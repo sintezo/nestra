@@ -1779,15 +1779,11 @@ private struct ArchitectReview: View {
                     Label("\(session.bound?.name ?? "") · \(session.pairing.displayName)", systemImage: "desktopcomputer")
                         .font(.subheadline.weight(.semibold))
                     Text(job.goal).font(.title2.weight(.semibold))
-                    Text(verbatim: job.summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Divider()
                     Text(pl ? "Zakres, limity i polecenia" : "Scope, limits & commands").font(.headline)
-                    Text(verbatim: job.details).font(.system(.footnote, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ArchitectTermsView(job: job, polish: pl)
                         .padding(12)
                         .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        .accessibilityIdentifier("architect-commands")
+                    Text(verbatim: job.summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Divider()
                     if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
                     if !current {
@@ -1865,7 +1861,7 @@ private struct LinkedWorkSheet: View {
                         if let item = session.mission(key) {
                             Button { open(item) } label: {
                                 Label(item.missionTitle, systemImage: "doc.text")
-                            }
+                            }.accessibilityIdentifier("work-linked-item")
                         } else {
                             Button(pl ? "Odśwież zadanie" : "Refresh mission") {
                                 Task { await session.coordinator.refreshNode(session.pairing) }

@@ -153,7 +153,10 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["conversation-link"]).tap()
         ready(app.buttons["Link to this conversation"]).tap()
         XCTAssertTrue(app.buttons["conversation-link"].waitForNonExistence(timeout: 10))
-        try capture("linked", "Work", "Link an earlier project task", "Keep both tasks on this thread", showing: mission)
+        let linked = app.buttons.matching(identifier: "work-linked-item")
+        let archivedTask = linked.matching(NSPredicate(format: "label CONTAINS %@", "Build a garden journal")).firstMatch
+        try capture("linked", "Work", "Link an earlier project task", "Keep both tasks on this thread", showing: archivedTask)
+        XCTAssertEqual(linked.count, 2)
         ready(app.buttons["Done"]).tap()
         ready(app.buttons["Threads"]).tap()
         ready(button(containing: "Zbuduj aplikację")).tap()

@@ -7255,6 +7255,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("queue", add_help=False, help="Manage approved delivery queues and evidence.")
     sub.add_parser("library", add_help=False, help="Review, sync and activate project tools in Git.")
     sub.add_parser("improvements", add_help=False, help="Measure proposed changes on a second project.")
+    imported = sub.add_parser("import-chat", help="Import text from an explicitly exported T3 thread JSON.")
+    imported.add_argument("--project", required=True)
+    imported.add_argument("--file", type=Path, required=True)
+    imported.add_argument("--auth-dir", type=Path)
     sub.add_parser("architect", add_help=False, help="Design, review and track a complete project before execution.")
     sub.add_parser("pipeline", add_help=False, help="Track a mission or observe a T3 thread.")
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
@@ -7307,6 +7311,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_watch_tui(runs_root=_default_runs_root())
 
     try:
+        if args.command == "import-chat":
+            directory = args.auth_dir or na.default_auth_dir()
+            project = ng.ProjectRegistry(directory).get(args.project)
+            if not project or args.file.is_symlink() or not args.file.is_file() or args.file.stat().st_size > 512 * 1024:
+                raise ValueError("registered project and a regular export of up to 512 KiB required")
+            print(json.dumps(nc.ChatAndDraftStore(directory).import_transcript(
+                na._read_json_nofollow(args.file), project)))
+            return 0
         if args.command == "archive":
             state = Path(args.state_dir).expanduser().absolute()
             _reject_symlink_chain(state, label="state_dir")

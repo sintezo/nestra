@@ -262,6 +262,12 @@ For large, multi-session projects where the owner wants a **Vision → Measurabl
    - Set a positive `--idle-timeout-seconds` to override the host interval for workers and reviews, or override reviews with `NESTRA_CHALLENGE_IDLE_TIMEOUT_S` and `NESTRA_CHALLENGE_MAX_EXTENDED_IDLE_S`. The optional JSON argv hooks `--challenge-justify-argv` and `--challenge-approver-argv` receive context on stdin. The journal stores requests, decisions, durations and evidence paths.
    - Allows bounded post-milestone **`REPLAN`** (max `+3` added technical steps total) ONLY on future pending milestones while keeping `criteria_sha256`, acceptance checks, risk classes, `limits`, `permissions`, and `allowed_scope` strictly immutable (any expansion requires fresh owner `approve`). Stops with `STALLED` + `NEGOTIATE` brainstorm offer after 2 consecutive non-improving failures.
 
+### Standalone conversations and tools (0.38–0.41)
+
+Use the Mac or iPhone conversation for project work. AUTO may suggest an ARCHITECT brief. Planning, experiment review, approval and Start each require a separate owner action. Keep the same host, project UID, thread and request ID on a retry. Link an existing task only inside its registered project. A method suggestion grants no new permissions.
+
+Run `nestra architect readiness --file "$DRAFT" --repo "$PROJECT" --outline` to group prerequisites. Use `--models` only for an explicitly requested two-model assessment. Distinguish tool gaps from access, physical devices and human decisions. Before creating a reusable tool, offer a project-local solution, a Git library or deferral. Respect refusal. Check the exact revision locally before activation. Use `nestra improvements suggest --project "$PROJECT_UID"` for advisory findings. Require separate approval of the measured comparison before rollback.
+
 ### Full project planning with ARCHITECT (0.37)
 
 For an explicit upfront project plan, use `nestra architect plan --repo <repo> --vision <goal> --scope <relative-path> --out <new-external-draft>`. Repeat scope as needed. Include grounded constraints with `--research <file>`. Astra and Neon negotiate the task graph and architecture. Use `architect inspect --file <draft> [--task <id>]` to explain coverage, critical path, risks and commands. An offline `architect analyze --blueprint <file>` only validates a local blueprint.

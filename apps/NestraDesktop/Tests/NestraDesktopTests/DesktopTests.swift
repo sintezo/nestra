@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import NestraCore
 import Testing
@@ -138,6 +139,25 @@ private func disposable() throws -> URL {
     #expect(resumed.historyError == nil)
     #expect(resumed.activeTurn == nil)
     #expect(resumed.messages.map(\.role) == [.user, .assistant])
+    if let folder = ProcessInfo.processInfo.environment["NESTRA_CAPTURE_DIR"] {
+        _ = NSApplication.shared
+        for dark in [false, true] {
+            let frame = NSRect(x: 0, y: 0, width: 1190, height: 790)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let view = NSHostingView(rootView: DesktopView(app: reopened))
+            window.contentView = view
+            view.frame = frame
+            try await Task.sleep(for: .milliseconds(750))
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: frame))
+            view.cacheDisplay(in: frame, to: bitmap)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            let file = URL(fileURLWithPath: folder).appendingPathComponent(dark ? "desktop-dark.png" : "desktop-light.png")
+            try data.write(to: file)
+            window.contentView = nil
+        }
+    }
     let replay = try await client.submitTurn(threadId: thread.id, message: draft.message, clientTurnId: id, projectId: applied.project.id)
     #expect(replay.reused && replay.turn.id == turn)
     if reopened.supportsWork {

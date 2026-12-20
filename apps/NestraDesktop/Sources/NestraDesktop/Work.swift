@@ -117,7 +117,7 @@ struct ProposalView: View {
                     TaskReadinessView(job: original) { decide("assess") }
                         .disabled(!fresh || original.sha256.isEmpty)
                     Text("Commands, permissions and costs").font(.headline)
-                    Text(original.details).font(.body.monospaced())
+                    ArchitectTermsView(job: original, polish: false)
                     Text("Revision  " + original.sha256).font(.caption.monospaced())
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }

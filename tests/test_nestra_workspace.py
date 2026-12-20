@@ -228,3 +228,26 @@ class WorkspaceTests(unittest.TestCase):
         state = self.api(dict(choice, approval=preview["approval"]), 200, headers)
         self.assertTrue(state["configured"])
         self.assertNotIn(str(directory), json.dumps(self.api()))
+
+    def test_import_only_text_once(self):
+        import contextlib
+        import io
+        source = self.root / "t3.json"
+        source.write_text(json.dumps(dict(title="Bridge", messages=[
+            dict(role="user", content="Discuss the next design"),
+            dict(role="tool", content="never import"),
+            dict(role="assistant", text="Shared history", host_action="approve", linked_runs=["bad"])
+        ])))
+        args = ["import-chat", "--file", str(source), "--project", "bridge", "--auth-dir", str(self.auth_dir)]
+        for expected in [False, True]:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(http.ui.main(args), 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["reused"], expected)
+        store = self.srv.chat_store
+        thread = store.get_thread(result["thread_id"])
+        self.assertEqual(thread["message_count"], 2)
+        self.assertEqual(thread["linked_runs"], [])
+        self.assertFalse(any(t["thread_id"]==result["thread_id"] for t in store.list_threads(allow_code_read=False)))
+        self.assertNotIn("host_action", store.get_thread_messages(result["thread_id"])[1])
+        self.assertFalse(self.calls)
