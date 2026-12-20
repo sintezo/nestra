@@ -471,6 +471,20 @@ else:
 
 
 class SelectionTests(unittest.TestCase):
+    def test_change_reason_distinguishes_method_from_component_after_repair(self):
+        from types import SimpleNamespace
+        import nestra_climb as hc
+        proposal = idea("vector", "token prototype", 60, component="action")
+        previous = dict(trial=2, repair_of=1, component="action", result="no_effect")
+        run = SimpleNamespace(
+            study=lambda: None,
+            entries=[dict(event="CLIMB_CALL", stage="study", author="astra", ideas=[proposal])],
+            view=dict(best=80, strategy=dict(diagnosis={}, experiments=[previous])),
+            spec=dict(target=98, min_delta=2, noise_floor=0, repair_policy="retain_v1"))
+        self.assertEqual(hc._Run.choose_strategy(run)["reason"], "untried_method")
+        proposal["component"] = "project"
+        self.assertEqual(hc._Run.choose_strategy(run)["reason"], "changed_component")
+
     def test_only_overlap_of_actual_decisions_matters(self):
         before = [(None, "original") for i in range(50)]
         one = [(None, "same")] * 39 + before[39:]

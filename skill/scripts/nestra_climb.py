@@ -1448,7 +1448,8 @@ class _Run:
         if any(x["result"] == "unknown" and x["trial"] in attempts and
                strategy.key(attempts[x["trial"]]) == strategy.key(winner) for x in experiments):
             reason = "retry"
-        elif experiments and experiments[-1]["result"] in ("no_effect", "repeated_effect") and not winner["stale"]:
+        elif (experiments and experiments[-1]["result"] in ("no_effect", "repeated_effect")
+              and not winner["stale"] and winner["component"] != experiments[-1]["component"]):
             reason = "changed_component"
         elif experiments:
             reason = "untried_method"
