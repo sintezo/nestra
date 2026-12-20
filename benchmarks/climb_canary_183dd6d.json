@@ -1,0 +1,112 @@
+{
+  "base_commit": "183dd6d1fd0a31d5ab25dea30cbf810207090971",
+  "runner_commit": "c9c3a664a2a9a0c697c3623873da867f4909fc44",
+  "evaluator_sha256": "69e18ea4b831b46157b818b2693839400640b6f4f99e117c460a19d681944b7c",
+  "profile": "routing",
+  "target": 98,
+  "wall_limit_s": 600,
+  "max_trials_per_run": 1,
+  "verdict": "RELIABILITY_PROBE_ONLY",
+  "cost_usd": null,
+  "runs": {
+    "neon": {
+      "status": "BLOCKED",
+      "reason": "provider",
+      "elapsed_s": 242.327,
+      "baseline": 80.0,
+      "best": 80.0,
+      "verified": false,
+      "holdout_baseline": null,
+      "holdout": null,
+      "final_reviewer": null,
+      "degraded": true,
+      "last_failure": "idle_timeout",
+      "calls": [
+        {
+          "attempt": 1,
+          "stage": "propose",
+          "author": "neon",
+          "transport": "excerpts",
+          "prompt_bytes": 66458,
+          "elapsed_s": 241.767,
+          "progress": 1,
+          "tokens": 72967,
+          "failure": "idle_timeout"
+        }
+      ],
+      "trials": [
+        {
+          "trial": 1,
+          "author": "neon",
+          "score": null,
+          "before": 80.0,
+          "after": 80.0,
+          "gain": 0,
+          "elapsed_s": 241.912,
+          "outcome": "infra",
+          "hypothesis": "Incomplete trial",
+          "changed_files": 0,
+          "reviewer": null,
+          "spread": null
+        }
+      ],
+      "target_confirmed": false,
+      "plan_sha256": "7875e0ce1539e966af721b6f57bbbf642652e997751ef3586c38f3fc12741ffa"
+    },
+    "astra": {
+      "status": "BLOCKED",
+      "reason": "review",
+      "elapsed_s": 65.921,
+      "baseline": 80.0,
+      "best": 90.0,
+      "verified": false,
+      "holdout_baseline": null,
+      "holdout": null,
+      "final_reviewer": "neon",
+      "degraded": false,
+      "last_failure": "review_veto",
+      "calls": [
+        {
+          "attempt": 1,
+          "stage": "propose",
+          "author": "astra",
+          "transport": "excerpts",
+          "prompt_bytes": 66458,
+          "elapsed_s": 26.897,
+          "progress": 4,
+          "tokens": 45002,
+          "failure": null
+        },
+        {
+          "attempt": 0,
+          "stage": "final",
+          "author": "neon",
+          "transport": "inline",
+          "prompt_bytes": 296663,
+          "elapsed_s": 37.745,
+          "progress": 4,
+          "tokens": 73172,
+          "failure": "review_veto"
+        }
+      ],
+      "trials": [
+        {
+          "trial": 1,
+          "author": "astra",
+          "score": 90.0,
+          "before": 80.0,
+          "after": 90.0,
+          "gain": 10.0,
+          "elapsed_s": 27.542,
+          "outcome": "kept",
+          "hypothesis": "Refine matching rules",
+          "changed_files": 1,
+          "reviewer": null,
+          "spread": 0.0
+        }
+      ],
+      "target_confirmed": false,
+      "plan_sha256": "d60c69e655a242b7f14ddab810c1a17dbc6ae4538922194d8af6c5700cc34c1a"
+    }
+  }
+}

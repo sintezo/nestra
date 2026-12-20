@@ -138,6 +138,15 @@ public final class NestraAPIClient: Sendable {
         return detail
     }
 
+    public func fetchClimbSnapshot(runKey: String) async throws -> ClimbSnapshot {
+        let safeKey = try encodePathSegment(runKey)
+        let data = try await sendJSON(method: "GET", path: "/api/v1/runs/\(safeKey)/climb")
+        let response = try decode(ClimbSnapshotResponse.self, from: data)
+        try assertNodeMatches(response.nodeId)
+        try assertRunMatches(response.runKey, expected: runKey)
+        return response.climb
+    }
+
     public func fetchInterventionPatterns(
         projectId: String? = nil, projectUid: String? = nil
     ) async throws -> InterventionPatternSummary {
@@ -700,6 +709,41 @@ public final class NestraAPIClient: Sendable {
         return result
     }
 
+    /// Explicit hill-climbing owner control (`decide` scope). Callers MUST gate with `BiometricAuthorizer` first!
+    @discardableResult
+    public func performClimbAction(
+        runKey: String,
+        action: ClimbOwnerAction,
+        seq: Int
+    ) async throws -> ClimbActionResponse {
+        guard seq >= 0 else {
+            throw NestraError.httpError(400, "invalid_seq")
+        }
+        let safeKey = try encodePathSegment(runKey)
+        let payload: [String: Any] = [
+            "action": action.rawValue,
+            "seq": seq,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await sendJSON(
+            method: "POST",
+            path: "/api/v1/runs/\(safeKey)/actions/climb",
+            body: body,
+            expectedStatuses: [200]
+        )
+        let result = try decode(ClimbActionResponse.self, from: data)
+        if let resNodeId = result.nodeId, !resNodeId.isEmpty {
+            try assertNodeMatches(resNodeId)
+        }
+        if let resRunKey = result.runKey, !resRunKey.isEmpty {
+            try assertRunMatches(resRunKey, expected: runKey)
+        }
+        guard result.ok else {
+            throw NestraError.decodingFailed("Unconfirmed climb action")
+        }
+        return result
+    }
+
     // MARK: - Project Setup (`read` + `code_read` + `chat` + `decide` scopes)
 
     public func browseProjectFolders(folder: String = "") async throws -> ProjectSetupBrowseResponse {
@@ -1097,6 +1141,9 @@ public final class NestraAPIClient: Sendable {
            let code = obj["error"] as? String {
             if status == 409, code == "action_already_consumed" || code == "action_already_consumed_or_expired" {
                 return .actionUnavailable
+            }
+            if status == 409, code == "stale_climb" {
+                return .staleClimb
             }
             if status == 403, code == "manual_review_required_on_mac" {
                 return .manualReviewRequired(obj["reason"] as? String ?? "")

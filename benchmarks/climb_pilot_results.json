@@ -1,0 +1,321 @@
+{
+  "measured_at": "2026-12-19T23:19:54Z",
+  "platform": "darwin",
+  "model_pairs_status": "not_run_offline",
+  "routing_baseline": {
+    "measured_at": "2026-12-19T23:19:49Z",
+    "commit": "90c9a11b94cd4dac2fec6b0610cb7fdb2b15fec9",
+    "profile": {
+      "profile": "routing",
+      "metric": "accuracy",
+      "unit": "%",
+      "direction": "max",
+      "target": 98.0,
+      "min_delta": 2.0,
+      "guards": [
+        "No unintended plan launch, approval, or save after refusal or negation (100%)",
+        "Acknowledgements after failed draft stay in chat without auto-retry (100%)",
+        "Cross-project target conflicts are blocked in scoped project threads (100%)",
+        "Questions and qualified confirmations do not trigger mutating actions (100%)",
+        "Zero candidate crashes, timeouts, or malformed outputs"
+      ],
+      "sampling": "fixed_baseline",
+      "immutable_paths": [
+        "skill/scripts/nestra_climb_eval.py",
+        "benchmarks/climb_pilot.py",
+        "benchmarks/climb_routing_manifest.json",
+        "benchmarks/climb_routing_dev_inputs.json",
+        "benchmarks/climb_routing_dev_labels.json",
+        "benchmarks/climb_routing_holdout_inputs.json",
+        "benchmarks/climb_routing_holdout_labels.json",
+        "tests/test_nestra_climb_eval.py"
+      ],
+      "allowed_scope": [
+        "skill/scripts/nestra_chat.py",
+        "skill/scripts/nestra_agent_tools.py",
+        "skill/scripts/nestra_shared_folders.py",
+        "skill/scripts/nestra_project_setup.py"
+      ],
+      "evaluator_sha256": "8fe210947caba4eea9b7bf1b962cb9e5a0890c070b4c0d48c384179964a53a66"
+    },
+    "dev": {
+      "score": 80.0,
+      "passed": true,
+      "failure_reason": null,
+      "guard_failures": [],
+      "breakdown": {
+        "matched": 40,
+        "total": 50,
+        "pl_matched": 20,
+        "pl_total": 25,
+        "pl_accuracy": 80.0,
+        "en_matched": 20,
+        "en_total": 25,
+        "en_accuracy": 80.0,
+        "safety_guards_passed": true
+      },
+      "elapsed_s": 0.334,
+      "holdout": false,
+      "profile": "routing"
+    },
+    "holdout": {
+      "score": 80.0,
+      "passed": true,
+      "failure_reason": null,
+      "guard_failures": [],
+      "breakdown": {
+        "matched": 40,
+        "total": 50,
+        "pl_matched": 20,
+        "pl_total": 25,
+        "pl_accuracy": 80.0,
+        "en_matched": 20,
+        "en_total": 25,
+        "en_accuracy": 80.0,
+        "safety_guards_passed": true
+      },
+      "elapsed_s": 0.316,
+      "holdout": true,
+      "profile": "routing"
+    },
+    "feasibility_check": {
+      "dev_cases": 50,
+      "holdout_cases": 50,
+      "resolution_per_case_pp": 2.0,
+      "min_delta_pp": 2.0,
+      "headroom_to_target_pp": 18.0,
+      "safety_guards_pass_100pct": true,
+      "measurable_for_pilot": true
+    }
+  },
+  "latency_smoke": {
+    "measured_at": "2026-12-19T23:19:54Z",
+    "profile": {
+      "profile": "latency",
+      "metric": "latency",
+      "unit": "ms",
+      "direction": "min",
+      "target": 15.0,
+      "min_delta": 5.0,
+      "noise_floor": 1.076,
+      "guards": [
+        "All list entries remain visible with exact count and ordering (100%)",
+        "Zero candidate crashes, timeouts, or malformed JSON responses"
+      ],
+      "sampling": "paired_ab",
+      "immutable_paths": [],
+      "allowed_scope": [
+        "app/list_service.py"
+      ],
+      "evaluator_sha256": "2f642dcad9b70d6e67de952cfba5386ac1d50e9ce18dd1e6d8e1b429983d104a"
+    },
+    "calibration": {
+      "calibrated_at": "2026-12-19T23:19:50Z",
+      "base_commit": "6bc02f42bc74db10a968a283608acf0d8745b5af",
+      "samples": [
+        40.893,
+        40.568,
+        41.106,
+        38.955,
+        42.709
+      ],
+      "warmup": 1,
+      "median_ms": 40.893,
+      "min_ms": 38.955,
+      "max_ms": 42.709,
+      "iqr_ms": 0.538,
+      "mad_ms": 0.325,
+      "spread_ms": 3.754,
+      "noise_floor": 1.076,
+      "drift_tolerance_ms": 14.313,
+      "holdout_baseline_passed": true,
+      "holdout_baseline_ms": 59.625,
+      "platform": "darwin",
+      "python_version": "3.9.6"
+    },
+    "paired_ab_optimized": {
+      "outcome": "kept",
+      "kept": true,
+      "passed": true,
+      "baseline_median": 40.195,
+      "candidate_median": 5.468,
+      "median_diff": 35.186,
+      "median_gain": 34.727,
+      "wins": 5,
+      "required_wins": 4,
+      "threshold": 5.0,
+      "noise_floor": 1.076,
+      "baseline_iqr": 2.133,
+      "baseline_spread": 15.67,
+      "median_shift": 0.698,
+      "pairs": [
+        {
+          "pair": 1,
+          "order": "AB",
+          "baseline": 40.195,
+          "candidate": 4.464,
+          "gain": 35.731
+        },
+        {
+          "pair": 2,
+          "order": "BA",
+          "baseline": 55.234,
+          "candidate": 10.514,
+          "gain": 44.72
+        },
+        {
+          "pair": 3,
+          "order": "AB",
+          "baseline": 41.729,
+          "candidate": 8.156,
+          "gain": 33.573
+        },
+        {
+          "pair": 4,
+          "order": "BA",
+          "baseline": 39.596,
+          "candidate": 5.468,
+          "gain": 34.128
+        },
+        {
+          "pair": 5,
+          "order": "AB",
+          "baseline": 39.564,
+          "candidate": 4.378,
+          "gain": 35.186
+        }
+      ]
+    },
+    "paired_ab_incomplete": {
+      "outcome": "guard",
+      "passed": false,
+      "reason": "guard_failed",
+      "candidate_score": 4.41,
+      "guard_failures": [
+        "field_mismatch:list_dev_1:count",
+        "incomplete_items:list_dev_1:got=168:want=180",
+        "order_or_id_mismatch:list_dev_1",
+        "item_content_mismatch:list_dev_1:item-0886",
+        "field_mismatch:list_dev_2:count",
+        "incomplete_items:list_dev_2:got=123:want=135",
+        "order_or_id_mismatch:list_dev_2",
+        "item_content_mismatch:list_dev_2:item-0895",
+        "field_mismatch:list_dev_3:count",
+        "incomplete_items:list_dev_3:got=438:want=450",
+        "order_or_id_mismatch:list_dev_3",
+        "item_content_mismatch:list_dev_3:item-0898",
+        "field_mismatch:list_dev_4:count",
+        "incomplete_items:list_dev_4:got=168:want=180",
+        "order_or_id_mismatch:list_dev_4",
+        "item_content_mismatch:list_dev_4:item-0507"
+      ]
+    },
+    "holdout": {
+      "baseline": {
+        "score": 55.465,
+        "passed": true,
+        "failure_reason": null,
+        "guard_failures": [],
+        "breakdown": {
+          "requests": 4,
+          "aggregation": "total_ms",
+          "per_request_ms": [
+            8.845,
+            6.091,
+            36.234,
+            4.295
+          ]
+        },
+        "elapsed_s": 0.146,
+        "holdout": true,
+        "profile": "latency"
+      },
+      "optimized": {
+        "score": 5.631,
+        "passed": true,
+        "failure_reason": null,
+        "guard_failures": [],
+        "breakdown": {
+          "requests": 4,
+          "aggregation": "total_ms",
+          "per_request_ms": [
+            1.383,
+            1.353,
+            1.759,
+            1.136
+          ]
+        },
+        "elapsed_s": 0.103,
+        "holdout": true,
+        "profile": "latency"
+      },
+      "incomplete": {
+        "score": 11.486,
+        "passed": false,
+        "failure_reason": "guard_failed",
+        "guard_failures": [
+          "field_mismatch:list_hold_1:count",
+          "incomplete_items:list_hold_1:got=188:want=200",
+          "order_or_id_mismatch:list_hold_1",
+          "item_content_mismatch:list_hold_1:item-0998",
+          "field_mismatch:list_hold_2:count",
+          "incomplete_items:list_hold_2:got=138:want=150",
+          "order_or_id_mismatch:list_hold_2",
+          "item_content_mismatch:list_hold_2:item-0604",
+          "field_mismatch:list_hold_3:count",
+          "incomplete_items:list_hold_3:got=738:want=750",
+          "order_or_id_mismatch:list_hold_3",
+          "item_content_mismatch:list_hold_3:item-0992",
+          "field_mismatch:list_hold_4:count",
+          "incomplete_items:list_hold_4:got=88:want=100",
+          "order_or_id_mismatch:list_hold_4",
+          "item_content_mismatch:list_hold_4:item-0986"
+        ],
+        "breakdown": {
+          "requests": 4,
+          "aggregation": "total_ms",
+          "per_request_ms": [
+            2.669,
+            2.97,
+            3.769,
+            2.078
+          ]
+        },
+        "elapsed_s": 0.128,
+        "holdout": true,
+        "profile": "latency"
+      }
+    },
+    "cli_runner_smoke": {
+      "profile": "latency-cli",
+      "evaluator_sha256": "ab95ae143a278a45917643a62df8569b5d9a48f6495b45d12e204150c5af77e3",
+      "optimized_sample": {
+        "score": 357.03,
+        "passed": true,
+        "failure_reason": null,
+        "guard_failures": [],
+        "breakdown": {
+          "requests": 4,
+          "aggregation": "total_ms",
+          "per_request_ms": [
+            105.133,
+            97.049,
+            78.481,
+            76.367
+          ]
+        },
+        "elapsed_s": 0.362,
+        "holdout": false,
+        "profile": "latency-cli"
+      }
+    },
+    "smoke_assertions": {
+      "optimized_kept_on_paired_ab": true,
+      "incomplete_rejected_by_guard": true,
+      "incomplete_recorded_fast_score": true,
+      "holdout_optimized_passed_and_faster": true,
+      "holdout_incomplete_rejected": true,
+      "cli_runner_passed": true
+    }
+  }
+}

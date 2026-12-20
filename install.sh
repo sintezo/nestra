@@ -200,6 +200,11 @@ install_target() {
     cp "$SKILL_SRC/scripts/calibrate.py" "$skill_dir/scripts/calibrate.py"
     cp "$SKILL_SRC/scripts/intent_fidelity.py" "$skill_dir/scripts/intent_fidelity.py"
     cp "$SKILL_SRC/scripts/verify_delivery.py" "$skill_dir/scripts/verify_delivery.py"
+    cp "$SKILL_SRC/scripts/nestra_climb.py" "$skill_dir/scripts/nestra_climb.py"
+    cp "$SKILL_SRC/scripts/nestra_climb_chat.py" "$skill_dir/scripts/nestra_climb_chat.py"
+    mkdir -p "$skill_dir/benchmarks"
+    cp "$SCRIPT_DIR"/benchmarks/climb_routing_*.json "$skill_dir/benchmarks/"
+    cp "$SKILL_SRC/scripts/nestra_climb_eval.py" "$skill_dir/scripts/nestra_climb_eval.py"
     cp "$SKILL_SRC/scripts/nestra_run.py" "$skill_dir/scripts/nestra_run.py"
     cp "$SKILL_SRC/scripts/nestra_ui.py" "$skill_dir/scripts/nestra_ui.py"
     chmod +x \
@@ -210,6 +215,7 @@ install_target() {
       "$skill_dir/scripts/verify_delivery.py" \
       "$skill_dir/scripts/nestra_baseline.py" \
       "$skill_dir/scripts/nestra_roadmap.py" \
+      "$skill_dir/scripts/nestra_climb_eval.py" \
       "$skill_dir/scripts/nestra_run.py" \
       "$skill_dir/scripts/nestra_ui.py"
     log "  [ok] installed skill & scripts to $skill_dir"

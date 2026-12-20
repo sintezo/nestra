@@ -20,6 +20,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
     case manualReviewRequired(String)
     case permissionsChanged
     case actionUnavailable
+    case staleClimb
     case httpError(Int, String)
     case redirectBlocked(String)
     case nodeMismatch(expected: String, actual: String)
@@ -39,6 +40,7 @@ public enum NestraError: Error, LocalizedError, Sendable, Equatable {
         case .unauthorized(let msg): return "Session unauthorized or revoked (\(msg)). Pair this device again."
         case .permissionsChanged: return "Your Mac updated this device’s permissions."
         case .actionUnavailable: return "This action is no longer available. Refresh to see the latest state."
+        case .staleClimb: return "Optimization state changed on your Mac. Refreshed the latest snapshot."
         case .forbidden(let msg): return "Permission denied: \(msg)"
         case .manualReviewRequired(let reason):
             let notice = "Review and approve custom verification checks on your Mac first."
@@ -812,6 +814,7 @@ public struct RunDetail: Codable, Sendable {
     public let primaryImage: String?
     public let consensusStatus: ConsensusStatus
     public let seamComparison: SeamComparison?
+    public let climb: ClimbSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -822,7 +825,7 @@ public struct RunDetail: Codable, Sendable {
         case status
         case persistedStatus = "persisted_status"
         case isRunning = "is_running"
-        case reason, goal, branch, milestones, evidence, journal, digest
+        case reason, goal, branch, milestones, evidence, journal, digest, climb
         case liveActivity = "live_activity"
         case milestonesDone = "milestones_done"
         case milestonesTotal = "milestones_total"
@@ -878,6 +881,7 @@ public struct RunDetail: Codable, Sendable {
         primaryImage = try c.decodeIfPresent(String.self, forKey: .primaryImage)
         consensusStatus = (try? c.decodeIfPresent(ConsensusStatus.self, forKey: .consensusStatus)) ?? .unverified
         seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
+        climb = try? c.decodeIfPresent(ClimbSnapshot.self, forKey: .climb)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -911,6 +915,7 @@ public struct RunDetail: Codable, Sendable {
         try c.encodeIfPresent(primaryImage, forKey: .primaryImage)
         try c.encode(consensusStatus, forKey: .consensusStatus)
         try c.encodeIfPresent(seamComparison, forKey: .seamComparison)
+        try c.encodeIfPresent(climb, forKey: .climb)
     }
 
     /// Strict fail-closed readiness predicate for initial Start / Retry Start:
@@ -1152,10 +1157,17 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
     public let reviewedOnMac: Bool
     public let executionGate: String?
     public let executionGateReason: String?
+    public let schemaVersion: String?
+    public let planKind: String?
+    public let climb: ClimbObjective?
+
+    public var isHillClimb: Bool {
+        planKind == "hill_climb" || climb != nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case draftId = "draft_id"
-        case version, immutable, goal, milestones, criteria, permissions, limits, secrets, approved
+        case version, immutable, goal, milestones, criteria, permissions, limits, secrets, approved, climb
         case nodeId = "node_id"
         case projectId = "project_id"
         case baseCommit = "base_commit"
@@ -1167,6 +1179,8 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         case reviewedOnMac = "reviewed_on_mac"
         case executionGate = "execution_gate"
         case executionGateReason = "execution_gate_reason"
+        case schemaVersion = "schema_version"
+        case planKind = "plan_kind"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1192,6 +1206,9 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         reviewedOnMac = try c.decodeIfPresent(Bool.self, forKey: .reviewedOnMac) ?? false
         executionGate = try c.decodeIfPresent(String.self, forKey: .executionGate)
         executionGateReason = try c.decodeIfPresent(String.self, forKey: .executionGateReason)
+        schemaVersion = try c.decodeIfPresent(String.self, forKey: .schemaVersion)
+        planKind = try c.decodeIfPresent(String.self, forKey: .planKind)
+        climb = try c.decodeIfPresent(ClimbObjective.self, forKey: .climb)
         if approved && (approvedRunKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw DecodingError.dataCorruptedError(forKey: .approvedRunKey, in: c, debugDescription: "Missing approved mission")
         }
@@ -1218,7 +1235,10 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         approvedRunKey: String?,
         reviewedOnMac: Bool = false,
         executionGate: String? = nil,
-        executionGateReason: String? = nil
+        executionGateReason: String? = nil,
+        schemaVersion: String? = nil,
+        planKind: String? = nil,
+        climb: ClimbObjective? = nil
     ) {
         self.draftId = draftId
         self.version = version
@@ -1241,6 +1261,9 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
         self.reviewedOnMac = reviewedOnMac
         self.executionGate = executionGate
         self.executionGateReason = executionGateReason
+        self.schemaVersion = schemaVersion
+        self.planKind = planKind
+        self.climb = climb
     }
 
     public func markingApproved(runKey: String) -> PlanDraft {
@@ -1265,7 +1288,10 @@ public struct PlanDraft: Codable, Identifiable, Hashable, Sendable {
             approvedRunKey: runKey,
             reviewedOnMac: reviewedOnMac,
             executionGate: executionGate,
-            executionGateReason: executionGateReason
+            executionGateReason: executionGateReason,
+            schemaVersion: schemaVersion,
+            planKind: planKind,
+            climb: climb
         )
     }
 }
@@ -1397,6 +1423,16 @@ public struct SSEEvent: Equatable, Sendable {
               let update = try? JSONDecoder().decode(LiveActivityUpdate.self, from: Data(data.utf8)),
               update.nodeId == nodeId, update.runKey == runKey else { return nil }
         return update
+    }
+
+    public func climbUpdate(nodeId: String, runKey: String) -> ClimbSnapshot? {
+        guard event == "climb",
+              let payload = try? JSONDecoder().decode(ClimbStreamPayload.self, from: Data(data.utf8)),
+              payload.runKey == runKey else { return nil }
+        if let payloadNodeId = payload.nodeId, !payloadNodeId.isEmpty, payloadNodeId != nodeId {
+            return nil
+        }
+        return payload.climb
     }
 
     /// Worker frames advance the replay cursor. Only journal changes need a new detail request.
@@ -1855,14 +1891,21 @@ public struct ChatPlanCard: Codable, Hashable, Sendable {
     public let approved: Bool
     public let nodeId: String?
     public let approvedRunKey: String?
+    public let planKind: String?
+    public let climb: ClimbObjective?
+
+    public var isHillClimb: Bool {
+        planKind == "hill_climb" || climb != nil
+    }
 
     enum CodingKeys: String, CodingKey {
-        case draftId = "draft_id", projectId = "project_id", goal
+        case draftId = "draft_id", projectId = "project_id", goal, climb
         case milestoneCount = "milestone_count", planSha256 = "plan_sha256"
         case executionGate = "execution_gate", executionGateReason = "execution_gate_reason"
         case approved
         case nodeId = "node_id"
         case approvedRunKey = "approved_run_key"
+        case planKind = "plan_kind"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1877,6 +1920,8 @@ public struct ChatPlanCard: Codable, Hashable, Sendable {
         approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
         approvedRunKey = try c.decodeIfPresent(String.self, forKey: .approvedRunKey)
+        planKind = try c.decodeIfPresent(String.self, forKey: .planKind)
+        climb = try? c.decodeIfPresent(ClimbObjective.self, forKey: .climb)
     }
 }
 
@@ -2418,6 +2463,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public let draftFailed: DraftFailureInfo?
     public let projectSetup: ProjectSetupInstruction?
     public let sharedFolders: SharedFoldersInstruction?
+    public let climbControl: ClimbControlInstruction?
 
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id", role, content, createdAt = "created_at", modelStatus = "model_status"
@@ -2427,6 +2473,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case draftFailed = "draft_failed"
         case projectSetup = "project_setup"
         case sharedFolders = "shared_folders"
+        case climbControl = "climb_control"
     }
 
     public init(
@@ -2442,7 +2489,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         negotiateSummary: NegotiateSummary? = nil,
         draftFailed: DraftFailureInfo? = nil,
         projectSetup: ProjectSetupInstruction? = nil,
-        sharedFolders: SharedFoldersInstruction? = nil
+        sharedFolders: SharedFoldersInstruction? = nil,
+        climbControl: ClimbControlInstruction? = nil
     ) {
         self.messageId = messageId
         self.role = role
@@ -2457,6 +2505,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         self.draftFailed = draftFailed
         self.projectSetup = projectSetup
         self.sharedFolders = sharedFolders
+        self.climbControl = climbControl
     }
 
     public init(from decoder: Decoder) throws {
@@ -2474,6 +2523,7 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         draftFailed = try c.decodeIfPresent(DraftFailureInfo.self, forKey: .draftFailed)
         projectSetup = role == .assistant ? (try? c.decodeIfPresent(ProjectSetupInstruction.self, forKey: .projectSetup)) : nil
         sharedFolders = role == .assistant ? (try? c.decodeIfPresent(SharedFoldersInstruction.self, forKey: .sharedFolders)) : nil
+        climbControl = role == .assistant ? (try? c.decodeIfPresent(ClimbControlInstruction.self, forKey: .climbControl)) : nil
     }
 }
 

@@ -27,11 +27,11 @@ import nestra_ui as ui
 
 
 class TimeoutTests(unittest.TestCase):
-    def test_adapter_passes_sixty_second_budget_to_model(self):
+    def test_adapter_shares_host_silence_default(self):
         runner = mock.Mock(return_value="Reply")
-        self.assertEqual(chat._LLM_TIMEOUT_S, 60.0)
+        self.assertIsNone(chat.HostLLMAdapter().wall_s)
         self.assertEqual(chat.HostLLMAdapter(runner=runner)._invoke_prompt("chat", "Hello"), ("Reply", "llm"))
-        runner.assert_called_once_with("chat", "Hello", 60.0)
+        runner.assert_called_once_with("chat", "Hello", nr.idle_window())
 
     def test_disconnect_while_replying_closes_connection_without_retry(self):
         for at_headers in (True, False):

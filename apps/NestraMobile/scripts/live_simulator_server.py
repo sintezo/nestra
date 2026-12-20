@@ -159,6 +159,7 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
         "project_setup",
         "shared_folders",
         "folder_browser",
+        "hill_climb",
     ):
         challenge = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)
         if name == "onboarding_pairing":
@@ -365,12 +366,715 @@ def serve(root: Path, journey: bool = False) -> int:
                 return orig_adapter_init(self, runner=journey_runner if runner is None else runner, *args, **kwargs)
 
             stack.enter_context(patch.object(nestra_chat.HostLLMAdapter, "__init__", _journey_adapter_init))
+
+            # QA-only disposable fixture for Journey #10 (`hill_climb`).
+            # Stubs v0.26.0 climb draft, snapshot, SSE `event: climb`, and owner control endpoints
+            # purely inside this test server without modifying host files or launching real workers.
+            climb_fixture = _HillClimbJourneyFixture(root)
+            climb_fixture.install(stack, nestra_ui._MissionControlHandler)
         return nestra_ui.main(["ui", "--port", "0", "--runs-root", str(root / "runs"),
                                "--auth-dir", str(root / "auth")])
 
 
+class _HillClimbJourneyFixture:
+    """Disposable QA-only stub for Journey #10 (`hill_climb`).
+
+    Assumptions documented for iOS QA verification:
+    - Intercepts `'Optymalizuj routing czatu do 98% przez 30 minut'` in the `garden` project chat
+      to inject a canned `schema_version: "0.7"`, `plan_kind: "hill_climb"` draft & `plan_card`.
+    - Stubs `/api/v1/node` capability `"hill_climb"`, `/api/v1/drafts/<id>/approve`,
+      `/api/v1/runs/<key>`, `/api/v1/runs/<key>/climb`, `/api/v1/runs/<key>/events` (`event: climb`),
+      `/api/v1/runs/<key>/actions/start`, and `/api/v1/runs/<key>/actions/climb` in memory.
+    - Never launches real workers, never touches git worktrees, and isolates each run per thread
+      so Light and Dark appearances run cleanly back-to-back without affecting journeys 1-9.
+    """
+
+    PROMPT = "Optymalizuj routing czatu do 98% przez 30 minut"
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.lock = threading.Lock()
+        self.counter = 0
+        self.threads: dict[str, dict] = {}
+        self.drafts: dict[str, dict] = {}
+        self.runs: dict[str, dict] = {}
+        self.actions_log: list[dict] = []
+
+    def _persist_meta(self) -> None:
+        meta = {
+            "threads": {
+                tid: {
+                    "project_id": entry["project_id"],
+                    "prompt": entry["prompt"],
+                    "draft_id": entry["draft_id"],
+                    "run_key": entry.get("run_key"),
+                }
+                for tid, entry in self.threads.items()
+            },
+            "actions": list(self.actions_log),
+        }
+        (self.root / "hill_climb_fixture.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+    def _head_sha(self) -> str:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=self.root / "garden",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    @staticmethod
+    def _objective() -> dict:
+        return {
+            "profile": "routing",
+            "metric": "accuracy",
+            "unit": "%",
+            "direction": "max",
+            "target": 98.0,
+            "min_delta": 2.0,
+            "max_trials": 8,
+            "patience": 3,
+            "wall_s": 1800,
+            "authors": ["astra", "neon"],
+            "guards": [
+                "Zero niezamierzonych uruchomień po odmowie",
+                "Zestaw bezpieczeństwa PL/EN 100%",
+            ],
+            "sampling": "fixed_baseline",
+            "objective_sha256": "c1a2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        }
+
+    @classmethod
+    def _initial_running_snapshot(cls) -> dict:
+        return {
+            "objective": cls._objective(),
+            "seq": 6,
+            "status": "IN_PROGRESS",
+            "reason": "",
+            "baseline": 84.0,
+            "best": 96.2,
+            "elapsed_s": 1080,
+            "active_author": "astra",
+            "verified": False,
+            "holdout": None,
+            "trials": [
+                {
+                    "trial": 1,
+                    "author": "astra",
+                    "score": 89.4,
+                    "before": 84.0,
+                    "after": 89.4,
+                    "gain": 5.4,
+                    "elapsed_s": 180,
+                    "outcome": "kept",
+                    "hypothesis": "Wiąż intencję projektu z bieżącym wątkiem przed pytaniem o nazwę.",
+                    "changed_files": 2,
+                    "reviewer": "neon",
+                },
+                {
+                    "trial": 2,
+                    "author": "neon",
+                    "score": 90.6,
+                    "before": 89.4,
+                    "after": 89.4,
+                    "gain": 0.0,
+                    "elapsed_s": 150,
+                    "outcome": "noise",
+                    "hypothesis": "Drobna poprawa reguł parafraz (+1,2%), poniżej wymaganego progu 2%.",
+                    "changed_files": 1,
+                    "reviewer": None,
+                },
+                {
+                    "trial": 3,
+                    "author": "astra",
+                    "score": 97.1,
+                    "before": 89.4,
+                    "after": 89.4,
+                    "gain": 0.0,
+                    "elapsed_s": 140,
+                    "outcome": "guard",
+                    "hypothesis": "Zbyt agresywne potwierdzanie uruchomiło akcję po odmowie — test bezpieczeństwa odrzucił zmianę.",
+                    "changed_files": 2,
+                    "reviewer": None,
+                },
+                {
+                    "trial": 4,
+                    "author": "neon",
+                    "score": None,
+                    "before": 89.4,
+                    "after": 89.4,
+                    "gain": 0.0,
+                    "elapsed_s": 110,
+                    "outcome": "infra",
+                    "hypothesis": "Przerwany pomiar w izolowanym środowisku (brak metryki).",
+                    "changed_files": 1,
+                    "reviewer": None,
+                },
+                {
+                    "trial": 5,
+                    "author": "neon",
+                    "score": 93.0,
+                    "before": 89.4,
+                    "after": 93.0,
+                    "gain": 3.6,
+                    "elapsed_s": 170,
+                    "outcome": "kept",
+                    "hypothesis": "Rozdzielono zapytania o stan i potwierdzenia planu w PL/EN.",
+                    "changed_files": 2,
+                    "reviewer": "astra",
+                },
+                {
+                    "trial": 6,
+                    "author": "astra",
+                    "score": 96.2,
+                    "before": 93.0,
+                    "after": 96.2,
+                    "gain": 3.2,
+                    "elapsed_s": 190,
+                    "outcome": "kept",
+                    "hypothesis": "Dodano ochronę kontekstu projektu przy krótkich odpowiedziach.",
+                    "changed_files": 2,
+                    "reviewer": "neon",
+                },
+            ],
+            "agents": [
+                {
+                    "author": "astra",
+                    "attempts": 3,
+                    "valid": 3,
+                    "kept": 2,
+                    "infra": 0,
+                    "gain": 8.6,
+                    "median_gain": 4.3,
+                    "elapsed_s": 510,
+                },
+                {
+                    "author": "neon",
+                    "attempts": 3,
+                    "valid": 2,
+                    "kept": 1,
+                    "infra": 1,
+                    "gain": 3.6,
+                    "median_gain": 3.6,
+                    "elapsed_s": 430,
+                },
+            ],
+        }
+
+    def install(self, stack: ExitStack, handler_cls) -> None:
+        fixture = self
+        orig_do_get = handler_cls.do_GET
+        orig_do_post = handler_cls.do_POST
+        orig_chat = handler_cls._handle_chat_threads
+
+        def patched_chat(handler, path: str, tail: list[str]) -> None:
+            if handler.command == "POST" and len(tail) == 2 and tail[1] == "turns":
+                ctx = handler._authorize_private(path)
+                if ctx is None:
+                    return
+                body = handler._read_json_body(ctx)
+                if body is None:
+                    return
+                msg_text = str(body.get("message") or "").strip()
+                if msg_text == fixture.PROMPT:
+                    thread_id = tail[0]
+                    thread = handler.server.chat_store.get_thread(thread_id)
+                    project_id = body.get("project_id") or thread.get("project_id") or "garden"
+                    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    with fixture.lock:
+                        fixture.counter += 1
+                        idx = fixture.counter
+                        draft_id = f"climb-draft-{idx}"
+                        turn_id = f"climb-turn-{idx}"
+                        plan_sha = f"{idx:064x}"
+                        head_sha = fixture._head_sha()
+                        objective = fixture._objective()
+                        goal = fixture.PROMPT
+                        draft = {
+                            "draft_id": draft_id,
+                            "version": 1,
+                            "schema_version": "0.7",
+                            "plan_kind": "hill_climb",
+                            "immutable": True,
+                            "node_id": handler.server.node_id,
+                            "project_id": project_id,
+                            "base_commit": head_sha,
+                            "plan_sha256": plan_sha,
+                            "suggested_run_id": f"routing-climb-{idx}",
+                            "planner_status": "llm",
+                            "goal": goal,
+                            "milestones": [],
+                            "criteria": [
+                                {
+                                    "id": "C1",
+                                    "text": "Skuteczność routingu czatu ≥ 98% przy 100% zgodności kontroli bezpieczeństwa.",
+                                    "check": ["python3", "-m", "unittest"],
+                                    "behavioral": False,
+                                }
+                            ],
+                            "permissions": {"allowed_scope": ["skill/scripts/nestra_chat.py"]},
+                            "limits": {"wall_s": 1800, "sessions": 8, "retries": 1, "session_s": 240},
+                            "secrets": [],
+                            "created_at": now,
+                            "approved": False,
+                            "approved_run_key": None,
+                            "reviewed_on_mac": True,
+                            "execution_gate": "ready",
+                            "execution_gate_reason": None,
+                            "climb": objective,
+                        }
+                        plan_card = {
+                            "draft_id": draft_id,
+                            "project_id": project_id,
+                            "goal": goal,
+                            "milestone_count": 0,
+                            "plan_sha256": plan_sha,
+                            "execution_gate": "ready",
+                            "execution_gate_reason": None,
+                            "approved": False,
+                            "node_id": handler.server.node_id,
+                            "approved_run_key": None,
+                            "plan_kind": "hill_climb",
+                            "climb": objective,
+                        }
+                        user_msg = {
+                            "message_id": f"climb-u-{idx}",
+                            "role": "user",
+                            "content": msg_text,
+                            "created_at": now,
+                            "turn_id": turn_id,
+                        }
+                        asst_msg = {
+                            "message_id": f"climb-a-{idx}",
+                            "role": "assistant",
+                            "content": "Przygotowałem kartę optymalizacji dla projektu Garden Journal (cel ≥ 98%, limit 30 min, 8 prób). Sprawdź granice i zatwierdź przez Face ID.",
+                            "created_at": now,
+                            "model_status": "host",
+                            "turn_id": turn_id,
+                            "plan_card": plan_card,
+                        }
+                        turn_obj = {
+                            "turn_id": turn_id,
+                            "thread_id": thread_id,
+                            "client_turn_id": body.get("client_turn_id"),
+                            "status": "completed",
+                            "user_message_id": user_msg["message_id"],
+                            "assistant_message_id": asst_msg["message_id"],
+                            "code_read_enabled": True,
+                            "plan_card": plan_card,
+                            "error": None,
+                            "created_at": now,
+                            "updated_at": now,
+                            "routed_action": "hill_climb_draft",
+                        }
+                        events = [
+                            {"seq": 1, "ts": now, "event": "activity", "text": "Sprawdzam profil pomiarowy routing…"},
+                            {"seq": 2, "ts": now, "event": "completed", "assistant_message": asst_msg, "plan_card": plan_card},
+                        ]
+                        updated_thread = dict(thread)
+                        updated_thread["language"] = "pl"
+                        updated_thread["project_id"] = project_id
+                        updated_thread["message_count"] = 2
+                        updated_thread["last_message_preview"] = asst_msg["content"]
+                        updated_thread["linked_draft_ids"] = [draft_id]
+
+                        fixture.drafts[draft_id] = draft
+                        fixture.threads[thread_id] = {
+                            "project_id": project_id,
+                            "prompt": msg_text,
+                            "draft_id": draft_id,
+                            "turn_id": turn_id,
+                            "turn": turn_obj,
+                            "messages": [user_msg, asst_msg],
+                            "events": events,
+                            "plan_card": plan_card,
+                            "run_key": None,
+                        }
+                        fixture._persist_meta()
+                    handler._send_json(
+                        202,
+                        {
+                            "node_id": handler.server.node_id,
+                            "turn": turn_obj,
+                            "user_message": user_msg,
+                            "thread": updated_thread,
+                            "reused": False,
+                        },
+                        ctx=ctx,
+                    )
+                    return
+                # Non-climb message: fall back by re-injecting the parsed body into original handler.
+                raw_re = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                from io import BytesIO
+                handler.rfile = BytesIO(raw_re)
+                if "Content-Length" in handler.headers:
+                    del handler.headers["Content-Length"]
+                handler.headers["Content-Length"] = str(len(raw_re))
+                return orig_chat(handler, path, tail)
+
+            if handler.command == "GET" and tail and tail[0] in fixture.threads:
+                ctx = handler._authorize_private(path)
+                if ctx is None:
+                    return
+                with fixture.lock:
+                    entry = fixture.threads[tail[0]]
+                    if len(tail) == 2 and tail[1] == "messages":
+                        handler._send_json(
+                            200,
+                            {
+                                "node_id": handler.server.node_id,
+                                "thread_id": tail[0],
+                                "messages": entry["messages"],
+                            },
+                            ctx=ctx,
+                        )
+                        return
+                    if len(tail) == 3 and tail[1] == "turns" and tail[2] == entry["turn_id"]:
+                        handler._send_json(
+                            200,
+                            {
+                                "node_id": handler.server.node_id,
+                                "turn": entry["turn"],
+                                "events": entry["events"],
+                            },
+                            ctx=ctx,
+                        )
+                        return
+                    if len(tail) == 4 and tail[1] == "turns" and tail[2] == entry["turn_id"] and tail[3] == "stream":
+                        handler.send_response(200)
+                        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        handler.send_header("Cache-Control", "no-cache")
+                        handler.end_headers()
+                        for ev in entry["events"]:
+                            frame = f"id: {ev['seq']}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                            handler.wfile.write(frame)
+                            handler.wfile.flush()
+                        return
+            return orig_chat(handler, path, tail)
+
+        def patched_do_get(handler) -> None:
+            path = urlsplit(handler.path).path
+            parts = [p for p in path.strip("/").split("/") if p]
+
+            if path == "/api/v1/node":
+                orig_send = handler._send_json
+
+                def send_with_cap(code, payload, ctx=None):
+                    if code == 200 and isinstance(payload, dict):
+                        caps = list(payload.get("capabilities") or [])
+                        if "hill_climb" not in caps:
+                            caps.append("hill_climb")
+                        payload = {**payload, "capabilities": caps}
+                    return orig_send(code, payload, ctx=ctx)
+
+                handler._send_json = send_with_cap
+                try:
+                    return orig_do_get(handler)
+                finally:
+                    handler._send_json = orig_send
+
+            if path == "/api/v1/drafts":
+                orig_send = handler._send_json
+
+                def send_with_drafts(code, payload, ctx=None):
+                    if code == 200 and isinstance(payload, dict) and isinstance(payload.get("drafts"), list):
+                        with fixture.lock:
+                            extra = list(fixture.drafts.values())
+                        payload = {**payload, "drafts": extra + list(payload["drafts"])}
+                    return orig_send(code, payload, ctx=ctx)
+
+                handler._send_json = send_with_drafts
+                try:
+                    return orig_do_get(handler)
+                finally:
+                    handler._send_json = orig_send
+
+            if path == "/api/v1/runs":
+                orig_send = handler._send_json
+
+                def send_with_runs(code, payload, ctx=None):
+                    if code == 200 and isinstance(payload, dict) and isinstance(payload.get("runs"), list):
+                        with fixture.lock:
+                            extra = [r["summary"] for r in fixture.runs.values()]
+                        payload = {**payload, "runs": extra + list(payload["runs"])}
+                    return orig_send(code, payload, ctx=ctx)
+
+                handler._send_json = send_with_runs
+                try:
+                    return orig_do_get(handler)
+                finally:
+                    handler._send_json = orig_send
+
+            if len(parts) == 4 and parts[:3] == ["api", "v1", "runs"] and parts[3] in fixture.runs:
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                with fixture.lock:
+                    detail = dict(fixture.runs[parts[3]]["detail"])
+                    detail["climb"] = dict(fixture.runs[parts[3]]["climb"])
+                handler._send_json(200, detail, ctx=ctx)
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "climb" and parts[3] in fixture.runs:
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                with fixture.lock:
+                    snap = dict(fixture.runs[parts[3]]["climb"])
+                handler._send_json(
+                    200,
+                    {"node_id": handler.server.node_id, "run_key": parts[3], "climb": snap},
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "events" and parts[3] in fixture.runs:
+                ctx = handler._authorize(method="GET", path=path, required_scope="read")
+                if ctx is None:
+                    return
+                run_key = parts[3]
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                handler.send_header("Cache-Control", "no-cache")
+                handler.end_headers()
+                last_seq = -1
+                deadline = time.monotonic() + 25.0
+                try:
+                    while time.monotonic() < deadline:
+                        with fixture.lock:
+                            run_rec = fixture.runs.get(run_key)
+                            snap = dict(run_rec["climb"]) if run_rec else None
+                        if snap is None:
+                            break
+                        if snap["seq"] > last_seq:
+                            last_seq = snap["seq"]
+                            payload = json.dumps(
+                                {"node_id": handler.server.node_id, "run_key": run_key, "climb": snap},
+                                ensure_ascii=False,
+                            )
+                            frame = f"id: {last_seq}\nevent: climb\ndata: {payload}\n\n".encode("utf-8")
+                            handler.wfile.write(frame)
+                            handler.wfile.flush()
+                        time.sleep(0.25)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+
+            return orig_do_get(handler)
+
+        def patched_do_post(handler) -> None:
+            path = urlsplit(handler.path).path
+            parts = [p for p in path.strip("/").split("/") if p]
+
+            if len(parts) == 5 and parts[:3] == ["api", "v1", "drafts"] and parts[4] == "approve" and parts[3] in fixture.drafts:
+                ctx = handler._authorize(method="POST", path=path, required_scope="decide")
+                if ctx is None:
+                    return
+                body = handler._read_json_body(ctx)
+                if body is None:
+                    return
+                draft_id = parts[3]
+                with fixture.lock:
+                    draft = fixture.drafts[draft_id]
+                    if draft["approved"]:
+                        handler._send_json(409, {"error": "draft_already_approved"}, ctx=ctx)
+                        return
+                    if body.get("plan_sha256") != draft["plan_sha256"] or body.get("base_commit") != draft["base_commit"]:
+                        handler._send_json(409, {"error": "plan_hash_mismatch"}, ctx=ctx)
+                        return
+                    run_id = str(body.get("run_id") or draft["suggested_run_id"])
+                    run_key = f"climb-run-{draft_id.split('-')[-1]}"
+                    branch = f"nestra/{run_id}"
+                    draft["approved"] = True
+                    draft["approved_run_key"] = run_key
+                    for entry in fixture.threads.values():
+                        if entry["draft_id"] == draft_id:
+                            entry["plan_card"]["approved"] = True
+                            entry["plan_card"]["approved_run_key"] = run_key
+                            entry["run_key"] = run_key
+                    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    initial_snap = {
+                        "objective": fixture._objective(),
+                        "seq": 1,
+                        "status": "READY",
+                        "reason": "",
+                        "baseline": None,
+                        "best": None,
+                        "elapsed_s": 0,
+                        "active_author": None,
+                        "verified": False,
+                        "holdout": None,
+                        "trials": [],
+                        "agents": [],
+                    }
+                    summary = {
+                        "node_id": handler.server.node_id,
+                        "run_key": run_key,
+                        "host_name": "Garden Mac",
+                        "run_id": run_id,
+                        "status": "READY",
+                        "persisted_status": "READY",
+                        "is_running": False,
+                        "goal": draft["goal"],
+                        "reason": None,
+                        "milestones_done": 0,
+                        "milestones_total": 1,
+                        "sessions_used": 0,
+                        "sessions_limit": 8,
+                        "wall_used_s": 0,
+                        "approved_at": now,
+                    }
+                    detail = {
+                        **summary,
+                        "project_id": draft["project_id"],
+                        "branch": branch,
+                        "milestones": [],
+                        "wall_limit_s": 1800,
+                        "evidence": {
+                            "images": [],
+                            "challenges": [],
+                            "worker_logs": [],
+                            "has_final_report": False,
+                            "has_digest": False,
+                        },
+                        "journal": [
+                            {"seq": 1, "ts": now, "event": "START", "note": "Zatwierdzono plan optymalizacji."}
+                        ],
+                        "live_activity": [{"id": "pulse-1", "ts": now, "actor": "Astra", "phase": "running",
+                                           "summary": "Proposal · Tool activity · 3 updates · 2 tool events"}],
+                        "pending_answers": [],
+                        "answered_questions": {},
+                        "committed_answers_by_idem": {},
+                    }
+                    fixture.runs[run_key] = {"summary": summary, "detail": detail, "climb": initial_snap}
+                    fixture._persist_meta()
+                handler._send_json(
+                    201,
+                    {"approved": True, "run_key": run_key, "run_id": run_id, "branch": branch},
+                    ctx=ctx,
+                )
+                return
+
+            if len(parts) == 6 and parts[:3] == ["api", "v1", "runs"] and parts[4] == "actions" and parts[3] in fixture.runs:
+                ctx = handler._authorize(method="POST", path=path, required_scope="decide")
+                if ctx is None:
+                    return
+                body = handler._read_json_body(ctx)
+                if body is None:
+                    return
+                run_key = parts[3]
+                action_seg = parts[5]
+                if action_seg == "start":
+                    with fixture.lock:
+                        rec = fixture.runs[run_key]
+                        rec["climb"] = fixture._initial_running_snapshot()
+                        rec["summary"]["status"] = "RUNNING"
+                        rec["summary"]["persisted_status"] = "RUNNING"
+                        rec["summary"]["is_running"] = True
+                        rec["summary"]["sessions_used"] = 1
+                        rec["summary"]["wall_used_s"] = 1080
+                        rec["detail"].update(rec["summary"])
+                    handler._send_json(
+                        200,
+                        {"ok": True, "started": True, "run_key": run_key, "status": "RUNNING"},
+                        ctx=ctx,
+                    )
+                    return
+                if action_seg == "climb":
+                    action = str(body.get("action") or "")
+                    req_seq = body.get("seq")
+                    if action not in ("pause", "resume", "finish", "cancel", "keep", "discard"):
+                        handler._send_json(400, {"error": "invalid_climb_action"}, ctx=ctx)
+                        return
+                    with fixture.lock:
+                        rec = fixture.runs[run_key]
+                        snap = rec["climb"]
+                        if req_seq != snap["seq"]:
+                            handler._send_json(409, {"error": "stale_climb"}, ctx=ctx)
+                            return
+                        snap["seq"] += 1
+                        if action == "pause":
+                            snap["status"] = "INTERRUPTED"
+                            snap["reason"] = "paused"
+                            snap["active_author"] = None
+                            rec["summary"]["status"] = "PAUSED"
+                            rec["summary"]["is_running"] = False
+                        elif action == "resume":
+                            snap["status"] = "IN_PROGRESS"
+                            snap["reason"] = ""
+                            snap["active_author"] = "neon"
+                            rec["summary"]["status"] = "RUNNING"
+                            rec["summary"]["is_running"] = True
+                        elif action == "finish":
+                            snap["status"] = "COMPLETED"
+                            snap["reason"] = "owner_finish"
+                            snap["verified"] = True
+                            snap["holdout"] = 98.4
+                            snap["holdout_baseline"] = 83.8
+                            snap["active_author"] = None
+                            rec["summary"]["status"] = "COMPLETED"
+                            rec["summary"]["is_running"] = False
+                        elif action == "cancel":
+                            snap["status"] = "CANCELLED"
+                            snap["reason"] = "cancelled"
+                            snap["active_author"] = None
+                            rec["summary"]["status"] = "STOPPED"
+                            rec["summary"]["is_running"] = False
+                        elif action == "keep":
+                            snap["decision"] = "keep"
+                            snap["reason"] = "owner_finish"
+                            rec["summary"]["status"] = "COMPLETED"
+                            rec["summary"]["is_running"] = False
+                        elif action == "discard":
+                            snap["decision"] = "discard"
+                            snap["reason"] = "owner_finish"
+                            rec["summary"]["status"] = "COMPLETED"
+                            rec["summary"]["is_running"] = False
+                        rec["detail"].update(rec["summary"])
+                        fixture.actions_log.append({"run_key": run_key, "action": action, "seq": snap["seq"]})
+                        fixture._persist_meta()
+                    handler._send_json(200, {"ok": True}, ctx=ctx)
+                    return
+
+            return orig_do_post(handler)
+
+        stack.enter_context(patch.object(handler_cls, "_handle_chat_threads", patched_chat))
+        stack.enter_context(patch.object(handler_cls, "do_GET", patched_do_get))
+        stack.enter_context(patch.object(handler_cls, "do_POST", patched_do_post))
+
+
 PAIR = "/api/v1/pair/complete"
 REQUIRED = {PAIR, "/api/v1/runs", "/api/v1/projects", "/api/v1/projects/garden/ideas", "/api/v1/chat/threads"}
+
+
+def check_journey_actions(requests: list, meta: dict, climb_count: int) -> None:
+    """Only the isolated climb fixture may approve, start and control its own runs."""
+    from collections import Counter
+
+    threads = list(meta.get("threads", {}).values())
+    keys = {row.get("run_key") for row in threads}
+    drafts = {row.get("draft_id") for row in threads}
+    if (len(threads) != climb_count or len(keys) != climb_count or len(drafts) != climb_count
+            or not all(keys) or not all(drafts)):
+        sys.exit("Expected one separate fixture run and draft per climb journey.")
+    expected = Counter()
+    for entry in threads:
+        run = "/api/v1/runs/" + entry["run_key"]
+        expected[201, "/api/v1/drafts/" + entry["draft_id"] + "/approve"] += 1
+        expected[200, run + "/actions/start"] += 1
+        expected[200, run + "/actions/climb"] += 4
+        commands = [a["action"] for a in meta.get("actions", []) if a.get("run_key") == entry["run_key"]]
+        if commands != ["pause", "resume", "finish", "keep"] or [200, run + "/climb"] not in requests:
+            sys.exit("Each climb must read its snapshot and pause, resume, finish and keep in order.")
+    actual = Counter((status, path) for status, path in requests
+                     if path.endswith(("/approve", "/start", "/resume", "/answer", "/actions/climb", "/actions/run")))
+    if actual != expected:
+        sys.exit(f"Unexpected owner actions in journey suite: extra {actual - expected}, missing {expected - actual}.")
 
 
 def check_journey_turns(root: Path) -> None:
@@ -391,20 +1095,23 @@ def check_journey_turns(root: Path) -> None:
         calls = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
         if calls.count([200, "/api/v1/interventions/propose-one"]) != history_count:
             sys.exit("Expected one successful candidate save per journey.")
-        if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in calls):
-            sys.exit("Saving an idea must not execute a run or answer an owner question.")
     general_count = len(list((root / "raw").glob("*/general_plan_recovery/steps.jsonl")))
     setup_count = len(list((root / "raw").glob("*/project_setup/steps.jsonl")))
     shared_count = len(list((root / "raw").glob("*/shared_folders/steps.jsonl")))
     browser_count = len(list((root / "raw").glob("*/folder_browser/steps.jsonl")))
-    expected_threads = chat_count + neg_count + general_count + 2 * setup_count + shared_count + browser_count
+    climb_count = len(list((root / "raw").glob("*/hill_climb/steps.jsonl")))
+    expected_threads = chat_count + neg_count + general_count + 2 * setup_count + shared_count + browser_count + climb_count
+    requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
+    climb_meta_path = root / "hill_climb_fixture.json"
+    climb_meta = json.loads(climb_meta_path.read_text(encoding="utf-8")) if climb_meta_path.is_file() else {"threads": {}, "actions": []}
+    climb_threads = climb_meta.get("threads", {})
+    check_journey_actions(requests, climb_meta, climb_count)
     if not expected_threads:
         return
-    requests = [json.loads(line) for line in (root / "requests").read_text().splitlines()]
     submissions = [path for status, path in requests if status == 202 and path.endswith("/turns")]
     streams = {path for status, path in requests if status == 200 and path.endswith("/stream")}
     expected_submissions = (
-        2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count + shared_count + browser_count
+        2 * chat_count + 2 * neg_count + 3 * general_count + 3 * setup_count + shared_count + browser_count + climb_count
     )
     if len(submissions) != expected_submissions or len(set(submissions)) != expected_threads:
         sys.exit(
@@ -417,9 +1124,16 @@ def check_journey_turns(root: Path) -> None:
     verified_general = 0
     verified_shared = 0
     verified_browser = 0
+    verified_climb = 0
     setup_projects, draft_projects = [], []
     for path in sorted(set(submissions)):
         thread_id = path.split("/")[-2]
+        if thread_id in climb_threads:
+            entry = climb_threads[thread_id]
+            if entry.get("project_id") != "garden" or entry.get("prompt") != _HillClimbJourneyFixture.PROMPT or not entry.get("run_key"):
+                sys.exit(f"Invalid hill_climb journey thread state: {entry}")
+            verified_climb += 1
+            continue
         messages = store.get_thread_messages(thread_id)
         if messages and messages[0]["content"] == "Pokaż foldery na Macu":
             thread = store.get_thread(thread_id)
@@ -551,12 +1265,13 @@ def check_journey_turns(root: Path) -> None:
         sys.exit("Invoice drafts must belong to the projects created in chat.")
     if (verified_chat != chat_count or verified_neg != neg_count
             or verified_general != general_count or verified_setup != setup_count
-            or verified_shared != shared_count or verified_browser != browser_count):
+            or verified_shared != shared_count or verified_browser != browser_count
+            or verified_climb != climb_count):
         sys.exit(
             f"Journey thread count mismatch: verified chat={verified_chat}/{chat_count}, "
             f"negotiate_recovery={verified_neg}/{neg_count}, general_plan_recovery={verified_general}/{general_count}, "
             f"project_setup={verified_setup}/{setup_count}, shared_folders={verified_shared}/{shared_count}, "
-            f"folder_browser={verified_browser}/{browser_count}."
+            f"folder_browser={verified_browser}/{browser_count}, hill_climb={verified_climb}/{climb_count}."
         )
     if setup_count:
         if requests.count([400, "/api/v1/project-setup/browse"]) != setup_count:
@@ -595,8 +1310,6 @@ def check_journey_turns(root: Path) -> None:
             sys.exit("Stopping folder sharing must never delete Studio/Clients/Sample on the Mac.")
         if requests.count([200, "/api/v1/shared-folders/browse"]) < 5 * browser_count:
             sys.exit("Expected remote folder browse navigation requests in folder_browser journey.")
-    if any(path.endswith(("/approve", "/start", "/resume", "/answer")) for _, path in requests):
-        sys.exit("Review-only journeys must never take an approval action.")
     print(f"Verified {len(submissions)} durable submissions and matching SSE streams.")
 
 

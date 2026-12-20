@@ -1,0 +1,655 @@
+import Foundation
+
+private extension KeyedDecodingContainer {
+    func requiredClimbText(_ key: Key) throws -> String {
+        let value = try decode(String.self, forKey: key)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Expected nonempty text")
+        }
+        return trimmed
+    }
+
+    func decodeFiniteDouble(_ key: Key) throws -> Double {
+        let value = try decode(Double.self, forKey: key)
+        guard value.isFinite else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Expected finite number")
+        }
+        return value
+    }
+
+    func decodeOptionalFiniteDouble(_ key: Key) throws -> Double? {
+        guard let value = try decodeIfPresent(Double.self, forKey: key) else { return nil }
+        guard value.isFinite else { return nil }
+        return value
+    }
+}
+
+public enum ClimbDirection: String, Codable, Hashable, Sendable {
+    case max
+    case min
+
+    public func isBetter(_ candidate: Double, than reference: Double) -> Bool {
+        switch self {
+        case .max: candidate > reference
+        case .min: candidate < reference
+        }
+    }
+
+    public func meetsTarget(_ score: Double, target: Double) -> Bool {
+        switch self {
+        case .max: score >= target
+        case .min: score <= target
+        }
+    }
+
+    public func directionalDelta(from before: Double, to after: Double) -> Double {
+        switch self {
+        case .max: after - before
+        case .min: before - after
+        }
+    }
+}
+
+public enum ClimbSampling: Codable, Hashable, Sendable {
+    case fixedBaseline
+    case pairedAB
+    case other(String)
+
+    public var rawValue: String {
+        switch self {
+        case .fixedBaseline: "fixed_baseline"
+        case .pairedAB: "paired_ab"
+        case .other(let value): value
+        }
+    }
+
+    public init(rawValue: String) {
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "fixed_baseline": self = .fixedBaseline
+        case "paired_ab": self = .pairedAB
+        default: self = .other(rawValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+public struct ClimbObjective: Codable, Hashable, Sendable {
+    public let profile: String
+    public let metric: String
+    public let unit: String
+    public let direction: ClimbDirection
+    public let target: Double
+    public let minDelta: Double
+    public let maxTrials: Int
+    public let patience: Int
+    public let wallS: Double
+    public let authors: [String]
+    public let guards: [String]
+    public let sampling: ClimbSampling
+    public let objectiveSha256: String
+
+    enum CodingKeys: String, CodingKey {
+        case profile, metric, unit, direction, target
+        case minDelta = "min_delta"
+        case maxTrials = "max_trials"
+        case patience
+        case wallS = "wall_s"
+        case authors, guards, sampling
+        case objectiveSha256 = "objective_sha256"
+    }
+
+    public init(
+        profile: String,
+        metric: String,
+        unit: String,
+        direction: ClimbDirection,
+        target: Double,
+        minDelta: Double,
+        maxTrials: Int,
+        patience: Int,
+        wallS: Double,
+        authors: [String] = [],
+        guards: [String] = [],
+        sampling: ClimbSampling = .fixedBaseline,
+        objectiveSha256: String
+    ) {
+        self.profile = profile
+        self.metric = metric
+        self.unit = unit
+        self.direction = direction
+        self.target = target
+        self.minDelta = minDelta
+        self.maxTrials = max(0, maxTrials)
+        self.patience = max(0, patience)
+        self.wallS = max(0, wallS)
+        self.authors = authors
+        self.guards = guards
+        self.sampling = sampling
+        self.objectiveSha256 = objectiveSha256
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try c.requiredClimbText(.profile)
+        metric = try c.requiredClimbText(.metric)
+        unit = (try c.decodeIfPresent(String.self, forKey: .unit) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        direction = try c.decode(ClimbDirection.self, forKey: .direction)
+        target = try c.decodeFiniteDouble(.target)
+        minDelta = try c.decodeOptionalFiniteDouble(.minDelta) ?? 0
+        maxTrials = max(0, try c.decodeIfPresent(Int.self, forKey: .maxTrials) ?? 0)
+        patience = max(0, try c.decodeIfPresent(Int.self, forKey: .patience) ?? 0)
+        wallS = max(0, try c.decodeOptionalFiniteDouble(.wallS) ?? 0)
+        authors = (try c.decodeIfPresent([String].self, forKey: .authors) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guards = (try c.decodeIfPresent([String].self, forKey: .guards) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        sampling = (try? c.decodeIfPresent(ClimbSampling.self, forKey: .sampling)) ?? .fixedBaseline
+        objectiveSha256 = try c.requiredClimbText(.objectiveSha256)
+    }
+}
+
+public enum ClimbTrialOutcome: String, Codable, Hashable, Sendable, CaseIterable {
+    case kept = "kept"
+    case regression = "regression"
+    case noise = "noise"
+    case guardFailed = "guard"
+    case challenge = "challenge"
+    case infra = "infra"
+    case interrupted = "interrupted"
+
+    public var isKept: Bool { self == .kept }
+
+    /// Candidate-caused failures (`regression`, `noise`, `guard`, `challenge`) count in the
+    /// resolved denominator. Lab/environment failures (`infra`) and cancellations (`interrupted`)
+    /// remain separate so they never skew author attribution.
+    public var countsInResolvedDenominator: Bool {
+        switch self {
+        case .kept, .regression, .noise, .guardFailed, .challenge: true
+        case .infra, .interrupted: false
+        }
+    }
+
+    public var isFailureCross: Bool {
+        switch self {
+        case .guardFailed, .challenge, .infra, .interrupted: true
+        case .kept, .regression, .noise: false
+        }
+    }
+}
+
+public struct ClimbTrial: Codable, Identifiable, Hashable, Sendable {
+    public var id: Int { trial }
+    public let trial: Int
+    public let author: String
+    public let score: Double?
+    public let before: Double?
+    public let after: Double?
+    public let gain: Double
+    public let elapsedS: Double
+    public let outcome: ClimbTrialOutcome
+    public let spread: Double?
+    public let hypothesis: String
+    public let changedFiles: Int
+    public let reviewer: String?
+
+    enum CodingKeys: String, CodingKey {
+        case trial, author, score, before, after, gain
+        case elapsedS = "elapsed_s"
+        case outcome, hypothesis, spread
+        case changedFiles = "changed_files"
+        case reviewer
+    }
+
+    public init(
+        trial: Int,
+        author: String,
+        score: Double?,
+        before: Double?,
+        after: Double?,
+        gain: Double,
+        elapsedS: Double,
+        outcome: ClimbTrialOutcome,
+        hypothesis: String,
+        changedFiles: Int = 0,
+        reviewer: String? = nil
+    ) {
+        self.trial = trial
+        self.author = author
+        self.score = score?.isFinite == true ? score : nil
+        self.before = before?.isFinite == true ? before : nil
+        self.after = after?.isFinite == true ? after : nil
+        self.gain = gain.isFinite ? gain : 0
+        self.elapsedS = max(0, elapsedS.isFinite ? elapsedS : 0)
+        self.outcome = outcome
+        self.spread = nil
+        self.hypothesis = hypothesis
+        self.changedFiles = max(0, changedFiles)
+        let trimmedReviewer = reviewer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reviewer = trimmedReviewer?.isEmpty == false ? trimmedReviewer : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedTrial = try c.decode(Int.self, forKey: .trial)
+        guard decodedTrial >= 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .trial, in: c, debugDescription: "Trial index must be >= 1")
+        }
+        trial = decodedTrial
+        author = try c.requiredClimbText(.author)
+        score = try c.decodeOptionalFiniteDouble(.score)
+        before = try c.decodeOptionalFiniteDouble(.before)
+        after = try c.decodeOptionalFiniteDouble(.after)
+        gain = try c.decodeOptionalFiniteDouble(.gain) ?? 0
+        elapsedS = max(0, try c.decodeOptionalFiniteDouble(.elapsedS) ?? 0)
+        outcome = try c.decode(ClimbTrialOutcome.self, forKey: .outcome)
+        spread = try c.decodeOptionalFiniteDouble(.spread)
+        hypothesis = try c.decodeIfPresent(String.self, forKey: .hypothesis) ?? ""
+        changedFiles = max(0, try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0)
+        if let rawReviewer = try c.decodeIfPresent(String.self, forKey: .reviewer) {
+            let trimmed = rawReviewer.trimmingCharacters(in: .whitespacesAndNewlines)
+            reviewer = trimmed.isEmpty ? nil : trimmed
+        } else {
+            reviewer = nil
+        }
+    }
+}
+
+public struct ClimbAgentStats: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { author.lowercased() }
+    public let author: String
+    public let attempts: Int
+    public let valid: Int
+    public let kept: Int
+    public let infra: Int
+    public let reviews: Int
+    public let vetoes: Int
+    public let interrupted: Int
+    public let gain: Double
+    public let medianGain: Double?
+    public let elapsedS: Double
+
+    enum CodingKeys: String, CodingKey {
+        case author, attempts, valid, kept, infra, gain, reviews, vetoes, interrupted
+        case medianGain = "median_gain"
+        case elapsedS = "elapsed_s"
+    }
+
+    public init(
+        author: String,
+        attempts: Int,
+        valid: Int,
+        kept: Int,
+        infra: Int,
+        gain: Double,
+        medianGain: Double?,
+        elapsedS: Double
+    ) {
+        self.author = author
+        self.attempts = max(0, attempts)
+        self.valid = max(0, valid)
+        self.kept = max(0, kept)
+        self.infra = max(0, infra)
+        self.reviews = 0
+        self.vetoes = 0
+        self.interrupted = max(0, self.attempts - self.valid - self.infra)
+        self.gain = gain.isFinite ? gain : 0
+        self.medianGain = medianGain?.isFinite == true ? medianGain : nil
+        self.elapsedS = max(0, elapsedS.isFinite ? elapsedS : 0)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        author = try c.requiredClimbText(.author)
+        attempts = max(0, try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0)
+        valid = max(0, try c.decodeIfPresent(Int.self, forKey: .valid) ?? 0)
+        kept = max(0, try c.decodeIfPresent(Int.self, forKey: .kept) ?? 0)
+        infra = max(0, try c.decodeIfPresent(Int.self, forKey: .infra) ?? 0)
+        gain = try c.decodeOptionalFiniteDouble(.gain) ?? 0
+        medianGain = try c.decodeOptionalFiniteDouble(.medianGain)
+        elapsedS = max(0, try c.decodeOptionalFiniteDouble(.elapsedS) ?? 0)
+        // The host includes the current attempt in attempts before it has an outcome.
+        interrupted = max(0, try c.decodeIfPresent(Int.self, forKey: .interrupted) ?? (attempts - valid - infra))
+        reviews = max(0, try c.decodeIfPresent(Int.self, forKey: .reviews) ?? 0)
+        vetoes = max(0, try c.decodeIfPresent(Int.self, forKey: .vetoes) ?? 0)
+    }
+
+    /// Returns `nil` when the resolved denominator (`valid`) is zero so callers display "No data" / "brak danych".
+    public var acceptanceRate: Double? {
+        guard valid > 0 else { return nil }
+        return Double(kept) / Double(valid)
+    }
+}
+
+public struct ClimbSnapshot: Codable, Hashable, Sendable {
+    public let objective: ClimbObjective
+    public let seq: Int
+    public let status: String
+    public let reason: String
+    public let baseline: Double?
+    public let best: Double?
+    public let elapsedS: Double
+    public let activeAuthor: String?
+    public let verifying: Bool
+    public let verified: Bool
+    public let decision: String?
+    public let pending: String?
+    public let holdout: Double?
+    public let trials: [ClimbTrial]
+    public let agents: [ClimbAgentStats]
+
+    enum CodingKeys: String, CodingKey {
+        case objective, seq, status, reason, baseline, best
+        case elapsedS = "elapsed_s"
+        case activeAuthor = "active_author"
+        case verifying, verified, holdout, trials, agents, decision, pending
+    }
+
+    public init(
+        objective: ClimbObjective,
+        seq: Int,
+        status: String,
+        reason: String = "",
+        baseline: Double? = nil,
+        best: Double? = nil,
+        elapsedS: Double = 0,
+        activeAuthor: String? = nil,
+        verified: Bool = false,
+        holdout: Double? = nil,
+        trials: [ClimbTrial] = [],
+        agents: [ClimbAgentStats] = []
+    ) {
+        self.objective = objective
+        self.seq = max(0, seq)
+        self.status = status
+        self.reason = reason
+        self.baseline = baseline?.isFinite == true ? baseline : nil
+        self.best = best?.isFinite == true ? best : nil
+        self.elapsedS = max(0, elapsedS.isFinite ? elapsedS : 0)
+        let trimmedAuthor = activeAuthor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeAuthor = trimmedAuthor?.isEmpty == false ? trimmedAuthor : nil
+        self.decision = nil
+        self.pending = nil
+        self.verifying = false
+        self.verified = verified
+        self.holdout = holdout?.isFinite == true ? holdout : nil
+        self.trials = trials.sorted { $0.trial < $1.trial }
+        self.agents = agents
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        objective = try c.decode(ClimbObjective.self, forKey: .objective)
+        let decodedSeq = try c.decode(Int.self, forKey: .seq)
+        guard decodedSeq >= 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .seq, in: c, debugDescription: "seq must be non-negative")
+        }
+        seq = decodedSeq
+        status = try c.requiredClimbText(.status)
+        reason = (try c.decodeIfPresent(String.self, forKey: .reason) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        baseline = try c.decodeOptionalFiniteDouble(.baseline)
+        best = try c.decodeOptionalFiniteDouble(.best)
+        elapsedS = max(0, try c.decodeOptionalFiniteDouble(.elapsedS) ?? 0)
+        if let rawActive = try c.decodeIfPresent(String.self, forKey: .activeAuthor) {
+            let trimmed = rawActive.trimmingCharacters(in: .whitespacesAndNewlines)
+            activeAuthor = trimmed.isEmpty ? nil : trimmed
+        } else {
+            activeAuthor = nil
+        }
+        decision = try c.decodeIfPresent(String.self, forKey: .decision)
+        pending = try c.decodeIfPresent(String.self, forKey: .pending)
+        verifying = try c.decodeIfPresent(Bool.self, forKey: .verifying) ?? false
+        verified = try c.decodeIfPresent(Bool.self, forKey: .verified) ?? false
+        holdout = try c.decodeOptionalFiniteDouble(.holdout)
+        trials = (try c.decodeIfPresent([ClimbTrial].self, forKey: .trials) ?? []).sorted { $0.trial < $1.trial }
+        agents = try c.decodeIfPresent([ClimbAgentStats].self, forKey: .agents) ?? []
+    }
+
+    public var normalizedStatus: String {
+        let value = status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if value == "INTERRUPTED" && reason == "cancelled" { return "CANCELLED" }
+        if value == "COMPLETED" && decision == "keep" { return "KEPT" }
+        if value == "COMPLETED" && decision == "discard" { return "DISCARDED" }
+        if value == "IN_PROGRESS" && verifying { return "VERIFYING" }
+        return value == "IN_PROGRESS" ? "RUNNING" : value
+    }
+
+    public var isRunningLike: Bool {
+        ["RUNNING", "VERIFYING", "STARTED"].contains(normalizedStatus)
+    }
+
+    public var isPausedLike: Bool {
+        normalizedStatus == "PAUSED" || (normalizedStatus == "INTERRUPTED" && reason == "paused")
+    }
+
+    public var isDecisionRecorded: Bool {
+        normalizedStatus == "KEPT" || normalizedStatus == "DISCARDED"
+    }
+
+    public var isFinishedForDecision: Bool {
+        ["COMPLETED", "FINISHED", "DONE", "BUDGET_EXHAUSTED", "STOPPED", "READY_FOR_REVIEW"].contains(normalizedStatus)
+    }
+
+    public var keptTrialCount: Int {
+        trials.filter(\.outcome.isKept).count
+    }
+
+    public var resolvedTrialCount: Int {
+        trials.filter(\.outcome.countsInResolvedDenominator).count
+    }
+
+    public var hasAcceptedImprovement: Bool {
+        if keptTrialCount > 0 { return true }
+        guard let baseline, let best else { return false }
+        return objective.direction.directionalDelta(from: baseline, to: best) > 0
+    }
+
+    public var totalGain: Double? {
+        guard let baseline, let best else { return nil }
+        return objective.direction.directionalDelta(from: baseline, to: best)
+    }
+
+    /// Target attainment may only be reported when verified on the holdout set.
+    public var holdoutTargetConfirmed: Bool {
+        guard verified, let holdout else { return false }
+        return objective.direction.meetsTarget(holdout, target: objective.target)
+    }
+
+    public var workingTargetReached: Bool {
+        guard let best else { return false }
+        return objective.direction.meetsTarget(best, target: objective.target)
+    }
+
+    public var agentGainSum: Double {
+        agents.reduce(0) { $0 + $1.gain }
+    }
+
+    public var overheadElapsedS: Double {
+        let agentTotal = agents.reduce(0) { $0 + max(0, $1.elapsedS) }
+        return max(0, elapsedS - agentTotal)
+    }
+
+    public var timeProgressFraction: Double {
+        guard objective.wallS > 0 else { return 0 }
+        return min(1.0, max(0.0, elapsedS / objective.wallS))
+    }
+
+    public var trialProgressFraction: Double {
+        guard objective.maxTrials > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(trials.count) / Double(objective.maxTrials)))
+    }
+
+    public var trialsSinceLastKept: Int {
+        guard let lastKeptIndex = trials.lastIndex(where: \.outcome.isKept) else {
+            return trials.count
+        }
+        return max(0, trials.count - 1 - lastKeptIndex)
+    }
+
+    public func isNewer(than previous: ClimbSnapshot?) -> Bool {
+        guard let previous else { return true }
+        return seq > previous.seq
+    }
+
+    public func hasSequenceGap(after previous: ClimbSnapshot?) -> Bool {
+        guard let previous else { return false }
+        return seq > previous.seq + 1
+    }
+}
+
+public struct ClimbSnapshotResponse: Codable, Hashable, Sendable {
+    public let nodeId: String
+    public let runKey: String
+    public let climb: ClimbSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case climb
+    }
+
+    public init(nodeId: String, runKey: String, climb: ClimbSnapshot) {
+        self.nodeId = nodeId
+        self.runKey = runKey
+        self.climb = climb
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.requiredClimbText(.nodeId)
+        runKey = try c.requiredClimbText(.runKey)
+        climb = try c.decode(ClimbSnapshot.self, forKey: .climb)
+    }
+}
+
+public struct ClimbStreamPayload: Decodable, Hashable, Sendable {
+    public let nodeId: String?
+    public let runKey: String
+    public let climb: ClimbSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case nodeId = "node_id"
+        case runKey = "run_key"
+        case climb
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        runKey = try c.requiredClimbText(.runKey)
+        climb = try c.decode(ClimbSnapshot.self, forKey: .climb)
+    }
+}
+
+public enum ClimbOwnerAction: String, Codable, Hashable, Sendable, CaseIterable {
+    case pause
+    case resume
+    case finish
+    case cancel
+    case keep
+    case discard
+}
+
+public enum ClimbControlAction: String, Codable, Hashable, Sendable, CaseIterable {
+    case status
+    case pause
+    case resume
+    case finish
+    case cancel
+    case keep
+    case discard
+
+    public var isMutation: Bool { self != .status }
+
+    public var ownerAction: ClimbOwnerAction? {
+        ClimbOwnerAction(rawValue: rawValue)
+    }
+}
+
+public struct ClimbControlInstruction: Codable, Hashable, Sendable {
+    public let runKey: String
+    public let action: ClimbControlAction
+    public let trial: Int?
+    public let author: String?
+
+    enum CodingKeys: String, CodingKey {
+        case runKey = "run_key"
+        case action, trial, author
+    }
+
+    public init(runKey: String, action: ClimbControlAction, trial: Int? = nil, author: String? = nil) {
+        self.runKey = runKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.action = action
+        self.trial = trial.flatMap { $0 >= 1 ? $0 : nil }
+        let trimmed = author?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.author = trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runKey = try c.requiredClimbText(.runKey)
+        action = try c.decode(ClimbControlAction.self, forKey: .action)
+        if let decodedTrial = try c.decodeIfPresent(Int.self, forKey: .trial) {
+            guard decodedTrial >= 1 else {
+                throw DecodingError.dataCorruptedError(forKey: .trial, in: c, debugDescription: "Trial must be >= 1")
+            }
+            trial = decodedTrial
+        } else {
+            trial = nil
+        }
+        if let rawAuthor = try c.decodeIfPresent(String.self, forKey: .author) {
+            let trimmed = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+            author = trimmed.isEmpty ? nil : trimmed
+        } else {
+            author = nil
+        }
+    }
+}
+
+public struct ClimbActionResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let nodeId: String?
+    public let runKey: String?
+    public let seq: Int?
+    public let status: String?
+    public let climb: ClimbSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, seq, status, climb
+        case nodeId = "node_id"
+        case runKey = "run_key"
+    }
+
+    public init(
+        ok: Bool,
+        nodeId: String? = nil,
+        runKey: String? = nil,
+        seq: Int? = nil,
+        status: String? = nil,
+        climb: ClimbSnapshot? = nil
+    ) {
+        self.ok = ok
+        self.nodeId = nodeId
+        self.runKey = runKey
+        self.seq = seq
+        self.status = status
+        self.climb = climb
+    }
+}
+
+public enum ClimbStreamMergeResult: Equatable, Sendable {
+    case ignoredDuplicate
+    case applied
+    case appliedWithGap
+}

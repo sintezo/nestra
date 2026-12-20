@@ -395,10 +395,14 @@ struct ChatView: View {
         .sheet(isPresented: $showingThreads, onDismiss: { threads = [] }) { threadPicker }
         .sheet(item: $reviewing, onDismiss: refreshAfterReview) { draft in
             NavigationStack {
-                PlanPreview(coordinator: coordinator, draft: draft)
+                let polishReview = draft.isHillClimb
+                    ? HillClimbPresentation.preferPolish(threadLanguage: chat.thread?.language, text: draft.goal)
+                    : false
+                PlanPreview(coordinator: coordinator, draft: draft, preferPolish: draft.isHillClimb ? polishReview : nil)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { reviewing = nil }
+                            Button(draft.isHillClimb && polishReview ? "Gotowe" : "Done") { reviewing = nil }
+                                .accessibilityIdentifier("plan-review-done-button")
                         }
                     }
             }
@@ -607,6 +611,19 @@ struct ChatView: View {
                             if let shared = message.sharedFolders {
                                 sharedFoldersCard(shared, message: message)
                             }
+                            if let control = message.climbControl {
+                                let polishControl = HillClimbPresentation.preferPolish(
+                                    threadLanguage: chat.thread?.language,
+                                    text: message.content
+                                )
+                                ClimbControlChatCard(
+                                    coordinator: coordinator,
+                                    node: chat.node,
+                                    control: control,
+                                    polish: polishControl,
+                                    disabled: chat.busy || !chat.canChat || preview != nil
+                                )
+                            }
                             if let card = message.planCard {
                                 planCard(card)
                             } else if message.id == chat.messages.last?.id, !chat.busy, chat.canChat, preview == nil {
@@ -702,14 +719,48 @@ struct ChatView: View {
         let draft = matchingDraft(card)
         let phase = draft.map { coordinator.lifecyclePhase(for: $0) }
         let explicitKey = card.approvedRunKey.flatMap { $0.isEmpty ? nil : $0 }
+        let polish = HillClimbPresentation.preferPolish(threadLanguage: chat.thread?.language, text: card.goal)
         if let key = explicitKey ?? phase?.runKey {
             let nodeID = card.nodeId ?? chat.node.id
             if let item = coordinator.federatedRun(nodeId: nodeID, runKey: key) {
-                missionCard(item, draft: draft, phase: phase)
+                if card.isHillClimb {
+                    InlineLiveClimbCard(
+                        coordinator: coordinator,
+                        item: item,
+                        objectiveHint: card.climb,
+                        polish: polish,
+                        highlightTrial: nil,
+                        highlightAuthor: nil,
+                        disabled: chat.busy || !chat.canChat || preview != nil
+                    )
+                } else {
+                    missionCard(item, draft: draft, phase: phase)
+                }
             } else {
-                Label("Approved. Refresh to find this mission on your Mac.", systemImage: "arrow.clockwise")
-                    .font(.footnote).nestraCard()
+                Label(
+                    card.isHillClimb && polish
+                        ? "Zatwierdzono. Odśwież, aby znaleźć tę misję na Macu."
+                        : "Approved. Refresh to find this mission on your Mac.",
+                    systemImage: "arrow.clockwise"
+                )
+                .font(.footnote).nestraCard()
             }
+        } else if let climb = card.climb {
+            HillClimbDraftCard(
+                card: card,
+                climb: climb,
+                projectName: chat.projectID != card.projectId ? name(card.projectId) : nil,
+                polish: polish,
+                hostUnsupported: coordinator.nodeStatuses[chat.node.id]?.supportsHillClimb == false,
+                disabled: chat.busy || !chat.canChat || preview != nil,
+                onReview: { review(card) },
+                onRevise: {
+                    chat.intent = "revise_plan"
+                    chat.projectID = card.projectId
+                    chat.context = TurnContext(title: card.goal)
+                    editing = true
+                }
+            )
         } else {
             draftCard(card)
         }

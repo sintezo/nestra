@@ -143,7 +143,7 @@ class TestNegotiationRecovery(unittest.TestCase):
         self.assertTrue(summary["resumable"])
         self.assertEqual([d["reason"] for d in summary["diagnostics"]], ["timeout", "timeout"])
         self.assertGreater(self.limits[self.failing_mode], 60)
-        self.assertEqual(self.server.chat_store.llm_adapter.timeout_s, 60)
+        self.assertEqual(self.server.chat_store.llm_adapter.timeout_s, nc.nr.idle_window())
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(set(json.loads(self.file.read_text())["results"]), {"r0:neon", "r0:astra", "r1:neon"})
         self.assertNotIn("plan_card", interrupted)

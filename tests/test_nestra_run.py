@@ -1884,32 +1884,26 @@ time.sleep(30)
                     os.kill(gc_pid, 0)
 
     def test_codex_progress_channels_do_not_double_count_start_and_complete(self) -> None:
-        """Running the same command 3 times emits 3 item.started + 3 item.completed; all 3 pairs must count cleanly."""
+        """Credit each real start and completion, but not a loop with changing IDs alone."""
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            worker = _make_worker(
-                t,
-                """
+            for distinct in (False, True):
+                with self.subTest(distinct=distinct):
+                    worker = _make_worker(t, """
 import json, time
 for i in range(3):
-    print(json.dumps({"type": "item.started", "item": {"id": f"s{i}", "type": "command_execution", "command": "pytest"}}), flush=True)
-    time.sleep(0.12)
-    print(json.dumps({"type": "item.completed", "item": {"id": f"s{i}", "type": "command_execution", "command": "pytest", "exit_code": 0}}), flush=True)
-    time.sleep(0.12)
-""",
-                "w_codex_3x.py",
-            )
-            res = nr._run_bounded_argv(
-                worker,
-                cwd=t,
-                env=os.environ.copy(),
-                timeout_seconds=3.0,
-                idle_timeout_seconds=0.30,
-                progress_line_predicate=nr._progress_lines(codex=True),
-            )
-            self.assertEqual(res.rc, 0, res)
-            self.assertIsNone(res.timeout_kind)
-            self.assertGreater(res.elapsed_s, 0.60)
+    cmd = "pytest" + (str(i) if DISTINCT else "")
+    for phase in ("started", "completed"):
+        print(json.dumps({"type": "item." + phase, "item": {"id": f"s{i}",
+              "type": "command_execution", "command": cmd}}), flush=True)
+        time.sleep(0.12)
+""".replace("DISTINCT", str(distinct)), "w_codex_3x.py")
+                    res = nr._run_bounded_argv(
+                        worker, cwd=t, env=os.environ.copy(), timeout_seconds=3.0,
+                        idle_timeout_seconds=0.36, progress_line_predicate=nr._progress_lines(codex=True))
+                    self.assertEqual(res.telemetry["credited_progress_events"], 6 if distinct else 2)
+                    self.assertEqual(res.rc, 0 if distinct else 124, res)
+                    self.assertEqual(res.timeout_kind, None if distinct else "idle")
 
     def test_challenge_full_feedback_and_diff_based_stagnation_v076(self) -> None:
         """v0.7.6: full CHALLENGE findings reach retries; code edits allow retries=3 without false 1->1 stall; identical diff stalls; resume loads full findings."""

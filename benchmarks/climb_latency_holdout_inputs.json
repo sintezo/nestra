@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "list_hold_1",
+      "request": {
+        "catalog_size": 1000,
+        "category": "done",
+        "min_priority": 1,
+        "sort_by": "priority"
+      }
+    },
+    {
+      "id": "list_hold_2",
+      "request": {
+        "catalog_size": 1000,
+        "category": "archive",
+        "min_priority": 2,
+        "sort_by": "score"
+      }
+    },
+    {
+      "id": "list_hold_3",
+      "request": {
+        "catalog_size": 1000,
+        "category": null,
+        "min_priority": 2,
+        "sort_by": "score"
+      }
+    },
+    {
+      "id": "list_hold_4",
+      "request": {
+        "catalog_size": 1000,
+        "category": "active",
+        "min_priority": 3,
+        "sort_by": "priority"
+      }
+    }
+  ]
+}

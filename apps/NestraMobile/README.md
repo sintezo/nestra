@@ -1,5 +1,10 @@
 # Nestra Mobile for iPhone and iPad
 
+## Experimental optimization in 0.26.0 (29)
+
+Use an updated Mac with a registered profile. From the selected project ask **Optymalizuj routing czatu do 98% przez 30 minut**. Check the metric, budget and protected behavior in the plan before Face ID. The live chart in mission details distinguishes measured attempts from the best version retained. The final owner decision leaves integration under your control. See the [owner guide](../../docs/hill-climbing.md).
+
+
 Native SwiftUI companion app (Swift 6, iOS 17+, zero third-party dependencies) powered by the local `NestraCore` SwiftPM package.
 
 ## Design system

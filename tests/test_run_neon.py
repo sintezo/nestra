@@ -38,6 +38,29 @@ print(json.dumps(dict(event="result", result=dict(status="SUCCESS", response="do
                 capture_output=True, text=True, timeout=5, env=env,
             )
 
+    def test_completed_planning_credits_are_distinct_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp)/"events.jsonl"
+            proc = self._watch("""
+step('planning', state='DONE', step_index=10)
+for text in ['private step', 'Private   STEP', 'progress two', 'progress three', 'fourth step']:
+    step('reasoning', state='DONE', text=text)
+""", "--event-log", str(log))
+            self.assertEqual(proc.returncode, 0)
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(sum(r["credited_progress"] for r in rows if r["kind"] in ("reasoning","planning")), 4)
+            self.assertNotIn("private step", log.read_text())
+            self.assertNotIn("private step", proc.stdout)
+
+    def test_unattended_denial_stops_without_waiting_for_timeout(self):
+        proc = self._watch("""
+step('tool', state='DONE', output='rate limit')
+step('tool', state='DONE', error=dict(code='CONFIRMATION_DENIED'))
+time.sleep(10)
+""", "--lens", "hill-climb", "--idle-timeout-seconds", "3")
+        self.assertEqual(proc.returncode, 77, proc.stdout)
+        self.assertIn("confirmation_denied", proc.stdout)
+
     def test_event_log_tracks_tools_deltas_and_silent_planning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "events.jsonl"
@@ -61,7 +84,7 @@ step('agent_response', state='DONE', step_index=10)
             self.assertEqual([r["credit_reason"] for r in rows], [
                 "unstructured_log", "unstructured_log", "accepted", "non_progress_event",
                 "empty_payload", "empty_payload", "accepted", "accepted",
-            ] + ["accepted"] * 6 + ["duplicate_loop"] * 3 + ["accepted"])
+            ] + ["accepted"] * 2 + ["duplicate_loop"] * 7 + ["accepted"])
             self.assertTrue(all(r["credited_progress"] == (r["credit_reason"] == "accepted") for r in rows))
             self.assertEqual([r["kind"] for r in rows[2:4]], ["init", "user_input"])
             self.assertEqual([r["phase"] for r in rows[8:10]], ["ACTIVE", "DONE"])

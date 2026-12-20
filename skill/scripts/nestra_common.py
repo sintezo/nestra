@@ -31,10 +31,22 @@ EXIT_QUOTA_LIMITED = 75
 EXIT_TIMEOUT = 124
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 240.0
-MAX_CONSECUTIVE_DUPLICATE_PROGRESS = 3
 
 
-def timeout_seconds(value: str) -> float:
+def configured_seconds(name: str, fallback: float | None = None) -> float | None:
+    """An empty deployment setting inherits its default, including CLI overrides."""
+    configured = os.environ.get(name, "").strip()
+    return timeout_seconds(configured) if configured else fallback
+
+
+def idle_window(explicit: float | None = None) -> float:
+    """One configurable silence interval for every agent. Zero explicitly opts out."""
+    if explicit is not None:
+        return timeout_seconds(explicit)
+    return configured_seconds("NESTRA_IDLE_TIMEOUT_S", DEFAULT_IDLE_TIMEOUT_SECONDS)
+
+
+def timeout_seconds(value: str | float) -> float:
     seconds = float(value)
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError("timeout must be finite and nonnegative")
@@ -45,29 +57,29 @@ def add_timeout_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--event-log", type=Path, help="Append live runtime events and credit decisions to JSONL.")
     parser.add_argument("--timeout-seconds", type=timeout_seconds, default=0.0,
                         help="Hard total wall limit in seconds (0 = unbounded).")
-    parser.add_argument("--idle-timeout-seconds", type=timeout_seconds, default=DEFAULT_IDLE_TIMEOUT_SECONDS,
-                        help="Seconds without credible progress (default 240, 0 = disabled).")
+    parser.add_argument("--idle-timeout-seconds", type=timeout_seconds, default=os.environ.get("NESTRA_IDLE_TIMEOUT_S", "").strip() or DEFAULT_IDLE_TIMEOUT_SECONDS,
+                        help="Sliding silence window (NESTRA_IDLE_TIMEOUT_S, default 240, 0 = disabled).")
 
 
 class ProgressFilter:
     """Track phases separately so alternating starts and completions cannot mask loops."""
 
     def __init__(self) -> None:
-        self._repeats: dict[str, tuple[str, int]] = {}
+        self._last: dict[str, str] = {}
 
     def accept(self, fingerprint: str, channel: str) -> bool:
-        previous, count = self._repeats.get(channel, ("", 0))
-        count = count + 1 if previous == fingerprint else 1
-        self._repeats[channel] = fingerprint, count
-        return count <= MAX_CONSECUTIVE_DUPLICATE_PROGRESS
+        if self._last.get(channel) == fingerprint:
+            return False
+        self._last[channel] = fingerprint
+        return True
 
 
 class ProgressWatchdog:
     """Monotonic deadlines shared between the output reader and the supervisor."""
 
-    def __init__(self, start: float, wall_s: float, idle_s: float):
+    def __init__(self, start: float, wall_s: float, idle_s: float | None = None):
         self.wall_deadline = start + wall_s if wall_s else math.inf
-        self.idle_s = idle_s or math.inf
+        self.idle_s = idle_window(idle_s) or math.inf
         self.last_progress = start
         self._lock = threading.Lock()
         self._progress = ProgressFilter()
@@ -172,6 +184,15 @@ def _work(runtime: str, kind: str, phase: str, summary: str, payload: Any,
     return RuntimeEvent(runtime, kind, phase, summary, fingerprint, "empty_payload", channel)
 
 
+def _planning(runtime: str, kind: str, phase: str, payload: str) -> RuntimeEvent:
+    # Private content never enters a preview, activity log, or user-facing event.
+    identity = " ".join(payload.casefold().split())
+    if not identity or not any(c.isalnum() for c in identity):
+        return RuntimeEvent(runtime, kind, phase, "Planning update")
+    summary = "Completed planning step" if phase in ("DONE", "completed") else "Planning update"
+    return _work(runtime, kind, phase, summary, identity, "planning")
+
+
 def _codex(event: dict[str, Any]) -> RuntimeEvent | None:
     name = _text(event.get("type"))
     if name in ("thread.started", "turn.started", "turn.completed"):
@@ -221,11 +242,20 @@ def _codex(event: dict[str, Any]) -> RuntimeEvent | None:
             payload = _text(summary)
             if isinstance(summary, list):
                 payload = " ".join(_text(s) or _text(_dict(s).get("text")) for s in summary).strip()
+        if kind == "reasoning":
+            return _planning("codex", kind, phase, payload or _text(item.get("text_delta")))
         phase = _text(item.get("phase")) or _text(event.get("phase")) or phase
         detail = _preview(payload)
     else:
         return None
     return _work("codex", kind, phase, f"{kind} {phase}: {detail}", payload, f"{kind}-{name}")
+
+
+def _usage_event(runtime, kind, phase, usage):
+    # A provider may expose counters while keeping all intermediate text private.
+    counts = tuple(usage.get(key) for key in ("output_tokens", "thinking_tokens", "reasoning_tokens"))
+    counters = tuple(n if type(n) is int and n > 0 else 0 for n in counts)
+    return _work(runtime, kind, phase, "Generation progress", counters if any(counters) else None, "usage")
 
 
 def _agy(event: dict[str, Any]) -> RuntimeEvent | None:
@@ -271,13 +301,20 @@ def _agy(event: dict[str, Any]) -> RuntimeEvent | None:
         if state == "DONE" and "text_delta" not in step:
             index = step.get("step_index")
             usage = _dict(step.get("usage"))
-            positive = any(type(usage.get(k)) in (int, float) and usage[k] > 0
-                           for k in ("output_tokens", "thinking_tokens"))
-            marker = str(index) if type(index) is int and index >= 0 else ("usage" if positive else "")
+            if usage:
+                return _usage_event("agy", kind, state, usage)
+            marker = str(index) if type(index) is int and index >= 0 else ""
             return _work("agy", kind, state, f"agent_response DONE step={index} {_preview(usage)}",
                          marker, "response-done")
         return _work("agy", kind, state, detail, delta, "response")
-    if kind in ("tool", "planning", "reasoning"):
+    if kind in ("planning", "reasoning"):
+        text = _text(step.get("text")) or _text(step.get("text_delta"))
+        if state in ("ACTIVE", "DONE"):
+            if not text.strip() and step.get("usage"):
+                return _usage_event("agy", kind, state, _dict(step["usage"]))
+            return _planning("agy", kind, state, text)
+        return RuntimeEvent("agy", kind, state, "Planning update")
+    if kind == "tool":
         return RuntimeEvent("agy", kind, state, _preview(step))
     return None
 
@@ -366,8 +403,21 @@ def empty_telemetry() -> dict[str, Any]:
                 unstructured_warning_emitted=False)
 
 
+ACTIVITY_PHASES = {
+    "init": "connected", "thread.started": "connected", "turn.started": "connected",
+    "tool": "tool", "command_execution": "tool", "mcp_tool_call": "tool",
+    "web_search": "tool", "file_change": "tool", "planning": "planning",
+    "reasoning": "planning", "agent_response": "responding", "agent_message": "responding",
+    "result": "result", "turn.completed": "result", "nestra_progress": "working",
+}
+
 class RuntimeEvents:
-    """One reader per process. Only stdout can carry structured progress."""
+    """One clock per call. Only new structured work on stdout moves the idle deadline."""
+
+    @classmethod
+    def agent(cls, *, wall_s=0, idle_s=None, start=None, log=None, custom=False, scrub_fn=None):
+        clock = ProgressWatchdog(time.monotonic() if start is None else start, wall_s, idle_s)
+        return cls(clock, log, custom, scrub_fn)
 
     def __init__(
         self,
@@ -382,7 +432,11 @@ class RuntimeEvents:
         self.scrub_fn = scrub_fn
         self.seen: set[str] = set()
         self.tool_loop = False
+        self.planning: set[str] = set()
         self.last_index = -1
+        self.response_pending = False
+        self.active_tool = ""
+        self.usage = {}
         self.telemetry = empty_telemetry()
         self.lock = threading.Lock()
         self.envelope_end = ""
@@ -394,16 +448,42 @@ class RuntimeEvents:
             if event.kind in self.seen:
                 return "duplicate_loop"
             self.seen.add(event.kind)
+        if event.channel == "planning":
+            if event.fingerprint in self.planning:
+                return "duplicate_loop"
+            self.planning.add(event.fingerprint)
+        if event.channel == "usage" and data.get("step_update"):
+            usage = _dict(data["step_update"].get("usage"))
+            increased = False
+            for key in ("output_tokens", "thinking_tokens", "reasoning_tokens"):
+                count = usage.get(key)
+                if type(count) is int and count > self.usage.get(key, 0):
+                    increased = True
+                    self.usage[key] = count
+            if not increased or self.tool_loop:
+                return "duplicate_loop"
         if event.channel == "response-done":
             if self.tool_loop:
                 return "duplicate_loop"
             index = _dict(data.get("step_update")).get("step_index")
             if type(index) is int and index >= 0:
+                if not self.response_pending:
+                    return "empty_payload"
+                self.response_pending = False
                 if index <= self.last_index:
                     return "duplicate_loop"
                 self.last_index = index
         channel = event.channel or f"{event.kind}-{event.phase}"
-        reason = self.watch.credit(event.fingerprint, channel)
+        fingerprint = event.fingerprint
+        if event.kind == "tool":
+            if event.phase == "ACTIVE":
+                self.active_tool = fingerprint
+            elif event.phase == "DONE":
+                # agy often omits the original arguments in its DONE message.
+                fingerprint = self.active_tool + ":" + fingerprint
+        reason = self.watch.credit(fingerprint, channel)
+        if event.channel == "response" and reason == "accepted":
+            self.response_pending = True
         if event.kind == "tool":
             self.tool_loop = reason == "duplicate_loop"
         return reason
@@ -471,12 +551,45 @@ def stop_child(pgid: int, grace_seconds: float = 0.15) -> None:
         os.killpg(pgid, signal.SIGTERM)
         deadline = time.monotonic() + grace_seconds
         while time.monotonic() < deadline:
-            os.killpg(pgid, 0)
+            # Darwin can report EPERM while the terminated leader awaits reaping.
+            try:
+                os.killpg(pgid, 0)
+            except PermissionError:
+                break
             time.sleep(0.01)
     except ProcessLookupError:
         pass
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
+
+
+def _terminal_usage(data, label):
+    if label == "Astra" and data.get("type") == "turn.completed":
+        usage = _dict(data.get("usage"))
+    elif label == "Neon" and data.get("event") == "result":
+        usage = _dict(_dict(data.get("result")).get("usage"))
+    else:
+        return None
+    counts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
+    return sum(counts) if all(type(n) is int and 0 <= n < 10**12 for n in counts) else None
+
+
+def _confirmation_denied(data):
+    # Only provider control fields count. Never interpret a proposal, tool output or log.
+    if data.get("event") == "step_update":
+        step = _dict(data.get("step_update"))
+        if step.get("step_type") != "tool" or step.get("state") not in ("DONE", "ERROR", "FAILED"):
+            return False
+        error = step.get("error") or _dict(step.get("tool_info")).get("error")
+    elif data.get("event") == "result":
+        result = _dict(data.get("result"))
+        if result.get("status") == "SUCCESS":
+            return False
+        error = result.get("error")
+    else:
+        return False
+    value = _text(_dict(error).get("code")) or _text(error)
+    return value.upper() in ("CONFIRMATION_DENIED", "PERMISSION_DENIED", "USER_DENIED")
 
 
 def stream_partner(
@@ -484,8 +597,8 @@ def stream_partner(
     on_event: Callable[[dict[str, Any]], None], logs: list[str], event_log: TextIO | None,
 ) -> int:
     """Feed stdin and supervise the whole session, including waits after stdout EOF."""
-    watch = ProgressWatchdog(time.monotonic(), args.timeout_seconds, args.idle_timeout_seconds)
-    events = RuntimeEvents(watch, event_log)
+    events = RuntimeEvents.agent(wall_s=args.timeout_seconds, idle_s=args.idle_timeout_seconds, log=event_log)
+    watch = events.watch
     finished = threading.Event()
     expired = None
     terminated = False
@@ -538,6 +651,13 @@ def stream_partner(
             elif summary:
                 print(f"[{label}] {summary if event.structured else 'log: ' + summary}", flush=True)
             if data:
+                if getattr(args, "lens", None) == "hill-climb":
+                    tokens = _terminal_usage(data, label)
+                    if tokens is not None and os.environ.get("NESTRA_RUNTIME_RELAY"):
+                        print(f"[{label}] usage_tokens={tokens}", flush=True)
+                    if label == "Neon" and _confirmation_denied(data):
+                        print("[Neon] confirmation_denied", flush=True)
+                        return 77
                 on_event(data)
         process.wait()
         finished.set()
@@ -583,6 +703,7 @@ QUOTA_PATTERNS = (
 
 CHALLENGE_LENSES: dict[str, str] = {
     "general": "",
+    "hill-climb": "Return only the requested JSON or verdict line. Do not include an explanation or markdown.",
     "security": (
         "LENS [SECURITY]: Hunt for auth/authz bypasses, injection, replay/timing flaws, "
         "DoS / unbounded resource expansion, secret leaks, and unsafe deserialization."
@@ -742,7 +863,7 @@ def build_preamble(
     extras = "".join(f"{line}\n" for line in (lens_line, axis_line, negotiate_line) if line)
     style_line = (
         ""
-        if lens in ("mobile-chat", "mobile-plan")
+        if lens in ("mobile-chat", "mobile-plan", "hill-climb")
         else "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
     )
     return (
