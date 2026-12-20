@@ -435,6 +435,37 @@ def inspect(data, task=None):
     return result
 
 
+def outline(graph, blueprint, affected=None):
+    """Human-readable navigation. Consent always uses the complete JSON inspection."""
+    groups = index(blueprint["milestones"], "milestones")
+    tasks = index([task for g in groups.values() for task in g["tasks"]], "tasks")
+    lines = [f"{len(groups)} milestones · {len(tasks)} tasks · {len(graph['coverage'])} requirements",
+             "Critical path  " + " → ".join(graph["critical_path"]) + f" ({graph['critical_s']} s)",
+             f"One writer  {graph['serial_s']} s estimated before tests and reviews"]
+    for i, wave in enumerate(graph["waves"], start=1):
+        lines.append(f"\nWave {i}")
+        for k in wave:
+            t = tasks[k]
+            group = groups[graph["groups"][k]]
+            deps = ", ".join(graph["dependencies"][k]) or "—"
+            lines.append(f"  {k} · {group['title']} / {t['title']} · {t['est_s']} s · slack {graph['slack_s'][k]} s")
+            lines.append(f"    Requires {deps} · covers {', '.join(t['covers'])} · uses {', '.join(t['decisions'])}")
+            lines.append("    Check task" + "".join(" + " + c for c in graph["gates"][k]))
+    for left, right in graph["shared_writes"]:
+        lines.append(f"Check order  {left} and {right} share editable paths.")
+    lines.append("\nArchitecture")
+    for d in blueprint["decisions"]:
+        probe = d["experiment"]
+        lines.append(f"  {d['id']} · {d['selected']} · {d['why']}")
+        if probe:
+            lines.append(f"    Probe {probe['id']} · {probe['expected']}")
+        lines.append(f"    Reconsider if {d['revisit']}")
+    if affected:
+        lines.extend(["\nChange impact", "  Tasks  " + ", ".join(affected["tasks"]),
+                      "  Requirements  " + ", ".join(affected["requirements"])])
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="nestra architect")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -450,6 +481,7 @@ def main(argv=None):
         p = sub.add_parser(name, help=description, description=description)
         if name == "analyze":
             p.add_argument("--blueprint", required=True, type=Path)
+            p.add_argument("--outline", action="store_true", help="Print a short schedule and decision summary.")
             p.add_argument("--task")
         if name in ("plan", "review", "approve"):
             p.add_argument("--repo", type=Path, default=Path.cwd())
@@ -489,6 +521,9 @@ def main(argv=None):
             result = dict(graph, approved=False)
             if args.task:
                 result["impact"] = impact(graph, args.task)
+            if args.outline:
+                print(outline(graph, b, result.get("impact")))
+                return 0
         elif args.cmd == "status":
             result = nr.get_status(args.state_dir)
         elif args.cmd == "approve":

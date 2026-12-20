@@ -43,7 +43,7 @@ class TestInstaller(unittest.TestCase):
             plan = home / "demo.json"
             for args in [
                 ["architect", "analyze", "--blueprint", str(REPO_ROOT / "examples/architect.json"),
-                 "--task", "library"],
+                 "--task", "library", "--outline"],
                 ["efficiency", "climb", "--help"],
                 ["app-perf", "compare", "--help"],
                 ["climb-plan", "--repo", str(REPO_ROOT), "--profile", "routing", "--goal",

@@ -7,7 +7,7 @@ Use ARCHITECT for a project that needs a complete work breakdown and architectur
 From this checkout, inspect the [example blueprint](../examples/architect.json).
 
 ```sh
-python3 skill/scripts/nestra_ui.py architect analyze --blueprint examples/architect.json --task library
+python3 skill/scripts/nestra_ui.py architect analyze --blueprint examples/architect.json --task library --outline
 ```
 
 This reads JSON only. The example filters duplicate names while preserving input order and Polish spelling. It has two tasks. Changing the library affects the CLI, both integration gates and both requirements. The critical path is `library → cli`, estimated at 150 seconds before tests and reviews. The analysis makes no model calls and executes no project commands.
