@@ -1,5 +1,9 @@
 # Nestra Mobile for iPhone and iPad
 
+## Review and repair in 0.33.0 (36)
+
+[Follow a rejected proposal through repair](../../docs/hill-climbing.md#reproducing-a-veto-and-repairing-it-in-033). On new built-in routing missions the Mac checks both authors against public PL/EN requests. A reproducible objection can use the next approved trial for a replacement by the same author. Inspect the original example and fresh verdict on iPhone or in Mission Control. Run `nestra climb-replay --state-dir "$STATE" --trial 1` on the Mac to reproduce the differences locally.
+
 ## Final review in 0.32.0 (35)
 
 Open a hill-climb mission on iPhone to see who authored the accepted changes and who reviewed the final revision. The host checks the built-in Codex and Antigravity routes, distinct temporary workspaces and the full chain of accepted edits. A co-author reviewing a cumulative diff, custom workers, or missing evidence cannot establish separation. A veto blocks handoff even if it has no reason code. See the [review evidence contract](../../docs/hill-climbing.md#final-review-evidence).

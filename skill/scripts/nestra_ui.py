@@ -3109,17 +3109,19 @@ function renderReviewChecks(climb, selected) {
   const passed = item.evidence === "passed";
   const evidence = {passed:"Public checks passed", reproduced:"Regression reproduced",
                     unconfirmed:"Veto not reproduced", unavailable:"Check unavailable"}[item.evidence] || "Pending";
+  const who = actor => actor === "astra" ? "Astra" : actor === "neon" ? "Neon" : "Unknown";
   const verdict = {veto:"Veto", approved:"Approved", unavailable:"No verdict"}[item.verdict] || "No verdict";
   const nav = (n, title) => n ? `<button type="button" data-climb-trial="${esc(n)}">${title} #${esc(n)}</button>` : "";
   const line = c => `<li>“${esc(c.message)}”<br><small>Expected conversation · Got ${esc(String(c.actual).replaceAll("_"," "))}</small></li>`;
   return `<section class="review-check" aria-label="Review and repair">
     <div class="climb-head"><strong>Review · #${esc(item.trial)}</strong>
-    <span>${esc(item.author)} → ${esc(item.reviewer)} · ${esc(verdict)}</span></div>
-    <strong>${esc(evidence)}</strong>${item.veto_code ? " · " + esc(item.veto_code.replaceAll("_"," ")) : ""}
+    <span>${who(item.author)} → ${who(item.reviewer)} · ${esc(verdict)}</span></div>
+    <strong>${esc(evidence)}</strong>${item.veto_code && !(item.veto_code === "regression" && item.evidence === "reproduced") ? " · " + esc(item.veto_code.replaceAll("_"," ")) : ""}
     ${previous && passed && item.outcome === "kept" ? `<p>Repair accepted after a fresh review of the revised code.</p>` : ""}
     ${cases.length ? `<ul>${line(cases[0])}</ul>` : ""}
     ${cases.length > 1 ? `<details><summary>All ${cases.length} examples</summary><ul>${cases.map(line).join("")}</ul></details>` : ""}
     ${item.evidence === "unconfirmed" ? "<p>The change is blocked. Inspect the objection on the Mac.</p>" : ""}
+    ${!next && item.outcome !== "kept" && climb.status === "BLOCKED" && climb.reason === "repair_limit" ? "<p>No approved trial or time left for a repair.</p>" : ""}
     ${previous || next ? `<div class="climb-tags">${nav(previous?.trial,"Original trial")}${nav(next?.trial,"Repair")}</div>` : ""}
   </section>`;
 }
