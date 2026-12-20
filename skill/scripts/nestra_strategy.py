@@ -181,7 +181,9 @@ def select(spec, best, diagnostic, ideas, history, outcomes=()):
     names = {item["method"] for item in history}
     missing = diagnostic.get("components", {})
     unproductive = {x["component"] for x in outcomes
-                    if x["result"] in ("repeated_effect", "no_effect")}
+                    if x["result"] in ("repeated_effect", "no_effect")
+                    and not (spec.get("repair_policy") == REPAIR_POLICY
+                             and (x.get("repair_of") or x.get("repaired_by")))}
     choices = []
     for item in ideas:
         if key(item) in tried or item["method"] in names:

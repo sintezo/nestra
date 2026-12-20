@@ -79,6 +79,15 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(best[-1]["predicted"], 2)
         self.assertEqual(strategy.select(spec, 80, data, choices, best[:1])[0]["family"], "decision")
 
+    def test_retention_does_not_demote_an_entire_component(self):
+        spec = dict(target=98, min_delta=2, noise_floor=0, repair_policy="retain_v1")
+        ideas = [idea("vector", "token prototype", 60, component="action"),
+                 idea("open", "context graph", 10, cost="high")]
+        miss = dict(component="action", result="repeated_effect")
+        for outcome in (dict(miss, repair_of=1), dict(miss, repaired_by=3)):
+            self.assertEqual(strategy.select(spec, 88, {}, ideas, [], [outcome])[0]["family"], "vector")
+        self.assertEqual(strategy.select(spec, 88, {}, ideas, [], [miss])[0]["family"], "open")
+
     def test_local_forecasts_do_not_disappear_near_the_target(self):
         spec = dict(target=98, min_delta=2, noise_floor=0)
         ideas = strategy.parse(json.dumps(IDEAS["astra"])) + IDEAS["neon"]
@@ -158,13 +167,13 @@ else:
             return nr.execute_run(state_dir=self.state, worker_argv=[sys.executable, "-c", worker],
                                   challenge_argv=[sys.executable, "-c", reviewer], is_resume=resume)
 
-    def retained_run(self, *, stall=False, crash=False, resume=False, veto=False):
+    def retained_run(self, *, stall=False, crash=False, resume=False, veto=False, slots=3, stall_last=False):
         import nestra_climb as hc
         import nestra_run as nr
         from unittest.mock import patch
         if not resume:
             spec = self.plan["climb"]
-            self.plan["limits"]["sessions"] = spec["max_trials"] = 3
+            self.plan["limits"]["sessions"] = spec["max_trials"] = slots
             spec["objective_sha256"] = hc._spec_hash(spec)
             self.approve()
             self.requests = []
@@ -197,7 +206,7 @@ else:
             else:
                 spec = self.plan["climb"]
                 budget = spec["wall_s"] - spec["reserve_s"]
-                self.assertLessEqual(kwargs["timeout_seconds"], budget * (0.5 if n < 3 else 2 / 3))
+                self.assertLessEqual(kwargs["timeout_seconds"], budget * (0.5 if n < slots else 2 / 3))
                 if n == 1:
                     edits = self.good + faults
                 elif stall and n == 3:
@@ -213,7 +222,8 @@ else:
                     if n == 2:
                         self.assertIn("folder-sort", prompt)
                     f = faults[n - 2]
-                    edits = [dict(f, old=f["new"], new=f["new"] + "  # unchanged" if stall else f["old"])]
+                    unchanged = stall or (stall_last and n == slots)
+                    edits = [dict(f, old=f["new"], new=f["new"] + "  # unchanged" if unchanged else f["old"])]
                 reply = json.dumps(dict(strategy="matching", edits=edits))
             tag = who.upper()
             header = f"[{who.title()}] model={hc._BRIDGES[who][1]} mode=read-only lens=hill-climb"
@@ -235,6 +245,9 @@ else:
         self.assertEqual([(a, s) for a, s, _ in self.requests],
                          [("astra", "study"), ("neon", "study")] + [("astra", "propose")] * 3 + [("neon", "review")])
         a, b, c = view["strategy"]["experiments"]
+        for repair in (b, c):
+            self.assertNotIn("compared_trial", repair)
+            self.assertNotEqual(repair["result"], "repeated_effect")
         self.assertEqual((a["repaired_by"], b["repaired_by"], c["repair_of"]), (3, 3, 2))
         self.assertGreater(a["fixed"], 0)
         self.assertEqual((b["retained_fixes"], c["retained_fixes"]), (a["fixed"], a["fixed"]))
@@ -261,6 +274,15 @@ else:
         view = self.retained_run(stall=True)
         self.assertTrue(view["verified"], view["reason"])
         self.assertEqual([x["family"] for x in view["strategy"]["experiments"]], ["vector", "vector", "decision"])
+
+    def test_progress_at_boundary_needs_another_slot(self):
+        self.assertEqual(self.retained_run(slots=2)["reason"], "repair_limit")
+
+    def test_first_repair_stalled_at_boundary(self):
+        self.assertEqual(self.retained_run(slots=2, stall_last=True)["reason"], "repair_failed")
+
+    def test_second_repair_failed_at_boundary(self):
+        self.assertEqual(self.retained_run(stall_last=True)["reason"], "repair_failed")
 
     def test_clean_repair_still_requires_review(self):
         view = self.retained_run(veto=True)

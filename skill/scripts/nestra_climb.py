@@ -1350,14 +1350,15 @@ class _Run:
                 return None
             if last["verdict"] == "veto":
                 raise _Halt("veto_unconfirmed")
-            if last["outcome"] == "guard" and last["evidence"] == "reproduced":
+            eligible = (last["outcome"] == "guard" and last["evidence"] == "reproduced"
+                        and (not last["repair_of"] or strategy.may_continue(
+                            history[-2], last, self.view["strategy"]["experiments"])))
+            if eligible:
                 if self.final or last["trial"] >= self.spec["max_trials"]:
                     if self.sha == self.approval["base_sha"]:
                         raise _Halt("repair_limit")
                     return None
-                if not last["repair_of"] or strategy.may_continue(
-                        history[-2], last, self.view["strategy"]["experiments"]):
-                    return last
+                return last
             if last["repair_of"] and last["outcome"] != "kept":
                 if last["outcome"] in ("infra", "interrupted") or (
                         self.sha == self.approval["base_sha"] and
@@ -1477,6 +1478,10 @@ class _Run:
         for previous in reversed(self.entries):
             if (previous["event"] != "CLIMB_TRIAL" or previous["parent"] != self.sha
                     or "changed" not in previous.get("behavior", {})):
+                continue
+            # Corrections are consecutive. Reusing the root's successful decisions
+            # is retention, so compare overlap only with other hypotheses.
+            if self.retain and previous["attempt"] >= self.active["root_trial"]:
                 continue
             prior = self.trace(previous["candidate_sha"], previous["result"]["score"])
             if prior is None:
