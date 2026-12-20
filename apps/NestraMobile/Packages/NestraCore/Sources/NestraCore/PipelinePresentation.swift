@@ -78,6 +78,11 @@ public enum PipelinePresentation {
         case "delivery_confirmed": polish ? "Sprawdź potwierdzenia dostawy" : "View delivery receipts"
         case "owner_changed": polish ? "Sprawdź uprawnienia na Macu" : "Check access on Mac"
         case "integrated_check_failed": polish ? "Sprawdź błędy testów końcowych" : "Inspect failed final checks"
+        case "scope_changed": polish ? "Sprawdź zakres zmian" : "Check the change scope"
+        case "handoff_changed": polish ? "Sprawdź przekazanie do optymalizacji" : "Check the optimization handoff"
+        case "candidate_changed": polish ? "Sprawdź zmienioną wersję kodu" : "Check the changed candidate"
+        case "immutable_input_changed": polish ? "Sprawdź chronione pliki" : "Check protected files"
+        case "review_missing": polish ? "Uzupełnij niezależną recenzję" : "Obtain an independent review"
         case "deadline": polish ? "Upłynął termin" : "Deadline reached"
         case "check_delivery": polish ? "Sprawdź dostawę" : "Review delivery"
         case let value where value.hasPrefix("check_"):

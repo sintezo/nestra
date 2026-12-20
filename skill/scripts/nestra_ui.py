@@ -791,6 +791,8 @@ def _managed_status(state, status):
         status["status"] = {"ready":"READY", "running":"IN_PROGRESS", "waiting":"WAITING",
                             "interrupted":"INTERRUPTED", "expired":"BUDGET_EXHAUSTED",
                             "blocked":"BLOCKED", "completed":"COMPLETED"}[view["status"]]
+        if view["status"] == "waiting" and (status.get("open_question") or view["next_action"] == "answer_question"):
+            status["status"] = "WAITING_FOR_OWNER"
         status.update(reason=view["next_action"], wall_limit_s=view["wall_s"], wall_used_s=view["elapsed_s"])
     return status
 
@@ -2564,7 +2566,8 @@ function decision(d, current) {
   } else {
     text = reason(d);
     const outOfRetries = current && current.attempt >= d.limits?.retries;
-    if (["INTERRUPTED","IN_PROGRESS","BLOCKED","STALLED"].includes(d.status) && !outOfRetries) action = "Resume";
+    if (!(d.pipeline?.managed && d.status === "BLOCKED") &&
+        ["INTERRUPTED","IN_PROGRESS","BLOCKED","STALLED"].includes(d.status) && !outOfRetries) action = "Resume";
   }
   const command = d.is_running ? "stop" : d.status === "READY" ? "start" : "resume";
   const id = d.is_running ? "btn-run-stop" : "btn-run-start";
@@ -5592,6 +5595,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                                 "open_question": r["open_question"],
                                 "seam_comparison": r.get("seam_comparison"),
                                 "consensus_status": r.get("consensus_status", "unverified"),
+                                "managed": (st_d / "pipeline.json").exists(),
                                 "decision_state": "queued" if pending else "open",
                                 "pending_answers": pending,
                             }
@@ -6596,7 +6600,11 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     answered_by_scopes=sorted(ctx.principal.scopes) if ctx.principal else [],
                 )
                 payload: dict[str, Any] = {"ok": True, "run_key": run_key, **queued}
-                if body.get("resume") is True:
+                if body.get("resume") is True and (st_dir / "pipeline.json").exists() and not (
+                        ctx.principal and ctx.principal.is_loopback_owner):
+                    # A queued answer is independent of permission to launch the managed pipeline.
+                    payload["launch"] = {"ok": False, "error": "mac_launch_required"}
+                elif body.get("resume") is True:
                     _code, launch_res = launch_detached_run(
                         self.server.runs_root,
                         run_key,

@@ -1546,7 +1546,9 @@ def _step_testflight_upload(
     # 1) ALWAYS reconcile against App Store Connect FIRST (prevents duplicate upload on restart!).
     bstate = adapter.get_testflight_build(bundle_id, version, build)
     if bstate.get("exists") and expected_sha256 == "attested" and not (op.get("evidence") or {}).get("provenance_verified"):
-        return "blocked", "Build number already exists without a recorded signed upload"
+        op.update(status="blocked", error="Build number already exists without a recorded signed upload",
+                  updated_at=_utc_now())
+        return "blocked", op["error"]
     if bstate.get("exists"):
         pstate = str(bstate.get("processing_state") or "UNKNOWN").upper()
         build_id = str(bstate.get("build_id") or "")

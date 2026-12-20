@@ -122,6 +122,42 @@ class Integrated(unittest.TestCase):
         (self.state/"delivery_state.json").unlink()
         self.assertFalse(p.snapshot(self.state)["verified"])
 
+    def test_deadline_before_write_is_not_revocation(self):
+        import nestra_ship as ship
+        import time
+        env = self.services()
+        grant = dict(actions=["push_branch"],repo="sintezo/nestra",target_branch="main",head_branch="nestra/night")
+        self.approve(d.draft(env.repo, "combined",self.plan,grant=grant,wall_s=120,reserve_s=15))
+        original = ship.advance
+        def expire(*args, **kwargs):
+            with patch.object(time, "time", return_value=time.time()+180):
+                return original(*args, **kwargs)
+        with patch.object(ship, "advance", side_effect=expire):
+            out = p.advance(self.state,adapter=env._make_adapter(),**self.args)
+        self.assertFalse(ship.snapshot(self.state).get("revoked"))
+        self.assertEqual(out["status"],"expired")
+        self.assertEqual(out["next_action"],"deadline")
+
+    def test_existing_unbound_build_shows_blocked_step(self):
+        env = self.services()
+        env.svc.asc_builds[("0.30.0","33")] = dict(id="build-33",attributes=dict(version="33",processingState="VALID"))
+        base = env.artifacts_dir/"NestraMobile-0.30.0-33"
+        grant = dict(actions=["testflight_upload"],version="0.30.0",build=33,bundle_id="dev.example.nestra",
+                     team_id="ABCDE12345",internal_only=True,artifact=dict(path=str(base)+".ipa",sha256="attested",
+                     provenance_path=str(base)+".provenance.json"))
+        self.approve(d.draft(env.repo,"combined",self.plan,grant=grant,wall_s=120,reserve_s=15))
+        out = p.advance(self.state,adapter=env._make_adapter(),**self.args)
+        self.assertEqual(out["status"],"blocked")
+        self.assertEqual(out["delivery"][0]["status"],"blocked")
+        self.assertFalse(env.upload_log.exists())
+
+    def test_waiting_owner_and_external_wait_are_distinct(self):
+        import nestra_ui as ui
+        self.approve(self.draft(False))
+        for action, expected in (("answer_question","WAITING_FOR_OWNER"),("check_open_pr","WAITING")):
+            d._event(self.state,"build","waiting",action)
+            self.assertEqual(ui._managed_status(self.state, {})["status"],expected)
+
     def test_internal_delivery_restart_after_upload(self):
         env = self.services()
         base = env.artifacts_dir/"NestraMobile-0.30.0-33"

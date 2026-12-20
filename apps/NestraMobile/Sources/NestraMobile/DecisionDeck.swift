@@ -229,6 +229,10 @@ private struct DecisionReview: View {
             }
             .buttonStyle(NestraPrimaryButtonStyle())
             .disabled(preview != nil || text.isEmpty || text.unicodeScalars.count > 2000)
+            if item.item.managed {
+                Text("Your answer is queued. Resume delivery on your Mac.")
+                    .font(.footnote).foregroundStyle(NestraTheme.muted)
+            }
             Text("Preview does not approve").font(.footnote).foregroundStyle(NestraTheme.muted)
         }
     }
@@ -241,7 +245,7 @@ private struct DecisionReview: View {
         failure = nil
         defer { submitting = false }
         do {
-            let response = try await coordinator.submitDecision(item: item, answer: text, resume: true)
+            let response = try await coordinator.submitDecision(item: item, answer: text, resume: !item.item.managed)
             if response.deliveryState == .committed { NestraHaptics.success() }
             dismiss()
         } catch {

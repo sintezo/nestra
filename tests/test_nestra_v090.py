@@ -398,6 +398,21 @@ class TestNestraV090(unittest.TestCase):
         self.assertEqual(st_ans, 202, raw_ans)
         self.assertEqual((state_dir / "journal.jsonl").read_text(encoding="utf-8"), journal_before)
 
+        # Managed questions accept the answer but a paired device cannot launch or schedule a handoff.
+        marker = state_dir / "pipeline.json"
+        marker.write_text("{}")
+        try:
+            with mock.patch.object(ui, "launch_detached_run") as spawn:
+                code, _, raw = _raw_http(self.port, "POST",
+                    f"/api/v1/runs/{run_key}/questions/q-choice-1/answer", headers=decide_hdrs,
+                    body=json.dumps(dict(answer="OptionB", expected_state_seq=oq["seq"],
+                                         idempotency_key="idem-0001", resume=True)).encode())
+                self.assertEqual(code, 202)
+                self.assertEqual(json.loads(raw)["launch"]["error"], "mac_launch_required")
+                spawn.assert_not_called()
+        finally:
+            marker.unlink()
+
         # Duplicate with same idempotency_key -> idempotent 202 (duplicate=True)
         st_dup, _, raw_dup = _raw_http(
             self.port,
