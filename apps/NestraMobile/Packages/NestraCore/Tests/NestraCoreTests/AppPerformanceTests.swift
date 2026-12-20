@@ -405,4 +405,235 @@ final class AppPerformanceTests: XCTestCase {
         XCTAssertEqual(chartSummary.samples, 20)
         XCTAssertLessThan(chartSummary.p95Ms, 350.0)
     }
+
+    func testPhysicalReleaseOfflineExportStrictSeparationAndNestraAppPerfCompatibility() throws {
+        let physicalReleaseEnv = PerformanceRuntimeEnvironment(
+            source: .physicalDevice,
+            buildConfig: .release,
+            device: "iPhone17,1",
+            osVersion: "iOS 19.2",
+            isSyntheticSession: false
+        )
+        let simulatorEnv = PerformanceRuntimeEnvironment(
+            source: .simulator,
+            buildConfig: .debug,
+            device: "iOS Simulator (arm64)",
+            osVersion: "iOS Simulator 19.2",
+            isSyntheticSession: false
+        )
+        let debugPhysicalEnv = PerformanceRuntimeEnvironment(
+            source: .physicalDevice,
+            buildConfig: .debug,
+            device: "iPhone17,1",
+            osVersion: "iOS 19.2",
+            isSyntheticSession: false
+        )
+        let syntheticEnv = PerformanceRuntimeEnvironment(
+            source: .physicalDevice,
+            buildConfig: .release,
+            device: "iPhone17,1",
+            osVersion: "iOS 19.2",
+            isSyntheticSession: true
+        )
+
+        XCTAssertTrue(physicalReleaseEnv.isPhysicalRelease)
+        XCTAssertFalse(simulatorEnv.isPhysicalRelease)
+        XCTAssertFalse(debugPhysicalEnv.isPhysicalRelease)
+        XCTAssertFalse(syntheticEnv.isPhysicalRelease)
+        XCTAssertEqual(syntheticEnv.source, .synthetic)
+        // Host SwiftPM runner is never physical Release by default.
+        XCTAssertFalse(PerformanceRuntimeEnvironment.current().isPhysicalRelease)
+
+        let monitor = AppPerformanceMonitor(runtimeEnvironment: simulatorEnv)
+        monitor.recordObservation(
+            PerformanceSample(totalMs: 210.0, phasesMs: ["network": 20, "render": 190], memoryMb: 140.0),
+            for: .appChat
+        )
+        monitor.recordObservation(
+            PerformanceSample(totalMs: 205.0, phasesMs: ["network": 18, "render": 187], memoryMb: 138.0),
+            for: .appChat,
+            environment: debugPhysicalEnv
+        )
+        monitor.recordObservation(
+            PerformanceSample(totalMs: 199.0, phasesMs: ["network": 19, "render": 180], memoryMb: 135.0),
+            for: .appChat,
+            environment: syntheticEnv
+        )
+        // Simulator, Debug, and synthetic records MUST NEVER enter physicalReleaseObservations!
+        XCTAssertTrue(monitor.physicalReleaseObservations().isEmpty)
+        XCTAssertEqual(monitor.nonPhysicalObservations().count, 3)
+
+        // Fail-closed export checks for non-physical, Debug, synthetic, empty, and contaminated observations.
+        XCTAssertThrowsError(try AppPerformanceOfflineExporter.buildPhysicalReleaseJSONL(
+            observations: monitor.nonPhysicalObservations(),
+            environment: simulatorEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout
+        )) { error in
+            XCTAssertEqual(error as? PhysicalPerfExportError, .nonPhysicalEnvironment(source: .simulator))
+        }
+        XCTAssertThrowsError(try AppPerformanceOfflineExporter.buildPhysicalReleaseJSONL(
+            observations: monitor.nonPhysicalObservations(),
+            environment: debugPhysicalEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout
+        )) { error in
+            XCTAssertEqual(error as? PhysicalPerfExportError, .nonReleaseBuild(buildConfig: .debug))
+        }
+        XCTAssertThrowsError(try AppPerformanceOfflineExporter.buildPhysicalReleaseJSONL(
+            observations: monitor.nonPhysicalObservations(),
+            environment: syntheticEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout
+        )) { error in
+            XCTAssertEqual(error as? PhysicalPerfExportError, .syntheticSessionBlocked)
+        }
+        XCTAssertThrowsError(try AppPerformanceOfflineExporter.buildPhysicalReleaseJSONL(
+            observations: monitor.nonPhysicalObservations(),
+            environment: physicalReleaseEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout
+        )) { error in
+            XCTAssertEqual(error as? PhysicalPerfExportError, .contaminatedObservationDetected)
+        }
+
+        // Record genuine physical Release baseline & candidate observations and export offline JSONL.
+        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("nestra-perf-export-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+
+        let baseMonitor = AppPerformanceMonitor(runtimeEnvironment: physicalReleaseEnv)
+        let candMonitor = AppPerformanceMonitor(runtimeEnvironment: physicalReleaseEnv)
+        for idx in 1...4 {
+            baseMonitor.recordObservation(
+                PerformanceSample(
+                    totalMs: 490.0 + Double(idx),
+                    phasesMs: ["network": 20.0, "host": 180.0, "decode": 140.0, "render": 150.0],
+                    memoryMb: 230.0,
+                    hitchesMsPerMin: 44.0,
+                    energy: 14.0
+                ),
+                for: .appChat
+            )
+            candMonitor.recordObservation(
+                PerformanceSample(
+                    totalMs: 185.0 + Double(idx),
+                    phasesMs: ["network": 19.0, "host": 55.0, "decode": 50.0, "render": 61.0],
+                    memoryMb: 145.0,
+                    hitchesMsPerMin: 12.0,
+                    energy: 13.5
+                ),
+                for: .appChat
+            )
+        }
+
+        let baseArtifact = try AppPerformanceOfflineExporter.exportPhysicalReleaseJSONL(
+            observations: baseMonitor.physicalReleaseObservations(),
+            environment: physicalReleaseEnv,
+            variant: .baseline,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout,
+            networkProfile: "LAN",
+            directory: exportDir
+        )
+        let candArtifact = try AppPerformanceOfflineExporter.exportPhysicalReleaseJSONL(
+            observations: candMonitor.physicalReleaseObservations(),
+            environment: physicalReleaseEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            datasetSplit: .holdout,
+            networkProfile: "LAN",
+            directory: exportDir
+        )
+        XCTAssertTrue(baseArtifact.isPhysicalRelease)
+        XCTAssertTrue(baseArtifact.fileName.hasPrefix("nestra-physical-release-perf-baseline-"))
+        XCTAssertEqual(baseArtifact.observationCount, 4)
+        XCTAssertEqual(candArtifact.observationCount, 4)
+
+        // Diagnostic non-physical export stays strictly separated with simulator source and dev split.
+        let diagArtifact = try AppPerformanceOfflineExporter.exportNonPhysicalDiagnosticJSONL(
+            observations: monitor.nonPhysicalObservations(),
+            environment: simulatorEnv,
+            variant: .candidate,
+            order: .ab,
+            datasetId: "chat-10k-v1",
+            directory: exportDir
+        )
+        XCTAssertFalse(diagArtifact.isPhysicalRelease)
+        XCTAssertEqual(diagArtifact.source, .simulator)
+        XCTAssertTrue(diagArtifact.fileName.hasPrefix("nestra-nonphysical-diagnostic-simulator-"))
+
+        // Verify offline CLI compatibility directly against `skill/scripts/nestra_app_perf.py` when present in repo.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // NestraCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // NestraCore
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // NestraMobile
+            .deletingLastPathComponent() // apps
+            .deletingLastPathComponent() // repo root
+        let scriptURL = repoRoot.appendingPathComponent("skill/scripts/nestra_app_perf.py")
+        if FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"),
+           FileManager.default.fileExists(atPath: scriptURL.path) {
+            let combinedURL = exportDir.appendingPathComponent("combined_physical.jsonl")
+            try Data((baseArtifact.jsonlContent + candArtifact.jsonlContent).utf8).write(to: combinedURL, options: .atomic)
+
+            func runValidate(_ fileURL: URL) throws -> [String: Any] {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                proc.arguments = [scriptURL.path, "validate", "--input", fileURL.path]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                try proc.run()
+                proc.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                XCTAssertEqual(proc.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            }
+
+            let physVal = try runValidate(combinedURL)
+            XCTAssertEqual(physVal["ok"] as? Bool, true)
+            let physScenarios = try XCTUnwrap(physVal["scenarios"] as? [String: [String: Any]])
+            let physChat = try XCTUnwrap(physScenarios["app_chat"])
+            XCTAssertEqual(physChat["pairs"] as? Int, 4)
+            XCTAssertEqual(physChat["source"] as? String, "physical_device")
+            XCTAssertEqual(physChat["physical_status"] as? String, "pass")
+
+            let diagVal = try runValidate(diagArtifact.fileURL)
+            XCTAssertEqual(diagVal["ok"] as? Bool, true)
+            let diagScenarios = try XCTUnwrap(diagVal["scenarios"] as? [String: [String: Any]])
+            let diagChat = try XCTUnwrap(diagScenarios["app_chat"])
+            XCTAssertEqual(diagChat["unpaired"] as? Int, 3)
+            XCTAssertNotEqual(diagChat["physical_status"] as? String, "pass")
+
+            let diagBaseArtifact = try AppPerformanceOfflineExporter.exportNonPhysicalDiagnosticJSONL(
+                observations: monitor.nonPhysicalObservations(),
+                environment: simulatorEnv,
+                variant: .baseline,
+                order: .ab,
+                datasetId: "chat-10k-v1",
+                directory: exportDir
+            )
+            let combinedDiagURL = exportDir.appendingPathComponent("combined_diagnostic.jsonl")
+            try Data((diagBaseArtifact.jsonlContent + diagArtifact.jsonlContent).utf8)
+                .write(to: combinedDiagURL, options: .atomic)
+            let pairedDiagVal = try runValidate(combinedDiagURL)
+            XCTAssertEqual(pairedDiagVal["ok"] as? Bool, true)
+            let pairedDiagScenarios = try XCTUnwrap(pairedDiagVal["scenarios"] as? [String: [String: Any]])
+            let pairedDiagChat = try XCTUnwrap(pairedDiagScenarios["app_chat"])
+            XCTAssertEqual(pairedDiagChat["pairs"] as? Int, 3)
+            XCTAssertEqual(pairedDiagChat["source"] as? String, "simulator")
+            XCTAssertEqual(pairedDiagChat["physical_status"] as? String, "non_physical")
+        }
+    }
 }

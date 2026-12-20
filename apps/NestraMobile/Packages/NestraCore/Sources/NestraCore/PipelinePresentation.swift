@@ -429,4 +429,49 @@ public enum PipelinePresentation {
         }
         return nil
     }
+
+    // MARK: - v0.31 Queue, Policy Learning & Device Evidence
+
+    public static func queueIndependenceNotice(polish: Bool) -> String {
+        polish
+            ? "Zablokowane zadanie nie wstrzymuje niezależnych pozycji w zatwierdzonej kolejce."
+            : "Blocked items do not halt independent tasks in the approved queue."
+    }
+
+    public static func learningBadge(_ learning: PipelineLearningSummary, polish: Bool) -> String {
+        if learning.isProposalEligible {
+            return polish ? "Gotowe do propozycji polityki" : "Eligible for policy proposal"
+        }
+        return polish ? "Zbieranie dowodów" : "Gathering evidence"
+    }
+
+    public static func learningDetail(_ learning: PipelineLearningSummary, polish: Bool) -> String {
+        let minTasks = PipelineLearningSummary.minimumMatchedTasks
+        if learning.isProposalEligible {
+            return polish
+                ? "Zebrano \(learning.tasks) dopasowanych zadań PL/EN (próg \(minTasks)). Zmiana polityki wymaga osobnej zgody właściciela."
+                : "Collected \(learning.tasks) matched PL/EN tasks (threshold \(minTasks)). Policy changes still require explicit owner approval."
+        }
+        return polish
+            ? "\(learning.tasks) z \(minTasks) dopasowanych zadań PL/EN. Domyślna polityka pozostaje bez zmian."
+            : "\(learning.tasks) of \(minTasks) matched PL/EN tasks. Default policy remains unchanged."
+    }
+
+    public static func deviceEvidenceLabel(verified: Bool, polish: Bool) -> String {
+        if verified {
+            return polish ? "Potwierdzone na fizycznym iPhonie" : "Verified on physical iPhone"
+        }
+        return polish ? "Niezweryfikowane na fizycznym iPhonie" : "Not verified on physical iPhone"
+    }
+
+    public static func deviceEvidenceDetail(verified: Bool, polish: Bool) -> String {
+        if verified {
+            return polish
+                ? "Dowód pochodzi z rzeczywistego pomiaru Release na fizycznym urządzeniu."
+                : "Evidence comes from genuine Release measurements on a physical device."
+        }
+        return polish
+            ? "Pomiary z symulatora lub Maca nie zastępują dowodu z fizycznego iPhone’a (Release)."
+            : "Simulator or Mac sandbox runs never substitute for physical iPhone Release evidence."
+    }
 }

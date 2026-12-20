@@ -965,6 +965,33 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Show T3 read-only freshness and disconnected notice without cancelling agent",
                     showing: t3Disconnected)
 
+        // Verify v0.31 device evidence, bounded queue, and policy learning sections.
+        let deviceEvidence = app.descendants(matching: .any)["pipeline-device-evidence"]
+        ensureVisible(deviceEvidence)
+        let queueSection = app.descendants(matching: .any)["pipeline-queue-section"]
+        ensureVisible(queueSection)
+        let learningSection = app.descendants(matching: .any)["pipeline-learning-section"]
+        ensureVisible(learningSection)
+        try capture("queue_learning_device", "Mission", "Inspect v0.31 queue, learning, and device evidence",
+                    "Show bounded queue progress, 240/300 policy learning gate, and unverified device evidence",
+                    showing: learningSection)
+
+        // Open explicit offline Performance Export and verify simulator/synthetic separation.
+        let perfExportBtn = app.buttons["pipeline-open-perf-export-button"]
+        ensureVisible(perfExportBtn)
+        ready(perfExportBtn).tap()
+        let provenanceCard = app.descendants(matching: .any)["perf-export-provenance-card"]
+        XCTAssertTrue(provenanceCard.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.descendants(matching: .any)["perf-export-separation-notice"].exists)
+        let physicalExportBtn = app.buttons["perf-export-physical-button"]
+        ensureVisible(physicalExportBtn)
+        XCTAssertFalse(physicalExportBtn.isEnabled, "Physical Release export must be disabled on Simulator/Debug/synthetic runs")
+        XCTAssertTrue(app.descendants(matching: .any)["perf-export-physical-locked-note"].exists)
+        try capture("offline_perf_export", "Eksport pomiarów", "Open Offline Performance Export",
+                    "Show strict simulator/Debug separation and locked Physical Release JSONL export",
+                    showing: provenanceCard)
+        ready(app.navigationBars.buttons.firstMatch).tap()
+
         // Verify quick link jumps to Diff studio panel.
         let diffLink = app.buttons["pipeline-link-diff"]
         ensureVisible(diffLink)

@@ -41,6 +41,7 @@ private struct MissionDetail: View {
     @State private var pulse: LiveActivityUpdate?
     @State private var consulting = false
     @State private var resolvingDecision = false
+    @State private var exportingPerf = false
     @State private var expanded = false
     @ScaledMetric(relativeTo: .title2) private var headingLimit: CGFloat = 125
     @State private var connected = false
@@ -121,7 +122,8 @@ private struct MissionDetail: View {
                         onOpenCharts: climbSnapshot != nil ? { studio = .climb } : nil,
                         onOpenActivity: { studio = .activity },
                         onOpenDiff: { studio = .diff },
-                        onResolveDecision: matchingInboxItem != nil ? { resolvingDecision = true } : nil
+                        onResolveDecision: matchingInboxItem != nil ? { resolvingDecision = true } : nil,
+                        onOpenPerfExport: { exportingPerf = true }
                     )
                     if !pipeline.managed && pipeline.activity == nil && ["build", "optimize", "verified"].contains(pipeline.phase) {
                         DisclosureGroup(climbPolish ? "Wynik i koszt misji" : "Outcome and usage") { card }
@@ -218,6 +220,16 @@ private struct MissionDetail: View {
                             }
                         }
                 }
+            }
+        }
+        .sheet(isPresented: $exportingPerf) {
+            NavigationStack {
+                PerformanceExportView(polish: climbPolish)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(climbPolish ? "Zamknij" : "Done") { exportingPerf = false }
+                        }
+                    }
             }
         }
     }
