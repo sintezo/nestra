@@ -469,6 +469,22 @@ class _WorkspaceJourneyFixture:
             return result
 
         def chat(handler, path, tail):
+            if len(tail) == 2 and tail[1] == "turns" and handler.command == "POST":
+                ctx = handler._authorize_private(path)
+                if ctx is None:
+                    return
+                body = handler._read_json_body(ctx)
+                if body is None:
+                    return
+                with self.lock:
+                    expected = {"Review my changes": "challenge", "Review my changes?": None}
+                    text = body.get("message", "")
+                    valid = text in expected and body.get("intent") == expected[text]
+                    if not valid:
+                        print("Unexpected synthetic turn", repr(text), body.get("intent"), flush=True)
+                    self.record(("question" if text.endswith("?") else "challenge") if valid else "wrong_route",
+                                tail[0], body.get("client_turn_id"))
+                return handler._send_json(409, {"error": "simulated_failure"}, ctx=ctx)
             if len(tail) != 2 or tail[1] != "workspace":
                 return original_chat(handler, path, tail)
             ctx = handler._authorize_private(path)
@@ -560,12 +576,12 @@ class _WorkspaceJourneyFixture:
 def check_workspace(root: Path) -> None:
     events = json.loads((root / "workspace_events.json").read_text())
     actions = [row[0] for row in events]
-    if actions != ["plan", "decline", "plan", "replay", "review", "approve", "start", "link"]:
+    if actions != ["plan", "decline", "plan", "replay", "review", "approve", "start", "link", "challenge", "question"]:
         sys.exit(f"Unexpected workspace journey actions: {actions}")
     if (events[2][2] != events[3][2] or len({row[1] for row in events[:2]}) != 1
-            or len({row[1] for row in events[2:]}) != 1 or events[1][1] == events[2][1]):
+            or len({row[1] for row in events[2:8]}) != 1 or any(row[1] != events[0][1] for row in events[8:]) or events[1][1] == events[2][1]):
         sys.exit("Workspace retries or thread identity changed unexpectedly.")
-    if any(json.loads(line)[1].endswith("/turns") for line in (root / "requests").read_text().splitlines()):
+    if events[-1][2] == events[-2][2] or sum(json.loads(line)[1].endswith("/turns") for line in (root / "requests").read_text().splitlines()) != 2:
         sys.exit("Workspace goal also sent as an ordinary turn.")
 
 

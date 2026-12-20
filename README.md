@@ -2,7 +2,7 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
-## Project conversations in 0.41.0 (44)
+## Project conversations in 0.41.0 (iOS build 45, Mac build 44)
 
 Build and open the standalone Mac app from this checkout with Swift 6 and the macOS SDK.
 

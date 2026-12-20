@@ -171,6 +171,18 @@ final class NestraMobileJourneyTests: XCTestCase {
         _ = visible(missionLink)
         try capture("restored", "Conversation", "Search for the English thread and reopen it",
                     "Restore the unsent draft and its linked work", showing: missionLink)
+        // A failed AUTO review may be rewritten as a question before resubmission.
+        ready(app.buttons["Threads"]).tap()
+        ready(button(containing: "Zbuduj aplikację")).tap()
+        ready(refused)
+        ready(composer).tap()
+        composer.typeText("Review my changes")
+        ready(app.buttons["Send message"]).tap()
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes"), evaluatedWith: composer)], timeout: 10)
+        ready(composer).coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        composer.typeText("?")
+        ready(app.buttons["Send message"]).tap()
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes?"), evaluatedWith: composer)], timeout: 10)
     }
 
     func testOnboardingPairing() throws {

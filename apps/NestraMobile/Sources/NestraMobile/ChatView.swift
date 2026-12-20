@@ -419,6 +419,7 @@ private final class AgentThread {
         let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: content,
                                   createdAt: "", context: context)
         let sentMode = mode
+        let explicitIntent = intent
         let method = mode == .auto && supportsWorkspace ? ConversationMode.suggested(for: input) : mode
         let requestedIntent = action?.kind ?? intent ?? method.intent
         let turn = LiveTurn()
@@ -456,7 +457,7 @@ private final class AgentThread {
                 guard !Task.isCancelled else { return }
                 live = nil
                 messages.removeAll { $0.id == request.id }
-                if action == nil, text.isEmpty { text = original; mode = sentMode; intent = requestedIntent == sentMode.intent ? nil : requestedIntent }
+                if action == nil, text.isEmpty { text = original; mode = sentMode; intent = explicitIntent }
                 report(error)
             }
         }
