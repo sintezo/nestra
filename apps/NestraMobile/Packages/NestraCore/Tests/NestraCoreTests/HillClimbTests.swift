@@ -457,7 +457,7 @@ final class HillClimbTests: XCTestCase {
         XCTAssertEqual(HillClimbPresentation.availableActions(for: noGainSnap), [])
 
         // All 10 contract reasons localize cleanly in PL and EN without leaking raw snake_case.
-        let contractReasons = ["target", "plateau", "budget", "cancelled", "owner_finish", "blocked", "no_gain", "holdout", "review", "paused"]
+        let contractReasons = ["target", "plateau", "budget", "cancelled", "owner_finish", "blocked", "no_gain", "holdout", "review", "paused", "repair_limit", "repair_failed", "veto_unconfirmed", "review_probe", "review_suite_changed"]
         for reason in contractReasons {
             for polish in [false, true] {
                 let text = try XCTUnwrap(HillClimbPresentation.reasonLabel(reason, polish: polish))
@@ -1003,13 +1003,15 @@ final class HillClimbTests: XCTestCase {
     }
 
     func testReviewEvidencePresentationPLAndEN() throws {
-        XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true), "Dowodowe weto i naprawa")
+        XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true), "Weryfikacja weta i poprawka")
         XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: false), "Evidence-backed review & repair")
         let policyNotePL = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: true))
         let policyNoteEN = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: false))
-        XCTAssertTrue(policyNotePL.contains("bez gwarancji naprawy"))
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("shared_folders", polish: true), "udostępnione foldery")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("project_setup", polish: true), "zakładanie projektu")
+        XCTAssertTrue(policyNotePL.contains("wystarczy budżetu"))
         XCTAssertTrue(policyNotePL.contains("Niepotwierdzone weto"))
-        XCTAssertTrue(policyNoteEN.contains("no guarantee of repair"))
+        XCTAssertTrue(policyNoteEN.contains("budget remains"))
         XCTAssertTrue(policyNoteEN.contains("Unconfirmed vetoes still block"))
 
         XCTAssertEqual(HillClimbPresentation.reviewEvidenceTone("reproduced"), .verifiedIssue)

@@ -349,6 +349,16 @@ public enum HillClimbPresentation {
             return polish ? "Brak potwierdzonej poprawy" : "No confirmed improvement"
         case "holdout":
             return polish ? "Niezaliczona weryfikacja na zbiorze końcowym" : "Holdout verification failed"
+        case "repair_limit":
+            return polish ? "Zabrakło czasu lub prób na poprawkę" : "No time or trials left for a repair"
+        case "repair_failed":
+            return polish ? "Poprawka nie przeszła kontroli" : "The repair did not pass verification"
+        case "veto_unconfirmed":
+            return polish ? "Nie udało się potwierdzić weta. Oceń zmianę ręcznie" : "Unconfirmed veto. Manual review required"
+        case "review_probe":
+            return polish ? "Nie udało się sprawdzić regresji" : "Regression check unavailable"
+        case "review_suite_changed":
+            return polish ? "Zmieniono zestaw testów. Zatwierdź nowy plan" : "Checks changed. Approve a new plan"
         case "review":
             return polish ? "Zatrzymano po niezależnej recenzji" : "Stopped by independent review"
         case "improved":
@@ -1159,7 +1169,7 @@ public extension HillClimbPresentation {
         let key = policy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
         case "evidence_v1":
-            return polish ? "Dowodowe weto i naprawa" : "Evidence-backed review & repair"
+            return polish ? "Weryfikacja weta i poprawka" : "Evidence-backed review & repair"
         case "":
             return polish ? "Standardowa" : "Standard"
         default:
@@ -1171,8 +1181,8 @@ public extension HillClimbPresentation {
         guard let raw = policy?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw.lowercased() == "evidence_v1" {
             return polish
-                ? "Publiczne przypadki katalogu hosta · potwierdzone weto trafia do regresji obu autorów i daje autorowi 1 próbę naprawy w kolejnym slocie z ponowną recenzją przeciwnego modelu — w ramach tego samego limitu, bez gwarancji naprawy. Niepotwierdzone weto nadal blokuje zmianę, a kontrola hosta może ją odrzucić mimo zgody recenzenta."
-                : "Public host catalog cases only · reproduced objections become regression checks on both authors and can give the original author 1 repair attempt in the next signed slot with fresh opposite-model review — within the approved budget, with no guarantee of repair. Unconfirmed vetoes still block, and host guards can still reject after reviewer approval."
+                ? "Mac sprawdza obu autorów na tych samych publicznych przykładach. Jeśli odtworzy błąd i wystarczy budżetu, autor może raz poprawić zmianę. Drugi model oceni ją ponownie. Niepotwierdzone weto zatrzymuje misję."
+                : "The Mac checks both authors against the same public examples. If it reproduces a failure and budget remains, the author gets one repair with a fresh review by the other model. Unconfirmed vetoes still block the mission."
         }
         return nil
     }
@@ -1222,18 +1232,18 @@ public extension HillClimbPresentation {
         case "approved":
             if check.isApprovedThenGuardRejected {
                 return polish
-                    ? "\(reviewerName) zaakceptował · kontrola hosta odrzuciła"
+                    ? "Zgoda modelu \(reviewerName) · kontrola hosta odrzuciła zmianę"
                     : "\(reviewerName) approved · host guard rejected"
             }
-            return polish ? "\(reviewerName) zatwierdził" : "\(reviewerName) approved"
+            return polish ? "Zgoda modelu \(reviewerName)" : "\(reviewerName) approved"
         case "veto":
-            let base = polish ? "\(reviewerName) zgłosił weto" : "\(reviewerName) vetoed"
+            let base = polish ? "Weto modelu \(reviewerName)" : "\(reviewerName) vetoed"
             if let reason = vetoCodeLabel(check.vetoCode, polish: polish) {
                 return "\(base) · \(reason)"
             }
             return base
         case "unavailable":
-            return polish ? "Recenzent niedostępny" : "Reviewer unavailable"
+            return polish ? "Brak werdyktu" : "No verdict"
         default:
             return polish ? "Brak werdyktu" : "No verdict"
         }
@@ -1255,7 +1265,19 @@ public extension HillClimbPresentation {
         let key = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
         case "chat": return polish ? "czat" : "chat"
-        case "plan", "plan_draft", "draft": return polish ? "plan" : "plan"
+        case "shared_folders": return polish ? "udostępnione foldery" : "shared folders"
+        case "project_setup": return polish ? "zakładanie projektu" : "project setup"
+        case "list_projects": return polish ? "lista projektów" : "list projects"
+        case "list_ideas": return polish ? "lista pomysłów" : "list ideas"
+        case "save_idea": return polish ? "zapis pomysłu" : "save idea"
+        case "confirm_idea": return polish ? "potwierdzenie pomysłu" : "confirm idea"
+        case "plan_status": return polish ? "stan planu" : "plan status"
+        case "project_status": return polish ? "stan projektu" : "project status"
+        case "negotiate_and_plan": return polish ? "negocjacje i plan" : "negotiate and plan"
+        case "resume_negotiate": return polish ? "wznowienie negocjacji" : "resume negotiation"
+        case "negotiation_status": return polish ? "stan negocjacji" : "negotiation status"
+        case "decline": return polish ? "odmowa" : "decline"
+        case "plan", "plan_draft", "draft_plan", "draft": return polish ? "plan" : "plan"
         case "hill_climb", "hill_climb_draft", "climb": return polish ? "optymalizacja" : "optimization"
         case "action", "run", "mission", "execute", "launch": return polish ? "akcja" : "action"
         case "approve", "approval": return polish ? "zatwierdzenie" : "approval"
@@ -1286,19 +1308,19 @@ public extension HillClimbPresentation {
         }
         if check.normalizedVerdict == "veto" && check.isReproduced {
             return polish
-                ? "Host odtworzył kontrprzykład z publicznego katalogu. Przypadek zostaje w regresji dla obu autorów; autor może dostać 1 próbę naprawy w kolejnym slocie w ramach limitu."
-                : "Host reproduced this counterexample from the public catalog. It stays in regression checks for both authors; the original author may get 1 repair slot within the approved budget."
+                ? "Mac odtworzył błąd. Ten test obowiązuje obu autorów."
+                : "The Mac reproduced this failure. Both authors must pass this check."
         }
         if check.isUnconfirmedVeto {
             return polish
-                ? "Host nie potwierdził błędu na publicznych przykładach — zastrzeżenie nadal blokuje zmianę, bez dodania do regresji i bez dodatkowej próby naprawy."
+                ? "Mac nie potwierdził weta na publicznych przykładach. Weto nadal blokuje zmianę do ręcznej oceny."
                 : "Host could not confirm a failure on public cases — the objection still blocks this candidate, without adding a regression case or granting a repair slot."
         }
         if check.isRepairAttempt {
             let target = check.repairOf ?? 0
             if check.isKept {
                 return polish
-                    ? "Próba naprawy dla #\(target) przeszła pełną ponowną kontrolę regresji i świeżą recenzję modelu \(reviewerName)."
+                    ? "Poprawka do #\(target) przeszła testy regresji i ponowną recenzję modelu \(reviewerName)."
                     : "Corrective attempt for #\(target) passed full regression rechecks and fresh review by \(reviewerName)."
             }
             if check.isPending {
@@ -1307,13 +1329,13 @@ public extension HillClimbPresentation {
                     : "Corrective attempt for #\(target) is waiting for recheck and review outcome."
             }
             return polish
-                ? "Próba naprawy dla #\(target) nie została przyjęta — naprawa działa w ramach limitu prób bez gwarancji powodzenia."
+                ? "Poprawka do #\(target) została odrzucona."
                 : "Corrective attempt for #\(target) was not accepted — repairs run within the approved budget with no guarantee of success."
         }
         if check.normalizedEvidence == "passed" && check.isKept {
             return polish
-                ? "Pełna kontrola regresji oraz niezależna recenzja modelu \(reviewerName) zakończone pomyślnie."
-                : "Full regression checks and independent review by \(reviewerName) passed."
+                ? "Zmiana przeszła testy regresji i recenzję modelu \(reviewerName)."
+                : "The change passed regression checks and review by \(reviewerName)."
         }
         if check.normalizedVerdict == "unavailable" || check.normalizedEvidence == "unavailable" {
             return polish
@@ -1340,8 +1362,8 @@ public extension HillClimbPresentation {
 
     static func reviewEvidenceFootnote(polish: Bool) -> String {
         polish
-            ? "Tylko publiczne przypadki z katalogu hosta. Naprawy mieszczą się w zatwierdzonym limicie prób bez gwarancji naprawy; końcowa recenzja poniżej dotyczy skumulowanej wersji."
-            : "Public host catalog cases only. Repairs stay within the approved trial budget with no repair guarantee; cumulative head review is shown separately below."
+            ? "Każda poprawka zużywa jedną z zatwierdzonych prób. Osobno pokazujemy ocenę całej przyjętej zmiany."
+            : "Each repair uses one approved trial. The review of the full accepted change is shown separately."
     }
 }
 

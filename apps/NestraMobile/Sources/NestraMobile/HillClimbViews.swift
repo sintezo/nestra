@@ -1550,6 +1550,7 @@ struct HillClimbDetailView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(badgeColor.opacity(0.12), in: Capsule())
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("climb-trial-review-evidence-badge")
             }
 

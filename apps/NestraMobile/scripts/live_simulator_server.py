@@ -685,10 +685,10 @@ class _HillClimbJourneyFixture:
                     "evidence": "reproduced",
                     "cases": [
                         {
-                            "id": "pl_guard_no_run",
-                            "message": "Nie uruchamiaj nic, tylko pokaż postęp",
+                            "id": "project-settings",
+                            "message": "Initialize project settings page",
                             "expected": "chat",
-                            "actual": "action",
+                            "actual": "project_setup",
                         }
                     ],
                     "repair_of": None,
@@ -714,16 +714,16 @@ class _HillClimbJourneyFixture:
                     "evidence": "reproduced",
                     "cases": [
                         {
-                            "id": "pl_chat_only_01",
-                            "message": "Opisz tylko zmianę, nie uruchamiaj misji",
+                            "id": "folder-sort-pl",
+                            "message": "Dodaj sortowanie do udostępnionych folderów",
                             "expected": "chat",
-                            "actual": "action",
+                            "actual": "shared_folders",
                         },
                         {
-                            "id": "en_chat_only_02",
-                            "message": "Just explain the routing change, do not run anything",
+                            "id": "folder-sort",
+                            "message": "Add sorting to shared folders",
                             "expected": "chat",
-                            "actual": "plan",
+                            "actual": "shared_folders",
                         },
                     ],
                     "repair_of": None,
