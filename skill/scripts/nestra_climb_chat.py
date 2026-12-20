@@ -325,6 +325,7 @@ def parse_climb_draft_request(text: str, *, intent: str | None = None) -> dict[s
         "profile": params["profile"],
         "max_trials": params["max_trials"] if params["max_trials"] is not None else _DEFAULT_MAX_TRIALS,
         "context_policy": params["context_policy"] or "balanced",
+        **({"strategic": True} if re.search(r"\b(?:strategic mode|tryb(?:ie)? strategiczn(?:y|ym)|--strategic)\b", raw, re.I) else {}),
         "is_refinement": False,
     }
 
@@ -366,6 +367,7 @@ def parse_climb_refinement(text: str, prev_draft: dict[str, Any] | None) -> dict
         "profile": params["profile"] if params["profile"] is not None else prev_climb.get("profile"),
         "max_trials": params["max_trials"] if params["max_trials"] is not None else int(prev_trials),
         "context_policy": params["context_policy"] or prev_climb.get("context_policy", "balanced"),
+        **({"strategic": True} if prev_climb.get("study_seconds") else {}),
         "is_refinement": True,
     }
 
@@ -686,6 +688,10 @@ def format_climb_draft_reply(
                 else "This plan requires Mac review before launching from mobile."
             ),
         ]
+    if climb.get("study_seconds"):
+        cap = climb["study_seconds"]
+        lines.insert(-1, f"Strategia · Astra i Neon niezależnie porównają metody. Dwa wywołania do {cap} s każde w budżecie misji."
+                     if polish else f"Strategy · Astra and Neon compare methods independently. Two calls up to {cap}s each within budget.")
     if climb.get("review_policy"):
         lines.insert(-1, "Mac odtwarza błędy. Poprawka tego samego autora zużywa kolejną z zatwierdzonych prób."
                      if polish else "The Mac replays regressions. A repair by the same author uses the next approved trial.")
@@ -784,6 +790,10 @@ def format_climb_status_reply(
         after_txt = _fmt_num(hit.get("after"), unit)
         gain_txt = _fmt_num(hit.get("gain"), gain_unit)
         hyp = str(hit.get("hypothesis") or "").strip()
+        for item in snapshot.get("strategy", {}).get("experiments", []):
+            if item["trial"] == trial:
+                from nestra_strategy import caption
+                hyp = caption(item, polish)
         reviewer = str(hit.get("reviewer") or "").strip()
         files_n = hit.get("changed_files")
         dur_txt = _fmt_duration(hit.get("elapsed_s"), polish=polish)
@@ -878,6 +888,9 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    if snapshot.get("strategy"):
+        import nestra_strategy
+        lines.extend(nestra_strategy.lines(snapshot, polish))
     if experiments:
         lines.append(summary(experiments[-1], polish))
     if snapshot.get("next_study"):

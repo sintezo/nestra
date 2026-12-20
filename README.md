@@ -10,7 +10,9 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
-## Command preservation in 0.36.0 (39)
+## Strategic exploration and command preservation in 0.36.0 (39)
+
+[Compare approaches before editing](docs/hill-climbing.md#strategic-exploration-in-036) with `nestra climb-plan --strategic` or ask “Optimize routing to 98% in strategic mode”. Two independent planning calls share the mission budget. The host compares potential gains and costs, measures how often attempts change the same decisions and switches to an untried method.
 
 [Check a past routing change](docs/hill-climbing.md#command-preservation-in-036) with `nestra climb-replay --state-dir "$STATE" --trial 1 --current-suite`. The Mac can now show when a command like “Show projekty” stopped listing projects, started a different action, or when ordinary text triggered a command. New plans use 182 public examples. Earlier approvals keep their signed checks.
 

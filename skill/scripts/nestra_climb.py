@@ -20,6 +20,7 @@ import nestra_run as nr
 import nestra_secrets as ns
 import nestra_review as checks
 import nestra_search as search
+import nestra_strategy as strategy
 
 PROFILE = ("profile", "metric", "unit", "direction", "guards", "sampling",
            "immutable_paths", "allowed_scope", "evaluator_sha256")
@@ -67,7 +68,7 @@ def _load_profile(repo, name):
     return ev.profile(repo, name)
 
 
-def _prior_misses(states, spec):
+def _prior_misses(states, spec, families=None):
     """Import only development aggregates explicitly selected at drafting time."""
     from collections import Counter
     counts, seen = Counter(), set()
@@ -85,6 +86,10 @@ def _prior_misses(states, spec):
         entries, torn = nr._read_journal(state / "journal.jsonl")
         view = _fold(approval, entries)[0]
         _require(not torn and view["status"] in END and view["reason"] != "paused", "unfinished_prior_run")
+        if families is not None:
+            for x in view.get("strategy", {}).get("experiments", []):
+                if x["result"] in ("no_effect", "repeated_effect", "rejected"):
+                    families[x["family"]] = families.get(x["family"], 0) + 1
         for _, strategy, signal in search.observations(view, HYPOTHESES):
             if signal:
                 counts[strategy, signal] += 1
@@ -93,7 +98,7 @@ def _prior_misses(states, spec):
 
 def make_plan(repo: Path, project_id: str, project_uid: str, node_id: str, goal: str, *,
               wall_s=1800, target=None, profile=None, max_trials=8, authors=AUTHORS, context_policy="balanced",
-              learn_from=(), research_web=False):
+              learn_from=(), research_web=False, strategic=False):
     source = _load_profile(repo, profile)
     spec = {key: source[key] for key in PROFILE}
     spec.update(context_policy=context_policy, project_id=project_id, project_uid=project_uid, node_id=node_id,
@@ -103,9 +108,14 @@ def make_plan(repo: Path, project_id: str, project_uid: str, node_id: str, goal:
                 noise_floor=source.get("noise_floor", 0), pairs=5)
     if checks.supported(source):
         spec.update(review_policy=checks.POLICY, review_suite_sha256=checks.suite_digest())
-    spec["search_policy"] = search.POLICY
+    spec["search_policy"] = strategy.POLICY if strategic else search.POLICY
+    if strategic:
+        spec["study_seconds"] = min(120, max(1, (wall_s - spec["reserve_s"]) // 6))
     if learn_from:
-        spec["prior_misses"] = _prior_misses(learn_from, spec)
+        families = {}
+        spec["prior_misses"] = _prior_misses(learn_from, spec, families if strategic else None)
+        if families:
+            spec["prior_families"] = families
     if research_web:
         spec["research_refs"] = search.bibliography(spec)
     spec["objective_sha256"] = _spec_hash(spec)
@@ -127,10 +137,10 @@ def validate(plan):
     """No executable commands in the metric contract. Profile IDs are resolved locally again at launch."""
     spec = plan.get("climb")
     _require(plan.get("plan_kind") == "hill_climb" and plan.get("schema_version") == "0.7")
-    _require(isinstance(spec, dict) and set(spec) - {"research_refs", "search_policy", "prior_misses", "context_policy", "review_policy", "review_suite_sha256"} == set(PROFILE + PUBLIC + (
+    _require(isinstance(spec, dict) and set(spec) - {"study_seconds", "prior_families", "research_refs", "search_policy", "prior_misses", "context_policy", "review_policy", "review_suite_sha256"} == set(PROFILE + PUBLIC + (
         "project_id", "project_uid", "node_id", "base_sha", "noise_floor", "pairs")))
     _require(spec.get("context_policy", "balanced") in ("compact", "balanced", "full"))
-    _require("search_policy" not in spec or spec["search_policy"] == search.POLICY)
+    _require("search_policy" not in spec or spec["search_policy"] in (search.POLICY, strategy.POLICY))
     if "research_refs" in spec:
         refs = spec["research_refs"]
         _require("search_policy" in spec and isinstance(refs, dict) and refs and all(
@@ -162,6 +172,15 @@ def validate(plan):
     for k, low, high in (("max_trials", 1, 100), ("patience", 1, 20), ("pairs", 5, 5),
                          ("wall_s", 30, 86400), ("reserve_s", 1, spec["wall_s"]-1)):
         _require(type(spec[k]) is int and low <= spec[k] <= high)
+    if spec.get("search_policy") == strategy.POLICY:
+        _require(type(spec.get("study_seconds")) is int and
+                 1 <= spec["study_seconds"] <= min(120, (spec["wall_s"] - spec["reserve_s"]) // 6))
+    else:
+        _require("study_seconds" not in spec)
+    if "prior_families" in spec:
+        _require(spec.get("search_policy") == strategy.POLICY and isinstance(spec["prior_families"], dict)
+                 and all(f in strategy.METHODS and type(n) is int and 1 <= n <= 1600
+                         for f, n in spec["prior_families"].items()))
     _require(spec["authors"] in (["astra"], ["neon"], list(AUTHORS), list(reversed(AUTHORS))))
     for k in ("allowed_scope", "immutable_paths"):
         _require(isinstance(spec[k], list) and all(_path(p) for p in spec[k]))
@@ -452,9 +471,12 @@ def _fold(approval, entries):
     if spec.get("search_policy"):
         view["objective"]["search_policy"] = spec["search_policy"]
         view["experiments"] = list(search.project(entries, trials, HYPOTHESES))
+        if spec["search_policy"] == strategy.POLICY:
+            view["objective"]["study_seconds"] = spec["study_seconds"]
+            view["strategy"] = strategy.project(entries, trials)
         if spec.get("research_refs"):
             view["objective"]["research_refs"] = spec["research_refs"]
-        if status in END and reason not in ("paused", "cancelled") and not view["verified"]:
+        if spec["search_policy"] == search.POLICY and status in END and reason not in ("paused", "cancelled") and not view["verified"]:
             lesson = search.retrospective(view, spec, HYPOTHESES)
             if lesson:
                 view["next_study"] = lesson
@@ -676,12 +698,13 @@ def preflight(repo, plan):
     files = _sources(repo, spec["base_sha"], spec)
     sources = {path: guard.scrub_text(text) for path, text in files.items()}
     priority = ()
-    if spec.get("prior_misses"):
+    if spec.get("prior_misses") and spec["search_policy"] != strategy.POLICY:
         item = search.decide(dict(trials=[], best=spec["target"]), spec, HYPOTHESES, 1, None)
         priority = _investigate(files, plan, {}, item)
     payload, mode, _ = _author_payload(sources, guard.scrub_text(plan["goal"]), spec, 1, research=priority)
     return dict(**({"review_policy": spec["review_policy"], "public_cases": len(checks.catalog(spec["review_policy"]))}
                    if spec.get("review_policy") else {}),
+                **({"study_calls": 2, "study_seconds": spec["study_seconds"]} if spec.get("study_seconds") else {}),
                 transport=mode, context_bytes=len(payload.encode()), files=len(files),
                 base_sha=spec["base_sha"], evaluator_sha256=spec["evaluator_sha256"])
 
@@ -703,7 +726,9 @@ def _proposal_prompt(plan, best, trials, misses, custom, repair):
               + json.dumps(dict(goal=plan["goal"], best=best, metric=s["metric"],
                                 direction=s["direction"], target=s["target"], recent=context,
                                 **({"guards": s["guards"]} if focused else {}))))
-    if focused:
+    if s.get("search_policy") == strategy.POLICY and not repair:
+        prompt = prompt.replace('"strategy":"matching"', '"strategy":"other"', 1)
+    if focused and (repair or s.get("search_policy") != strategy.POLICY):
         prompt += checks.proposal_guidance(bool(repair), s["review_policy"])
     return prompt
 
@@ -750,6 +775,8 @@ def _investigate(files, plan, changed, experiment):
 
 def _author_payload(sources, goal, spec, trial, *, research=()):
     policy = spec.get("context_policy", "balanced")
+    if spec.get("search_policy") == strategy.POLICY:
+        return _proposal_payload(sources, goal, policy, priority=research or strategy.context(sources, goal), ordered=True)
     if research:
         if spec.get("review_policy") == checks.POLICY and policy != "full":
             # Use coordinates only. Always extract the actual text from scrubbed sources.
@@ -986,6 +1013,8 @@ class _Run:
         self.entries = []
         self.end = float("inf")
         self.app_samples = {}
+        self.traces = {}
+        self.strategic = self.spec.get("search_policy") == strategy.POLICY
 
     def refresh(self):
         self.entries = nr._read_journal(self.state / "journal.jsonl")[0]
@@ -1029,14 +1058,16 @@ class _Run:
         self.refresh()
 
     def invoke(self, author, sha, prompt, *, review=False, files=None, measurement=None, review_base=None,
-               edit_base=None, parent_files=None, rejected_sha=None, research=()):
+               edit_base=None, parent_files=None, rejected_sha=None, research=(), study=False):
         self.refresh()
         cap = min(self.check(), self.plan["limits"]["session_s"])
+        if study:
+            cap = min(cap, self.spec["study_seconds"])
         trial = self.active["attempt"] if self.active else 0
         override = self.critic if review else self.worker
         env = ns.build_minimal_subprocess_env(overrides={
             "NESTRA_CLIMB_AUTHOR": author, "NESTRA_CLIMB_TRIAL": str(trial),
-            "NESTRA_CLIMB_STAGE": "final" if self.final else ("review" if review else "propose")})
+            "NESTRA_CLIMB_STAGE": "study" if study else "final" if self.final else ("review" if review else "propose")})
         # Scope visible to the models is independent of the checkout used for measurement.
         with tempfile.TemporaryDirectory(prefix="nestra-proposal-") as root:
             cwd = Path(root).resolve()
@@ -1047,10 +1078,13 @@ class _Run:
             if edit_base and not rejected_sha and self.spec.get("context_policy") == "full":
                 visible = _sources(self.repo, edit_base, self.spec)
             sources = {name: guard.scrub_text(content)
-                       for name, content in (visible or _sources(self.repo, sha, self.spec)).items()}
+                       for name, content in ({} if study else visible or _sources(self.repo, sha, self.spec)).items()}
             inline = False
             transport = "workspace"
-            if override is None and not review:
+            if study:
+                # A blank workspace for each opening. No source, file paths or peer answer.
+                inline = True
+            elif override is None and not review:
                 if edit_base and not rejected_sha and self.spec.get("context_policy") != "full":
                     # The diff in the prompt already supplies the exact changed lines.
                     payload, transport, title = "", "excerpts", "Use the rejected diff above. Edit only its added lines."
@@ -1091,7 +1125,7 @@ class _Run:
         answer = nr._partner_answer(result, author.upper(), override is not None)
         if not review and answer.startswith(("```json\n", "```\n")) and answer.endswith("\n```"):
             answer = answer.split("\n", 1)[1][:-4]
-        failure = veto_code = witness = None
+        failure = veto_code = witness = ideas = None
         if result.interrupted:
             failure = "interrupted"
         elif result.rc == 75:
@@ -1104,6 +1138,10 @@ class _Run:
             failure = "confirmation_denied"
         elif result.rc != 0 or result.launch_error:
             failure = "provider_error"
+        elif study:
+            ideas = strategy.parse(answer)
+            if not ideas:
+                failure = "invalid_study"
         elif review:
             parsed = checks.parse_veto(answer, self.spec.get("review_policy", checks.LEGACY))
             if parsed and parsed[0] in _VETO_CODES and (not parsed[1] or self.spec.get("review_policy")):
@@ -1125,6 +1163,7 @@ class _Run:
         guard_rejected = review and not self.final and not failure and self.failed_probe(trial, sha)
         self.log("CLIMB_CALL", attempt=trial, author=author, stage=env["NESTRA_CLIMB_STAGE"],
                  bridge=_bridge_proof(author, prefix, env), workspace_id=workspace_id,
+                 **({"ideas": ideas} if ideas else {}),
                  source_sha=sha, review_base=review_base, veto_code=veto_code,
                  **({"edit_base_sha": edit_base} if edit_base else {}),
                  **({"rejected_sha": rejected_sha} if rejected_sha else {}),
@@ -1138,7 +1177,7 @@ class _Run:
         if failure:
             self.enforce_call_stop(failure, review)
             self.check_control(closing_rejection=failure == "review_veto")
-            if failure != "review_veto":
+            if failure != "review_veto" and not study:
                 raise _Halt("review" if review else "provider")
         elif guard_rejected:
             self.check_control(closing_rejection=True)
@@ -1256,14 +1295,88 @@ class _Run:
             return last
         return None
 
-    def trial(self, n, repair=None):
+    def trace(self, sha, score):
+        if sha not in self.traces:
+            with nr._clean_commit_checkout(self.repo, sha) as tree:
+                self.refresh()
+                self.traces[sha] = strategy.routing_trace(tree, min(60, self.check()), score)
+                self.refresh()
+                self.check()
+        return self.traces[sha]
+
+    def study(self):
+        """Reserve each blind opening before dispatch, including across restart."""
+        calls = [e for e in self.entries if e["event"] == "CLIMB_CALL" and e["stage"] == "study"]
+        if len(calls) == 2:
+            return
+        packet = strategy.brief(self.plan, self.view["best"], self.view["strategy"]["diagnosis"],
+                                _sources(self.repo, self.sha, self.spec))
+        for author in AUTHORS:
+            if any(e["author"] == author for e in calls):
+                continue
+            if any(e["event"] == "CLIMB_STUDY" and e["author"] == author for e in self.entries):
+                # No receipt means the provider may already have charged for this call.
+                raise _Halt("study_interrupted")
+            self.check()
+            self.log("CLIMB_STUDY", author=author, parent=self.sha)
+            self.invoke(author, self.sha, packet, study=True)
+        if not any(e.get("ideas") for e in self.entries if e["event"] == "CLIMB_CALL"):
+            raise _Halt("study_unavailable")
+
+    def choose_strategy(self):
+        self.study()
+        ideas = [dict(idea, author=e["author"]) for e in self.entries
+                 if e["event"] == "CLIMB_CALL" and e["stage"] == "study"
+                 for idea in e.get("ideas", [])]
+        if not ideas:
+            raise _Halt("study_unavailable")
+        tried = [e["choice"] for e in self.entries if e["event"] == "START" and e.get("choice")]
+        current = self.view["strategy"]["diagnosis"]
+        if self.spec.get("review_policy"):
+            current = strategy.diagnosis(self.trace(self.sha, self.view["best"]))
+        experiments = self.view["strategy"]["experiments"]
+        ranked = strategy.select(self.spec, self.view["best"], current, ideas, tried, experiments)
+        if not ranked:
+            return None
+        if ranked[0]["needs"] != "local":
+            self.log("CLIMB_HANDOFF", requests=[strategy.public(x) for x in ranked])
+            return None
+        winner = ranked[0]
+        if experiments and experiments[-1]["result"] in ("no_effect", "repeated_effect") and not winner["stale"]:
+            reason = "changed_component"
+        elif experiments:
+            reason = "untried_method"
+        else:
+            reason = "potential_per_cost"
+        return dict(winner, reason=reason)
+
+    def behavioral_evidence(self, sha, score):
+        if not self.active.get("choice") or score is None:
+            return {}
+        result = strategy.structural(self.repo, self.sha, sha)
+        if not self.spec.get("review_policy"):
+            return result
+        before = self.trace(self.sha, self.view["best"])
+        after = self.trace(sha, score)
+        result.update(strategy.evidence(before, after, None))
+        for previous in reversed(self.entries):
+            if (previous["event"] != "CLIMB_TRIAL" or previous["parent"] != self.sha
+                    or "changed" not in previous.get("behavior", {})):
+                continue
+            prior = self.trace(previous["candidate_sha"], previous["result"]["score"])
+            comparison = strategy.evidence(before, after, prior)
+            if comparison.get("overlap_pct", -1) > result.get("overlap_pct", -1):
+                result.update(comparison, compared_trial=previous["attempt"])
+        return result
+
+    def trial(self, n, repair=None, choice=None):
         s = self.spec
         author = s["authors"][(n-1) % len(s["authors"])]
         parent = self.sha
         if repair:
             author = repair["author"]
         files = _sources(self.repo, parent, s)
-        experiment = search.decide(self.view, s, HYPOTHESES, n, repair) if s.get("search_policy") else None
+        experiment = search.decide(self.view, s, HYPOTHESES, n, repair) if s.get("search_policy") and not self.strategic else None
         priority = ()
         if experiment:
             changed = {}
@@ -1277,12 +1390,16 @@ class _Run:
             self.refresh()
             self.check()
         self.log("START", attempt=n, author=author, parent=parent,
+                 **({"choice": choice} if choice else {}),
                  **({"experiment": experiment} if experiment else {}),
                  **({"repair_of": repair["trial"]} if repair else {}))
         focused = self.worker is None and s.get("review_policy") in checks.FOCUSED_POLICIES
         rebuild = bool(repair and focused and checks.rebuild_from_parent(repair, s["review_policy"]))
         prompt = _proposal_prompt(self.plan, self.view["best"], self.view["trials"], self.misses,
                                   self.worker is not None, bool(repair) and not rebuild)
+        if choice:
+            priority = strategy.context(files, self.plan["goal"], choice)
+            prompt += strategy.experiment_prompt(choice, self.view["strategy"]["experiments"], s)
         if experiment:
             prompt += search.prompt(experiment)
         repair_files = edit_base = rejected_sha = None
@@ -1324,7 +1441,7 @@ class _Run:
                 and label not in (HYPOTHESES[experiment["direction"]], HYPOTHESES[experiment["alternative"]])
                 and any(label == HYPOTHESES[key] for key in experiment["avoid"])):
             return self.record("noise", None, "Repeated strategy", sha, count)
-        if not repair and self.misses and self.misses >= s["patience"]-1 and any(
+        if not self.strategic and not repair and self.misses and self.misses >= s["patience"]-1 and any(
                 t["hypothesis"] == label for t in previous[-self.misses:]):
             return self.record("noise", None, "Repeated strategy", sha, count)
         for retry in range(2):
@@ -1336,6 +1453,9 @@ class _Run:
                     self.record("infra", None, label, sha, count)
                     raise _Halt("blocked")
                 self.log("CLIMB_REMEASURE", attempt=n)
+        if choice and outcome != "guard":
+            behavior = self.behavioral_evidence(sha, score)
+            self.log("CLIMB_DIAGNOSIS", attempt=n, candidate_sha=sha, behavior=behavior)
         reviewer = None
         screened = self.spec.get("review_policy")
         failures = {}
@@ -1374,7 +1494,10 @@ class _Run:
                    hypothesis=label, changed_files=count, reviewer=reviewer,
                    spread=max(samples)-min(samples) if samples else None)
         row.update(self.app_fields(sha, score))
+        measurement = _last(self.entries, "CLIMB_DIAGNOSIS")
+        behavior = measurement.get("behavior") if measurement.get("candidate_sha") == sha else None
         self.log("CLIMB_TRIAL", result=row, candidate_sha=sha, parent=self.sha,
+                 **({"behavior": behavior} if behavior else {}),
                  samples=samples, controls=controls, attempt=row["trial"])
         _sync(self.approval, self.entries, self.sha)
 
@@ -1432,6 +1555,8 @@ class _Run:
         if self.pending_repair():
             raise _Halt("repair_limit")
         if self.sha == origin:
+            if reason == "capability_required":
+                return self.end_run("BLOCKED", reason)
             if self.view["trials"] and self.view["trials"][-1]["outcome"] == "infra":
                 return self.end_run("BLOCKED", "provider")
             if self.view["baseline"] is None:
@@ -1493,7 +1618,11 @@ class _Run:
             if paired:
                 samples.pop(0)
             baseline = statistics.median(samples)
-            self.log("CLIMB_BASELINE", score=baseline, samples=samples, **self.app_fields(self.sha, baseline))
+            diagnostic = {}
+            if self.strategic and self.spec.get("review_policy"):
+                diagnostic = strategy.diagnosis(self.trace(self.sha, baseline))
+            self.log("CLIMB_BASELINE", score=baseline, samples=samples,
+                     **({"diagnosis": diagnostic} if diagnostic else {}), **self.app_fields(self.sha, baseline))
         while True:
             self.refresh()
             self.check()
@@ -1511,7 +1640,13 @@ class _Run:
                 return "provider" if outage else "budget"
             _sync(self.approval, self.entries, self.sha)
             try:
-                self.trial(n, repair)
+                if self.strategic and not repair:
+                    choice = self.choose_strategy()
+                    if not choice:
+                        return "capability_required" if self.view["strategy"]["requests"] else "strategies_exhausted"
+                    self.trial(n, choice=choice)
+                else:
+                    self.trial(n, repair)
             except _Halt as stop:
                 if str(stop) != "provider":
                     raise
@@ -1715,6 +1850,8 @@ def repair_failure(view):
 
 
 def call_lines(view):
+    if view.get("strategy"):
+        yield from strategy.lines(view)
     for item in view.get("experiments", []):
         yield search.summary(item)
         alt = item["direction"] if item.get("strategy") == item["alternative"] else item["alternative"]

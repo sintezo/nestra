@@ -2557,6 +2557,7 @@ class ChatAndDraftStore:
                             profile=req_spec.get("profile"),
                             max_trials=int(req_spec.get("max_trials") or 8),
                             context_policy=req_spec.get("context_policy", "balanced"),
+                            strategic=bool(req_spec.get("strategic")),
                             author=author,
                             redactor=guard,
                             persist=False,
@@ -3483,6 +3484,7 @@ class ChatAndDraftStore:
         profile: str | None = None,
         max_trials: int = 8,
         context_policy: str = "balanced",
+        strategic: bool = False,
         author: str = "owner",
         redactor: ns.RedactionGuard | None = None,
         persist: bool = True,
@@ -3509,6 +3511,7 @@ class ChatAndDraftStore:
             profile=profile,
             max_trials=int(max_trials),
             context_policy=context_policy,
+            **({"strategic": True} if strategic else {}),
         )
         if not isinstance(plan, dict) or plan.get("plan_kind") != "hill_climb" or not isinstance(plan.get("climb"), dict):
             raise ValueError("invalid_climb_plan")

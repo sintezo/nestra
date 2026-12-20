@@ -4528,6 +4528,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     climb.add_argument("--goal", required=True)
     climb.add_argument("--profile")
     climb.add_argument("--target", type=float)
+    climb.add_argument("--strategic", action="store_true",
+                       help="Two blind Astra/Neon strategy calls within the wall budget before editing.")
     climb.add_argument("--research-web", action="store_true",
                        help="Look up literature via one generic Crossref query at draft time and freeze references.")
     climb.add_argument("--learn-from", type=Path, action="append", default=[],
@@ -4597,10 +4599,12 @@ def main(argv: list[str] | None = None) -> int:
                                 profile=args.profile, target=args.target, wall_s=args.wall_s,
                                 max_trials=args.max_trials, authors=args.authors.split(","),
                                 context_policy=args.context_policy, learn_from=args.learn_from,
-                                research_web=args.research_web)
+                                research_web=args.research_web, strategic=args.strategic)
             if os.path.lexists(args.out):
                 raise ValueError("Choose a new --out path")
             _atomic_write_json(args.out, plan)
+            if args.strategic:
+                print(f"Includes two blind Astra/Neon calls, up to {plan['climb']['study_seconds']}s each within budget.")
             print(f"Draft created at {args.out}. Review it before approval.")
             return EXIT_OK
 

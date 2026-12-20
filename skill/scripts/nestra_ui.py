@@ -1285,7 +1285,9 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "pipeline": pipeline.snapshot(st_dir),
         "journal_truncated_tail": truncated_tail,
         "live_activity": read_live_worker_activity(st_dir) if is_running else [],
-        "journal": entries[-120:],
+        "journal": [{k: v for k, v in entry.items() if k not in ("ideas", "choice")}
+                    if entry.get("stage") == "study" or entry.get("choice") else entry
+                    for entry in entries[-120:]],
         "journal_entries": len(entries),
         "evidence": {
             "images": images,
@@ -2074,6 +2076,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .climb-confirm { background:#38271F; border-color:#975F46; color:#FFDBB8 }
   }
   .climb-table-wrap { overflow-x:auto; margin-top:14px; border-top:1px solid var(--line); font-size:13px }
+  .climb-study { margin-block:12px; padding:0 12px; border:1px solid var(--line); border-radius:12px }
+  .climb-study summary { padding:12px 0; font-weight:600 }
+  .climb-study .meta { font-size:13px; line-height:1.45; overflow-wrap:anywhere; margin:0 0 10px }
   .climb-table-wrap summary { padding:12px 0 4px }
   .climb-table { border-collapse:collapse; width:100%; font-size:12px; margin-top:6px }
   .climb-table th,.climb-table td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top }
@@ -3311,6 +3316,9 @@ function renderClimbSection() {
         <button type="button" data-climb-xaxis="time" aria-pressed="${climbUiState.xAxis === "time"}">By time</button>
       </div>
     </div>
+    ${climb.strategy?.report?.length ? `<details class="climb-study" ${climbUiState.studyOpen ? "open" : ""}>
+      <summary>${icon("arrow")} Strategy study · ${intVal(climb.strategy.options?.length)} options</summary>
+      ${climb.strategy.report.map(line => `<p class="meta">${esc(line)}</p>`).join("")}</details>` : ""}
     ${buildClimbSvg(climb, climbUiState)}
     <div class="climb-tags" aria-label="Highlight author trials">
       <button type="button" data-climb-author="" aria-pressed="${climbUiState.focusAuthor === ""}">All authors</button>
@@ -3335,6 +3343,8 @@ function renderClimbSection() {
       </table>
     </details>`;
   update(box, html);
+  const study = box.querySelector(".climb-study");
+  if (study) study.ontoggle = () => { if (study.isConnected) climbUiState.studyOpen = study.open; };
   const tbl = box.querySelector(".climb-table-wrap");
   if (tbl) tbl.ontoggle = () => { if (tbl.isConnected) climbUiState.tableOpen = tbl.open; };
 }
@@ -4682,6 +4692,16 @@ def _get_climb_snapshot(st_dir: Path) -> dict[str, Any] | None:
         nr._reject_symlink(st_dir / "optimization")
         st_dir = st_dir / "optimization"
     snap = hc.snapshot(st_dir)
+    if isinstance(snap, dict) and snap.get("strategy"):
+        # Older iPhone clients already render the trial hypothesis verbatim.
+        # Keep the original label separate in the ledger and in CLI metrics.
+        import nestra_strategy
+        summary = snap["strategy"]
+        summary["report"] = list(nestra_strategy.lines(snap))
+        for study in summary["experiments"]:
+            if 1 <= study["trial"] <= len(snap["trials"]):
+                row = snap["trials"][study["trial"] - 1]
+                row["hypothesis"] = nestra_strategy.caption(study)
     return snap if isinstance(snap, dict) else None
 
 
