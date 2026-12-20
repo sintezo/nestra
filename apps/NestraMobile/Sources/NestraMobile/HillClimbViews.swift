@@ -42,6 +42,33 @@ enum ClimbAuthorStyle {
         case .neutral: NestraTheme.muted
         }
     }
+
+    static func evidenceColor(_ tone: ClimbReviewEvidenceTone) -> Color {
+        switch tone {
+        case .verifiedIssue: NestraTheme.rose
+        case .unconfirmed: NestraTheme.amber
+        case .passed: NestraTheme.emerald
+        case .unavailable: NestraTheme.muted
+        }
+    }
+
+    static func evidenceSymbol(_ tone: ClimbReviewEvidenceTone) -> String {
+        switch tone {
+        case .verifiedIssue: "exclamationmark.shield.fill"
+        case .unconfirmed: "questionmark.circle.fill"
+        case .passed: "checkmark.shield.fill"
+        case .unavailable: "minus.circle"
+        }
+    }
+
+    static func reviewOutcomeColor(_ outcome: String) -> Color {
+        if let parsed = ClimbTrialOutcome(rawValue: outcome.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            return outcomeColor(parsed)
+        }
+        return outcome.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "pending"
+            ? NestraTheme.cyan
+            : NestraTheme.muted
+    }
 }
 
 private struct ClimbDiamondShape: Shape {
@@ -207,6 +234,10 @@ struct HillClimbDraftCard: View {
                     if let policy = climb.contextPolicy {
                         Text("·")
                         Text(HillClimbPresentation.contextPolicyLabel(policy, polish: polish))
+                    }
+                    if let reviewPolicy = climb.reviewPolicy {
+                        Text("·")
+                        Text(HillClimbPresentation.reviewPolicyLabel(reviewPolicy, polish: polish))
                     }
                     Text("·")
                     Text(String(climb.objectiveSha256.prefix(8)))
@@ -762,6 +793,13 @@ struct HillClimbPlanAgreementCard: View {
                     )
                     .accessibilityIdentifier("climb-context-policy-row")
                 }
+                if let reviewPolicy = climb.reviewPolicy {
+                    LabeledContent(
+                        polish ? "Polityka recenzji" : "Review policy",
+                        value: HillClimbPresentation.reviewPolicyLabel(reviewPolicy, polish: polish)
+                    )
+                    .accessibilityIdentifier("climb-review-policy-row")
+                }
                 LabeledContent(polish ? "Próbkowanie" : "Sampling", value: HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
                 LabeledContent(polish ? "Limit prób" : "Max trials", value: String(climb.maxTrials))
                 if climb.patience > 0 {
@@ -788,6 +826,24 @@ struct HillClimbPlanAgreementCard: View {
                         .font(.footnote)
                         .foregroundStyle(NestraTheme.emerald)
                 }
+            }
+
+            if let reviewSummary = HillClimbPresentation.reviewPolicySummary(climb.reviewPolicy, polish: polish) {
+                Divider()
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.top, 2)
+                    Text(reviewSummary)
+                        .font(.footnote)
+                        .foregroundStyle(NestraTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("climb-review-policy-note")
             }
 
             Divider()
@@ -841,6 +897,7 @@ struct HillClimbDetailView: View {
     @State private var cachedEfficiencySeries: ClimbEfficiencyChartSeries?
     @State private var efficiencyPointsByTrial: [Int: ClimbEfficiencyPoint] = [:]
     @State private var cachedPerfPoints: [ClimbPerformanceTrialPoint] = []
+    @State private var reviewCheckByTrial: [Int: ClimbReviewCheck] = [:]
 
     private var series: ClimbChartSeries {
         cachedSeries ?? HillClimbPresentation.buildChartSeries(for: snapshot)
@@ -893,6 +950,15 @@ struct HillClimbDetailView: View {
             }
             agentContributionCard
             accessibleHistoryTable
+            if !snapshot.reviewChecks.isEmpty {
+                ClimbReviewEvidenceCard(
+                    snapshot: snapshot,
+                    selectedTrial: activeSelectedTrial,
+                    trialById: trialById,
+                    polish: polish,
+                    onSelectTrial: { selectTrial($0) }
+                )
+            }
             if let proof = snapshot.crossReview {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(proof.summary(polish: polish), systemImage: "person.2")
@@ -930,6 +996,9 @@ struct HillClimbDetailView: View {
             cachedEfficiencySeries = HillClimbPresentation.buildEfficiencyChartSeries(for: updated)
             efficiencyPointsByTrial = Dictionary(
                 (updated.efficiency?.points ?? []).map { ($0.trial, $0) }, uniquingKeysWith: { _, latest in latest }
+            )
+            reviewCheckByTrial = Dictionary(
+                updated.reviewChecks.map { ($0.trial, $0) }, uniquingKeysWith: { _, latest in latest }
             )
             selectedTrialID = HillClimbPresentation.trialSelection(
                 current: selectedTrialID, requested: initialTrial, trials: trialById,
@@ -1219,6 +1288,7 @@ struct HillClimbDetailView: View {
                         ForEach(snapshot.trials) { trial in
                             let isSelected = activeSelectedTrial?.trial == trial.trial
                             let tint = ClimbAuthorStyle.color(for: trial.author)
+                            let check = reviewCheckByTrial[trial.trial]
                             Button {
                                 selectTrial(trial.trial)
                             } label: {
@@ -1228,6 +1298,11 @@ struct HillClimbDetailView: View {
                                     Text(ClimbAuthorStyle.symbolGlyph(for: trial.author))
                                         .font(.caption2)
                                         .foregroundStyle(isSelected ? NestraTheme.onAction : tint)
+                                    if check?.isRepairAttempt == true {
+                                        Text("↺")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.cyan)
+                                    }
                                     if trial.score == nil {
                                         Text("×").font(.caption2.bold())
                                     }
@@ -1240,15 +1315,12 @@ struct HillClimbDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("climb-trial-button-\(trial.trial)")
-                            .accessibilityLabel(
-                                polish
-                                    ? "Próba \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: true))"
-                                    : "Trial \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: false))"
-                            )
+                            .accessibilityLabel(trialChipAccessibilityLabel(trial, check: check))
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                 }
+                .accessibilityIdentifier("climb-trial-strip")
             }
         }
         .nestraCard()
@@ -1374,6 +1446,11 @@ struct HillClimbDetailView: View {
             }
             .font(.footnote)
 
+            if let check = reviewCheckByTrial[trial.trial] {
+                Divider()
+                trialReviewEvidenceSection(check, trial: trial)
+            }
+
             if let perf = trial.appPerformance {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
@@ -1430,6 +1507,187 @@ struct HillClimbDetailView: View {
         .nestraCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("climb-trial-inspector")
+    }
+
+    private func trialChipAccessibilityLabel(_ trial: ClimbTrial, check: ClimbReviewCheck?) -> String {
+        var parts = [
+            polish
+                ? "Próba \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: true))"
+                : "Trial \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: false))"
+        ]
+        if let check {
+            if let badge = HillClimbPresentation.reviewRepairBadge(for: check, polish: polish) {
+                parts.append(badge)
+            }
+            if check.isReproduced || check.isUnconfirmedVeto {
+                parts.append(HillClimbPresentation.reviewEvidenceLabel(check.evidence, polish: polish))
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private func trialReviewEvidenceSection(_ check: ClimbReviewCheck, trial: ClimbTrial) -> some View {
+        let tone = HillClimbPresentation.reviewEvidenceTone(check.evidence)
+        let badgeColor = ClimbAuthorStyle.evidenceColor(tone)
+        let outcomeColor = ClimbAuthorStyle.reviewOutcomeColor(check.outcome)
+        let repairs = snapshot.repairs(ofTrial: trial.trial)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(
+                    polish ? "Dowód recenzji" : "Review evidence",
+                    systemImage: "checkmark.shield"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NestraTheme.cyan)
+                Spacer()
+                Label(
+                    HillClimbPresentation.reviewEvidenceLabel(check.evidence, polish: polish),
+                    systemImage: ClimbAuthorStyle.evidenceSymbol(tone)
+                )
+                .font(.caption2.bold())
+                .foregroundStyle(badgeColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(badgeColor.opacity(0.12), in: Capsule())
+                .accessibilityIdentifier("climb-trial-review-evidence-badge")
+            }
+
+            if let repairBadge = HillClimbPresentation.reviewRepairBadge(for: check, polish: polish),
+               let target = check.repairOf {
+                if trialById[target] != nil {
+                    Button {
+                        selectTrial(target)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(repairBadge)
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text(polish ? "Zobacz #\(target)" : "View #\(target)")
+                                .font(.caption2.weight(.semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(NestraTheme.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("climb-trial-repair-link")
+                } else {
+                    Label(repairBadge, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(NestraTheme.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityIdentifier("climb-trial-repair-link")
+                }
+            }
+
+            ForEach(repairs) { repair in
+                let repairOutcome = HillClimbPresentation.reviewOutcomeLabel(repair.outcome, polish: polish)
+                let labelText = polish
+                    ? "Próba naprawy: #\(repair.trial) · \(repairOutcome)"
+                    : "Corrective attempt: #\(repair.trial) · \(repairOutcome)"
+                if trialById[repair.trial] != nil {
+                    Button {
+                        selectTrial(repair.trial)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(labelText)
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(ClimbAuthorStyle.reviewOutcomeColor(repair.outcome))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            ClimbAuthorStyle.reviewOutcomeColor(repair.outcome).opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("climb-trial-repaired-by-link")
+                } else {
+                    Label(labelText, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ClimbAuthorStyle.reviewOutcomeColor(repair.outcome))
+                        .accessibilityIdentifier("climb-trial-repaired-by-link")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                LabeledContent(
+                    polish ? "Werdykt" : "Verdict",
+                    value: HillClimbPresentation.reviewVerdictLabel(check, polish: polish)
+                )
+                LabeledContent(polish ? "Wynik kontroli" : "Check outcome") {
+                    Text(HillClimbPresentation.reviewOutcomeLabel(check.outcome, polish: polish))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(outcomeColor)
+                }
+            }
+            .font(.footnote)
+
+            Text(HillClimbPresentation.reviewCheckDetailNote(for: check, polish: polish))
+                .font(.caption)
+                .foregroundStyle(NestraTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !check.cases.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(
+                        polish
+                            ? "Publiczne przykłady z katalogu hosta (\(check.cases.count))"
+                            : "Public host catalog cases (\(check.cases.count))"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.ink)
+
+                    ForEach(check.cases) { reviewCase in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(reviewCase.id)
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(NestraTheme.rose)
+                                Spacer()
+                                Text(
+                                    polish
+                                        ? "\(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: true)) → \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: true))"
+                                        : "\(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: false)) → \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: false))"
+                                )
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(NestraTheme.amber)
+                            }
+                            Text(polish ? "„\(reviewCase.message)”" : "\"\(reviewCase.message)\"")
+                                .font(.caption)
+                                .foregroundStyle(NestraTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(
+                                polish
+                                    ? "Oczekiwano: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: true)) · Otrzymano: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: true))"
+                                    : "Expected: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: false)) · Actual: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: false))"
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(NestraTheme.muted)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("climb-trial-review-case-\(reviewCase.id)")
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-trial-review-evidence")
     }
 
     private var agentContributionCard: some View {
@@ -1541,10 +1799,11 @@ struct HillClimbDetailView: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(snapshot.trials) { trial in
+                        let repairTarget = reviewCheckByTrial[trial.trial]?.repairOf
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("#\(trial.trial)")
+                            Text(repairTarget.map { "#\(trial.trial)↺\($0)" } ?? "#\(trial.trial)")
                                 .font(.caption.bold().monospacedDigit())
-                                .frame(width: 28, alignment: .leading)
+                                .frame(minWidth: 28, alignment: .leading)
                             Text(HillClimbPresentation.authorDisplayName(trial.author))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(ClimbAuthorStyle.color(for: trial.author))
@@ -2394,6 +2653,223 @@ private struct ClimbEfficiencyCard: View {
                 .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+// MARK: - 0.33 Evidence-Backed Review & Repair Card
+
+private struct ClimbReviewEvidenceCard: View {
+    let snapshot: ClimbSnapshot
+    let selectedTrial: ClimbTrial?
+    let trialById: [Int: ClimbTrial]
+    let polish: Bool
+    let onSelectTrial: (Int) -> Void
+
+    var body: some View {
+        let summary = HillClimbPresentation.reviewEvidenceSummary(for: snapshot)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Label(
+                    polish ? "Dowody recenzji i naprawy" : "Review evidence & repairs",
+                    systemImage: "checkmark.shield"
+                )
+                .font(.headline)
+                .foregroundStyle(NestraTheme.ink)
+                Spacer()
+                if let policy = snapshot.objective.reviewPolicy {
+                    Text(HillClimbPresentation.reviewPolicyLabel(policy, polish: polish))
+                        .font(.caption2.bold())
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 8) {
+                kpiTile(
+                    title: polish ? "Potwierdzone" : "Verified",
+                    value: summary.uniqueCaseCount > 0
+                        ? "\(summary.reproducedCount) (\(summary.uniqueCaseCount))"
+                        : String(summary.reproducedCount),
+                    tint: summary.reproducedCount > 0 ? NestraTheme.rose : NestraTheme.muted
+                )
+                kpiTile(
+                    title: polish ? "Niepotwierdzone" : "Unconfirmed",
+                    value: String(summary.unconfirmedVetoCount),
+                    tint: summary.unconfirmedVetoCount > 0 ? NestraTheme.amber : NestraTheme.muted
+                )
+                kpiTile(
+                    title: polish ? "Naprawy" : "Repairs",
+                    value: "\(summary.repairedKeptCount)/\(summary.repairCount)",
+                    tint: summary.repairedKeptCount > 0 ? NestraTheme.emerald : NestraTheme.muted
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(snapshot.reviewChecks) { check in
+                    let isSelectable = trialById[check.trial] != nil
+                    if isSelectable {
+                        Button {
+                            onSelectTrial(check.trial)
+                        } label: {
+                            checkRow(check)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("climb-review-check-\(check.trial)")
+                    } else {
+                        checkRow(check)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("climb-review-check-\(check.trial)")
+                    }
+                }
+            }
+
+            Text(HillClimbPresentation.reviewEvidenceFootnote(polish: polish))
+                .font(.caption2)
+                .foregroundStyle(NestraTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-review-evidence-card")
+    }
+
+    private func checkRow(_ check: ClimbReviewCheck) -> some View {
+        let tone = HillClimbPresentation.reviewEvidenceTone(check.evidence)
+        let badgeColor = ClimbAuthorStyle.evidenceColor(tone)
+        let outcomeColor = ClimbAuthorStyle.reviewOutcomeColor(check.outcome)
+        let isSelected = selectedTrial?.trial == check.trial
+        let isSimplePassed = check.normalizedVerdict == "approved"
+            && check.normalizedEvidence == "passed"
+            && !check.isRepairAttempt
+            && check.isKept
+            && check.cases.isEmpty
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text("#\(check.trial)")
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundStyle(NestraTheme.ink)
+                Text("\(ClimbAuthorStyle.symbolGlyph(for: check.author)) \(HillClimbPresentation.authorDisplayName(check.author))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ClimbAuthorStyle.color(for: check.author))
+                if !check.reviewer.isEmpty {
+                    Text("→")
+                        .font(.caption2)
+                        .foregroundStyle(NestraTheme.muted)
+                    Text(HillClimbPresentation.authorDisplayName(check.reviewer))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(ClimbAuthorStyle.color(for: check.reviewer))
+                }
+                if let repairOf = check.repairOf {
+                    Text("↺ #\(repairOf)")
+                        .font(.caption2.bold().monospacedDigit())
+                        .foregroundStyle(NestraTheme.cyan)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
+                }
+                Spacer()
+                Label(
+                    HillClimbPresentation.reviewEvidenceLabel(check.evidence, polish: polish),
+                    systemImage: ClimbAuthorStyle.evidenceSymbol(tone)
+                )
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(badgeColor)
+                .lineLimit(1)
+            }
+
+            if !isSimplePassed {
+                HStack(spacing: 6) {
+                    Text(HillClimbPresentation.reviewVerdictLabel(check, polish: polish))
+                        .font(.caption)
+                        .foregroundStyle(NestraTheme.ink)
+                        .lineLimit(2)
+                    Spacer()
+                    Text(HillClimbPresentation.reviewOutcomeLabel(check.outcome, polish: polish))
+                        .font(.caption2.bold())
+                        .foregroundStyle(outcomeColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(outcomeColor.opacity(0.12), in: Capsule())
+                }
+
+                if let firstCase = check.cases.first {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(firstCase.id)
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(NestraTheme.rose)
+                            Text(
+                                "\(HillClimbPresentation.routingActionLabel(firstCase.expected, polish: polish)) → \(HillClimbPresentation.routingActionLabel(firstCase.actual, polish: polish))"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(NestraTheme.amber)
+                            if check.cases.count > 1 {
+                                Spacer()
+                                Text(polish ? "+\(check.cases.count - 1) więcej" : "+\(check.cases.count - 1) more")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(NestraTheme.muted)
+                            }
+                        }
+                        Text(polish ? "„\(firstCase.message)”" : "\"\(firstCase.message)\"")
+                            .font(.caption2)
+                            .foregroundStyle(NestraTheme.muted)
+                            .lineLimit(2)
+                    }
+                    .padding(.top, 2)
+                } else if check.isUnconfirmedVeto {
+                    Text(
+                        polish
+                            ? "Brak odtworzenia w publicznym katalogu — nadal blokuje zmianę."
+                            : "Not reproduced on public catalog — still blocks this change."
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(NestraTheme.amber)
+                } else if check.isApprovedThenGuardRejected {
+                    Text(
+                        polish
+                            ? "Kontrola hosta odrzuciła zmianę mimo akceptacji recenzenta."
+                            : "Host guard rejected despite reviewer approval."
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(NestraTheme.rose)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            NestraTheme.secondarySurface.opacity(isSelected ? 0.95 : 0.55),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(NestraTheme.cyan.opacity(0.6), lineWidth: 1.2)
+            }
+        }
+    }
+
+    private func kpiTile(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+            Text(value)
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

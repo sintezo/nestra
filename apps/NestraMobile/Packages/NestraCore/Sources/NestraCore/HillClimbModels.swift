@@ -98,6 +98,7 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
     public let sampling: ClimbSampling
     public let objectiveSha256: String
     public let contextPolicy: String?
+    public let reviewPolicy: String?
 
     enum CodingKeys: String, CodingKey {
         case profile, metric, unit, direction, target
@@ -108,6 +109,7 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         case authors, guards, sampling
         case objectiveSha256 = "objective_sha256"
         case contextPolicy = "context_policy"
+        case reviewPolicy = "review_policy"
     }
 
     public init(
@@ -124,7 +126,8 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         guards: [String] = [],
         sampling: ClimbSampling = .fixedBaseline,
         objectiveSha256: String,
-        contextPolicy: String? = nil
+        contextPolicy: String? = nil,
+        reviewPolicy: String? = nil
     ) {
         self.profile = profile
         self.metric = metric
@@ -141,6 +144,8 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         self.objectiveSha256 = objectiveSha256
         let trimmedPolicy = contextPolicy?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.contextPolicy = trimmedPolicy?.isEmpty == false ? trimmedPolicy : nil
+        let trimmedReviewPolicy = reviewPolicy?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reviewPolicy = trimmedReviewPolicy?.isEmpty == false ? trimmedReviewPolicy : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -168,6 +173,16 @@ public struct ClimbObjective: Codable, Hashable, Sendable {
         } else {
             contextPolicy = nil
         }
+        if let rawReviewPolicy = try c.decodeIfPresent(String.self, forKey: .reviewPolicy) {
+            let trimmed = rawReviewPolicy.trimmingCharacters(in: .whitespacesAndNewlines)
+            reviewPolicy = trimmed.isEmpty ? nil : trimmed
+        } else {
+            reviewPolicy = nil
+        }
+    }
+
+    public var usesEvidenceReview: Bool {
+        reviewPolicy?.lowercased() == "evidence_v1"
     }
 }
 
@@ -649,6 +664,127 @@ public struct ClimbEfficiency: Codable, Hashable, Sendable {
     }
 }
 
+public struct ClimbReviewCase: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let message: String
+    public let expected: String
+    public let actual: String
+
+    public init(id: String, message: String, expected: String = "chat", actual: String) {
+        self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedExpected = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.expected = trimmedExpected.isEmpty ? "chat" : trimmedExpected
+        self.actual = actual.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.requiredClimbText(.id)
+        message = try c.requiredClimbText(.message)
+        let rawExpected = (try c.decodeIfPresent(String.self, forKey: .expected) ?? "chat")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        expected = rawExpected.isEmpty ? "chat" : rawExpected
+        actual = (try c.decodeIfPresent(String.self, forKey: .actual) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+public struct ClimbReviewCheck: Codable, Hashable, Identifiable, Sendable {
+    public var id: String {
+        "\(trial)-\(repairOf.map(String.init) ?? "0")-\(author.lowercased())-\(reviewer.lowercased())-\(verdict.lowercased())"
+    }
+    public let trial: Int
+    public let author: String
+    public let reviewer: String
+    public let verdict: String
+    public let vetoCode: String?
+    public let evidence: String
+    public let cases: [ClimbReviewCase]
+    public let repairOf: Int?
+    public let outcome: String
+
+    enum CodingKeys: String, CodingKey {
+        case trial, author, reviewer, verdict, evidence, cases, outcome
+        case vetoCode = "veto_code"
+        case repairOf = "repair_of"
+    }
+
+    public init(
+        trial: Int,
+        author: String,
+        reviewer: String,
+        verdict: String,
+        vetoCode: String? = nil,
+        evidence: String,
+        cases: [ClimbReviewCase] = [],
+        repairOf: Int? = nil,
+        outcome: String
+    ) {
+        self.trial = max(1, trial)
+        self.author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.reviewer = reviewer.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.verdict = verdict.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = vetoCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.vetoCode = trimmedCode?.isEmpty == false ? trimmedCode : nil
+        self.evidence = evidence.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cases = cases
+        self.repairOf = repairOf.flatMap { $0 >= 1 ? $0 : nil }
+        self.outcome = outcome.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedTrial = try c.decode(Int.self, forKey: .trial)
+        guard decodedTrial >= 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .trial, in: c, debugDescription: "Trial index must be >= 1")
+        }
+        trial = decodedTrial
+        author = try c.requiredClimbText(.author)
+        reviewer = (try c.decodeIfPresent(String.self, forKey: .reviewer) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawVerdict = (try c.decodeIfPresent(String.self, forKey: .verdict) ?? "unavailable")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        verdict = rawVerdict.isEmpty ? "unavailable" : rawVerdict
+        if let rawCode = try c.decodeIfPresent(String.self, forKey: .vetoCode) {
+            let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            vetoCode = trimmed.isEmpty ? nil : trimmed
+        } else {
+            vetoCode = nil
+        }
+        let rawEvidence = (try c.decodeIfPresent(String.self, forKey: .evidence) ?? "unavailable")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        evidence = rawEvidence.isEmpty ? "unavailable" : rawEvidence
+        cases = (try? c.decodeIfPresent([ClimbReviewCase].self, forKey: .cases)) ?? []
+        if let rawRepair = try c.decodeIfPresent(Int.self, forKey: .repairOf), rawRepair >= 1 {
+            repairOf = rawRepair
+        } else {
+            repairOf = nil
+        }
+        let rawOutcome = (try c.decodeIfPresent(String.self, forKey: .outcome) ?? "pending")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        outcome = rawOutcome.isEmpty ? "pending" : rawOutcome
+    }
+
+    public var normalizedVerdict: String { verdict.lowercased() }
+    public var normalizedEvidence: String { evidence.lowercased() }
+    public var normalizedOutcome: String { outcome.lowercased() }
+    public var isRepairAttempt: Bool { repairOf != nil }
+    public var isReproduced: Bool { normalizedEvidence == "reproduced" }
+    public var isUnconfirmedVeto: Bool { normalizedVerdict == "veto" && normalizedEvidence == "unconfirmed" }
+    public var isApprovedThenGuardRejected: Bool { normalizedVerdict == "approved" && normalizedOutcome == "guard" }
+    public var isKept: Bool { normalizedOutcome == "kept" }
+    public var isPending: Bool { normalizedOutcome == "pending" }
+    public var isOppositeReviewer: Bool {
+        let a = author.lowercased()
+        let r = reviewer.lowercased()
+        return (a == "astra" && r == "neon") || (a == "neon" && r == "astra")
+    }
+    public var parsedTrialOutcome: ClimbTrialOutcome? {
+        ClimbTrialOutcome(rawValue: normalizedOutcome)
+    }
+}
+
 public struct ClimbCrossReview: Codable, Hashable, Sendable {
     public let authors: [String]
     public let reviewer: String
@@ -684,6 +820,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
     public let trials: [ClimbTrial]
     public let agents: [ClimbAgentStats]
     public let calls: [ClimbCallRecord]
+    public let reviewChecks: [ClimbReviewCheck]
     public let crossReview: ClimbCrossReview?
     public let appPerformance: ClimbAppPerformance?
     public let efficiency: ClimbEfficiency?
@@ -693,6 +830,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         case elapsedS = "elapsed_s"
         case activeAuthor = "active_author"
         case verifying, verified, holdout, trials, agents, decision, pending, calls
+        case reviewChecks = "review_checks"
         case crossReview = "cross_review"
         case appPerformance = "app_performance"
         case efficiency
@@ -712,6 +850,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         trials: [ClimbTrial] = [],
         agents: [ClimbAgentStats] = [],
         calls: [ClimbCallRecord] = [],
+        reviewChecks: [ClimbReviewCheck] = [],
         crossReview: ClimbCrossReview? = nil,
         appPerformance: ClimbAppPerformance? = nil,
         efficiency: ClimbEfficiency? = nil
@@ -733,6 +872,7 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         self.trials = trials.sorted { $0.trial < $1.trial }
         self.agents = agents
         self.calls = calls
+        self.reviewChecks = reviewChecks.sorted { $0.trial < $1.trial }
         self.crossReview = crossReview
         self.appPerformance = appPerformance
         self.efficiency = efficiency
@@ -765,9 +905,30 @@ public struct ClimbSnapshot: Codable, Hashable, Sendable {
         trials = (try c.decodeIfPresent([ClimbTrial].self, forKey: .trials) ?? []).sorted { $0.trial < $1.trial }
         agents = try c.decodeIfPresent([ClimbAgentStats].self, forKey: .agents) ?? []
         calls = (try? c.decodeIfPresent([ClimbCallRecord].self, forKey: .calls)) ?? []
+        reviewChecks = ((try? c.decodeIfPresent([ClimbReviewCheck].self, forKey: .reviewChecks)) ?? [])
+            .sorted { $0.trial < $1.trial }
         crossReview = try? c.decodeIfPresent(ClimbCrossReview.self, forKey: .crossReview)
         appPerformance = try? c.decodeIfPresent(ClimbAppPerformance.self, forKey: .appPerformance)
         efficiency = try? c.decodeIfPresent(ClimbEfficiency.self, forKey: .efficiency)
+    }
+
+    public func reviewCheck(forTrial trial: Int) -> ClimbReviewCheck? {
+        reviewChecks.last { $0.trial == trial }
+    }
+
+    public func repairs(ofTrial trial: Int) -> [ClimbReviewCheck] {
+        reviewChecks.filter { $0.repairOf == trial }
+    }
+
+    public var reproducedReviewCaseIds: [String] {
+        var seen = Set<String>()
+        var ids: [String] = []
+        for check in reviewChecks where check.isReproduced {
+            for reviewCase in check.cases where seen.insert(reviewCase.id).inserted {
+                ids.append(reviewCase.id)
+            }
+        }
+        return ids
     }
 
     public var normalizedStatus: String {

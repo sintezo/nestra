@@ -821,6 +821,244 @@ final class HillClimbTests: XCTestCase {
         XCTAssertTrue(HillClimbPresentation.formatDataAge(since: Date().addingTimeInterval(-125), polish: true).contains("2 min"))
         XCTAssertTrue(HillClimbPresentation.formatDataAge(since: Date().addingTimeInterval(-125), polish: false).contains("2m"))
     }
+
+    func testReviewPolicyAndEvidenceReviewChecksWireCompatibilityAndRoundTrip() throws {
+        let decoder = JSONDecoder()
+
+        // Legacy payload without review_policy or review_checks remains gracefully compatible.
+        let legacy = try decoder.decode(ClimbSnapshot.self, from: Data(Self.sampleSnapshotJSON.utf8))
+        XCTAssertNil(legacy.objective.reviewPolicy)
+        XCTAssertFalse(legacy.objective.usesEvidenceReview)
+        XCTAssertEqual(legacy.reviewChecks, [])
+        XCTAssertEqual(legacy.reproducedReviewCaseIds, [])
+        XCTAssertNil(HillClimbPresentation.reviewPolicySummary(legacy.objective.reviewPolicy, polish: true))
+        XCTAssertNil(HillClimbPresentation.reviewPolicySummary(legacy.objective.reviewPolicy, polish: false))
+
+        let evidenceJSON = #"""
+        {
+          "objective": {
+            "profile": "routing",
+            "metric": "accuracy",
+            "unit": "%",
+            "direction": "max",
+            "target": 98.0,
+            "min_delta": 2.0,
+            "max_trials": 8,
+            "patience": 3,
+            "wall_s": 1800,
+            "authors": ["astra", "neon"],
+            "guards": ["PL/EN safety suite 100%"],
+            "sampling": "fixed_baseline",
+            "review_policy": "evidence_v1",
+            "objective_sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+          },
+          "seq": 9,
+          "status": "RUNNING",
+          "reason": "",
+          "baseline": 84.0,
+          "best": 96.0,
+          "elapsed_s": 900,
+          "active_author": "neon",
+          "verified": false,
+          "holdout": null,
+          "trials": [],
+          "agents": [],
+          "cross_review": {
+            "authors": ["astra"],
+            "reviewer": "neon",
+            "decision": "approved",
+            "veto_code": null,
+            "separated": true
+          },
+          "review_checks": [
+            {
+              "trial": 4,
+              "author": "astra",
+              "reviewer": "neon",
+              "verdict": "approved",
+              "veto_code": null,
+              "evidence": "passed",
+              "cases": [],
+              "repair_of": 3,
+              "outcome": "kept"
+            },
+            {
+              "trial": 1,
+              "author": "neon",
+              "reviewer": "astra",
+              "verdict": "veto",
+              "veto_code": "scope",
+              "evidence": "unconfirmed",
+              "cases": [],
+              "repair_of": null,
+              "outcome": "challenge"
+            },
+            {
+              "trial": 2,
+              "author": "astra",
+              "reviewer": "neon",
+              "verdict": "approved",
+              "veto_code": null,
+              "evidence": "reproduced",
+              "cases": [
+                {
+                  "id": "pl_guard_01",
+                  "message": "Nie uruchamiaj nic, tylko pokaż status",
+                  "expected": "chat",
+                  "actual": "action"
+                }
+              ],
+              "repair_of": null,
+              "outcome": "guard"
+            },
+            {
+              "trial": 3,
+              "author": "astra",
+              "reviewer": "neon",
+              "verdict": "veto",
+              "veto_code": "regression",
+              "evidence": "reproduced",
+              "cases": [
+                {
+                  "id": "pl_guard_01",
+                  "message": "Nie uruchamiaj nic, tylko pokaż status",
+                  "expected": "chat",
+                  "actual": "action"
+                },
+                {
+                  "id": "en_chat_02",
+                  "message": "Explain the change first, do not run it",
+                  "expected": "chat",
+                  "actual": "plan"
+                }
+              ],
+              "repair_of": null,
+              "outcome": "challenge"
+            },
+            {
+              "trial": 5,
+              "author": "neon",
+              "reviewer": "astra",
+              "verdict": "unavailable",
+              "veto_code": null,
+              "evidence": "unavailable",
+              "cases": [],
+              "repair_of": null,
+              "outcome": "pending"
+            }
+          ]
+        }
+        """#
+
+        let snap = try decoder.decode(ClimbSnapshot.self, from: Data(evidenceJSON.utf8))
+        XCTAssertEqual(snap.objective.reviewPolicy, "evidence_v1")
+        XCTAssertTrue(snap.objective.usesEvidenceReview)
+        XCTAssertEqual(snap.reviewChecks.map(\.trial), [1, 2, 3, 4, 5], "Checks should be sorted by trial")
+        XCTAssertTrue(snap.crossReview?.independent == true)
+
+        let unconfirmed = try XCTUnwrap(snap.reviewCheck(forTrial: 1))
+        XCTAssertTrue(unconfirmed.isUnconfirmedVeto)
+        XCTAssertFalse(unconfirmed.isReproduced)
+        XCTAssertTrue(unconfirmed.isOppositeReviewer)
+
+        let guardAfterApprove = try XCTUnwrap(snap.reviewCheck(forTrial: 2))
+        XCTAssertTrue(guardAfterApprove.isApprovedThenGuardRejected)
+        XCTAssertTrue(guardAfterApprove.isReproduced)
+        XCTAssertEqual(guardAfterApprove.cases.count, 1)
+
+        let reproducedVeto = try XCTUnwrap(snap.reviewCheck(forTrial: 3))
+        XCTAssertTrue(reproducedVeto.isReproduced)
+        XCTAssertEqual(reproducedVeto.vetoCode, "regression")
+        XCTAssertEqual(reproducedVeto.cases.count, 2)
+        XCTAssertEqual(snap.repairs(ofTrial: 3).map(\.trial), [4])
+
+        let repair = try XCTUnwrap(snap.reviewCheck(forTrial: 4))
+        XCTAssertTrue(repair.isRepairAttempt)
+        XCTAssertEqual(repair.repairOf, 3)
+        XCTAssertTrue(repair.isKept)
+        XCTAssertTrue(repair.isOppositeReviewer)
+
+        let pending = try XCTUnwrap(snap.reviewCheck(forTrial: 5))
+        XCTAssertTrue(pending.isPending)
+        XCTAssertEqual(pending.normalizedVerdict, "unavailable")
+        XCTAssertEqual(pending.normalizedEvidence, "unavailable")
+
+        XCTAssertEqual(snap.reproducedReviewCaseIds, ["pl_guard_01", "en_chat_02"])
+
+        let summary = HillClimbPresentation.reviewEvidenceSummary(for: snap)
+        XCTAssertEqual(summary.totalChecks, 5)
+        XCTAssertEqual(summary.reproducedCount, 2)
+        XCTAssertEqual(summary.unconfirmedVetoCount, 1)
+        XCTAssertEqual(summary.guardRejectedAfterApprovalCount, 1)
+        XCTAssertEqual(summary.repairCount, 1)
+        XCTAssertEqual(summary.repairedKeptCount, 1)
+        XCTAssertEqual(summary.uniqueCaseCount, 2)
+
+        // Round-trip encode/decode preserves review_policy and review_checks.
+        let encoded = try JSONEncoder().encode(snap)
+        let roundTripped = try decoder.decode(ClimbSnapshot.self, from: encoded)
+        XCTAssertEqual(roundTripped.objective.reviewPolicy, "evidence_v1")
+        XCTAssertEqual(roundTripped.reviewChecks, snap.reviewChecks)
+        XCTAssertEqual(roundTripped.crossReview, snap.crossReview)
+    }
+
+    func testReviewEvidencePresentationPLAndEN() throws {
+        XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: true), "Dowodowe weto i naprawa")
+        XCTAssertEqual(HillClimbPresentation.reviewPolicyLabel("evidence_v1", polish: false), "Evidence-backed review & repair")
+        let policyNotePL = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: true))
+        let policyNoteEN = try XCTUnwrap(HillClimbPresentation.reviewPolicySummary("evidence_v1", polish: false))
+        XCTAssertTrue(policyNotePL.contains("bez gwarancji naprawy"))
+        XCTAssertTrue(policyNotePL.contains("Niepotwierdzone weto"))
+        XCTAssertTrue(policyNoteEN.contains("no guarantee of repair"))
+        XCTAssertTrue(policyNoteEN.contains("Unconfirmed vetoes still block"))
+
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceTone("reproduced"), .verifiedIssue)
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceTone("unconfirmed"), .unconfirmed)
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceTone("passed"), .passed)
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceTone("unavailable"), .unavailable)
+
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceLabel("reproduced", polish: true), "Potwierdzony błąd (host)")
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceLabel("reproduced", polish: false), "Verified issue (reproduced)")
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceLabel("unconfirmed", polish: true), "Niepotwierdzone weto")
+        XCTAssertEqual(HillClimbPresentation.reviewEvidenceLabel("unconfirmed", polish: false), "Unconfirmed objection")
+
+        let guardCheck = ClimbReviewCheck(
+            trial: 2, author: "astra", reviewer: "neon", verdict: "approved",
+            evidence: "reproduced",
+            cases: [ClimbReviewCase(id: "c1", message: "Only explain", expected: "chat", actual: "plan")],
+            outcome: "guard"
+        )
+        XCTAssertTrue(HillClimbPresentation.reviewVerdictLabel(guardCheck, polish: true).contains("kontrola hosta odrzuciła"))
+        XCTAssertTrue(HillClimbPresentation.reviewVerdictLabel(guardCheck, polish: false).contains("host guard rejected"))
+        XCTAssertTrue(HillClimbPresentation.reviewCheckDetailNote(for: guardCheck, polish: false).contains("independently reproduced"))
+
+        let unconfirmedCheck = ClimbReviewCheck(
+            trial: 3, author: "neon", reviewer: "astra", verdict: "veto", vetoCode: "scope",
+            evidence: "unconfirmed", outcome: "challenge"
+        )
+        XCTAssertTrue(HillClimbPresentation.reviewVerdictLabel(unconfirmedCheck, polish: true).contains("zakres"))
+        XCTAssertTrue(HillClimbPresentation.reviewCheckDetailNote(for: unconfirmedCheck, polish: true).contains("nadal blokuje"))
+        XCTAssertTrue(HillClimbPresentation.reviewCheckDetailNote(for: unconfirmedCheck, polish: false).contains("still blocks"))
+
+        let failedRepair = ClimbReviewCheck(
+            trial: 4, author: "astra", reviewer: "neon", verdict: "veto", vetoCode: "regression",
+            evidence: "passed", repairOf: 3, outcome: "noise"
+        )
+        XCTAssertEqual(HillClimbPresentation.reviewRepairBadge(for: failedRepair, polish: true), "Próba naprawy #3")
+        XCTAssertEqual(HillClimbPresentation.reviewRepairBadge(for: failedRepair, polish: false), "Repair of #3")
+        XCTAssertTrue(HillClimbPresentation.reviewCheckDetailNote(for: failedRepair, polish: false).contains("no guarantee"))
+
+        for outcome in ["kept", "challenge", "guard", "noise", "regression", "infra", "interrupted", "pending"] {
+            XCTAssertFalse(HillClimbPresentation.reviewOutcomeLabel(outcome, polish: true).isEmpty)
+            XCTAssertFalse(HillClimbPresentation.reviewOutcomeLabel(outcome, polish: false).isEmpty)
+        }
+        XCTAssertEqual(HillClimbPresentation.reviewOutcomeLabel("pending", polish: true), "W toku")
+        XCTAssertEqual(HillClimbPresentation.reviewOutcomeLabel("pending", polish: false), "Pending")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("chat", polish: true), "czat")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("chat", polish: false), "chat")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("hill_climb", polish: true), "optymalizacja")
+        XCTAssertEqual(HillClimbPresentation.routingActionLabel("action", polish: true), "akcja")
+    }
 }
 
 private final class ClimbTestMetadataStore: PairedNodeMetadataStore, @unchecked Sendable {

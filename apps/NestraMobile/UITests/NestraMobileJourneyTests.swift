@@ -749,6 +749,23 @@ final class NestraMobileJourneyTests: XCTestCase {
             ready(element).tap()
         }
 
+        func tapTrialChip(_ number: Int) {
+            let chip = app.buttons["climb-trial-button-\(number)"]
+            let strip = app.descendants(matching: .any)["climb-trial-strip"]
+            ensureVisible(strip)
+            for _ in 0..<4 {
+                if chip.exists && chip.isHittable { break }
+                strip.swipeLeft()
+            }
+            if !chip.exists || !chip.isHittable {
+                for _ in 0..<4 {
+                    if chip.exists && chip.isHittable { break }
+                    strip.swipeRight()
+                }
+            }
+            ready(chip).tap()
+        }
+
         try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
 
         // 1. Select Garden Journal and send the Polish hill-climbing prompt.
@@ -780,8 +797,10 @@ final class NestraMobileJourneyTests: XCTestCase {
         let agreement = app.descendants(matching: .any)["climb-agreement-card"]
         XCTAssertTrue(agreement.waitForExistence(timeout: 12))
         XCTAssertTrue(app.descendants(matching: .any)["climb-context-policy-row"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-review-policy-row"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-review-policy-note"].exists)
         try capture("agreement", "Przegląd optymalizacji", "Tap Sprawdź i uruchom",
-                    "Present immutable objective contract, context policy, guards, and bounds", showing: agreement)
+                    "Present immutable objective contract, context policy, evidence review policy, guards, and bounds", showing: agreement)
 
         tapReachable(approveLaunch)
 
@@ -804,6 +823,31 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "brak pomiaru")).firstMatch.exists)
         try capture("missing_metric_trial", "Mission · Wykres", "Select trial #4 (infra failure)",
                     "Display missing metric band and Awaria środowiska without plotting 0", showing: inspector)
+
+        // Inspect trial #6 (blocked by host-reproduced veto with PL/EN public catalog counterexamples)
+        // and follow its repair link to trial #7 (corrective attempt accepted by opposite reviewer).
+        tapTrialChip(6)
+        let trialEvidence = app.descendants(matching: .any)["climb-trial-review-evidence"]
+        XCTAssertTrue(trialEvidence.waitForExistence(timeout: 8))
+        let evidenceBadge = app.descendants(matching: .any)["climb-trial-review-evidence-badge"]
+        XCTAssertTrue(evidenceBadge.exists)
+        XCTAssertTrue(evidenceBadge.label.contains("Potwierdzony"))
+        XCTAssertTrue(app.descendants(matching: .any)["climb-trial-review-case-pl_chat_only_01"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-trial-review-case-en_chat_only_02"].exists)
+        let repairedByLink = app.buttons["climb-trial-repaired-by-link"]
+        XCTAssertTrue(repairedByLink.exists)
+        ensureVisible(trialEvidence)
+        try capture("blocked_review_evidence", "Mission · Wykres", "Select trial #6 (reproduced reviewer veto)",
+                    "Display host-reproduced PL/EN catalog counterexamples, verdict, and corrective repair link", showing: trialEvidence)
+
+        tapReachable(repairedByLink)
+        let repairLink = app.descendants(matching: .any)["climb-trial-repair-link"]
+        XCTAssertTrue(repairLink.waitForExistence(timeout: 8))
+        XCTAssertTrue(repairLink.label.contains("#6"))
+        XCTAssertTrue(evidenceBadge.label.contains("Kontrola zaliczona"))
+        ensureVisible(trialEvidence)
+        try capture("repaired_trial_outcome", "Mission · Wykres", "Follow repair link to trial #7",
+                    "Show corrective attempt lineage, full regression pass, and opposite-model approval", showing: trialEvidence)
 
         // Highlight Astra, switch X-axis to Time and back to Trial, and expand accessible table.
         tapReachable(app.buttons["climb-filter-astra"])
@@ -852,6 +896,22 @@ final class NestraMobileJourneyTests: XCTestCase {
         tapReachable(historyToggle)
         try capture("accessible_table", "Mission · Wykres", "Expand accessible trial table",
                     "Expose full tabular trial history without color reliance", showing: historyToggle)
+
+        // Verify 0.33 mission-wide review evidence summary (unconfirmed veto, guard rejection after approval,
+        // host-reproduced counterexamples, and bounded corrective repair).
+        let reviewEvidenceCard = app.descendants(matching: .any)["climb-review-evidence-card"]
+        ensureVisible(reviewEvidenceCard)
+        let check2 = app.descendants(matching: .any)["climb-review-check-2"]
+        let check3 = app.descendants(matching: .any)["climb-review-check-3"]
+        let check6 = app.descendants(matching: .any)["climb-review-check-6"]
+        let check7 = app.descendants(matching: .any)["climb-review-check-7"]
+        XCTAssertTrue(check2.exists && check2.label.contains("Niepotwierdzone"))
+        XCTAssertTrue(check3.exists && check3.label.contains("kontrola hosta"))
+        XCTAssertTrue(check6.exists && check6.label.contains("Potwierdzony"))
+        XCTAssertTrue(check7.exists && check7.label.contains("#6"))
+        try capture("review_evidence_summary", "Mission · Wykres", "Inspect mission review evidence and repairs",
+                    "Distinguish unconfirmed vetoes, host guard rejections, reproduced counterexamples, and bounded repairs",
+                    showing: reviewEvidenceCard)
 
         // 5. Exercise Face ID owner controls: Pause -> Resume -> Finish & Verify -> Keep Branch.
         let pauseBtn = app.buttons["climb-action-pause"]
