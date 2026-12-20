@@ -2621,7 +2621,7 @@ function pipelineSummary(p) {
     ${signal ? `<p>T3 · ${esc(signal.actor)} · ${esc(signal.connected ? signal.phase : "Connection lost")} · ${esc(new Date(signal.updated_at).toLocaleTimeString())}</p>` : ""}
     ${p.wall_s ? `<p>${Math.ceil(p.elapsed_s)} / ${Math.ceil(p.wall_s)} s · ${measured} · Usage reported for ${intVal(p.reported)} of ${intVal(p.calls)} calls</p>` : ""}
     ${p.queue ? `<p>Queue · ${intVal(p.queue.completed)} completed · ${intVal(p.queue.waiting)} waiting · ${intVal(p.queue.blocked)} blocked</p>` : ""}
-    ${p.learning ? `<p>Learning · ${intVal(p.learning.tasks)} tasks · ${p.learning.eligible === true ? "Ready for owner review" : "Policy unchanged"}</p>` : ""}
+    ${p.learning ? `<p>Learning · ${intVal(p.learning.tasks)} ${intVal(p.learning.tasks) === 1 ? "task" : "tasks"} · ${p.learning.eligible === true ? "Ready for owner review" : "Policy unchanged"}</p>` : ""}
     ${typeof p.device_verified === "boolean" ? `<p>Physical device · ${p.device_verified ? "Verified" : "Evidence required"}</p>` : ""}
     ${(p.delivery||[]).map(d=>`<p>${esc(d.action)} · ${esc(d.status)} ${/^https:\/\/(github\.com|appstoreconnect\.apple\.com)\//.test(d.url||"")?`<a href="${esc(d.url)}" rel="noopener noreferrer" target="_blank">Evidence</a>`:""}</p>`).join("")}
     ${(p.criteria||[]).map(c=>`<p>${c.passed?"✓":"○"} ${esc(c.name)}</p>`).join("")}
