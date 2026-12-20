@@ -42,6 +42,8 @@ class TestInstaller(unittest.TestCase):
             exe = home / ".local/bin/nestra"
             plan = home / "demo.json"
             for args in [
+                ["architect", "analyze", "--blueprint", str(REPO_ROOT / "examples/architect.json"),
+                 "--task", "library", "--outline"],
                 ["efficiency", "climb", "--help"],
                 ["app-perf", "compare", "--help"],
                 ["climb-plan", "--repo", str(REPO_ROOT), "--profile", "routing", "--goal",
@@ -76,6 +78,7 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "nestra_climb.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_review.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_search.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_architect.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_strategy.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_climb_eval.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_climb_chat.py").is_file())

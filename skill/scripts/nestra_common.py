@@ -723,6 +723,7 @@ QUOTA_PATTERNS = (
 
 CHALLENGE_LENSES: dict[str, str] = {
     "general": "",
+    "architect": "Follow this planning step's exact output format. Do not wrap JSON or verdicts in markdown.",
     "hill-climb": "Return only the requested JSON or verdict line. Do not include an explanation or markdown.",
     "security": (
         "LENS [SECURITY]: Hunt for auth/authz bypasses, injection, replay/timing flaws, "
@@ -883,7 +884,7 @@ def build_preamble(
     extras = "".join(f"{line}\n" for line in (lens_line, axis_line, negotiate_line) if line)
     style_line = (
         ""
-        if lens in ("mobile-chat", "mobile-plan", "hill-climb")
+        if lens in ("mobile-chat", "mobile-plan", "hill-climb", "architect")
         else "Respond directly with concise, evidence-backed output (`Claim -> Evidence -> Consequence -> Verification`).\n"
     )
     return (

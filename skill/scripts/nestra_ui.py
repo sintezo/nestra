@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.36.0"
+VERSION = "0.37.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -7227,6 +7227,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     sub.add_parser("queue", add_help=False, help="Manage approved delivery queues and evidence.")
+    sub.add_parser("architect", add_help=False, help="Design, review and track a complete project before execution.")
     sub.add_parser("pipeline", add_help=False, help="Track a mission or observe a T3 thread.")
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
     sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
@@ -7246,6 +7247,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "architect":
+        import nestra_architect
+        return nestra_architect.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "queue":
         import nestra_queue
         return nestra_queue.main(raw_argv[1:])
