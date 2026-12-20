@@ -735,7 +735,8 @@ final class NestraMobileJourneyTests: XCTestCase {
             for _ in 0..<12 {
                 let frame = element.frame
                 let visible = frame.intersection(viewport)
-                if !visible.isEmpty, visible.height >= min(frame.height, viewport.height) * 0.65 {
+                if !visible.isEmpty, visible.height >= min(frame.height, viewport.height) * 0.65,
+                   element.elementType != .button || element.isHittable {
                     return
                 }
                 if frame.midY < viewport.midY { app.swipeDown(velocity: .slow) }
