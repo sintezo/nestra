@@ -144,6 +144,13 @@ class Contract(unittest.TestCase):
             self.assertFalse(separated(**change))
         repair["edit_base_sha"] = "other"
         self.assertFalse(separated())
+        repair.update(rejected_sha="first", edit_base_sha="base")
+        self.assertTrue(separated())
+        self.assertFalse(separated(workspace_id="B"))
+        repair.update(rejected_sha="other")
+        self.assertFalse(separated())
+        repair.update(rejected_sha="first", edit_base_sha="other")
+        self.assertFalse(separated())
 
     def test_repair_hint_uses_this_call_only(self):
         view = dict(reason="repair_failed", review_checks=[dict(trial=2, repair_of=1, author="neon",
@@ -230,11 +237,13 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.bad = self.good + [dict(path=self.good[0]["path"], old=signature,
             new=signature+'\n    if text.lower() == "show projekty": return None, ""')]
 
-    def run_delta_repair(self, revert_all=False, verdict=VETO):
+    def run_delta_repair(self, revert_all=False, verdict=VETO, rebuild=False):
         self.approve()
         first = self.bad
         correction = [dict(edit, old=edit["new"], new=edit["old"])
                       for edit in (first if revert_all else first[-1:])]
+        if rebuild:
+            correction = self.good[:1]
         requests = []
         def bridge(argv, **kwargs):
             env = kwargs["env"]
@@ -251,6 +260,29 @@ print({verdict!r} if n==1 else {APPROVE!r})
         with patch.object(nr, "_notify_run_event"), patch.object(nr, "_run_bounded_argv", side_effect=bridge):
             code, result = nr.execute_run(state_dir=self.state, is_resume=False)
         return code, result, requests
+
+    def test_multi_action_rewrite_is_discarded_before_fresh_scoped_repair(self):
+        self.lose_mixed_command()
+        self.bad[-1]["new"] += '\n    if text.lower() == "show idee": return None, ""'
+        code, result, requests = self.run_delta_repair(
+            verdict="CHALLENGE_VERDICT: FIX_REQUIRED regression", rebuild=True)
+        view = result["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["challenge", "kept"])
+        self.assertEqual([who for who, _ in requests], ["neon", "astra"] * 2)
+        prompt = requests[2][1]
+        self.assertIn("clean parent", prompt)
+        self.assertIn("Show projekty", prompt)
+        self.assertIn("Show idee", prompt)
+        self.assertIn("def _owner_command", prompt)
+        self.assertNotIn("rejected_diff", prompt)
+        self.assertNotIn("edit only its added lines", prompt.lower())
+        original, repair = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
+        call = [e for e in self.events() if e["event"] == "CLIMB_CALL"][2]
+        self.assertEqual(call["rejected_sha"], original["candidate_sha"])
+        self.assertEqual(call["edit_base_sha"], original["parent"])
+        self.assertEqual(repair["parent"], original["parent"])
+        self.assertFalse(hc.replay(self.state, 2)["cases"])
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
 
     def test_command_loss_restored_and_reviewed(self):
         self.lose_mixed_command()

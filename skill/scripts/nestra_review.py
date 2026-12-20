@@ -246,7 +246,14 @@ def review_prompt(policy=POLICY):
             + json.dumps(examples, ensure_ascii=False) + "\n")
 
 
-def repair_prompt(check, diff, *, incremental=False, policy=POLICY):
+def rebuild_from_parent(check, policy):
+    """A rejected rewrite spanning multiple actions is a poor editing baseline."""
+    return policy == POLICY and len({
+        c[key] for c in check["cases"] for key in ("expected", "actual") if c[key] != "chat"
+    }) > 1
+
+
+def repair_prompt(check, diff, *, incremental=False, policy=POLICY, rebuild=False):
     basis = ("Return only corrections against the rejected version. In unified diff data, "
              "strip the leading + from added lines. Narrow or undo faulty hunks. "
              "Keep unrelated code untouched. A smaller safe gain is preferable. "
@@ -260,6 +267,16 @@ def repair_prompt(check, diff, *, incremental=False, policy=POLICY):
             key = case["expected"], case["actual"]
             groups.setdefault(key, {})[case["id"]] = case["message"]
         cases = [dict(expected=a, actual=b, requests=messages) for (a, b), messages in groups.items()]
+        if rebuild:
+            return ("\nThe previous rewrite broke several actions and has been discarded. "
+                    "The supplied clean parent already handles all examples below correctly. "
+                    "They are constraints, not new examples to implement. Keep the existing rules. "
+                    "Extend just ONE existing read-only action with a minimal additive edit. "
+                    "Prefer a missing polite or qualified command form. Avoid changing sibling rules. "
+                    "Return only the smallest unique old and new fragments against this clean parent. "
+                    "Every case and the entire change will be checked again.\n"
+                    + json.dumps(dict(trial=check["trial"], reason=check["veto_code"],
+                                      preserve=cases), ensure_ascii=False))
         basis += ("Fix every transition, including unintended actions on labels or malformed phrases. "
                   "Restore the original matcher wherever possible. Drop speculative additions, "
                   "retaining only a narrow, explicit new request family. ")

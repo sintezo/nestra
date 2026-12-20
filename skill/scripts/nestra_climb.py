@@ -249,8 +249,10 @@ def _review_evidence(approval, entries):
                 prior = proposed.get(previous, {})
                 basis = rejected.get(previous, {})
                 original_session = prior.get("workspace_id")
+                rebased = "rejected_sha" in call
                 complete = bool(complete and screened in checks.FOCUSED_POLICIES
-                                and basis.get("candidate_sha") == call["edit_base_sha"]
+                                and (not rebased or (screened == checks.POLICY and call["edit_base_sha"] == head))
+                                and basis.get("candidate_sha") == call.get("rejected_sha", call["edit_base_sha"])
                                 and basis.get("parent") == prior.get("source_sha") == head
                                 and prior.get("author") == basis.get("result", {}).get("author") == author
                                 and prior.get("bridge") == _BRIDGES[author][0]
@@ -941,7 +943,7 @@ class _Run:
         self.refresh()
 
     def invoke(self, author, sha, prompt, *, review=False, files=None, measurement=None, review_base=None,
-               edit_base=None, parent_files=None):
+               edit_base=None, parent_files=None, rejected_sha=None):
         self.refresh()
         cap = min(self.check(), self.plan["limits"]["session_s"])
         trial = self.active["attempt"] if self.active else 0
@@ -963,12 +965,12 @@ class _Run:
             inline = False
             transport = "workspace"
             if override is None and not review:
-                if edit_base and self.spec.get("context_policy") != "full":
+                if edit_base and not rejected_sha and self.spec.get("context_policy") != "full":
                     # The diff in the prompt already supplies the exact changed lines.
                     payload, transport, title = "", "excerpts", "Use the rejected diff above. Edit only its added lines."
                 else:
                     payload, transport, title = _author_payload(
-                        sources, guard.scrub_text(self.plan["goal"]), self.spec, trial)
+                        sources, guard.scrub_text(self.plan["goal"]), self.spec, 1 if rejected_sha else trial)
                 inline = transport == "inline"
                 access = ("Do not call any tools or shell. Answer directly from the supplied source. "
                           if payload or transport == "excerpts" else "Never invoke the shell or external services. ")
@@ -1038,6 +1040,7 @@ class _Run:
                  bridge=_bridge_proof(author, prefix, env), workspace_id=workspace_id,
                  source_sha=sha, review_base=review_base, veto_code=veto_code,
                  **({"edit_base_sha": edit_base} if edit_base else {}),
+                 **({"rejected_sha": rejected_sha} if rejected_sha else {}),
                  **({"witness": witness} if witness else {}),
                  transport=transport, prompt_bytes=len(prompt.encode()), elapsed_s=result.elapsed_s,
                  progress=result.telemetry["credited_progress_events"], failure=failure,
@@ -1174,9 +1177,10 @@ class _Run:
                  **({"repair_of": repair["trial"]} if repair else {}))
         files = _sources(self.repo, parent, s)
         focused = self.worker is None and s.get("review_policy") in checks.FOCUSED_POLICIES
+        rebuild = bool(repair and focused and checks.rebuild_from_parent(repair, s["review_policy"]))
         prompt = _proposal_prompt(self.plan, self.view["best"], self.view["trials"], self.misses,
-                                  self.worker is not None, bool(repair))
-        repair_files = edit_base = None
+                                  self.worker is not None, bool(repair) and not rebuild)
+        repair_files = edit_base = rejected_sha = None
         if repair:
             rejected = _last(self.entries, "CLIMB_TRIAL")
             _require(rejected["parent"] == parent and rejected["attempt"] == n-1 == repair["trial"])
@@ -1186,11 +1190,16 @@ class _Run:
                          and _last(self.entries, "CLIMB_PROBE").get("candidate_sha") == edit_base,
                          "candidate_changed")
                 repair_files = _repair_sources(self.repo, parent, s, files, edit_base)
+                if rebuild:
+                    rejected_sha, edit_base = edit_base, parent
+                    repair_files = {name: files[name] for name in repair_files}
             diff = nr._git(self.repo, ["diff", "--no-ext-diff", "--no-textconv", parent,
                                       rejected["candidate_sha"], "--"]).stdout
             _require(0 < len(diff) <= 120000, "review_diff_limit")
-            prompt += checks.repair_prompt(repair, diff, incremental=focused, policy=s["review_policy"])
+            prompt += checks.repair_prompt(repair, diff, incremental=focused, policy=s["review_policy"],
+                                           rebuild=rebuild)
         raw = self.invoke(author, parent, prompt, files=repair_files or files,
+                          **({"rejected_sha": rejected_sha} if rejected_sha else {}),
                           **({"edit_base": edit_base, "parent_files": files} if edit_base else {}))
         result = _candidate(self.repo, parent, s, files, raw, self.approval["run_id"], n,
                             **({"repair_files": repair_files} if repair_files else {}))
