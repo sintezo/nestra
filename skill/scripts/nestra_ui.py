@@ -72,7 +72,9 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.28.0"
+import nestra_pipeline as pipeline
+
+VERSION = "0.29.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -801,7 +803,7 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
             if entry.is_symlink() or not entry.is_dir():
                 continue
             app = entry / "approval.json"
-            if app.is_file() and not app.is_symlink():
+            if (app.is_file() and not app.is_symlink()) or pipeline.is_mirror(entry):
                 candidates.append(entry)
             elif depth < 2 and entry.name not in ("worktree", "evidence", ".git"):
                 _scan(entry, depth + 1)
@@ -823,6 +825,11 @@ def discover_runs(runs_root: Path, *, include_archived: bool = False) -> list[di
         key = _run_key_for(resolved_root, st_dir)
         is_running = _is_run_lock_held(st_dir)
         try:
+            if pipeline.is_mirror(st_dir):
+                row = pipeline.mirror_detail(st_dir, key, host_name)
+                row["archived"] = archived
+                runs.append(row)
+                continue
             st = nr.get_status(st_dir)
             app_raw = json.loads((st_dir / "approval.json").read_text(encoding="utf-8"))
             goal = str((app_raw.get("plan_snapshot") or {}).get("goal") or "")
@@ -905,6 +912,8 @@ def resolve_run_dir(runs_root: Path, run_key: str) -> Path:
     resolved = candidate.resolve()
     if not nr._is_relative_to(resolved, resolved_root) or resolved == resolved_root:
         raise ValueError("run_key escapes runs_root")
+    if pipeline.is_mirror(resolved):
+        return resolved
     if not (resolved / "approval.json").is_file() or (resolved / "approval.json").is_symlink():
         raise FileNotFoundError(f"run not found: {run_key}")
     return resolved
@@ -1156,6 +1165,8 @@ def read_live_worker_activity(state_dir: Path, max_items: int = 12) -> list[dict
 def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
     """Strictly read-only detailed snapshot of a single Autopilot run."""
     st_dir = resolve_run_dir(runs_root, run_key)
+    if pipeline.is_mirror(st_dir):
+        return pipeline.mirror_detail(st_dir, run_key, socket.gethostname().split(".")[0])
     st = nr.get_status(st_dir)
     is_running = _is_run_lock_held(st_dir)
     _, approval = nr._load_and_verify_approval(st_dir)
@@ -1252,6 +1263,7 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "wall_used_s": st["wall_used_s"],
         "wall_limit_s": st["wall_limit_s"],
         "replan_added": st["replan_added"],
+        "pipeline": pipeline.snapshot(st_dir),
         "journal_truncated_tail": truncated_tail,
         "live_activity": read_live_worker_activity(st_dir) if is_running else [],
         "journal": entries[-120:],
@@ -1499,6 +1511,8 @@ def launch_detached_run(
 ) -> tuple[int, dict[str, Any]]:
     """Atomically spawn `nestra_run.py` in a detached OS session (serialized against parallel races)."""
     st_dir = resolve_run_dir(runs_root, run_key)
+    if pipeline.is_mirror(st_dir):
+        return 409, {"error": "read_only"}
     _reap_detached_procs()
 
     # Serialize concurrent start/resume calls in-process AND across processes via dedicated `launch.lock`.
@@ -1982,6 +1996,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .inbox-form { margin-top:12px; display:grid; gap:8px }
   .inbox-opts { display:flex; flex-wrap:wrap; gap:6px }
   .inbox-form input { width:100%; padding:9px 11px; border:1px solid #DFBDAE; border-radius:8px; background:var(--white) }
+  .pipeline-summary { border-left:3px solid var(--green); padding:4px 14px; margin:16px 0; overflow-wrap:anywhere; font-size:14px }
+  .pipeline-summary p { margin:5px 0; color:var(--muted) }
   .climb-panel { padding:clamp(22px,3vw,36px); font-variant-numeric:tabular-nums }
   .climb-panel h3 { font:normal 24px var(--serif); letter-spacing:-.5px; margin:0 }
   .climb-panel h4 { font-size:15px; font-weight:600; margin:18px 0 4px }
@@ -2558,6 +2574,19 @@ async function copyBrainstorm(d) {
   showToast("Copied NEGOTIATE prompt.");
 }
 
+function pipelineSummary(p) {
+  if (!p) return "";
+  const measured = p.tokens == null ? "No total" : intVal(p.tokens).toLocaleString() + " tokens";
+  const signal = p.activity;
+  const name = p.verified ? "Goal verified" : p.next_action.replaceAll("_"," ");
+  return `<div class="pipeline-summary" aria-live="polite">
+    <strong>${esc(p.phase.toUpperCase())} · ${esc(name)}</strong>
+    ${signal ? `<p>T3 · ${esc(signal.actor)} · ${esc(signal.connected ? signal.phase : "Connection lost")} · ${esc(new Date(signal.updated_at).toLocaleTimeString())}</p>` : ""}
+    ${p.wall_s ? `<p>${Math.ceil(p.elapsed_s)} / ${Math.ceil(p.wall_s)} s · ${measured} · Usage reported for ${intVal(p.reported)} of ${intVal(p.calls)} calls</p>` : ""}
+    ${(p.criteria||[]).map(c=>`<p>${c.passed?"✓":"○"} ${esc(c.name)}</p>`).join("")}
+  </div>`;
+}
+
 function hero(d) {
   const steps = Array.isArray(d.milestones) ? d.milestones : [];
   const current = steps.find(m => m.status !== "DONE");
@@ -2571,7 +2600,8 @@ function hero(d) {
   return `<div class="row"><h2>${projectName(d)}</h2>${pill(d.status)}</div>
     <p class="host">${icon("host")} ${d.is_running ? "Running" : "Last run"} on ${esc(d.host_name)}</p>
     <p class="goal">${esc(goal)}</p>
-    ${decision(d, current)}
+    <div class="mission-outcome">${pipelineSummary(d.pipeline)}</div>
+    ${d.pipeline?.phase === "observe" ? "" : decision(d, current)}
     ${total ? `<div class="step-label">${done} of ${total} steps complete<span>${pct}%</span></div>
       <progress aria-label="Steps complete" value="${done}" max="${total}"></progress>
       <ol class="steps ${tone(d.status)}">${checklist}</ol>` : ""}`;
@@ -3235,7 +3265,7 @@ async function refreshClimbOnly() {
   } catch (e) {
     if (key !== selectedKey || state !== climbUiState) return;
     if (e.status === 401 || e.status === 403) {
-      if (currentDetail) currentDetail.climb = null;
+      if (currentDetail) { currentDetail.climb = null; currentDetail.pipeline = null; root.querySelector(".mission-outcome")?.replaceChildren(); }
       resetClimbUiState();
       renderClimbSection();
     }
@@ -3282,7 +3312,7 @@ async function pollLiveStreamStep(ckey) {
       return;
     }
     if (res.status === 401 || res.status === 403) {
-      if (currentDetail) currentDetail.climb = null;
+      if (currentDetail) { currentDetail.climb = null; currentDetail.pipeline = null; root.querySelector(".mission-outcome")?.replaceChildren(); }
       resetClimbUiState();
       renderClimbSection();
       stopLiveStream();
@@ -3309,7 +3339,7 @@ async function pollLiveStreamStep(ckey) {
         }
         if (evName === "permissions_changed") {
           resetClimbUiState();
-          if (currentDetail) currentDetail.climb = null;
+          if (currentDetail) { currentDetail.climb = null; currentDetail.pipeline = null; root.querySelector(".mission-outcome")?.replaceChildren(); }
           renderClimbSection();
           showToast("Permissions changed — view cleared. Refreshing…");
           stopLiveStream();
@@ -3324,6 +3354,11 @@ async function pollLiveStreamStep(ckey) {
             climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
             renderClimbSection();
           }
+        }
+        if (evName === "pipeline" && payload.run_key === runKey && currentDetail) {
+          currentDetail.pipeline = payload.pipeline;
+          const area = root.querySelector(".mission-outcome");
+          if (area) update(area, pipelineSummary(payload.pipeline));
         }
         if (evName === "live_activity" && payload.run_key === runKey) {
           if (currentDetail) currentDetail.is_running = Boolean(payload.is_running);
@@ -4551,6 +4586,8 @@ def _check_climb_launch_owner(approval: dict[str, Any]) -> None:
 
 
 def _get_climb_snapshot(st_dir: Path) -> dict[str, Any] | None:
+    if pipeline.is_mirror(st_dir):
+        return None
     hc = _load_climb_engine()
     if hc is None:
         return None
@@ -5024,7 +5061,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
-                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb",
+                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
@@ -5089,8 +5126,19 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             last_pulse: tuple[bool, list[dict[str, Any]]] | None = None
             last_climb_sig: tuple[Any, ...] | None = None
 
+            last_pipeline = None
+
             def send_climb(force: bool = False) -> bool:
-                nonlocal last_climb_sig
+                nonlocal last_climb_sig, last_pipeline
+                card = pipeline.snapshot(st_dir)
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    card = _redact_remote_host_paths(card)
+                if force or card != last_pipeline:
+                    last_pipeline = card
+                    if not send_frame(ng.format_sse_frame("pipeline", {
+                        "node_id": self.server.node_id, "run_key": run_key, "pipeline": card
+                    })):
+                        return False
                 snap = _get_climb_snapshot(st_dir)
                 if snap is None:
                     return True
@@ -6445,7 +6493,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         os.fsync(tmp_fd)
                         os.close(tmp_fd)
                         tmp_fd = -1
-                        return approve_via_cockpit(
+                        approved = approve_via_cockpit(
                             runs_root=self.server.runs_root,
                             repo_path=str(repo_path),
                             plan_path=str(tmp_plan_path),
@@ -6455,6 +6503,9 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             reviewed_on_mac=is_loopback,
                             climb_owner=_climb_owner(self.server, ctx.principal) if "climb" in draft["plan"] else None,
                         )
+                        for item in draft.get("planning_calls", []):
+                            nr._append_journal_entry(Path(approved["state_dir"]) / "calls.jsonl", item)
+                        return approved
                     finally:
                         if tmp_fd >= 0:
                             os.close(tmp_fd)
@@ -7049,6 +7100,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--runs-root", default="", help="Runs root for staged observation import (default: ~/.nestra/runs).")
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
+    sub.add_parser("pipeline", add_help=False, help="Track a mission or observe a T3 thread.")
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
     sub.add_parser("app-perf", add_help=False, help="Validate or compare matched physical-device measurements.")
     # Delegate core Autopilot commands seamlessly
@@ -7067,6 +7119,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "pipeline":
+        return pipeline.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "efficiency":
         import nestra_efficiency
         return nestra_efficiency.main(raw_argv[1:])

@@ -2157,6 +2157,8 @@ def _challenge_prompt(
         f"## git diff {base_ref}\n```diff\n{diff_txt}\n```\n"
         f"{untracked_block}\n"
         f"{_OBSERVATION_RULE}"
+        "For a veto, include three separate lines before the verdict with the prefixes "
+        "EXPECTED:, OBSERVED:, REPRODUCE:. Never include private data.\n"
         f"End your response with exactly one line: {verdict_choices}."
     )
 
@@ -2269,6 +2271,9 @@ def _run_challenge_gate(
             cmd = hook
         suffix = f"{ms['id']}_{stage}_{time.time_ns()}"
         event_path = state_dir / "evidence" / f"events_{suffix}.jsonl"
+        import nestra_pipeline as pipeline
+        actor = ("astra" if stage == "approve" else "neon") if hook is None else "custom"
+        call = pipeline.start_call(state_dir, stage, actor)
         result = _run_bounded_argv(
             cmd, cwd=wt, env=env, timeout_seconds=min(cap, left()),
             deadline_ts=deadline_ts,
@@ -2276,6 +2281,7 @@ def _run_challenge_gate(
             event_log_path=event_path, custom_launcher=review and hook is not None,
             stdin_text=prompt or None, interrupt_flag=interrupt_flag,
         )
+        pipeline.finish_call(state_dir, call, result, actor)
         path = state_dir / "evidence" / f"challenge_{suffix}.txt"
         _atomic_write_text(path, (
             f"RC={result.rc} TIMEOUT={result.timeout_kind} IDLE_S={idle} WALL_S={cap}\n"
@@ -2505,7 +2511,10 @@ def _challenge_verdict(
             reason = "challenge_ambiguous_or_rejected_verdict" if verdicts else "challenge_missing_approve_verdict"
             default_st = "UNVERIFIED"
         fb = _extract_challenge_feedback(stdout, stderr)
+        findings = {k.lower(): v.strip()[:360] for k, v in
+                    re.findall(r"(?m)^(EXPECTED|OBSERVED|REPRODUCE):[ \t]*([^\n]+)$", stdout)}
         return attach_profiles({
+            "objection": findings if len(findings) == 3 else None,
             "ok": False,
             "unavailable": False,
             "unverified": has_unverified and not has_fix,
@@ -3920,6 +3929,9 @@ def execute_run(
                         launch_env = dict(env)
                         launch_env.update(sec_env)
                         launch_env["NESTRA_OBSERVATIONS_OUT_FILE"] = observation_output()
+                        import nestra_pipeline as pipeline
+                        actor = "codex" if worker_argv is None else "custom"
+                        call = pipeline.start_call(resolved_state, "build", actor)
                         worker = _run_bounded_argv(
                             cmd,
                             cwd=wt,
@@ -3935,6 +3947,7 @@ def execute_run(
                             pass_fds=sec_fds,
                             scrub_fn=redactor.scrub_text,
                         )
+                    pipeline.finish_call(resolved_state, call, worker, actor)
                     rc, stdout, stderr, w_dur, timeout_kind, interrupted, launch_err = worker
                     wall_used_s = round(wall_used_s + w_dur, 3)
 

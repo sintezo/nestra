@@ -576,3 +576,7 @@ nestra/
 ## License
 
 MIT © 2026 [Sintezo](https://github.com/sintezo)
+
+### Autonomous delivery
+
+See [mission outcomes and T3 observation](docs/pipeline.md) for the read-only activity view and verification rules.
