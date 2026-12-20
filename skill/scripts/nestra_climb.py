@@ -75,7 +75,9 @@ def _prior_misses(states, spec):
     for directory in states:
         state, approval = nr._load_and_verify_approval(Path(directory))
         src = approval["plan_snapshot"].get("climb", {})
-        _require(all(src.get(k) == spec[k] for k in (*PROFILE, "base_sha", "min_delta", "noise_floor")),
+        _require(all(src.get(k) == spec[k] for k in (*PROFILE, "base_sha", "min_delta", "noise_floor"))
+                 and all(src.get(k) == spec.get(k) for k in ("review_policy", "review_suite_sha256"))
+                 and approval.get("pipeline_origin", approval["base_sha"]) == spec["base_sha"],
                  "incompatible_prior_run")
         key = (approval["run_id"], approval["plan_sha256"])
         _require(key not in seen, "duplicate_prior_run")
@@ -330,13 +332,14 @@ def _review_evidence(approval, entries):
                 veto_code=category if decision == "veto" and category in _VETO_CODES else None)
 
 
-def _summary(trials, authors):
+def _summary(trials, authors, *, adaptive=False):
     for author in authors:
         rows = [t for t in trials if t["author"] == author]
         gains = [r["gain"] for r in rows if r["outcome"] == "kept"]
         infra = sum(r["outcome"] == "infra" for r in rows)
         stopped = sum(r["outcome"] == "interrupted" for r in rows)
-        yield dict(author=author, attempts=len(rows), valid=len(rows)-infra-stopped,
+        valid = sum(search.measured(t) for t in rows) if adaptive else len(rows)-infra-stopped
+        yield dict(author=author, attempts=len(rows), valid=valid,
                    kept=len(gains), infra=infra, interrupted=stopped, gain=sum(gains),
                    median_gain=statistics.median(gains) if gains else 0,
                    reviews=sum(r["reviewer"] == author for r in trials),
@@ -417,7 +420,7 @@ def _fold(approval, entries):
     elapsed = 0
     if start:
         elapsed = max(0, (end.get("at", time.time()) if reason != "paused" else time.time()) - start["at"])
-    actors = list(_summary(trials, spec["authors"]))
+    actors = list(_summary(trials, spec["authors"], adaptive=bool(spec.get("search_policy"))))
     final_review = _last(entries, "CLIMB_REVIEW")
     for actor in actors:
         actor["reviews"] += int(actor["author"] == final_review.get("reviewer"))
@@ -685,7 +688,8 @@ def preflight(repo, plan):
 
 def _proposal_prompt(plan, best, trials, misses, custom, repair):
     s = plan["climb"]
-    context = [{k: t[k] for k in ("hypothesis", "outcome", "gain")} for t in trials[-5:]]
+    history = [t for t in trials if search.measured(t)] if s.get("search_policy") else trials
+    context = [{k: t[k] for k in ("hypothesis", "outcome", "gain")} for t in history[-5:]]
     access = ("Do not modify files. " if not custom
               else "Do not run commands other than reading files. ")
     focused = not custom and s.get("review_policy") in checks.FOCUSED_POLICIES
@@ -1264,11 +1268,11 @@ class _Run:
         if experiment:
             changed = {}
             previous = next((e for e in reversed(self.entries) if e["event"] == "CLIMB_TRIAL"
-                             and e["result"]["outcome"] not in ("infra", "interrupted")), None)
+                             and search.measured(e["result"])), None)
             if previous and previous.get("candidate_sha"):
                 diff = nr._git(self.repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0",
                                previous["parent"], previous["candidate_sha"], "--"], read_only=True).stdout
-                changed = search.changed_lines(diff)
+                changed = search.changed_lines(diff, accepted=previous["candidate_sha"] == parent)
             priority = _investigate(files, self.plan, changed, experiment)
             self.refresh()
             self.check()
@@ -1311,7 +1315,7 @@ class _Run:
         self.log("CLIMB_CANDIDATE", attempt=n, candidate_sha=sha, changed_files=count, hypothesis=label,
                  **({"tree": tree} if s.get("search_policy") else {}))
         if not repair and s.get("search_policy"):
-            measured = {t["trial"] for t in self.view["trials"] if t["outcome"] not in ("infra", "interrupted")}
+            measured = {t["trial"] for t in self.view["trials"] if search.measured(t)}
             if any(e["event"] == "CLIMB_CANDIDATE" and e["attempt"] in measured
                    and e.get("tree") == tree for e in self.entries):
                 return self.record("noise", None, "Repeated implementation", sha, count)

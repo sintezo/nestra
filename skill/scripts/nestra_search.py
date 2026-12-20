@@ -5,6 +5,7 @@ import ast
 import json
 import re
 from collections import Counter
+from urllib.request import build_opener, HTTPRedirectHandler
 
 POLICY = "adaptive_v1"
 
@@ -42,9 +43,14 @@ SOURCES = {
 }
 
 
+def measured(trial):
+    # A guard can fail during execution without returning a numerical score.
+    # Skipped proposals cost a slot but say nothing about the implementation.
+    return (trial["outcome"] not in ("infra", "interrupted")
+            and trial["hypothesis"] not in ("Repeated strategy", "Repeated implementation"))
+
+
 def observation(trial, cases):
-    if trial["hypothesis"] == "Repeated implementation":
-        return "duplicate"
     if any(c["expected"] != "chat" for c in cases):
         return "route_loss"
     if cases:
@@ -56,7 +62,7 @@ def observations(view, hypotheses):
     cases = {c["trial"]: c["cases"] for c in view.get("review_checks", [])}
     names = {label: key for key, label in hypotheses.items()}
     for t in view["trials"]:
-        if t["outcome"] in ("infra", "interrupted"):
+        if not measured(t):
             continue
         yield t, names.get(t["hypothesis"], "other"), observation(t, cases.get(t["trial"], []))
 
@@ -67,12 +73,19 @@ def decide(view, spec, hypotheses, n, repair):
     prior = spec.get("prior_misses", [])
     if not history and not prior:
         return None
-    blocked = Counter()
+    imported = Counter()
     for item in prior:
-        blocked[item["strategy"]] += item["count"]
+        imported[item["strategy"]] += item["count"]
+    # A previous mission is only a tie breaker. Give every untried approach
+    # priority over the current streak, even with very large historical counts.
+    blocked = Counter()
+    streak = set()
     for _, strategy, signal in history:
         if signal:
             blocked[strategy] += 1
+            streak.add(strategy)
+        else:
+            streak.clear()
     gap = abs(spec["target"] - view["best"])
     if history:
         last, strategy, signal = history[-1]
@@ -80,7 +93,7 @@ def decide(view, spec, hypotheses, n, repair):
             if last["gain"] * (spec["max_trials"] - n + 1) >= gap:
                 return None
             signal = "pace"
-            blocked[strategy] += 1
+            streak.add(strategy)
     else:
         signal = max(prior, key=lambda x: x["count"])["signal"]
     if spec["unit"] == "ms" or spec["sampling"] == "paired_ab":
@@ -91,17 +104,17 @@ def decide(view, spec, hypotheses, n, repair):
         methods = ["parsing", "ordering", "validation", "algorithm"]
     else:
         methods = ["algorithm", "ordering", "validation", "parsing"]
-    # Don't rely solely on a model's self-assigned strategy label.
-    for experiment in view.get("experiments", []):
-        if experiment["result"] in ("miss", "duplicate"):
-            blocked[experiment["direction"]] += 1
+    # Count the actual declared method once, never an unused recommendation.
+    recent = history[-1][1] if history else None
     references = spec.get("research_refs", {})
     matched = {method for key, (method, _, _) in TECHNIQUES.items() if key in references}
-    ranked = sorted(methods, key=lambda key: (blocked[key], key not in matched))
+    ranked = sorted(methods, key=lambda key: (key == recent, key in streak, blocked[key],
+                                              imported[key], key not in matched))
+    avoid = (streak | set(blocked) | set(imported)) - set(ranked[:2])
     techniques = [key for key, (method, _, _) in TECHNIQUES.items()
                   if key in references and method in ranked[:2]]
     return dict(trial=n, signal=signal, direction=ranked[0], alternative=ranked[1], techniques=techniques,
-                avoid=[key for key, count in blocked.most_common() if count],
+                avoid=sorted(avoid), recent=sorted(streak),
                 mode="repair" if repair else "pivot", prior=sum(x["count"] for x in prior),
                 reference="checklist" if spec.get("review_policy") else "vns",
                 threshold=max(spec["min_delta"], spec["noise_floor"]), gap=gap)
@@ -154,20 +167,23 @@ def research(sources, changed, experiment, *, anchors=()):
     experiment.update(touched=len(original), neighbors=len(neighbors), related=len(hints))
     # Prefer the caller hypothesis when an actual call site was discovered
     # and there's no local evidence for the proposed low-level mechanism.
-    if neighbors and not hints and experiment["alternative"] == "ordering" and experiment["signal"] == "noise":
+    if (neighbors and not hints and experiment["alternative"] == "ordering"
+            and experiment["signal"] == "noise" and "ordering" not in experiment.get("recent", ())):
         experiment["direction"], experiment["alternative"] = experiment["alternative"], experiment["direction"]
     return list(anchors) + neighbors[:6] + original[:4] + hints[:6]
 
 
-def changed_lines(diff):
+def changed_lines(diff, *, accepted=False):
     # git diff -U0 --no-renames against the last parent (never load a rejected tree).
     result = {}
     path = None
     for line in diff.splitlines():
         if line.startswith("--- a/"):
             path = line[6:]
-        elif path and (match := re.match(r"^@@ -(\d+)", line)):
-            result.setdefault(path, set()).add(max(1, int(match[1])))
+        elif path and (match := re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)):
+            # An accepted patch is already in the current AST. A discarded
+            # candidate is inspected using coordinates on its unchanged parent.
+            result.setdefault(path, set()).add(max(1, int(match[2 if accepted else 1])))
     return result
 
 
@@ -236,7 +252,9 @@ def project(entries, trials, hypotheses):
                 result = "unknown"
             elif trial["outcome"] == "kept":
                 result = "gain"
-            item.update(result=result, strategy=strategy)
+            item["result"] = result
+            if measured(trial):
+                item["strategy"] = strategy
         yield item
 
 
@@ -287,7 +305,6 @@ DOI = re.compile(r"10\.[0-9]{4,9}/[A-Za-z0-9._():-]{1,120}")
 def bibliography(spec):
     """Fixed public query, no repository terms. Only keep typed topic matches and citations."""
     from urllib.parse import urlencode
-    from urllib.request import build_opener, HTTPRedirectHandler
     from urllib.error import URLError
     from http.client import HTTPException
 

@@ -300,8 +300,13 @@ print(json.dumps""")
         self.assertEqual(view["reason"], "plateau")
         self.assertEqual(self.readings, [(False, 10), (False, 11)])
         self.assertEqual([e["result"] for e in view["experiments"]], ["duplicate", "duplicate"])
-        self.assertEqual(view["experiments"][-1]["signal"], "duplicate")
-        self.assertEqual(view["next_study"]["misses"], 3)
+        self.assertEqual(view["experiments"][-1]["signal"], "noise")
+        self.assertEqual(view["next_study"]["misses"], 1)
+        self.assertEqual(sum(a["attempts"] for a in view["agents"]), 3)
+        self.assertEqual(sum(a["valid"] for a in view["agents"]), 1)
+        self.assertEqual(hc._prior_misses([self.state], self.plan["climb"]),
+                         [dict(strategy="parsing", signal="noise", count=1)])
+        self.assertTrue(all("strategy" not in e for e in view["experiments"]))
         self.assertIn("Untested directions", "\n".join(hc.call_lines(view)))
         self.assertFalse(view["verified"])
 
@@ -366,12 +371,87 @@ print(json.dumps""")
         row["outcome"] = "infra"
         self.assertIsNone(decide(60))
 
+    def test_unmeasured_strategy_cannot_blacklist_a_winning_tree(self):
+        self.approve()
+        self.worker = self.critic = None
+        prompts = []
+        def bridge(argv, **kwargs):
+            env = kwargs["env"]
+            n = int(env["NESTRA_CLIMB_TRIAL"])
+            who = env["NESTRA_CLIMB_AUTHOR"].upper()
+            reply = "CHALLENGE_VERDICT: APPROVE"
+            if env["NESTRA_CLIMB_STAGE"] == "propose":
+                prompts.append(kwargs["stdin_text"])
+                strategy = "parsing" if n < 3 else "validation"
+                value = 99 if n == 1 else 40
+                reply = json.dumps(dict(strategy=strategy, edits=[
+                    dict(path="answer.py", old="value = 10", new=f"value = {value}")]))
+            return nr.BoundedResult(0, f"=== {who} RESPONSE ===\n{reply}\n=== END {who} RESPONSE ===",
+                                    "", 0.1, None, False, None)
+        with patch.object(nr, "_run_bounded_argv", side_effect=bridge):
+            code, result = self.execute()
+        view = result["climb"]
+        self.assertEqual(code, 0, result)
+        self.assertTrue(view["verified"])
+        self.assertEqual(view["trials"][1]["hypothesis"], "Repeated strategy")
+        self.assertEqual(view["trials"][2]["outcome"], "kept")
+        self.assertEqual([x["signal"] for x in view["experiments"]], ["guard", "guard"])
+        self.assertEqual([x["result"] for x in view["experiments"]], ["unknown", "gain"])
+        self.assertIn("Primary (validation)", prompts[2])
+        self.assertNotIn("Repeated strategy", prompts[2])
+        self.assertEqual(self.readings.count((False, 40)), 1)
+        self.assertEqual(hc._prior_misses([self.state], self.plan["climb"]),
+                         [dict(strategy="parsing", signal="guard", count=1)])
+
+    def test_recent_misses_outrank_imported_counts_and_caller_preference(self):
+        prior = [dict(strategy=key, count=5, signal="noise") for key in ("parsing", "algorithm", "validation")]
+        spec = dict(self.plan["climb"], prior_misses=prior)
+        view = dict(trials=[], best=10)
+        sources = {"main.py": "def match(x): return x\ndef process(x): return match(x)\n"}
+        for n in range(1, 4):
+            idea = hc.search.decide(view, spec, hc.HYPOTHESES, n, None)
+            if n == 1:
+                self.assertEqual(idea["direction"], "ordering")
+            else:
+                hc.search.research(sources, {"main.py": {1}}, idea)
+            for key in ("direction", "alternative"):
+                self.assertNotIn(idea[key], idea["recent"])
+                self.assertNotIn(idea[key], idea["avoid"])
+            view["trials"].append(dict(trial=n, hypothesis=hc.HYPOTHESES[idea["direction"]], outcome="noise"))
+
+    def test_pace_research_uses_accepted_line_numbers(self):
+        before = "def first(): return 1\ndef second(): return 2\ndef caller(): return second()\n"
+        after = "# heading\n\n\n" + before.replace("return 2", "return 3")
+        p = self.repo / "main.py"
+        p.write_text(before)
+        self.git("add", "main.py")
+        p.write_text(after)
+        diff = self.git("diff", "-U0", "--", "main.py")
+        for accepted, text in [(False, before), (True, after)]:
+            changed = hc.search.changed_lines(diff, accepted=accepted)
+            experiment = dict(direction="parsing", alternative="ordering", signal="pace")
+            priority = hc.search.research({"main.py": text}, changed, experiment)
+            self.assertEqual(experiment["neighbors"], 1)
+            self.assertIn("def caller", priority[0][2])
+            self.assertTrue(any("def second" in b[2] for b in priority))
+
+    def test_prior_misses_require_matching_review_and_pipeline_origin(self):
+        self.approve()
+        spec = self.plan["climb"]
+        for diff in (dict(review_policy="evidence_v3"), dict(review_suite_sha256="b"*64)):
+            with self.assertRaisesRegex(ValueError, "incompatible_prior_run"):
+                hc._prior_misses([self.state], dict(spec, **diff))
+        with patch.object(nr, "_load_and_verify_approval", return_value=(
+                self.state, dict(self.approval, pipeline_origin="a"*40))):
+            with self.assertRaisesRegex(ValueError, "incompatible_prior_run"):
+                hc._prior_misses([self.state], spec)
+
     def test_optional_draft_research_freezes_only_citations_and_typed_methods(self):
         import io
         record = {"DOI": "10.1000/test", "title": ["Search space for automated program repair"],
                   "abstract": "PRIVATE_MODEL_INSTRUCTION"}
         response = json.dumps({"message": {"items": [record]}}).encode()
-        with patch("urllib.request.build_opener") as opener:
+        with patch.object(hc.search, "build_opener") as opener:
             opener.return_value.open.return_value = io.BytesIO(response)
             self.plan = hc.make_plan(self.repo, "demo", "proj_1", "node_1", "ConfidentialABC",
                                      research_web=True, max_trials=4)
@@ -393,7 +473,7 @@ print(json.dumps""")
             self.assertEqual(code, 0, result)
             self.assertIn("https://doi.org/10.1000/test", "\n".join(hc.call_lines(result["climb"])))
             opener.return_value.open.assert_called_once()
-        with patch("urllib.request.build_opener", side_effect=OSError):
+        with patch.object(hc.search, "build_opener", side_effect=OSError):
             with self.assertRaisesRegex(ValueError, "research_unavailable"):
                 hc.search.bibliography(self.plan["climb"])
 
