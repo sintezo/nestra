@@ -158,6 +158,34 @@ class Contract(unittest.TestCase):
         repair.update(rejected_sha="first", edit_base_sha="other")
         self.assertFalse(separated())
 
+    def test_legacy_replacement_has_no_edit_base_but_focused_repairs_require_one(self):
+        first = dict(event="CLIMB_CALL", stage="propose", attempt=1, author="neon",
+                     bridge="agy", workspace_id="A", source_sha="base")
+        rejected = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="first",
+                        result=dict(outcome="challenge", trial=1, author="neon"))
+        start = dict(event="START", attempt=2, repair_of=1, author="neon", parent="base")
+        repair = dict(first, attempt=2, workspace_id="B")
+        review = dict(event="CLIMB_CALL", stage="review", attempt=2, author="astra",
+                      bridge="codex", workspace_id="C", source_sha="fixed", review_base="base")
+        kept = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="fixed",
+                    result=dict(outcome="kept", trial=2, author="neon"))
+
+        def separated(policy, **changes):
+            approval = dict(base_sha="base", plan_snapshot=dict(climb=dict(review_policy=policy)))
+            entries = [first, rejected, start, dict(repair, **changes), review, kept]
+            return hc._review_evidence(approval, entries)["separated"]
+
+        self.assertTrue(separated(checks.LEGACY))
+        for invalid in (dict(edit_base_sha="first"), dict(rejected_sha="first"),
+                        dict(source_sha="other"), dict(workspace_id="C"), dict(bridge=None)):
+            self.assertFalse(separated(checks.LEGACY, **invalid))
+        for policy in checks.FOCUSED_POLICIES:
+            self.assertFalse(separated(policy))
+            self.assertFalse(separated(policy, rejected_sha="first"))
+            self.assertTrue(separated(policy, edit_base_sha="first"))
+        start["repair_of"] = 9
+        self.assertFalse(separated(checks.LEGACY))
+
     def test_repair_hint_uses_this_call_only(self):
         view = dict(reason="repair_failed", review_checks=[dict(trial=2, repair_of=1, author="neon",
                     reviewer="astra", cases=[], evidence="unavailable", verdict="unavailable",
@@ -202,7 +230,7 @@ class ReviewFlow(unittest.TestCase):
 
     def approve(self, slots=2):
         spec = self.plan["climb"]
-        self.assertIn(spec["review_policy"], ("evidence_v2", "evidence_v3"))
+        self.assertIn(spec["review_policy"], (checks.LEGACY, *checks.FOCUSED_POLICIES))
         self.plan["limits"]["sessions"] = spec["max_trials"] = slots
         spec["objective_sha256"] = hc._spec_hash(spec)
         path = self.root/"plan.json"
@@ -392,6 +420,26 @@ print({verdict!r} if n==1 else {APPROVE!r})
         spec["objective_sha256"] = hc._spec_hash(spec)
         self.assertEqual(hc.preflight(self.repo,self.plan)["public_cases"], 23)
         self.assertNotIn("one function", hc._proposal_prompt(self.plan, 80, [], 0, False, False))
+
+    def test_v1_replacement_ledger_and_archive_projection(self):
+        self.plan["climb"].update(review_policy=checks.LEGACY,
+                                  review_suite_sha256=checks.suite_digest(checks.LEGACY))
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["climb"]["cross_review"]["separated"])  # custom test providers
+        self.assertEqual(hc.replay(self.state, 2)["checked"], 23)
+        entries = self.events()
+        self.assertEqual([e.get("repair_of") for e in entries if e["event"] == "START"], [None, 1])
+        # Model a historical built-in run in memory only. Leave the actual ledger intact.
+        for event in entries:
+            if event["event"] == "CLIMB_CALL":
+                self.assertNotIn("edit_base_sha", event)
+                self.assertNotIn("rejected_sha", event)
+                event["bridge"] = hc._BRIDGES[event["author"]][0]
+        approval = json.loads((self.state / "approval.json").read_text())
+        self.assertTrue(hc._review_evidence(approval, entries)["separated"])
+        self.assertFalse(hc.snapshot(self.state)["cross_review"]["separated"])
 
     def test_repair_recheck_and_single_holdout(self):
         self.approve()

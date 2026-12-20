@@ -244,19 +244,23 @@ def _review_evidence(approval, entries):
                             and not call.get("failure") and session and session not in sessions
                             and call.get("source_sha") == event.get("parent") == head)
             if "edit_base_sha" in call or "rejected_sha" in call or row["trial"] in repairs:
-                # The correction inherits code from its rejected predecessor.
-                # A custom or unbound first proposal cannot acquire provenance
-                # by being edited later through a built-in bridge.
+                # All repairs must trace back to the same author's rejected
+                # proposal. Only focused policies recorded an explicit edit base.
                 previous = row["trial"] - 1
                 prior = proposed.get(previous, {})
                 basis = rejected.get(previous, {})
                 original_session = prior.get("workspace_id")
-                rebased = "rejected_sha" in call
-                complete = bool(complete and screened in checks.FOCUSED_POLICIES
+                rejected_sha = basis.get("candidate_sha")
+                if screened == checks.LEGACY:
+                    # v1 always supplied a complete replacement on the accepted parent.
+                    bound = "edit_base_sha" not in call and "rejected_sha" not in call
+                elif "rejected_sha" in call:
+                    bound = (screened == checks.POLICY and call.get("edit_base_sha") == head
+                             and call["rejected_sha"] == rejected_sha)
+                else:
+                    bound = screened in checks.FOCUSED_POLICIES and call.get("edit_base_sha") == rejected_sha
+                complete = bool(complete and rejected_sha and bound
                                 and repairs.get(row["trial"], previous) == previous
-                                and call.get("edit_base_sha") and basis.get("candidate_sha")
-                                and (not rebased or (screened == checks.POLICY and call["edit_base_sha"] == head))
-                                and basis["candidate_sha"] == call.get("rejected_sha", call["edit_base_sha"])
                                 and basis.get("parent") == prior.get("source_sha") == head
                                 and prior.get("author") == basis.get("result", {}).get("author") == author
                                 and prior.get("bridge") == _BRIDGES[author][0]
