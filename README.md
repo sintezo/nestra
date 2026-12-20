@@ -14,6 +14,8 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 [ARCHITECT](docs/architect.md) takes a project vision through a complete task breakdown, dependency analysis, architecture experiments and independent review before implementation. Try `python3 skill/scripts/nestra_ui.py architect analyze --blueprint examples/architect.json --task library --outline` from the checkout to see how a change affects other tasks. This example runs offline.
 
+The [0.38–0.41 roadmap (Polish)](docs/vision/nestra-038-041.md) describes the planned standalone Mac and iPhone experience, task readiness checks and an optional Git library for reusable tools.
+
 ## Strategic exploration and command preservation in 0.36.0 (39)
 
 Astra writes code and repairs by default. Neon reviews the resulting change. Both agents propose methods independently. [Strategic routing repairs](docs/hill-climbing.md#keeping-a-promising-experiment) keep the rejected source isolated and count how many original development fixes survive each correction.
