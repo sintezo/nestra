@@ -109,3 +109,9 @@ nestra climb-replay --state-dir "$STATE" --trial 1
 This local Mac command requires the original repository, retained commits and matching evaluator. It also works on compatible 0.32 routing records. It prints the two revision IDs, current public suite digest, number of cases checked and reproduced differences. It runs no provider or private holdout and does not change the approval, ledger or decision. A successful command means replay completed. Inspect `cases` for differences. An empty list cannot clear a veto.
 
 The web view, iPhone, run status, chat and digest distinguish evidence from a review decision. Inspect the trial number and `repair_of` to follow a replacement. A passing public check says nothing about requests outside that catalog. A category such as `scope` is the reviewer's objection, not a diagnosis proven by a routing counterexample.
+
+### What the 0.32 replay establishes
+
+The [archived replay report](../benchmarks/climb_review_replay_033.json) records the original verdict and the actions observed when replaying each of the ten archived first proposals from the same parent. All five vetoed candidates switched 8–14 public requests from conversation to an action. None of the five approved candidates changed those requests. For example, “Add sorting to shared folders” opened the shared-folder flow instead of staying in chat.
+
+The examples were chosen after inspecting the pilot. They are regression tests for known mistakes. This replay cannot measure future model quality, the reviewer's original reasoning, or the probability that a live repair will succeed. It cost no extra model calls and did not open the holdout.
