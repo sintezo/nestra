@@ -62,6 +62,7 @@ class Project(unittest.TestCase):
         self.assertEqual(g["graph"]["waves"], [["library","other"],["cli"]])
         self.assertEqual(g["graph"]["critical_path"], ["library","cli"])
         self.assertEqual(g["graph"]["slack_s"]["other"], 40)
+        self.assertEqual(g["graph"]["shared_writes"], [["library","other"]])
         self.assertEqual(g["impact"]["tasks"], ["other","cli"])
         self.assertEqual(g["graph"]["gates"]["other"], ["integration-core","acceptance-unique"])
         core["depends_on"] = ["tool"]
@@ -151,6 +152,8 @@ class Project(unittest.TestCase):
         info = nr.get_status(self.state)["architect"]
         self.assertEqual(info["groups"],{"core":True,"tool":True})
         self.assertEqual(info["pending_gates"],[])
+        self.assertEqual(info["planning"]["calls"],9)
+        self.assertEqual(info["planning"]["reported"],9)
         self.assertEqual(info["revisions"][0]["impact"]["tasks"],["library","cli"])
         self.assertEqual(pipeline.snapshot(self.state)["architect"],info)
         builds = [x for x in self.calls if x[0]=="build"]

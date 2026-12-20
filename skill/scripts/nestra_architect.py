@@ -104,6 +104,19 @@ def schedule(edges, tasks):
                 dependencies={k: sorted(v) for k, v in edges.items()})
 
 
+def shared_writes(graph, tasks):
+    """Report undeclared write ordering without inventing functional dependencies."""
+    upstream, collisions = {}, []
+    for key in graph["order"]:
+        parents = graph["dependencies"][key]
+        upstream[key] = set(parents).union(*(upstream[p] for p in parents))
+        for prior in upstream.keys() - upstream[key] - {key}:
+            if any(x == y or x.startswith(y + "/") or y.startswith(x + "/")
+                   for x in tasks[key]["scope"] for y in tasks[prior]["scope"]):
+                collisions.append([prior, key])
+    return sorted(collisions)
+
+
 def analyze(draft):
     fields(draft, "schema base_sha goal scope limits blueprint research negotiations", "goal")
     require(isinstance(draft["negotiations"], list)
@@ -171,6 +184,7 @@ def analyze(draft):
     result = schedule(edges, tasks)
     require(len(tasks) <= limits["sessions"] and result["serial_s"] <= limits["wall_s"],
             "task estimates exceed approved sessions or wall budget")
+    result["shared_writes"] = shared_writes(result, tasks)
     order = result["order"]
     coverage = {rid: [k for k in order if rid in tasks[k]["covers"]] for rid in requirements}
     require(all(coverage.values()), "uncovered requirement")
@@ -188,7 +202,8 @@ def analyze(draft):
     milestones = []
     for k in order:
         task = tasks[k]
-        context = [task["work"], "Scope: " + ", ".join(task["scope"]),
+        context = [task["work"].strip(), "Scope: " + ", ".join(task["scope"]),
+                   "Contributes to: " + ", ".join(task["covers"]),
                    "Requires: " + (", ".join(sorted(edges[k])) or "—"),
                    "Risk: " + task["risk"] + ". Mitigation: " + task["mitigation"]]
         for did in task["decisions"]:
@@ -226,7 +241,7 @@ def revision(plan, milestones, mid, number):
     for m in milestones:
         if m["id"] == mid:
             require(m == next(x for x in plan["milestones"] if x["id"] == mid), "already replanned")
-            m = dict(m, task=task["fallback"] + m["task"][len(task["work"]):])
+            m = dict(m, task=task["fallback"].strip() + m["task"][len(task["work"].strip()):])
         updated.append(m)
     return dict(version=number, added_count=0, updated_milestones=updated, impact=impact(graph, mid),
                 before=digest(milestones), after=digest(updated), reason="verification_failed")
@@ -236,6 +251,7 @@ def progress(plan, done, revisions):
     a = plan["architect"]
     g = a["graph"]
     return dict(critical_path=g["critical_path"], waves=g["waves"], slack_s=g["slack_s"],
+                shared_writes=g["shared_writes"], planning=planning_usage(a["draft"], a["reviews"]),
                 experiments_passed=len(a["proofs"]), revisions=revisions,
                 next_task=next((k for k in g["order"] if k not in done), None),
                 groups={group: all(k in done for k, v in g["groups"].items() if v == group)
@@ -394,6 +410,12 @@ def authorize(plan, repo, expected, base):
             "no local review receipt for this project")
 
 
+def planning_usage(draft, reviews):
+    calls = draft["negotiations"] + reviews
+    usage = [c["tokens"] for c in calls if type(c.get("tokens")) is int and c["tokens"] >= 0]
+    return dict(calls=len(calls), reported=len(usage), tokens=sum(usage) if len(usage) == len(calls) else None)
+
+
 def inspect(data, task=None):
     reviewed = "architect" in data
     if reviewed:
@@ -402,13 +424,10 @@ def inspect(data, task=None):
     else:
         draft = data
     graph, base = analyze(draft)
-    calls = draft["negotiations"] + (data["architect"]["reviews"] if reviewed else [])
-    usage = [c.get("tokens") for c in calls if type(c.get("tokens")) is int]
     result = dict(sha256=digest(data), base_sha=draft["base_sha"], reviewed=reviewed, graph=graph,
                   limits=draft["limits"], scope=draft["scope"], goal=draft["goal"],
                   blueprint=draft["blueprint"], gates=base["criteria"],
-                  planning=dict(calls=len(calls), reported=len(usage),
-                                tokens=sum(usage) if len(usage) == len(calls) else None))
+                  planning=planning_usage(draft, data["architect"]["reviews"] if reviewed else []))
     if reviewed:
         result.update(proofs=data["architect"]["proofs"], reviews=data["architect"]["reviews"])
     if task:
