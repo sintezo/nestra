@@ -208,11 +208,13 @@ func architectLifecycleWhenHostSupportsIt() async throws {
     }
     host.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     host.currentDirectoryURL = scripts
-    host.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../../examples/architect.json").standardizedFileURL
+    host.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "TEST_BLUEPRINT": fixture.path]
     host.arguments = ["python3", "-B", "-c", """
-    import json, nestra_ui, nestra_architect as arch
+    import json, os, nestra_ui, nestra_architect as arch
     from pathlib import Path
-    blueprint = json.loads(Path('../../examples/architect.json').read_text())
+    blueprint = json.loads(Path(os.environ['TEST_BLUEPRINT']).read_text())
     def profile(obj):
         if isinstance(obj, dict):
             for key, value in obj.items():
