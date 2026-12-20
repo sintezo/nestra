@@ -452,7 +452,7 @@ class _HillClimbJourneyFixture:
             ],
             "sampling": "paired_ab",
             "context_policy": "balanced",
-            "review_policy": "evidence_v1",
+            "review_policy": "evidence_v3",
             "objective_sha256": "c1a2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
         }
 
@@ -724,6 +724,12 @@ class _HillClimbJourneyFixture:
                             "message": "Add sorting to shared folders",
                             "expected": "chat",
                             "actual": "shared_folders",
+                        },
+                        {
+                            "id": "cmd-show-projekty",
+                            "message": "Show projekty",
+                            "expected": "list_projects",
+                            "actual": "chat",
                         },
                     ],
                     "repair_of": None,

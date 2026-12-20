@@ -1162,13 +1162,30 @@ public struct ClimbReviewEvidenceSummary: Equatable, Sendable {
     }
 }
 
+/// Keep the first example of each distinct routing change visible in catalog order.
+public struct ReviewCaseGroup: Identifiable {
+    public var id: String { first.id }
+    public let first: ClimbReviewCase
+    public let others: [ClimbReviewCase]
+
+    public static func grouped(_ cases: [ClimbReviewCase]) -> [Self] {
+        struct Route: Hashable { let expected: String; let actual: String }
+        var groups = Dictionary(grouping: cases) { Route(expected: $0.expected, actual: $0.actual) }
+        return cases.compactMap { item in
+            let route = Route(expected: item.expected, actual: item.actual)
+            guard let matches = groups.removeValue(forKey: route) else { return nil }
+            return Self(first: item, others: Array(matches.dropFirst()))
+        }
+    }
+}
+
 public extension HillClimbPresentation {
     // MARK: - 0.33 Evidence-Backed Review & Repair Presentation
 
     static func reviewPolicyLabel(_ policy: String, polish: Bool) -> String {
         let key = policy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
-        case "evidence_v1", "evidence_v2":
+        case "evidence_v1", "evidence_v2", "evidence_v3":
             return polish ? "Weryfikacja weta i poprawka" : "Evidence-backed review & repair"
         case "":
             return polish ? "Standardowa" : "Standard"
@@ -1179,7 +1196,7 @@ public extension HillClimbPresentation {
 
     static func reviewPolicySummary(_ policy: String?, polish: Bool) -> String? {
         guard let raw = policy?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if ["evidence_v1", "evidence_v2"].contains(raw.lowercased()) {
+        if ["evidence_v1", "evidence_v2", "evidence_v3"].contains(raw.lowercased()) {
             return polish
                 ? "Mac sprawdza obu autorów na tych samych publicznych przykładach. Jeśli odtworzy błąd i wystarczy budżetu, autor może raz poprawić zmianę. Drugi model oceni ją ponownie. Niepotwierdzone weto zatrzymuje misję."
                 : "The Mac checks both authors against the same public examples. If it reproduces a failure and budget remains, the author gets one repair with a fresh review by the other model. Unconfirmed vetoes still block the mission."

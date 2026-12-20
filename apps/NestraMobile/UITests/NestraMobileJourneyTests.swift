@@ -834,7 +834,13 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(evidenceBadge.exists)
         XCTAssertTrue(evidenceBadge.label.contains("Potwierdzony"))
         XCTAssertTrue(app.descendants(matching: .any)["climb-trial-review-case-folder-sort-pl"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["climb-trial-review-case-folder-sort"].exists)
+        let lostCommand = app.descendants(matching: .any)["climb-trial-review-case-cmd-show-projekty"]
+        XCTAssertTrue(lostCommand.exists)
+        XCTAssertTrue(lostCommand.label.contains("lista projektów"))
+        let moreExamples = app.descendants(matching: .any)["climb-more-cases-folder-sort-pl"].firstMatch
+        tapReachable(moreExamples)
+        XCTAssertTrue(app.descendants(matching: .any)["climb-trial-review-case-folder-sort"].waitForExistence(timeout: 4))
+        tapReachable(moreExamples)
         let repairedByLink = app.buttons["climb-trial-repaired-by-link"]
         XCTAssertTrue(repairedByLink.exists)
         ensureVisible(trialEvidence)

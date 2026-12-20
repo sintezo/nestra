@@ -24,8 +24,9 @@ class Integrated(unittest.TestCase):
         self.plan["permissions"]["allowed_scope"] = ["m1.txt"]
         self.worker = [sys.executable,"-c",'from pathlib import Path; Path("m1.txt").write_text("OK1")']
         self.climb = climb.hc.make_plan(f.repo,*climb.hc.cli_identity(f.repo),"Optimize",max_trials=4,wall_s=90)
+        self.assertEqual(self.climb["climb"]["authors"], ["astra"])
         self.args = dict(build_hooks=dict(worker_argv=self.worker, challenge_argv=f.critic),
-                         optimize_hooks=dict(worker_argv=f.worker,challenge_argv=f.critic))
+                         optimize_hooks=dict(worker_argv=f.fixture_worker(["astra"]),challenge_argv=f.critic))
 
     def draft(self, optimize=True):
         return d.draft(self.fixture.repo, "combined",self.plan,

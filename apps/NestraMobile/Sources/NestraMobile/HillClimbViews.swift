@@ -887,6 +887,7 @@ struct HillClimbDetailView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var axisMode: XAxisMode = .trial
+    @State private var expandedReviewGroups: Set<String> = []
     @State private var selectedTrialID: Int?
     @State private var focusedAuthor: String?
     @State private var showHistoryTable = false
@@ -1660,44 +1661,63 @@ struct HillClimbDetailView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NestraTheme.ink)
 
-                    ForEach(check.cases) { reviewCase in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(reviewCase.id)
-                                    .font(.caption2.monospaced().weight(.semibold))
-                                    .foregroundStyle(NestraTheme.rose)
-                                Spacer()
-                                Text(
-                                    polish
-                                        ? "\(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: true)) → \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: true))"
-                                        : "\(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: false)) → \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: false))"
-                                )
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(NestraTheme.amber)
+                    ForEach(ReviewCaseGroup.grouped(check.cases)) { group in
+                        reviewExample(group.first)
+                        if !group.others.isEmpty {
+                            let key = "\(check.trial)-\(group.id)"
+                            let expanded = expandedReviewGroups.contains(key)
+                            Button {
+                                if expanded { expandedReviewGroups.remove(key) }
+                                else { expandedReviewGroups.insert(key) }
+                            } label: {
+                                HStack {
+                                    Text(expanded
+                                         ? (polish ? "Zwiń przykłady" : "Collapse examples")
+                                         : (polish ? "Pozostałe przykłady (\(group.others.count))" : "More examples (\(group.others.count))"))
+                                    Spacer()
+                                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            Text(polish ? "„\(reviewCase.message)”" : "\"\(reviewCase.message)\"")
-                                .font(.caption)
-                                .foregroundStyle(NestraTheme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(
-                                polish
-                                    ? "Oczekiwano: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: true)) · Otrzymano: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: true))"
-                                    : "Expected: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: false)) · Actual: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: false))"
-                            )
-                            .font(.caption2)
-                            .foregroundStyle(NestraTheme.muted)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(NestraTheme.ink)
+                            .accessibilityIdentifier("climb-more-cases-\(group.id)")
+                            if expanded {
+                                ForEach(group.others) { reviewExample($0) }
+                            }
                         }
-                        .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("climb-trial-review-case-\(reviewCase.id)")
                     }
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("climb-trial-review-evidence")
+    }
+
+    private func reviewExample(_ reviewCase: ClimbReviewCase) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(reviewCase.id)
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundStyle(NestraTheme.rose)
+            Text(polish ? "„\(reviewCase.message)”" : "\"\(reviewCase.message)\"")
+                .font(.caption)
+                .foregroundStyle(NestraTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                polish
+                    ? "Oczekiwano: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: true)) · Otrzymano: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: true))"
+                    : "Expected: \(HillClimbPresentation.routingActionLabel(reviewCase.expected, polish: false)) · Actual: \(HillClimbPresentation.routingActionLabel(reviewCase.actual, polish: false))"
+            )
+            .font(.caption2)
+            .foregroundStyle(NestraTheme.muted)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NestraTheme.secondarySurface.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("climb-trial-review-case-\(reviewCase.id)")
     }
 
     private var agentContributionCard: some View {

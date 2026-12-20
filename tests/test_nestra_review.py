@@ -50,6 +50,32 @@ class Contract(unittest.TestCase):
         self.assertEqual(checks.regressions(before, after, checks.LEGACY), [])
         self.assertEqual([x["id"] for x in checks.regressions(before, after)], ["idea-toolbar", "plan-renderer"])
 
+    def test_v2_stays_frozen_and_new_suite_binds_action_and_text(self):
+        self.assertEqual(checks.suite_digest(checks.FOCUSED),
+                         "689238b3a521be51d174fef9f95ec3ce6b058cf158c22de3a5a94804edccb284")
+        self.assertEqual(len(checks.catalog(checks.FOCUSED)), 37)
+        self.assertNotIn("cmd-show-projekty", checks.review_prompt(checks.FOCUSED))
+        self.assertIn("cmd-show-projekty", checks.review_prompt())
+        self.assertEqual(checks.POLICY, "evidence_v3")
+        old = checks.suite_digest()
+        with patch.dict(checks.COMMANDS, {"cmd-show-projekty": ("Show projekty", "list_ideas")}):
+            self.assertNotEqual(checks.suite_digest(), old)
+        with patch.dict(checks.CASES, {"cmd-show-projekty": "Show something else"}):
+            self.assertNotEqual(checks.suite_digest(), old)
+
+    def test_detect_lost_and_substituted_actions_and_ignore_preexisting_errors(self):
+        before = {k: checks.expected(k) for k in checks.CASES}
+        before["plan-progress"] = "chat"
+        after = dict(before)
+        after.update({"folder-sort": "shared_folders", "cmd-show-projekty": "chat",
+                      "cmd-pokaz-pl-ideas": "list_projects", "plan-progress": "plan_status"})
+        rows = {r["id"]: (r["expected"], r["actual"]) for r in checks.regressions(before, after)}
+        self.assertEqual(rows, {"folder-sort": ("chat", "shared_folders"),
+                                "cmd-show-projekty": ("list_projects", "chat"),
+                                "cmd-pokaz-pl-ideas": ("list_ideas", "list_projects")})
+        self.assertEqual(len(checks.regressions(before, after, checks.FOCUSED)), 1)
+        self.assertEqual(len(checks.regressions(before, after, checks.LEGACY)), 1)
+
     def test_dispatch_does_not_depend_on_file_names_or_fixtures(self):
         sources = {"elsewhere.py": "UNUSED = 1\nWORDS = ('list', 'show')\n"
                    "def route(text):\n    if text in WORDS: return 'list_projects', ''\n    return 'chat'\n",
@@ -72,6 +98,50 @@ class Contract(unittest.TestCase):
         self.assertEqual(hc._author_payload(sources, goal, {"review_policy": checks.LEGACY}, 1),
                          hc._proposal_payload(sources, goal))
 
+    def test_research_prefers_real_neighbors_and_extracts_only_scrubbed_text(self):
+        sources = {"topic.py": "def route(x): return 'list_ideas' if allowed(x) else 'chat'\n"
+                   "def allowed(x): return x != 'private_raw_value'\n"
+                   "def classify(x): return route(x)\n"
+                   "def unrelated_regex(x): return re.match('x', x)\n"}
+        plan = dict(climb=dict(review_policy=checks.POLICY), goal="Improve routing")
+        experiment = dict(direction="validation", alternative="parsing", signal="challenge")
+        priority = hc._investigate(sources, plan, {}, experiment)
+        safe = {k: v.replace("private_raw_value", "SCRUBBED") for k,v in sources.items()}
+        payload, _, _ = hc._author_payload(safe, plan["goal"], plan["climb"], 1, research=priority)
+        self.assertIn("def allowed", payload)
+        self.assertIn("def classify", payload)
+        self.assertIn("SCRUBBED", payload)
+        self.assertNotIn("private_raw_value", payload)
+        self.assertNotIn("unrelated_regex", payload)
+        self.assertEqual(experiment["neighbors"], 2)
+        self.assertEqual(experiment["touched"], 0)
+
+    def test_later_trials_retain_dispatch_and_rank_remaining_excerpts(self):
+        sources = {"main.py": "def dispatch(x): return 'list_ideas' if x else 'chat'\n",
+                   "b.py": "".join(f"def search_{i}(): return '{'x'*600}'\n" for i in range(160))}
+        for name in ("compact", "balanced"):
+            payload, mode, _ = hc._author_payload(sources, "search", dict(review_policy=checks.POLICY,
+                                                                         context_policy=name), 2)
+            self.assertEqual(mode, "excerpts")
+            self.assertLessEqual(len(payload.encode()), hc._CONTEXT_LIMITS[name])
+            first, second, *_ = json.loads(payload)
+            self.assertEqual([first[0], second[0]], ["main.py", "b.py"])
+            self.assertEqual(payload.count("def dispatch"), 1)
+
+    def test_grouped_feedback_keeps_every_example_and_both_directions(self):
+        before = {key: checks.expected(key) for key in checks.CASES}
+        after = dict(before)
+        after.update({"cmd-show-mi-projects": "chat", "cmd-show-projekty": "chat",
+                      "project-noun": "list_projects"})
+        cases = checks.regressions(before, after)
+        check = dict(trial=1, reviewer="astra", verdict="veto", veto_code="regression", cases=cases)
+        prompt = checks.repair_prompt(check, "diff", incremental=True)
+        groups = json.loads(prompt.splitlines()[-1])["regressions"]
+        self.assertEqual([(g["expected"], g["actual"], len(g["requests"])) for g in groups],
+                         [("chat", "list_projects", 1), ("list_projects", "chat", 2)])
+        for c in cases:
+            self.assertIn(c["message"], prompt)
+
     def test_original_proposal_is_part_of_incremental_review_proof(self):
         first = dict(event="CLIMB_CALL", stage="propose", attempt=1, author="neon",
                      bridge="agy", workspace_id="A", source_sha="base")
@@ -92,6 +162,47 @@ class Contract(unittest.TestCase):
             self.assertFalse(separated(**change))
         repair["edit_base_sha"] = "other"
         self.assertFalse(separated())
+        repair.update(rejected_sha="first", edit_base_sha="base")
+        self.assertTrue(separated())
+        self.assertFalse(separated(workspace_id="B"))
+        self.assertFalse(separated(rejected_sha="older"))
+        repair.pop("edit_base_sha")
+        self.assertFalse(separated())
+        repair.update(edit_base_sha="")
+        self.assertFalse(separated())
+        repair.update(edit_base_sha="base")
+        repair.update(rejected_sha="other")
+        self.assertFalse(separated())
+        repair.update(rejected_sha="first", edit_base_sha="other")
+        self.assertFalse(separated())
+
+    def test_legacy_replacement_has_no_edit_base_but_focused_repairs_require_one(self):
+        first = dict(event="CLIMB_CALL", stage="propose", attempt=1, author="neon",
+                     bridge="agy", workspace_id="A", source_sha="base")
+        rejected = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="first",
+                        result=dict(outcome="challenge", trial=1, author="neon"))
+        start = dict(event="START", attempt=2, repair_of=1, author="neon", parent="base")
+        repair = dict(first, attempt=2, workspace_id="B")
+        review = dict(event="CLIMB_CALL", stage="review", attempt=2, author="astra",
+                      bridge="codex", workspace_id="C", source_sha="fixed", review_base="base")
+        kept = dict(event="CLIMB_TRIAL", parent="base", candidate_sha="fixed",
+                    result=dict(outcome="kept", trial=2, author="neon"))
+
+        def separated(policy, **changes):
+            approval = dict(base_sha="base", plan_snapshot=dict(climb=dict(review_policy=policy)))
+            entries = [first, rejected, start, dict(repair, **changes), review, kept]
+            return hc._review_evidence(approval, entries)["separated"]
+
+        self.assertTrue(separated(checks.LEGACY))
+        for invalid in (dict(edit_base_sha="first"), dict(rejected_sha="first"),
+                        dict(source_sha="other"), dict(workspace_id="C"), dict(bridge=None)):
+            self.assertFalse(separated(checks.LEGACY, **invalid))
+        for policy in checks.FOCUSED_POLICIES:
+            self.assertFalse(separated(policy))
+            self.assertFalse(separated(policy, rejected_sha="first"))
+            self.assertTrue(separated(policy, edit_base_sha="first"))
+        start["repair_of"] = 9
+        self.assertFalse(separated(checks.LEGACY))
 
     def test_repair_hint_uses_this_call_only(self):
         view = dict(reason="repair_failed", review_checks=[dict(trial=2, repair_of=1, author="neon",
@@ -137,7 +248,7 @@ class ReviewFlow(unittest.TestCase):
 
     def approve(self, slots=2):
         spec = self.plan["climb"]
-        self.assertEqual(spec["review_policy"], "evidence_v2")
+        self.assertIn(spec["review_policy"], (checks.LEGACY, *checks.FOCUSED_POLICIES))
         self.plan["limits"]["sessions"] = spec["max_trials"] = slots
         spec["objective_sha256"] = hc._spec_hash(spec)
         path = self.root/"plan.json"
@@ -172,11 +283,19 @@ print({verdict!r} if n==1 else {APPROVE!r})
     def events(self):
         return nr._read_journal(self.state/"journal.jsonl")[0]
 
-    def run_delta_repair(self, revert_all=False):
+    def lose_mixed_command(self):
+        # A local rule drops a valid read action but keeps the development gain.
+        signature = 'def _owner_command(text: str) -> tuple[str | None, str]:'
+        self.bad = self.good + [dict(path=self.good[0]["path"], old=signature,
+            new=signature+'\n    if text.lower() == "show projekty": return None, ""')]
+
+    def run_delta_repair(self, revert_all=False, verdict=VETO, rebuild=False):
         self.approve()
         first = self.bad
         correction = [dict(edit, old=edit["new"], new=edit["old"])
                       for edit in (first if revert_all else first[-1:])]
+        if rebuild:
+            correction = self.good[:1]
         requests = []
         def bridge(argv, **kwargs):
             env = kwargs["env"]
@@ -186,13 +305,85 @@ print({verdict!r} if n==1 else {APPROVE!r})
             if who == "neon":
                 reply = json.dumps(dict(strategy="matching", edits=first if n == 1 else correction))
             else:
-                reply = VETO if n == 1 else APPROVE
+                reply = verdict if n == 1 else APPROVE
             label = who.upper()
             return nr.BoundedResult(0, f"=== {label} RESPONSE ===\n{reply}\n=== END {label} RESPONSE ===",
                                     "", 0.1, None, False, None)
         with patch.object(nr, "_notify_run_event"), patch.object(nr, "_run_bounded_argv", side_effect=bridge):
             code, result = nr.execute_run(state_dir=self.state, is_resume=False)
         return code, result, requests
+
+    def test_full_rebuild_discloses_only_editable_parent_files(self):
+        self.plan["climb"]["context_policy"] = "full"
+        self._multi_action_rebuild()
+
+    def test_multi_action_rewrite_is_discarded_before_fresh_scoped_repair(self):
+        self._multi_action_rebuild()
+
+    def _multi_action_rebuild(self):
+        self.lose_mixed_command()
+        self.bad[-1]["new"] += '\n    if text.lower() == "show idee": return None, ""'
+        code, result, requests = self.run_delta_repair(
+            verdict="CHALLENGE_VERDICT: FIX_REQUIRED regression", rebuild=True)
+        view = result["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["challenge", "kept"])
+        self.assertEqual([who for who, _ in requests], ["neon", "astra"] * 2)
+        prompt = requests[2][1]
+        self.assertIn("clean parent", prompt)
+        self.assertIn("Show projekty", prompt)
+        experiment, = view["experiments"]
+        self.assertEqual((experiment["mode"], experiment["signal"]), ("repair", "route_loss"))
+        self.assertIn("mandatory correction", prompt)
+        self.assertIn("Show idee", prompt)
+        self.assertIn("def _owner_command", prompt)
+        self.assertIn("skill/scripts/nestra_chat.py", prompt)
+        self.assertNotIn('"skill/scripts/nestra_agent_tools.py":', prompt)
+        self.assertNotIn('"skill/scripts/nestra_shared_folders.py":', prompt)
+        self.assertNotIn("rejected_diff", prompt)
+        self.assertNotIn("edit only its added lines", prompt.lower())
+        original, repair = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
+        call = [e for e in self.events() if e["event"] == "CLIMB_CALL"][2]
+        self.assertEqual(call["rejected_sha"], original["candidate_sha"])
+        self.assertEqual(call["edit_base_sha"], original["parent"])
+        self.assertEqual(repair["parent"], original["parent"])
+        self.assertFalse(hc.replay(self.state, 2)["cases"])
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
+
+    def test_command_loss_restored_and_reviewed(self):
+        self.lose_mixed_command()
+        code, result, requests = self.run_delta_repair(verdict="CHALLENGE_VERDICT: FIX_REQUIRED regression")
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        blocked, corrected = view["review_checks"]
+        self.assertEqual(blocked["cases"], [dict(id="cmd-show-projekty", message="Show projekty",
+                                                 expected="list_projects", actual="chat")])
+        self.assertEqual((blocked["evidence"], corrected["repair_of"], corrected["outcome"]),
+                         ("reproduced", 1, "kept"))
+        self.assertIn("Preserve that full product", requests[0][1])
+        self.assertIn('"expected": "list_projects", "actual": "chat"', requests[2][1])
+        self.assertEqual([a for a,_ in requests], ["neon","astra","neon","astra"])
+        self.assertIn("expected list_projects, got chat", "\n".join(hc.call_lines(view)))
+        self.assertIn("list_projects → chat", chat.format_climb_status_reply(view, polish=True, trial=1))
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
+        self.assertEqual(hc.replay(self.state, 1)["cases"], blocked["cases"])
+        self.assertFalse(hc.replay(self.state, 2)["cases"])
+
+    def test_v2_replay_stays_signed_current_suite_is_diagnostic(self):
+        self.lose_mixed_command()
+        spec = self.plan["climb"]
+        spec.update(review_policy=checks.FOCUSED, review_suite_sha256=checks.suite_digest(checks.FOCUSED))
+        code, result, requests = self.run_delta_repair(verdict="CHALLENGE_VERDICT: FIX_REQUIRED regression")
+        self.assertEqual((code, result["reason"]), (nr.EXIT_BLOCKED, "veto_unconfirmed"))
+        self.assertEqual(len(requests), 2)
+        self.assertNotIn("cmd-show-projekty", requests[1][1])
+        original = self.events()
+        recorded = hc.replay(self.state, 1)
+        self.assertEqual((recorded["checked"], recorded["cases"]), (37, []))
+        diagnostic = hc.replay(self.state, 1, current_suite=True)
+        self.assertTrue(diagnostic["diagnostic_only"])
+        self.assertEqual(diagnostic["recorded_policy"], checks.FOCUSED)
+        self.assertEqual(diagnostic["cases"][0]["id"], "cmd-show-projekty")
+        self.assertEqual(original, self.events())
 
     def test_complete_reversion_is_reported_without_review_or_holdout(self):
         code, result, requests = self.run_delta_repair(revert_all=True)
@@ -250,6 +441,26 @@ print({verdict!r} if n==1 else {APPROVE!r})
         spec["objective_sha256"] = hc._spec_hash(spec)
         self.assertEqual(hc.preflight(self.repo,self.plan)["public_cases"], 23)
         self.assertNotIn("one function", hc._proposal_prompt(self.plan, 80, [], 0, False, False))
+
+    def test_v1_replacement_ledger_and_archive_projection(self):
+        self.plan["climb"].update(review_policy=checks.LEGACY,
+                                  review_suite_sha256=checks.suite_digest(checks.LEGACY))
+        self.approve()
+        code, result = self.execute()
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["climb"]["cross_review"]["separated"])  # custom test providers
+        self.assertEqual(hc.replay(self.state, 2)["checked"], 23)
+        entries = self.events()
+        self.assertEqual([e.get("repair_of") for e in entries if e["event"] == "START"], [None, 1])
+        # Model a historical built-in run in memory only. Leave the actual ledger intact.
+        for event in entries:
+            if event["event"] == "CLIMB_CALL":
+                self.assertNotIn("edit_base_sha", event)
+                self.assertNotIn("rejected_sha", event)
+                event["bridge"] = hc._BRIDGES[event["author"]][0]
+        approval = json.loads((self.state / "approval.json").read_text())
+        self.assertTrue(hc._review_evidence(approval, entries)["separated"])
+        self.assertFalse(hc.snapshot(self.state)["cross_review"]["separated"])
 
     def test_repair_recheck_and_single_holdout(self):
         self.approve()
@@ -316,6 +527,24 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.assertEqual(len(result["climb"]["calls"]),4)
         self.assertEqual(result["climb"]["review_checks"][1]["repair_of"],1)
 
+    def test_crash_after_approval_of_failed_probe_recovers_guard_and_repairs_once(self):
+        self.approve()
+        append = nr._append_journal_entry
+        def crash(path, entry):
+            append(path, entry)
+            if entry.get("stage") == "review" and entry["failure"] is None:
+                raise KeyboardInterrupt
+        with patch.object(nr, "_append_journal_entry", side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.execute(APPROVE)
+        code, result = self.execute(APPROVE, resume=True)
+        self.assertEqual(code, 0, result)
+        view = result["climb"]
+        self.assertEqual([x["outcome"] for x in view["trials"]], ["guard", "kept"])
+        self.assertIsNotNone(view["trials"][0]["score"])
+        self.assertEqual(len(view["calls"]), 4)
+        self.assertEqual(sum(e["event"] == "CLIMB_HOLDOUT" for e in self.events()), 1)
+
     def test_mismatched_case_does_not_confirm_a_reviewers_claim(self):
         self.approve()
         _, result = self.execute(VETO.replace("folder-sort", "project-settings"))
@@ -338,6 +567,56 @@ print({verdict!r} if n==1 else {APPROVE!r})
         self.assertEqual(len(result["climb"]["calls"]),2)
         self.assertEqual(result["sessions_used"],2)
         self.assertIsNone(result["climb"]["holdout"])
+
+    def _later_veto(self, verdict):
+        self.plan["climb"]["target"] = 98
+        self.approve()
+        self.lose_mixed_command()
+        worker = f"""
+import os,json
+n=int(os.environ["NESTRA_CLIMB_TRIAL"])
+print(json.dumps(dict(strategy="matching", edits={self.good[:1]!r} if n==1 else {self.bad[1:]!r})))
+"""
+        reviewer = f"""
+import os
+print({APPROVE!r} if os.environ["NESTRA_CLIMB_TRIAL"]=="1" else {verdict!r})
+"""
+        with patch.object(nr, "_notify_run_event"):
+            _, result = nr.execute_run(state_dir=self.state, is_resume=False,
+                    worker_argv=[sys.executable, "-c", worker],
+                    challenge_argv=[sys.executable, "-c", reviewer])
+        self.assertEqual([t["outcome"] for t in result["climb"]["trials"]],
+                         ["kept", "guard" if verdict == APPROVE else "challenge"])
+        return result
+
+    def test_guard_after_approval_at_search_deadline_keeps_only_approved_parent(self):
+        log = hc._Run.log
+        def expire_search(run, event, **fields):
+            log(run, event, **fields)
+            if event == "CLIMB_CALL" and fields["attempt"] == 2 and fields["stage"] == "review":
+                run.mono_end = hc.time.monotonic() + run.spec["reserve_s"]
+        with patch.object(hc._Run, "log", expire_search):
+            self._later_veto(APPROVE)
+        first, rejected = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
+        self.assertNotEqual(first["candidate_sha"], rejected["candidate_sha"])
+        self.assertEqual([e["head"] for e in self.events() if e["event"] == "CLIMB_HOLDOUT"],
+                         [first["candidate_sha"]])
+
+    def test_reproduced_last_slot_regression_checks_only_previous_approved_gain(self):
+        result = self._later_veto("CHALLENGE_VERDICT: FIX_REQUIRED regression cmd-show-projekty")
+        view = result["climb"]
+        self.assertEqual(view["best"], view["trials"][0]["score"])
+        first, rejected = [e for e in self.events() if e["event"] == "CLIMB_TRIAL"]
+        self.assertEqual(first["candidate_sha"], rejected["parent"])
+        self.assertNotEqual(first["candidate_sha"], rejected["candidate_sha"])
+        self.assertEqual([e["head"] for e in self.events() if e["event"] == "CLIMB_HOLDOUT"],
+                         [first["candidate_sha"]])
+        self.assertEqual(view["cross_review"]["decision"], "approved")
+
+    def test_unrelated_last_slot_veto_cannot_use_earlier_approval(self):
+        result = self._later_veto("CHALLENGE_VERDICT: FIX_REQUIRED scope")
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertFalse(any(e["event"] == "CLIMB_HOLDOUT" for e in self.events()))
 
     def test_non_gains_and_crash_keep_prior_gain_and_author_rotation(self):
         self.plan["climb"]["target"] = 98

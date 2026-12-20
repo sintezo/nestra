@@ -33,6 +33,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_nestra_climb_roundtrip.py -v
       - name: Replay public routing regressions and exercise veto recovery
         run: python3 -m unittest discover -s tests -p test_nestra_review.py -v
+      - name: Exercise strategic selection and recovery with isolated routing
+        run: python3 -m unittest discover -s tests -p test_nestra_strategy.py -v
       - name: Test NestraCore SwiftPM package (unit + live E2E)
         run: cd apps/NestraMobile/Packages/NestraCore && swift test
       - name: Build NestraMobile iOS app (unsigned generic iOS Simulator)

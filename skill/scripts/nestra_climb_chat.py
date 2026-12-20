@@ -325,6 +325,7 @@ def parse_climb_draft_request(text: str, *, intent: str | None = None) -> dict[s
         "profile": params["profile"],
         "max_trials": params["max_trials"] if params["max_trials"] is not None else _DEFAULT_MAX_TRIALS,
         "context_policy": params["context_policy"] or "balanced",
+        **({"strategic": True} if re.search(r"(?<!\S)--strategic\b|\b(?:strategic mode|tryb(?:ie)? strategiczn(?:y|ym))\b", raw, re.I) else {}),
         "is_refinement": False,
     }
 
@@ -366,6 +367,7 @@ def parse_climb_refinement(text: str, prev_draft: dict[str, Any] | None) -> dict
         "profile": params["profile"] if params["profile"] is not None else prev_climb.get("profile"),
         "max_trials": params["max_trials"] if params["max_trials"] is not None else int(prev_trials),
         "context_policy": params["context_policy"] or prev_climb.get("context_policy", "balanced"),
+        **({"strategic": True} if prev_climb.get("study_seconds") else {}),
         "is_refinement": True,
     }
 
@@ -658,6 +660,11 @@ def format_climb_draft_reply(
     wall_s = climb.get("wall_s") or plan.get("limits", {}).get("wall_s")
     profile = str(climb.get("profile") or "")
     authors = ", ".join(str(a).capitalize() for a in (climb.get("authors") or []))
+    roles = ""
+    if authors in ("Astra", "Neon"):
+        reviewer = "Neon" if authors == "Astra" else "Astra"
+        roles = (f" · Kod i poprawki — {authors} · Recenzja — {reviewer}" if polish else
+                 f" · Code and repairs — {authors} · Review — {reviewer}")
     dir_sym = "≤" if direction == "min" else "≥"
     target_txt = f"{dir_sym} {_fmt_num(target, unit)}" if target is not None else ("maksymalizacja" if direction == "max" else "minimalizacja")
     gate_ready = gate.get("execution_gate") == "ready"
@@ -667,7 +674,7 @@ def format_climb_draft_reply(
         lines = [
             f"{head}: **{plan['goal']}**.",
             f"Profil: {profile or 'domyślny'} · Metryka: {metric} ({target_txt}, min. poprawa {_fmt_num(min_delta, gain_unit)})",
-            f"Limit: maks. {max_trials} prób · {_fmt_duration(wall_s, polish=True)}" + (f" · Autorzy: {authors}" if authors else ""),
+            f"Limit: maks. {max_trials} prób · {_fmt_duration(wall_s, polish=True)}" + (roles or (f" · Autorzy: {authors}" if authors else "")),
             (
                 "Zatwierdź kartę poniżej przez Face ID, aby uruchomić misję."
                 if gate_ready
@@ -679,14 +686,21 @@ def format_climb_draft_reply(
         lines = [
             f"{head}: **{plan['goal']}**.",
             f"Profile: {profile or 'default'} · Metric: {metric} ({target_txt}, min delta {_fmt_num(min_delta, gain_unit)})",
-            f"Budget: max {max_trials} trials · {_fmt_duration(wall_s, polish=False)}" + (f" · Authors: {authors}" if authors else ""),
+            f"Budget: max {max_trials} trials · {_fmt_duration(wall_s, polish=False)}" + (roles or (f" · Authors: {authors}" if authors else "")),
             (
                 "Review the card below and confirm with Face ID to start."
                 if gate_ready
                 else "This plan requires Mac review before launching from mobile."
             ),
         ]
-    if climb.get("review_policy"):
+    if climb.get("study_seconds"):
+        cap = climb["study_seconds"]
+        lines.insert(-1, f"Strategia · Astra i Neon niezależnie porównają metody. Dwa wywołania do {cap} s każde w budżecie misji."
+                     if polish else f"Strategy · Astra and Neon compare methods independently. Two calls up to {cap}s each within budget.")
+    if climb.get("repair_policy"):
+        lines.insert(-1, "Do dwóch poprawek w limicie prób. Recenzja po przejściu kontroli Maca."
+                     if polish else "Up to two repairs within the trial limit. Review follows successful Mac checks.")
+    elif climb.get("review_policy"):
         lines.insert(-1, "Mac odtwarza błędy. Poprawka tego samego autora zużywa kolejną z zatwierdzonych prób."
                      if polish else "The Mac replays regressions. A repair by the same author uses the next approved trial.")
     policy = climb.get("context_policy", "balanced")
@@ -727,7 +741,7 @@ def _review_note(item, polish):
     if case_list:
         example = case_list[0]
         parts.append((f'Odtworzone błędy ({len(case_list)})' if polish else f'Regressions ({len(case_list)})')
-                     + f' · “{example["message"]}” · chat → {example["actual"]}')
+                     + f' · “{example["message"]}” · {example.get("expected", "chat")} → {example["actual"]}')
     if item.get("repair_of") and item.get("outcome") == "kept":
         parts.append("Przyjęto po ponownej recenzji" if polish else "Accepted after fresh review")
     return " · ".join(parts)
@@ -760,6 +774,8 @@ def format_climb_status_reply(
     ts_note = f"\nOstatnia aktualizacja: {updated_at}" if (polish and updated_at) else (f"\nLast updated: {updated_at}" if updated_at else "")
 
     checks = snapshot.get("review_checks") or []
+    from nestra_search import summary, next_study
+    experiments = snapshot.get("experiments", [])
     # 1. Specific trial explanation
     if trial is not None:
         hit = next((t for t in trials if isinstance(t, dict) and int(t.get("trial") or 0) == trial), None)
@@ -772,6 +788,9 @@ def format_climb_status_reply(
         record = next((row for row in checks if row["trial"] == trial), None)
         if record and (note := _review_note(record, polish)):
             ts_note = "\n" + note + ts_note
+        for experiment in experiments:
+            if experiment["trial"] == trial:
+                ts_note = "\n" + summary(experiment, polish) + ts_note
         t_author = str(hit.get("author") or "unknown").capitalize()
         outcome = _fmt_outcome(str(hit.get("outcome") or ""), polish=polish)
         score_txt = _fmt_num(hit.get("score"), unit) if hit.get("score") is not None else ("brak pomiaru" if polish else "no metric")
@@ -779,6 +798,10 @@ def format_climb_status_reply(
         after_txt = _fmt_num(hit.get("after"), unit)
         gain_txt = _fmt_num(hit.get("gain"), gain_unit)
         hyp = str(hit.get("hypothesis") or "").strip()
+        for item in snapshot.get("strategy", {}).get("experiments", []):
+            if item["trial"] == trial:
+                from nestra_strategy import caption
+                hyp = caption(item, polish)
         reviewer = str(hit.get("reviewer") or "").strip()
         files_n = hit.get("changed_files")
         dur_txt = _fmt_duration(hit.get("elapsed_s"), polish=polish)
@@ -807,6 +830,13 @@ def format_climb_status_reply(
         a_stat = next((a for a in agents if isinstance(a, dict) and str(a.get("author") or "").lower() == a_low), None)
         a_trials = [t for t in trials if isinstance(t, dict) and str(t.get("author") or "").lower() == a_low]
         if not a_stat and not a_trials:
+            authors = obj.get("authors")
+            if (authors, a_low) in ((["astra"], "neon"), (["neon"], "astra")):
+                reviews = [c for c in snapshot.get("calls") or [] if isinstance(c, dict)
+                           and c.get("author") == a_low and c.get("stage") in ("review", "final")]
+                vetoes = sum(c.get("failure") == "review_veto" for c in reviews)
+                return (f"{a_label} · recenzent · wywołania {len(reviews)} · weta {vetoes}.{ts_note}" if polish else
+                        f"{a_label} · reviewer · calls {len(reviews)} · vetoes {vetoes}.{ts_note}")
             return (
                 f"Brak zapisanych prób dla autora {a_label}.{ts_note}"
                 if polish
@@ -873,6 +903,13 @@ def format_climb_status_reply(
             lines.append(f"Active author: {active_auth.capitalize()}")
         if verified or holdout is not None:
             lines.append(f"Final verification: {'yes' if verified else 'no'}" + (f" · holdout: {_fmt_num(holdout, unit)}" if holdout is not None else ""))
+    if snapshot.get("strategy"):
+        import nestra_strategy
+        lines.extend(nestra_strategy.lines(snapshot, polish))
+    if experiments:
+        lines.append(summary(experiments[-1], polish))
+    if snapshot.get("next_study"):
+        lines.append(next_study(snapshot["next_study"], polish))
     for check in checks[-2:]:
         if note := _review_note(check, polish):
             lines.append(f'#{check["trial"]} · {note}')

@@ -326,6 +326,19 @@ def _wait_turn_done(store: nc.ChatAndDraftStore, thread_id: str, turn_id: str, t
 
 
 class TestClimbHostCompiler(unittest.TestCase):
+    def test_reviewer_totals_exclude_strategy_calls(self):
+        for author, reviewer in (("astra", "neon"), ("neon", "astra")):
+            snap = {"objective": {"authors": [author]}, "calls": [
+                {"author": reviewer, "stage": "study"},
+                {"author": reviewer, "stage": "review", "failure": "review_veto"},
+                {"author": reviewer, "stage": "review"},
+            ]}
+            self.assertIn("recenzent · wywołania 2 · weta 1",
+                          ncc.format_climb_status_reply(snap, author=reviewer, polish=True))
+            self.assertIn("reviewer · calls 2 · vetoes 1",
+                          ncc.format_climb_status_reply(snap, author=reviewer, polish=False))
+            self.assertNotIn("reviewer", ncc.format_climb_status_reply(snap, author="other", polish=False))
+
     def test_chat_distinguishes_accuracy_from_gain(self):
         snap = _sample_climb_snapshot(seq=9, status="completed", direction="max")
         self.assertIn("5 p.p.", ncc.format_climb_status_reply(snap, polish=True, trial=1))
@@ -563,6 +576,23 @@ class TestClimbChatFlowsAndAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("hill_climb", info["capabilities"])
 
+    def test_polish_strategic_draft_recomputes_and_discloses_study_budget(self) -> None:
+        with mock.patch.object(sys, "path", [str(ROOT / "tests"), *sys.path]):
+            import test_nestra_climb_eval as fx
+        repo = fx._make_disposable_nestra_repo(self.tmp_dir, include_immutable=True)
+        self.server.project_registry.register(project_id="routing", repo_path=repo, label="Routing")
+        code, result, _ = self._req("POST", "/api/v1/chat/threads", {"project_id": "routing"})
+        self.assertEqual(code, 201)
+        with mock.patch.dict(os.environ, {"NESTRA_CHAT_LLM_DISABLED": "1"}):
+            for message, cap in [("Optymalizuj routing do 98% w trybie strategicznym", 120),
+                                 ("Daj im tylko 10 minut", 80)]:
+                turn, answer = self._post_turn_and_wait(result["thread"]["thread_id"], message)
+                self.assertEqual(turn["status"], "completed")
+                spec = answer["plan_card"]["climb"]
+                self.assertEqual(spec["search_policy"], "paradigm_v1")
+                self.assertEqual(spec["study_seconds"], cap)
+                self.assertIn(f"Dwa wywołania do {cap} s", answer["content"])
+
     def test_project_chat_draft_refine_approve_status_and_controls(self) -> None:
         snaps: dict[str, dict[str, Any] | None] = {}
         mock_hc, calls = _build_mock_climb_module(snapshots_by_dir=snaps)
@@ -580,6 +610,7 @@ class TestClimbChatFlowsAndAPI(unittest.TestCase):
             self.assertIsNotNone(pc1)
             self.assertEqual(pc1["plan_kind"], "hill_climb")
             self.assertEqual(pc1["climb"]["profile"], "latency")
+            self.assertEqual(pc1["climb"]["authors"], ["astra"])
             self.assertEqual(pc1["climb"]["wall_s"], 1800)
             self.assertEqual(pc1["climb"]["target"], 500.0)
             self.assertEqual(calls["make_plan"][-1]["project_id"], "alpha")

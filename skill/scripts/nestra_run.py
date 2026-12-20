@@ -4528,17 +4528,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     climb.add_argument("--goal", required=True)
     climb.add_argument("--profile")
     climb.add_argument("--target", type=float)
+    climb.add_argument("--strategic", action="store_true",
+                       help="Two blind Astra/Neon strategy calls within the wall budget before editing.")
+    climb.add_argument("--research-web", action="store_true",
+                       help="Look up literature via one generic Crossref query at draft time and freeze references.")
+    climb.add_argument("--learn-from", type=Path, action="append", default=[],
+                       help="Reuse development miss counts from a finished climb on this exact base and evaluator. Repeatable.")
     climb.add_argument("--context-policy", choices=("balanced", "compact", "full"), default="balanced",
                        help="Proposal context. Review, holdout and safety gates are unchanged.")
     climb.add_argument("--wall-s", type=int, default=1800)
     climb.add_argument("--max-trials", type=int, default=8)
     climb.add_argument("--authors", choices=("astra,neon", "neon,astra", "astra", "neon"),
-                       default="astra,neon", help="Trial proposer order. Independent review remains required.")
+                       default="astra", help="Code authors. Default: Astra writes and repairs, Neon reviews. Both join strategic study.")
     climb.add_argument("--out", type=Path, required=True)
 
     replay = sub.add_parser("climb-replay", help="Replay public routing checks on a recorded trial.")
     replay.add_argument("--state-dir", type=Path, required=True)
     replay.add_argument("--trial", type=int, required=True)
+    replay.add_argument("--current-suite", action="store_true",
+                        help="Diagnose with today's public checks without changing the recorded decision.")
     ctrl = sub.add_parser("climb-control", help="Confirm an action against an observed climb revision.")
     ctrl.add_argument("--state-dir", required=True, type=Path)
     ctrl.add_argument("--seq", required=True, type=int)
@@ -4590,16 +4598,24 @@ def main(argv: list[str] | None = None) -> int:
             plan = hc.make_plan(repo, *hc.cli_identity(repo), args.goal,
                                 profile=args.profile, target=args.target, wall_s=args.wall_s,
                                 max_trials=args.max_trials, authors=args.authors.split(","),
-                                context_policy=args.context_policy)
+                                context_policy=args.context_policy, learn_from=args.learn_from,
+                                research_web=args.research_web, strategic=args.strategic)
             if os.path.lexists(args.out):
                 raise ValueError("Choose a new --out path")
             _atomic_write_json(args.out, plan)
+            if len(plan["climb"]["authors"]) == 1:
+                reviewer = "Neon" if args.authors == "astra" else "Astra"
+                print(f"{args.authors.title()} writes and repairs. {reviewer} reviews.")
+            if plan["climb"].get("repair_policy"):
+                print("Up to two corrections within approved trials. Only clean gains go to review.")
+            if args.strategic:
+                print(f"Includes two blind Astra/Neon calls, up to {plan['climb']['study_seconds']}s each within budget.")
             print(f"Draft created at {args.out}. Review it before approval.")
             return EXIT_OK
 
         if args.command == "climb-replay":
             import nestra_climb as hc
-            print(json.dumps(hc.replay(args.state_dir, args.trial), ensure_ascii=False, indent=2))
+            print(json.dumps(hc.replay(args.state_dir, args.trial, current_suite=args.current_suite), ensure_ascii=False, indent=2))
             return EXIT_OK
 
         if args.command == "climb-control":

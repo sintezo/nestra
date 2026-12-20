@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.35.0"
+VERSION = "0.36.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1285,7 +1285,9 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "pipeline": pipeline.snapshot(st_dir),
         "journal_truncated_tail": truncated_tail,
         "live_activity": read_live_worker_activity(st_dir) if is_running else [],
-        "journal": entries[-120:],
+        "journal": [{k: v for k, v in entry.items() if k not in ("ideas", "choice")}
+                    if entry.get("stage") == "study" or entry.get("choice") else entry
+                    for entry in entries[-120:]],
         "journal_entries": len(entries),
         "evidence": {
             "images": images,
@@ -2074,6 +2076,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .climb-confirm { background:#38271F; border-color:#975F46; color:#FFDBB8 }
   }
   .climb-table-wrap { overflow-x:auto; margin-top:14px; border-top:1px solid var(--line); font-size:13px }
+  .climb-study { margin-block:12px; padding:0 12px; border:1px solid var(--line); border-radius:12px }
+  .climb-study summary { padding:12px 0; font-weight:600 }
+  .climb-study .meta { font-size:13px; line-height:1.45; overflow-wrap:anywhere; margin:0 0 10px }
   .climb-table-wrap summary { padding:12px 0 4px }
   .climb-table { border-collapse:collapse; width:100%; font-size:12px; margin-top:6px }
   .climb-table th,.climb-table td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top }
@@ -3113,14 +3118,24 @@ function renderReviewChecks(climb, selected) {
   const who = actor => actor === "astra" ? "Astra" : actor === "neon" ? "Neon" : "Unknown";
   const verdict = {veto:"Veto", approved:"Approved", unavailable:"No verdict"}[item.verdict] || "No verdict";
   const nav = (n, title) => n ? `<button type="button" data-climb-trial="${esc(n)}">${title} #${esc(n)}</button>` : "";
-  const line = c => `<li>“${esc(c.message)}”<br><small>Expected conversation · Got ${esc(String(c.actual).replaceAll("_"," "))}</small></li>`;
+  const action = value => value === "chat" ? "conversation" : String(value).replaceAll("_"," ");
+  const line = c => `<li>“${esc(c.message)}”<br><small>Expected ${esc(action(c.expected ?? "chat"))} · Got ${esc(action(c.actual))}</small></li>`;
+  const groups = new Map();
+  for (const c of cases) {
+    const key = JSON.stringify([c.expected ?? "chat", c.actual]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  const examples = Array.from(groups.values(), ([first, ...others]) =>
+    `<ul>${line(first)}</ul>` + (others.length
+      ? `<details><summary>More examples (${others.length})</summary><ul>${others.map(line).join("")}</ul></details>`
+      : "")).join("");
   return `<section class="review-check" aria-label="Review and repair">
     <div class="climb-head"><strong>Review · #${esc(item.trial)}</strong>
     <span>${who(item.author)} → ${who(item.reviewer)} · ${esc(verdict)}</span></div>
     <strong>${esc(evidence)}</strong>${item.veto_code && !(item.veto_code === "regression" && item.evidence === "reproduced") ? " · " + esc(item.veto_code.replaceAll("_"," ")) : ""}
     ${previous && passed && item.outcome === "kept" ? `<p>Repair accepted after a fresh review of the revised code.</p>` : ""}
-    ${cases.length ? `<ul>${line(cases[0])}</ul>` : ""}
-    ${cases.length > 1 ? `<details><summary>All ${cases.length} examples</summary><ul>${cases.map(line).join("")}</ul></details>` : ""}
+    ${examples}
     ${item.evidence === "unconfirmed" ? "<p>The change is blocked. Inspect the objection on the Mac.</p>" : ""}
     ${!next && item.outcome !== "kept" && climb.status === "BLOCKED" && climb.reason === "repair_limit" ? "<p>No approved trial or time left for a repair.</p>" : ""}
     ${(previous || next) && climb.status === "BLOCKED" && climb.reason === "repair_failed" ? "<p>The repair failed verification. The previous best is unchanged.</p>" : ""}
@@ -3301,6 +3316,9 @@ function renderClimbSection() {
         <button type="button" data-climb-xaxis="time" aria-pressed="${climbUiState.xAxis === "time"}">By time</button>
       </div>
     </div>
+    ${climb.strategy?.report?.length ? `<details class="climb-study" ${climbUiState.studyOpen ? "open" : ""}>
+      <summary>${icon("arrow")} Strategy study · ${intVal(climb.strategy.options?.length)} options</summary>
+      ${climb.strategy.report.map(line => `<p class="meta">${esc(line)}</p>`).join("")}</details>` : ""}
     ${buildClimbSvg(climb, climbUiState)}
     <div class="climb-tags" aria-label="Highlight author trials">
       <button type="button" data-climb-author="" aria-pressed="${climbUiState.focusAuthor === ""}">All authors</button>
@@ -3325,6 +3343,8 @@ function renderClimbSection() {
       </table>
     </details>`;
   update(box, html);
+  const study = box.querySelector(".climb-study");
+  if (study) study.ontoggle = () => { if (study.isConnected) climbUiState.studyOpen = study.open; };
   const tbl = box.querySelector(".climb-table-wrap");
   if (tbl) tbl.ontoggle = () => { if (tbl.isConnected) climbUiState.tableOpen = tbl.open; };
 }
@@ -4672,6 +4692,16 @@ def _get_climb_snapshot(st_dir: Path) -> dict[str, Any] | None:
         nr._reject_symlink(st_dir / "optimization")
         st_dir = st_dir / "optimization"
     snap = hc.snapshot(st_dir)
+    if isinstance(snap, dict) and snap.get("strategy"):
+        # Older iPhone clients already render the trial hypothesis verbatim.
+        # Keep the original label separate in the ledger and in CLI metrics.
+        import nestra_strategy
+        summary = snap["strategy"]
+        summary["report"] = list(nestra_strategy.lines(snap))
+        for study in summary["experiments"]:
+            if 1 <= study["trial"] <= len(snap["trials"]):
+                row = snap["trials"][study["trial"] - 1]
+                row["hypothesis"] = nestra_strategy.caption(study)
     return snap if isinstance(snap, dict) else None
 
 
