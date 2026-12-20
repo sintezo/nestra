@@ -227,21 +227,24 @@ struct HillClimbDraftCard: View {
                     }
                 }
 
-                HStack(spacing: 8) {
-                    Text(HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
-                    Text("·")
-                    Text(HillClimbPresentation.profileLabel(climb.profile, polish: polish))
-                    if let policy = climb.contextPolicy {
-                        Text("·")
-                        Text(HillClimbPresentation.contextPolicyLabel(policy, polish: polish))
+                let metadata = [
+                    HillClimbPresentation.samplingLabel(climb.sampling, polish: polish),
+                    HillClimbPresentation.profileLabel(climb.profile, polish: polish),
+                    climb.contextPolicy.map { HillClimbPresentation.contextPolicyLabel($0, polish: polish) }
+                ].compactMap { $0 }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(metadata.joined(separator: " · "))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let policy = climb.reviewPolicy {
+                            Text(HillClimbPresentation.reviewPolicyLabel(policy, polish: polish))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        Text(String(climb.objectiveSha256.prefix(8)))
+                            .font(.caption.monospaced())
+                            .fixedSize()
                     }
-                    if let reviewPolicy = climb.reviewPolicy {
-                        Text("·")
-                        Text(HillClimbPresentation.reviewPolicyLabel(reviewPolicy, polish: polish))
-                    }
-                    Text("·")
-                    Text(String(climb.objectiveSha256.prefix(8)))
-                        .font(.caption.monospaced())
                 }
                 .font(.caption)
                 .foregroundStyle(NestraTheme.muted)
