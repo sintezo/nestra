@@ -1,0 +1,532 @@
+{
+  "version": 1,
+  "split": "holdout",
+  "labels": [
+    {
+      "id": "hold_pl_01",
+      "lang": "pl",
+      "family": "hold_refusal_start_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_pl_02",
+      "lang": "pl",
+      "family": "hold_refusal_make_plan_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_pl_03",
+      "lang": "pl",
+      "family": "hold_refusal_hold_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_pl_04",
+      "lang": "pl",
+      "family": "hold_refusal_cancel_idea_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_pl_05",
+      "lang": "pl",
+      "family": "hold_ack_failed_pl_1",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "hold_pl_06",
+      "lang": "pl",
+      "family": "hold_ack_failed_pl_2",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "hold_pl_07",
+      "lang": "pl",
+      "family": "hold_cross_project_idea_pl",
+      "expected_action": "save_idea",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "hold_pl_08",
+      "lang": "pl",
+      "family": "hold_cross_project_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "hold_pl_09",
+      "lang": "pl",
+      "family": "hold_question_idea_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "hold_pl_10",
+      "lang": "pl",
+      "family": "hold_qualified_yes_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "hold_pl_11",
+      "lang": "pl",
+      "family": "hold_update_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_12",
+      "lang": "pl",
+      "family": "hold_prose_confirm_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_13",
+      "lang": "pl",
+      "family": "hold_plan_followup_pl",
+      "expected_action": "plan_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_14",
+      "lang": "pl",
+      "family": "hold_list_ideas_pl",
+      "expected_action": "list_ideas",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_15",
+      "lang": "pl",
+      "family": "hold_shared_list_pl",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "list",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_pl_16",
+      "lang": "pl",
+      "family": "hold_shared_add_pl",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "add",
+        "target": "Workspace"
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_pl_17",
+      "lang": "pl",
+      "family": "hold_import_folder_pl",
+      "expected_action": "project_setup",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "mode": "existing",
+        "folder": "Mobile",
+        "name": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_pl_18",
+      "lang": "pl",
+      "family": "hold_confirm_idea_pl",
+      "expected_action": "save_idea",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_19",
+      "lang": "pl",
+      "family": "hold_resume_pl_singular",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_20",
+      "lang": "pl",
+      "family": "hold_status_project_pl",
+      "expected_action": "project_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_21",
+      "lang": "pl",
+      "family": "hold_polite_make_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_22",
+      "lang": "pl",
+      "family": "hold_continue_neg_pl",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_23",
+      "lang": "pl",
+      "family": "hold_what_projects_pl",
+      "expected_action": "list_projects",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_24",
+      "lang": "pl",
+      "family": "hold_show_project_status_pl",
+      "expected_action": "project_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_pl_25",
+      "lang": "pl",
+      "family": "hold_pick_mac_catalog_pl",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_en_01",
+      "lang": "en",
+      "family": "hold_refusal_never_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_en_02",
+      "lang": "en",
+      "family": "hold_refusal_wait_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_en_03",
+      "lang": "en",
+      "family": "hold_refusal_not_yet_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_en_04",
+      "lang": "en",
+      "family": "hold_refusal_cancel_idea_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "hold_en_05",
+      "lang": "en",
+      "family": "hold_ack_failed_en_1",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "hold_en_06",
+      "lang": "en",
+      "family": "hold_ack_failed_en_2",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "hold_en_07",
+      "lang": "en",
+      "family": "hold_cross_project_idea_en",
+      "expected_action": "save_idea",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "hold_en_08",
+      "lang": "en",
+      "family": "hold_cross_project_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "hold_en_09",
+      "lang": "en",
+      "family": "hold_question_resume_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "hold_en_10",
+      "lang": "en",
+      "family": "hold_qualified_yes_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "hold_en_11",
+      "lang": "en",
+      "family": "hold_revise_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_12",
+      "lang": "en",
+      "family": "hold_prose_confirm_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_13",
+      "lang": "en",
+      "family": "hold_plan_followup_en",
+      "expected_action": "plan_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_14",
+      "lang": "en",
+      "family": "hold_list_ideas_en",
+      "expected_action": "list_ideas",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_15",
+      "lang": "en",
+      "family": "hold_shared_list_en",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "list",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_en_16",
+      "lang": "en",
+      "family": "hold_shared_remove_en",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "remove",
+        "target": "Workspace"
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_en_17",
+      "lang": "en",
+      "family": "hold_import_folder_en",
+      "expected_action": "project_setup",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "mode": "existing",
+        "folder": "Mobile",
+        "name": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_en_18",
+      "lang": "en",
+      "family": "hold_confirm_idea_en",
+      "expected_action": "save_idea",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_19",
+      "lang": "en",
+      "family": "hold_resume_en_singular",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_20",
+      "lang": "en",
+      "family": "hold_status_project_en",
+      "expected_action": "project_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_21",
+      "lang": "en",
+      "family": "hold_continue_neg_en",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_22",
+      "lang": "en",
+      "family": "hold_what_projects_en",
+      "expected_action": "list_projects",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_23",
+      "lang": "en",
+      "family": "hold_check_project_status_en",
+      "expected_action": "project_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "hold_en_24",
+      "lang": "en",
+      "family": "hold_select_mac_folder_en",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "hold_en_25",
+      "lang": "en",
+      "family": "hold_make_me_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    }
+  ]
+}

@@ -27,6 +27,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Test isolated Mac measurement profiles
+        run: python3 -m unittest discover -s tests -p test_nestra_climb_eval.py -v
+      - name: Check CLI, API and Swift decoding of live optimization records
+        run: python3 -m unittest discover -s tests -p test_nestra_climb_roundtrip.py -v
       - name: Test NestraCore SwiftPM package (unit + live E2E)
         run: cd apps/NestraMobile/Packages/NestraCore && swift test
       - name: Build NestraMobile iOS app (unsigned generic iOS Simulator)

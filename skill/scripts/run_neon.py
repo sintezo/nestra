@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
 
         payload = json.dumps({"event": "user", "message": {"content": full_prompt}}, ensure_ascii=False) + "\n"
         return_code = stream_partner(process, payload, args, "Neon", on_event, raw_log_lines, log)
-        if return_code in (130, 143, EXIT_TIMEOUT):
+        if return_code in (77, 130, 143, EXIT_TIMEOUT):
             return return_code
         output_text = final_response or "".join(streamed_chunks).strip()
         if output_text:

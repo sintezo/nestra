@@ -7,6 +7,8 @@ Zero third-party dependencies (Python 3.9+ stdlib).
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
 import subprocess
 import threading
@@ -15,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
+from nestra_common import configured_seconds, idle_window
 import nestra_auth as na
 import nestra_secrets as ns
 
@@ -23,7 +26,6 @@ MAX_FIRST_BATCH_OPS = 6
 MAX_TOTAL_OPS = 8
 MAX_TOOL_BYTES = 32 * 1024
 MAX_READ_LINES = 120
-DEFAULT_NEGOTIATE_BUDGET_S = 300.0
 MAX_NEGOTIATE_CALLS = 9  # seven primary calls + at most two retries
 
 _SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@-]{0,160}$")
@@ -243,6 +245,13 @@ def validate_verification_argv(argv: Any) -> tuple[bool, str]:
 
 def evaluate_plan_execution_gate(plan: dict[str, Any]) -> dict[str, Any]:
     """Validate EVERY criterion and milestone check against strict host-registered verification profiles."""
+    if isinstance(plan, dict) and ("climb" in plan or plan.get("schema_version") == "0.7"):
+        import nestra_run as nr
+        try:
+            nr.normalize_and_validate_plan(plan)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return {"execution_gate": "manual_review_required", "reason": "Review this profile on the Mac."}
+        return {"execution_gate": "ready", "reason": "Frozen host profile. Rechecked at approval and launch."}
     criteria = plan.get("criteria") if isinstance(plan, dict) else None
     if not isinstance(criteria, list) or not criteria:
         return {"execution_gate": "manual_review_required", "reason": "No verification criteria defined."}
@@ -667,17 +676,19 @@ def coordinate_mobile_negotiation(
     topic: str,
     conversation_json: str,
     repo_evidence: str,
-    invoke_partner: Callable[[str, str, str, float], tuple[str | None, str]],
-    build_canonical_plan: Callable[[str, float], tuple[dict[str, Any] | None, str]],
+    invoke_partner: Callable[[str, str, str, float | None], tuple[str | None, str]],
+    build_canonical_plan: Callable[[str, float | None], tuple[dict[str, Any] | None, str]],
     emit_activity: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    budget_s: float = DEFAULT_NEGOTIATE_BUDGET_S,
+    budget_s: float | None = None,
     polish: bool = True,
     saved: dict[str, Any] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """One bounded attempt, including synthesis and retries. Only the coordinator writes progress."""
-    deadline = time.monotonic() + budget_s
+    if budget_s is None:
+        budget_s = configured_seconds("NESTRA_NEGOTIATE_BUDGET_S") or None
+    deadline = time.monotonic() + budget_s if budget_s is not None else math.inf
     results = dict(saved or {})
     diagnostics: list[dict[str, Any]] = []
     calls = retries = 0
@@ -735,18 +746,14 @@ def coordinate_mobile_negotiation(
         if not missing:
             return None
         failures = {}
-        # Parallel partners share wall time. Reserve time for subsequent phases,
-        # releasing that reserve as we advance. Never extend the outer deadline.
-        cap, reserve = {"r0": (100, 120), "r1": (120, 65), "plan": (100, 30), "r2": (90, 0)}[stage]
+        # Each partner owns a rolling silence clock. Only an explicit total budget is shared.
         for number in (1, 2):
             check_cancel()
             left = deadline - time.monotonic()
-            limit = min(cap, left - min(reserve, left * 0.4))
+            limit = left if budget_s is not None else None
             if left <= 0 or calls + len(missing) > MAX_NEGOTIATE_CALLS:
                 break
             if number == 2:
-                if limit < 5:
-                    break
                 for name in missing:
                     emit(f"Ponawiam {stage.upper()} · {name.title()}…", f"Retrying {stage.upper()} · {name.title()}…")
                 retries += len(missing)
@@ -766,7 +773,7 @@ def coordinate_mobile_negotiation(
                             checkpoint(results)
                     else:
                         detail = dict(partner=name, stage=stage, attempt=number, elapsed_s=elapsed,
-                                      limit_s=round(limit, 2), reason=status if status in _FAILURE_LABELS else "unavailable")
+                                      limit_s=round(limit if limit is not None else idle_window(), 2), reason=status if status in _FAILURE_LABELS else "unavailable")
                         failures[name] = detail
                         diagnostics.append(detail)
             # Retry a transient failure once, never a veto, quota or configuration error.

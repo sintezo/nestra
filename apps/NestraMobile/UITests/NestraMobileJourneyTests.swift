@@ -22,7 +22,7 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
-            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" {
+            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" || journey == "hill_climb" {
                 app.launchArguments += ["--qa-mock-biometrics"]
             }
         }
@@ -718,5 +718,152 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["shared-folders-done-button"]).tap()
         ready(app.buttons["project-setup-cancel-button"]).tap()
         ready(generalMenu)
+    }
+
+    func testHillClimb() throws {
+        try launch("hill_climb")
+
+        func ensureVisible(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            XCTAssertTrue(element.exists || element.waitForExistence(timeout: timeout), "Missing control: \(element)")
+            for _ in 0..<5 where !element.isHittable {
+                app.swipeUp()
+            }
+        }
+
+        func tapReachable(_ element: XCUIElement, timeout: TimeInterval = 12) {
+            ensureVisible(element, timeout: timeout)
+            ready(element).tap()
+        }
+
+        try capture("home", "Nestra", "Launch paired", "Start on General chat", showing: work)
+
+        // 1. Select Garden Journal and send the Polish hill-climbing prompt.
+        ready(button(containing: "Project, General")).tap()
+        ready(app.buttons["Garden Journal"]).tap()
+        ready(button(containing: "Project, Garden Journal"))
+
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        ready(composer).tap()
+        composer.typeText("Optymalizuj routing czatu do 98% przez 30 minut")
+        let send = app.buttons["Send message"]
+        try capture("compose", "Garden Journal", "Select Garden Journal and enter Polish optimization prompt",
+                    "Prepare selected-project hill climbing request", showing: send)
+        send.tap()
+
+        // 2. Verify native Polish climb card (`Optymalizacja`) in chat.
+        let reviewClimb = app.buttons["climb-review-launch-button"]
+        ensureVisible(reviewClimb, timeout: 20)
+        XCTAssertTrue(app.buttons["climb-revise-chat-button"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Optymalizacja")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "98%")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "30 min")).firstMatch.exists)
+        try capture("draft_card", "Garden Journal", "Wait for climb card",
+                    "Render native Polish Optymalizacja card with target, bounds, and guards", showing: reviewClimb)
+
+        // 3. Review explicit hill-climb contract agreement before Face ID approval.
+        tapReachable(reviewClimb)
+        let approveLaunch = app.buttons["plan-approve-launch-button"]
+        let agreement = app.descendants(matching: .any)["climb-agreement-card"]
+        XCTAssertTrue(agreement.waitForExistence(timeout: 12))
+        try capture("agreement", "Przegląd optymalizacji", "Tap Sprawdź i uruchom",
+                    "Present immutable objective contract, guards, and bounds", showing: agreement)
+
+        tapReachable(approveLaunch)
+
+        // 4. Inspect live interactive detail Swift Chart, missing-metric band, trial inspector, and denominators.
+        let chart = app.descendants(matching: .any)["climb-detail-chart"]
+        XCTAssertTrue(chart.waitForExistence(timeout: 15), "Expected live Swift Chart on climb Mission detail")
+        XCTAssertTrue(app.descendants(matching: .any)["climb-headline-metric"].exists)
+        let activity = app.descendants(matching: .any)["climb-worker-activity"].firstMatch
+        try capture("agent_activity", "Mission · Wykres", "Inspect activity before the proposal arrives",
+                    "Display the active author, stage and time since last signal", showing: activity)
+        ensureVisible(chart)
+        try capture("live_chart", "Mission · Wykres", "Approve & launch with mock Face ID",
+                    "Show live Swift Chart with step line, target rule, and author marks", showing: chart)
+
+        // Select trial #4 (infra / missing metric) to confirm missing metrics are separated and explained.
+        let trial4 = app.buttons["climb-trial-button-4"]
+        tapReachable(trial4)
+        let inspector = app.descendants(matching: .any)["climb-trial-inspector"]
+        XCTAssertTrue(inspector.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "brak pomiaru")).firstMatch.exists)
+        try capture("missing_metric_trial", "Mission · Wykres", "Select trial #4 (infra failure)",
+                    "Display missing metric band and Awaria środowiska without plotting 0", showing: inspector)
+
+        // Highlight Astra, switch X-axis to Time and back to Trial, and expand accessible table.
+        tapReachable(app.buttons["climb-filter-astra"])
+        let axisTime = app.segmentedControls["climb-axis-picker"].buttons["Czas"]
+        // The translucent navigation bar can cover an otherwise hittable segment.
+        if !axisTime.isHittable || axisTime.frame.midY < app.frame.height * 0.18 {
+            app.swipeDown(velocity: .slow)
+        }
+        ready(axisTime).tap()
+        XCTAssertTrue(axisTime.wait(for: \.isSelected, toEqual: true, timeout: 3))
+        try capture("chart_time_astra", "Mission · Wykres", "Filter Astra and switch X-axis to Time",
+                    "Highlight Astra trials while preserving full mission step history", showing: chart)
+        let axisTrial = app.segmentedControls["climb-axis-picker"].buttons["Próba"]
+        ready(axisTrial).tap()
+        XCTAssertTrue(axisTrial.wait(for: \.isSelected, toEqual: true, timeout: 3))
+        tapReachable(app.buttons["climb-filter-all"])
+
+        let agentsCard = app.descendants(matching: .any)["climb-agents-card"]
+        ensureVisible(agentsCard)
+        try capture("agent_contributions", "Mission · Wykres", "Scroll to agent contributions",
+                    "Show agent gains, resolved denominators, lab errors, and non-winner disclaimer", showing: agentsCard)
+
+        let historyToggle = app.buttons["climb-history-table-toggle"]
+        tapReachable(historyToggle)
+        try capture("accessible_table", "Mission · Wykres", "Expand accessible trial table",
+                    "Expose full tabular trial history without color reliance", showing: historyToggle)
+
+        // 5. Exercise Face ID owner controls: Pause -> Resume -> Finish & Verify -> Keep Branch.
+        let pauseBtn = app.buttons["climb-action-pause"]
+        tapReachable(pauseBtn)
+        let confirmPause = app.buttons["Wstrzymaj z Face ID"]
+        ensureVisible(confirmPause)
+        try capture("confirm_pause", "Mission · Wykres", "Tap Wstrzymaj",
+                    "Require explicit confirmation dialog before Face ID pause", showing: confirmPause)
+        confirmPause.tap()
+
+        let resumeBtn = app.buttons["climb-action-resume"]
+        ensureVisible(resumeBtn, timeout: 15)
+        try capture("paused_state", "Mission · Wykres", "Confirm Pause with Face ID",
+                    "Transition mission to PAUSED and expose Resume control", showing: resumeBtn)
+
+        tapReachable(resumeBtn)
+        ready(app.buttons["Wznów z Face ID"]).tap()
+        let finishBtn = app.buttons["climb-action-finish"]
+        tapReachable(finishBtn)
+        let confirmFinish = app.buttons["Zakończ z Face ID"]
+        ensureVisible(confirmFinish)
+        confirmFinish.tap()
+
+        let keepBtn = app.buttons["climb-action-keep"]
+        ensureVisible(keepBtn, timeout: 15)
+        XCTAssertTrue(app.buttons["climb-action-discard"].exists)
+        try capture("verified_finish", "Mission · Wykres", "Confirm Finish & Verify with Face ID",
+                    "Show holdout-verified target confirmation and Keep/Discard controls", showing: keepBtn)
+
+        tapReachable(keepBtn)
+        let confirmKeep = app.buttons["Zachowaj z Face ID"]
+        ensureVisible(confirmKeep)
+        confirmKeep.tap()
+
+        let actionNotice = app.staticTexts["climb-action-notice"]
+        ensureVisible(actionNotice, timeout: 15)
+        try capture("kept_branch", "Mission · Wykres", "Confirm Keep Branch with Face ID",
+                    "Record owner decision without auto-merging or deleting files", showing: actionNotice)
+
+        // 6. Navigate back to Garden Journal chat and verify live inline Swift Chart card.
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        let doneBtn = app.buttons["plan-review-done-button"]
+        ready(doneBtn).tap()
+        let inlineCard = app.descendants(matching: .any)["climb-inline-live-card"]
+        ensureVisible(inlineCard, timeout: 15)
+        let holdout = app.staticTexts["climb-inline-holdout"]
+        XCTAssertTrue(holdout.waitForExistence(timeout: 8))
+        XCTAssertTrue(holdout.label.contains("98,4"))
+        try capture("inline_chat_card", "Garden Journal", "Return to Garden Journal chat",
+                    "Display live inline climb card with Swift Chart in the conversation", showing: inlineCard)
     }
 }

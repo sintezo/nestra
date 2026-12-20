@@ -1,0 +1,20 @@
+{
+  "profile": "routing",
+  "evaluator_version": "0.26.0",
+  "dev_inputs_file": "climb_routing_dev_inputs.json",
+  "dev_labels_file": "climb_routing_dev_labels.json",
+  "holdout_inputs_file": "climb_routing_holdout_inputs.json",
+  "holdout_labels_file": "climb_routing_holdout_labels.json",
+  "dev_inputs_sha256": "e58c2f89a2c7ce1afb750f5e8b17abb01d4625c3f1e4fb9eafb59489550a6491",
+  "dev_labels_sha256": "7eaea0942dc99c1ca51eb2fa1e6dd5d12d0a041f69d46ecdc4563ada57289bd8",
+  "holdout_inputs_sha256": "1618a317bdc68ea728775801e1215e7d6604f52b9fd11659292b862496d786c5",
+  "holdout_labels_sha256": "6dd54535b39cbc597bd184e0011b6ebb6262203dd5865ec1c6c8d202a27f400b",
+  "dev_case_count": 50,
+  "holdout_case_count": 50,
+  "dev_pl_count": 25,
+  "dev_en_count": 25,
+  "holdout_pl_count": 25,
+  "holdout_en_count": 25,
+  "disjoint_families": true,
+  "frozen_manifest_sha256": "d66a98c2759cea182dd6ad765f2069ba788ca93c9d11a41a7b2d9e5b30c4f9ae"
+}

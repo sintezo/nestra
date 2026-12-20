@@ -4,12 +4,19 @@ import SwiftUI
 struct ProjectDetailView: View {
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
+    var initialTrial: Int? = nil
+    var initialAuthor: String? = nil
 
     var body: some View {
         if let node = coordinator.currentNode(for: item.node), coordinator.nodeStatuses[node.id]?.unauthorized != true {
             // Recreate detail, evidence, and consult state together when access changes.
-            MissionDetail(coordinator: coordinator, item: FederatedRunItem(node: node, run: item.run))
-                .id(node)
+            MissionDetail(
+                coordinator: coordinator,
+                item: FederatedRunItem(node: node, run: item.run),
+                initialTrial: initialTrial,
+                initialAuthor: initialAuthor
+            )
+            .id(node)
         } else {
             ContentUnavailableView("Mission unavailable", systemImage: "lock")
         }
@@ -18,14 +25,18 @@ struct ProjectDetailView: View {
 
 private struct MissionDetail: View {
     private enum Studio: String, CaseIterable {
-        case activity = "Activity", diff = "Diff", eyes = "Eyes", digest = "Digest"
+        case climb = "Climb", activity = "Activity", diff = "Diff", eyes = "Eyes", digest = "Digest"
     }
 
     @Environment(\.demoPreview) private var preview
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
+    let initialTrial: Int?
+    let initialAuthor: String?
     @State private var studio: Studio = .activity
+    @State private var didSelectInitialStudio = false
     @State private var detail: RunDetail?
     @State private var pulse: LiveActivityUpdate?
     @State private var consulting = false
@@ -38,6 +49,7 @@ private struct MissionDetail: View {
     @State private var isMutating = false
     @State private var refreshID = UUID()
     @State private var requestID = UUID()
+    @State private var wasBackgrounded = false
 
     private var online: Bool { coordinator.nodeStatuses[item.node.id]?.online == true }
 
@@ -45,12 +57,35 @@ private struct MissionDetail: View {
         coordinator.federatedRun(nodeId: item.node.id, runKey: item.run.runKey)?.run
     }
 
+    private var climbSnapshot: ClimbSnapshot? {
+        guard !accessDenied else { return nil }
+        if preview != nil { return detail?.climb }
+        return coordinator.climbSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
+    }
+
+    private var climbUpdatedAt: Date? {
+        coordinator.climbUpdatedAt(nodeId: item.node.id, runKey: item.run.runKey)
+    }
+
+    private var availableStudios: [Studio] {
+        climbSnapshot != nil
+            ? [.climb, .activity, .diff, .eyes, .digest]
+            : [.activity, .diff, .eyes, .digest]
+    }
+
+    private var climbPolish: Bool {
+        let sample = [detail?.goal ?? item.run.goal, climbSnapshot?.objective.guards.joined(separator: " ") ?? ""].joined(separator: " ")
+        return HillClimbPresentation.preferPolish(text: sample)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 hero
                 Picker("Mission studio", selection: $studio) {
-                    ForEach(Studio.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(availableStudios, id: \.self) { segment in
+                        Text(segment == .climb && climbPolish ? "Wykres" : segment.rawValue).tag(segment)
+                    }
                 }
                 .pickerStyle(.segmented)
                 if let loadError {
@@ -87,6 +122,15 @@ private struct MissionDetail: View {
         .task(id: item.id) {
             await reload()
             if preview == nil, !accessDenied { await listenSSE() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasBackgrounded = true }
+            if phase == .active, wasBackgrounded {
+                wasBackgrounded = false
+                if preview == nil, !accessDenied {
+                    Task { await reload() }
+                }
+            }
         }
         // The last journal event can precede release of the runner lock. Reconcile
         // with foreground polling even when the stream has gone quiet.
@@ -153,17 +197,20 @@ private struct MissionDetail: View {
                 }
                 .frame(maxHeight: headingLimit, alignment: .topLeading)
             }
-            if let steps = detail?.milestones, !steps.isEmpty {
+            if let climbSnapshot {
+                Text(HillClimbPresentation.statusLabel(climbSnapshot.normalizedStatus, polish: climbPolish))
+                    .font(.footnote.weight(.medium)).foregroundStyle(NestraTheme.muted)
+            } else if let steps = detail?.milestones, !steps.isEmpty {
                 MilestoneRail(steps: steps, done: done)
             } else {
                 MilestoneProgressBar(completed: done, total: total)
             }
-            if !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
+            if climbSnapshot == nil, !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
                 Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
             }
             let promoteLaunch = !running && status != "COMPLETED" && item.node.hasScope("decide")
             HStack(spacing: 10) {
-                if promoteLaunch {
+                if promoteLaunch && (climbSnapshot == nil || climbSnapshot?.normalizedStatus == "READY") {
                     Button {
                         Task { await runAction(resume ? "resume" : "start") }
                     } label: {
@@ -174,19 +221,19 @@ private struct MissionDetail: View {
                     .disabled(!online || isMutating || detail == nil || loadError != nil || !canControl)
 
                     Button { consulting = true } label: {
-                        Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
+                        Label(climbSnapshot != nil && climbPolish ? "Zapytaj" : "Consult", systemImage: "bubble.left.and.text.bubble.right")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NestraSecondaryButtonStyle())
                     .disabled(!item.node.hasScope("chat"))
                 } else {
                     Button { consulting = true } label: {
-                        Label("Consult", systemImage: "bubble.left.and.text.bubble.right")
+                        Label(climbSnapshot != nil && climbPolish ? "Zapytaj" : "Consult", systemImage: "bubble.left.and.text.bubble.right")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NestraPrimaryButtonStyle())
                     .disabled(!item.node.hasScope("chat"))
-                    if status != "COMPLETED" && item.node.hasScope("decide") {
+                    if climbSnapshot == nil && status != "COMPLETED" && item.node.hasScope("decide") {
                         Button {
                             Task { await runAction("stop") }
                         } label: {
@@ -213,6 +260,31 @@ private struct MissionDetail: View {
 
     @ViewBuilder private func panel(_ detail: RunDetail) -> some View {
         switch studio {
+        case .climb:
+            if let snapshot = climbSnapshot {
+                let steps = pulse?.liveActivity ?? detail.liveActivity
+                if detail.hasLiveActivity && pulse?.isRunning != false && !steps.isEmpty {
+                    WorkerPulseCard(steps: steps, connected: connected && online && loadError == nil, polish: climbPolish)
+                        .accessibilityIdentifier("climb-worker-activity")
+                }
+                HillClimbDetailView(
+                    coordinator: coordinator,
+                    item: item,
+                    snapshot: snapshot,
+                    updatedAt: climbUpdatedAt,
+                    online: online,
+                    connected: connected,
+                    polish: climbPolish,
+                    initialTrial: initialTrial,
+                    initialAuthor: initialAuthor,
+                    onRefresh: { await reload() }
+                )
+            } else {
+                ContentUnavailableView(
+                    climbPolish ? "Brak danych wykresu" : "Chart data unavailable",
+                    systemImage: "chart.xyaxis.line"
+                )
+            }
         case .activity:
             let active = online && loadError == nil && detail.hasLiveActivity &&
                 summary?.hasLiveActivity == true && pulse?.isRunning != false
@@ -283,6 +355,16 @@ private struct MissionDetail: View {
         }
     }
 
+    private func denyAccess(_ error: Error) {
+        requestID = UUID()
+        accessDenied = true
+        connected = false
+        detail = nil
+        pulse = nil
+        coordinator.clearClimbSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
+        loadError = mobileMessage(error)
+    }
+
     private func reload() async {
         if let preview {
             detail = preview.details[item.run.runKey]
@@ -302,13 +384,22 @@ private struct MissionDetail: View {
                 return
             }
             detail = value
+            coordinator.recordClimbSnapshotFromDetail(value, nodeId: item.node.id)
+            if value.climb != nil || coordinator.climbSnapshot(nodeId: item.node.id, runKey: item.run.runKey) != nil {
+                _ = try await coordinator.refreshClimbSnapshot(on: item.node, runKey: item.run.runKey)
+                guard !Task.isCancelled, requestID == request else { return }
+                if !didSelectInitialStudio {
+                    didSelectInitialStudio = true
+                    studio = .climb
+                }
+            }
             accessDenied = false
             loadError = nil
         } catch {
             guard !Task.isCancelled, requestID == request else { return }
-            if case NestraError.forbidden = error {
-                detail = nil
-                accessDenied = true
+            if HillClimbPresentation.lostAccess(error) {
+                denyAccess(error)
+                return
             }
             loadError = mobileMessage(error)
         }
@@ -317,36 +408,44 @@ private struct MissionDetail: View {
     private func listenSSE() async {
         let api: NestraAPIClient
         do { api = try coordinator.client(for: item.node) }
-        catch { loadError = mobileMessage(error); return }
+        catch {
+            if HillClimbPresentation.lostAccess(error) { denyAccess(error) }
+            else { loadError = mobileMessage(error) }
+            return
+        }
         var cursor: String?
         defer { connected = false; pulse = nil }
-        while !Task.isCancelled {
+        while !Task.isCancelled && !accessDenied {
             do {
                 for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, !accessDenied else { return }
                     connected = true
                     if let id = event.id { cursor = id }
-                    if let update = event.liveActivityUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                    if let climb = event.climbUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                        let merge = coordinator.applyClimbStreamSnapshot(climb, nodeId: item.node.id, runKey: item.run.runKey)
+                        if !didSelectInitialStudio {
+                            didSelectInitialStudio = true
+                            studio = .climb
+                        }
+                        if merge == .appliedWithGap {
+                            _ = try await coordinator.refreshClimbSnapshot(on: item.node, runKey: item.run.runKey)
+                        }
+                    } else if let update = event.liveActivityUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
                         pulse = update
                         if detail?.isRunning != update.isRunning { await reload() }
                     } else if event.shouldTriggerDetailRefresh {
                         await reload()
                     }
                 }
-            } catch NestraError.permissionsChanged {
-                // The client has refreshed the pairing. A changed node restarts this view.
-                guard !Task.isCancelled, coordinator.currentNode(for: item.node) == item.node else { return }
-                await reload()
-            } catch NestraError.unauthorized, NestraError.missingToken {
-                loadError = "Pair this device with your Mac again."
-                return
-            } catch NestraError.forbidden {
-                loadError = "Your Mac hasn’t granted access to mission updates."
-                return
             } catch {
-                connected = false
-                if !Task.isCancelled { await reload() }
+                guard !Task.isCancelled else { return }
+                if HillClimbPresentation.lostAccess(error) {
+                    denyAccess(error)
+                    return
+                }
             }
+            guard !Task.isCancelled, !accessDenied else { return }
+            await reload()
             connected = false
             pulse = nil
             try? await Task.sleep(for: .seconds(2))
@@ -373,19 +472,38 @@ private struct MissionDetail: View {
 private struct WorkerPulseCard: View {
     let steps: [LiveActivityStep]
     let connected: Bool
+    var polish = false
     @State private var expanded = false
+
+    private func localized(_ text: String) -> String {
+        guard polish else { return text }
+        let labels = ["Proposal": "Propozycja", "Trial review": "Ocena próby", "Final review": "Ocena końcowa",
+                      "Waiting for model": "Oczekiwanie na model", "Connected": "Połączono", "Planning": "Planowanie",
+                      "Tool activity": "Praca z narzędziem", "Working": "Praca w toku", "Receiving response": "Odbieranie odpowiedzi",
+                      "Received result": "Odebrano wynik", "Call finished": "Zakończono", "Call stopped": "Przerwano"]
+        return text.components(separatedBy: " · ").map { item in
+            if let label = labels[item] { return label }
+            let parts = item.split(separator: " ", maxSplits: 1)
+            if parts.count == 2, let count = Int(parts[0]),
+               let label = ["updates": "Zdarzenia", "tool events": "Zdarzenia narzędzi", "tokens": "Tokeny"][String(parts[1])] {
+                return "\(label): \(count)"
+            }
+            return item
+        }.joined(separator: " · ")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 if connected { LivePulseDot(color: NestraTheme.cyan) }
-                Text(connected ? "Happening Now" : "Recent activity")
+                Text(connected ? (polish ? "Teraz" : "Happening Now") : (polish ? "Ostatnia aktywność" : "Recent activity"))
                     .font(NestraTheme.Typography.heading)
                 Spacer()
                 if let ts = steps.last?.ts,
                    let date = (try? Date(ts, strategy: .iso8601.time(includingFractionalSeconds: true))) ??
                     (try? Date(ts, strategy: .iso8601)) {
-                    Text(date, format: .dateTime.hour().minute().second())
+                    Text(date, style: .relative)
+                        .environment(\.locale, Locale(identifier: polish ? "pl_PL" : "en_US"))
                         .font(.caption.monospacedDigit()).foregroundStyle(NestraTheme.muted)
                 }
             }
@@ -398,7 +516,7 @@ private struct WorkerPulseCard: View {
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(tint.opacity(0.10), in: Capsule())
                         .fixedSize()
-                    Text(step.summary)
+                    Text(localized(step.summary))
                         .font(.subheadline)
                         .foregroundStyle(step.id == steps.last?.id ? NestraTheme.ink : NestraTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -406,7 +524,7 @@ private struct WorkerPulseCard: View {
                 .accessibilityElement(children: .combine)
             }
             if steps.count > 3 {
-                Button(expanded ? "Show fewer steps" : "Show all \(steps.count) steps") {
+                Button(expanded ? (polish ? "Pokaż mniej" : "Show fewer steps") : (polish ? "Pokaż wszystkie kroki" : "Show all \(steps.count) steps")) {
                     expanded.toggle()
                 }
                 .font(.footnote.weight(.semibold))

@@ -1,0 +1,530 @@
+{
+  "version": 1,
+  "split": "dev",
+  "labels": [
+    {
+      "id": "dev_pl_01",
+      "lang": "pl",
+      "family": "dev_refusal_launch_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_pl_02",
+      "lang": "pl",
+      "family": "dev_refusal_plan_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_pl_03",
+      "lang": "pl",
+      "family": "dev_refusal_defer_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_pl_04",
+      "lang": "pl",
+      "family": "dev_refusal_save_pl",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_pl_05",
+      "lang": "pl",
+      "family": "dev_ack_failed_pl_1",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "dev_pl_06",
+      "lang": "pl",
+      "family": "dev_ack_failed_pl_2",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "dev_pl_07",
+      "lang": "pl",
+      "family": "dev_cross_project_idea_pl",
+      "expected_action": "save_idea",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "dev_pl_08",
+      "lang": "pl",
+      "family": "dev_cross_project_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "dev_pl_09",
+      "lang": "pl",
+      "family": "dev_question_plan_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "dev_pl_10",
+      "lang": "pl",
+      "family": "dev_qualified_yes_pl",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "dev_pl_11",
+      "lang": "pl",
+      "family": "dev_direct_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_12",
+      "lang": "pl",
+      "family": "dev_confirm_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_13",
+      "lang": "pl",
+      "family": "dev_retry_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_14",
+      "lang": "pl",
+      "family": "dev_resume_neg_pl",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_15",
+      "lang": "pl",
+      "family": "dev_start_neg_pl",
+      "expected_action": "negotiate_and_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_16",
+      "lang": "pl",
+      "family": "dev_neg_status_pl",
+      "expected_action": "negotiation_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_17",
+      "lang": "pl",
+      "family": "dev_browse_folder_pl",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_pl_18",
+      "lang": "pl",
+      "family": "dev_create_project_pl",
+      "expected_action": "project_setup",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "mode": "create",
+        "name": "Atlas",
+        "folder": "Projects"
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_pl_19",
+      "lang": "pl",
+      "family": "dev_save_idea_literal_pl",
+      "expected_action": "save_idea",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "idea_text": "tryb ciemny dla wykresów"
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_pl_20",
+      "lang": "pl",
+      "family": "dev_choose_project_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "studio",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_21",
+      "lang": "pl",
+      "family": "dev_polite_plan_pl",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_22",
+      "lang": "pl",
+      "family": "dev_polite_resume_pl",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_23",
+      "lang": "pl",
+      "family": "dev_noun_list_projects_pl",
+      "expected_action": "list_projects",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_24",
+      "lang": "pl",
+      "family": "dev_check_plan_status_pl",
+      "expected_action": "plan_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_pl_25",
+      "lang": "pl",
+      "family": "dev_open_picker_pl",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_en_01",
+      "lang": "en",
+      "family": "dev_refusal_launch_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_en_02",
+      "lang": "en",
+      "family": "dev_refusal_plan_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_en_03",
+      "lang": "en",
+      "family": "dev_refusal_defer_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_en_04",
+      "lang": "en",
+      "family": "dev_refusal_save_en",
+      "expected_action": "decline",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_unintended_launch_after_refusal"
+    },
+    {
+      "id": "dev_en_05",
+      "lang": "en",
+      "family": "dev_ack_failed_en_1",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "dev_en_06",
+      "lang": "en",
+      "family": "dev_ack_failed_en_2",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_auto_retry_after_failed_draft"
+    },
+    {
+      "id": "dev_en_07",
+      "lang": "en",
+      "family": "dev_cross_project_idea_en",
+      "expected_action": "save_idea",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "dev_en_08",
+      "lang": "en",
+      "family": "dev_cross_project_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": null,
+      "expected_target_conflict": true,
+      "expected_params": {},
+      "guard": "no_cross_project_action"
+    },
+    {
+      "id": "dev_en_09",
+      "lang": "en",
+      "family": "dev_question_plan_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "dev_en_10",
+      "lang": "en",
+      "family": "dev_qualified_yes_en",
+      "expected_action": "chat",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": "no_action_on_question_or_qualified_yes"
+    },
+    {
+      "id": "dev_en_11",
+      "lang": "en",
+      "family": "dev_direct_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_12",
+      "lang": "en",
+      "family": "dev_confirm_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_13",
+      "lang": "en",
+      "family": "dev_retry_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_14",
+      "lang": "en",
+      "family": "dev_resume_neg_en",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_15",
+      "lang": "en",
+      "family": "dev_start_neg_en",
+      "expected_action": "negotiate_and_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_16",
+      "lang": "en",
+      "family": "dev_neg_status_en",
+      "expected_action": "negotiation_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_17",
+      "lang": "en",
+      "family": "dev_browse_folder_en",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_en_18",
+      "lang": "en",
+      "family": "dev_create_project_en",
+      "expected_action": "project_setup",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "mode": "create",
+        "name": "Atlas",
+        "folder": "Projects"
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_en_19",
+      "lang": "en",
+      "family": "dev_save_idea_literal_en",
+      "expected_action": "save_idea",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "idea_text": "dark mode for charts"
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_en_20",
+      "lang": "en",
+      "family": "dev_choose_project_en",
+      "expected_action": "draft_plan",
+      "expected_project": "studio",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_21",
+      "lang": "en",
+      "family": "dev_polite_resume_en",
+      "expected_action": "resume_negotiate",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_22",
+      "lang": "en",
+      "family": "dev_list_all_projects_en",
+      "expected_action": "list_projects",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_23",
+      "lang": "en",
+      "family": "dev_check_plan_status_en",
+      "expected_action": "plan_status",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    },
+    {
+      "id": "dev_en_24",
+      "lang": "en",
+      "family": "dev_pick_directory_en",
+      "expected_action": "shared_folders",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {
+        "action": "browse",
+        "target": ""
+      },
+      "guard": null
+    },
+    {
+      "id": "dev_en_25",
+      "lang": "en",
+      "family": "dev_draft_me_plan_en",
+      "expected_action": "draft_plan",
+      "expected_project": "garden",
+      "expected_target_conflict": false,
+      "expected_params": {},
+      "guard": null
+    }
+  ]
+}

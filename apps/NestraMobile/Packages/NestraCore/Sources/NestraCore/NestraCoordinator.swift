@@ -43,6 +43,10 @@ public struct NodeRuntimeStatus: Identifiable, Sendable {
     public func supportsCapability(_ capability: String) -> Bool? {
         capabilities.map { $0.contains(capability) }
     }
+
+    public var supportsHillClimb: Bool? {
+        supportsCapability("hill_climb")
+    }
 }
 
 public struct FederatedRunItem: Identifiable, Hashable, Sendable {
@@ -116,6 +120,8 @@ public final class NestraCoordinator {
     public private(set) var draftsByNode: [String: [PlanDraft]] = [:]
     public private(set) var ideasByProject: [String: [ProjectIdea]] = [:]
     public private(set) var ideaCaptureMutedByProject: [String: Bool] = [:]
+    public private(set) var climbSnapshotsByRun: [String: ClimbSnapshot] = [:]
+    public private(set) var climbUpdatedAtByRun: [String: Date] = [:]
     public private(set) var isRefreshing: Bool = false
     public var lastError: String?
 
@@ -321,6 +327,8 @@ public final class NestraCoordinator {
             ideaCaptureMutedByProject = ideaCaptureMutedByProject.filter { !$0.key.hasPrefix(prefix) }
             ideaFetchGeneration = ideaFetchGeneration.filter { !$0.key.hasPrefix(prefix) }
             knownProjectUidBySlug = knownProjectUidBySlug.filter { !$0.key.hasPrefix(prefix) }
+            climbSnapshotsByRun = climbSnapshotsByRun.filter { !$0.key.hasPrefix(prefix) }
+            climbUpdatedAtByRun = climbUpdatedAtByRun.filter { !$0.key.hasPrefix(prefix) }
         }
         if !retainAllowed || !node.canManageSharedFolders {
             sharedFoldersByNode[node.id] = nil
@@ -921,6 +929,7 @@ public final class NestraCoordinator {
         nodeRefreshGeneration[node.id] = generation
         runsByNode[node.id]?.removeAll { $0.runKey == runKey }
         inboxByNode[node.id]?.removeAll { $0.runKey == runKey }
+        clearClimbSnapshot(nodeId: node.id, runKey: runKey)
         // The host keeps queued answers on disk. Stop showing a delivery notice for a hidden run.
         submittedDecisions = submittedDecisions.filter {
             $0.value.nodeId != node.id || $0.value.runKey != runKey
@@ -943,6 +952,151 @@ public final class NestraCoordinator {
         }
         await refreshAll()
         return res
+    }
+
+    // MARK: - Hill Climbing (`read` + `decide` scopes)
+
+    private func climbRunKey(nodeId: String, runKey: String) -> String {
+        "\(nodeId)::\(runKey)"
+    }
+
+    public func climbSnapshot(nodeId: String, runKey: String) -> ClimbSnapshot? {
+        climbSnapshotsByRun[climbRunKey(nodeId: nodeId, runKey: runKey)]
+    }
+
+    public func climbUpdatedAt(nodeId: String, runKey: String) -> Date? {
+        climbUpdatedAtByRun[climbRunKey(nodeId: nodeId, runKey: runKey)]
+    }
+
+    public func clearClimbSnapshot(nodeId: String, runKey: String) {
+        let key = climbRunKey(nodeId: nodeId, runKey: runKey)
+        climbSnapshotsByRun.removeValue(forKey: key)
+        climbUpdatedAtByRun.removeValue(forKey: key)
+    }
+
+    /// Monotonically merge a `ClimbSnapshot` from an authoritative `RunDetail` GET.
+    public func recordClimbSnapshotFromDetail(_ detail: RunDetail, nodeId: String, now: Date = Date()) {
+        guard let climb = detail.climb,
+              let node = nodes.first(where: { $0.id == nodeId }),
+              isCurrent(node),
+              node.hasScope("read") else { return }
+        let key = climbRunKey(nodeId: nodeId, runKey: detail.runKey)
+        if let existing = climbSnapshotsByRun[key], climb.seq < existing.seq {
+            return
+        }
+        climbSnapshotsByRun[key] = climb
+        climbUpdatedAtByRun[key] = now
+    }
+
+    /// Monotonically merge an SSE `event: climb` snapshot. Duplicates (`seq <= existing.seq`) are ignored;
+    /// sequence gaps (`seq > existing.seq + 1`) are flagged so callers can issue a read-only GET refresh.
+    @discardableResult
+    public func applyClimbStreamSnapshot(
+        _ snapshot: ClimbSnapshot,
+        nodeId: String,
+        runKey: String,
+        now: Date = Date()
+    ) -> ClimbStreamMergeResult {
+        guard let node = nodes.first(where: { $0.id == nodeId }),
+              isCurrent(node),
+              node.hasScope("read") else {
+            return .ignoredDuplicate
+        }
+        let key = climbRunKey(nodeId: nodeId, runKey: runKey)
+        let existing = climbSnapshotsByRun[key]
+        guard snapshot.isNewer(than: existing) else {
+            return .ignoredDuplicate
+        }
+        let hadGap = snapshot.hasSequenceGap(after: existing)
+        climbSnapshotsByRun[key] = snapshot
+        climbUpdatedAtByRun[key] = now
+        return hadGap ? .appliedWithGap : .applied
+    }
+
+    /// Read-only refresh of `GET /api/v1/runs/<key>/climb`. Safe on reconnect or SSE gap; never replays mutations.
+    @discardableResult
+    public func refreshClimbSnapshot(
+        on node: PairedNodeConfig,
+        runKey: String
+    ) async throws -> ClimbSnapshot {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        let api = try client(for: live)
+        do {
+            let fetched = try await api.fetchClimbSnapshot(runKey: runKey)
+            guard let post = currentNode(for: live), isCurrent(post), post.hasScope("read") else {
+                clearClimbSnapshot(nodeId: live.id, runKey: runKey)
+                throw CancellationError()
+            }
+            let key = climbRunKey(nodeId: post.id, runKey: runKey)
+            if let existing = climbSnapshotsByRun[key], fetched.seq < existing.seq {
+                climbUpdatedAtByRun[key] = Date()
+                return existing
+            }
+            climbSnapshotsByRun[key] = fetched
+            climbUpdatedAtByRun[key] = Date()
+            return fetched
+        } catch let error as NestraError {
+            switch error {
+            case .unauthorized, .forbidden, .missingToken, .permissionsChanged:
+                clearClimbSnapshot(nodeId: live.id, runKey: runKey)
+            default:
+                break
+            }
+            throw error
+        }
+    }
+
+    /// Biometric-gated explicit owner control for a hill-climbing mission (`decide` scope).
+    /// On `409 stale_climb`, refreshes the read-only snapshot and rethrows without ever auto-retrying the mutation.
+    @discardableResult
+    public func performClimbAction(
+        on node: PairedNodeConfig,
+        runKey: String,
+        action: ClimbOwnerAction,
+        seq: Int,
+        polish: Bool = false
+    ) async throws -> ClimbActionResponse {
+        guard let live = currentNode(for: node), isCurrent(live) else {
+            throw NestraError.forbidden("Unknown or replaced pairing")
+        }
+        guard live.hasScope("decide") else {
+            throw NestraError.forbidden("insufficient_scope")
+        }
+        let reason = HillClimbPresentation.biometricReason(for: action, hostName: live.displayName, polish: polish)
+        try await biometricGate.authorize(reason: reason)
+
+        guard let postAuth = currentNode(for: live), isCurrent(postAuth), postAuth.hasScope("decide") else {
+            throw NestraError.permissionsChanged
+        }
+        do {
+            let response = try await client(for: postAuth).performClimbAction(
+                runKey: runKey,
+                action: action,
+                seq: seq
+            )
+            guard let postApply = currentNode(for: postAuth), isCurrent(postApply) else {
+                throw CancellationError()
+            }
+            if let updated = response.climb {
+                let key = climbRunKey(nodeId: postApply.id, runKey: runKey)
+                if let existing = climbSnapshotsByRun[key], updated.seq < existing.seq {
+                    // Preserve higher seq if SSE already delivered a newer frame.
+                } else {
+                    climbSnapshotsByRun[key] = updated
+                    climbUpdatedAtByRun[key] = Date()
+                }
+            } else {
+                _ = try? await refreshClimbSnapshot(on: postApply, runKey: runKey)
+            }
+            await refreshNode(postApply)
+            return response
+        } catch NestraError.staleClimb {
+            // Re-sync read-only state so the owner can review the latest snapshot; never auto-retry!
+            _ = try? await refreshClimbSnapshot(on: postAuth, runKey: runKey)
+            throw NestraError.staleClimb
+        }
     }
 
     // MARK: - Project Setup (`read` + `code_read` + `chat` + `decide` scopes)

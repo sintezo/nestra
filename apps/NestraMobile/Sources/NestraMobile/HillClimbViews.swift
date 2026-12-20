@@ -1,0 +1,1556 @@
+import Charts
+import NestraCore
+import SwiftUI
+
+// MARK: - Visual Styling Helpers
+
+enum ClimbAuthorStyle {
+    static func color(for author: String) -> Color {
+        switch author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "astra": NestraTheme.astra
+        case "neon": NestraTheme.neon
+        default: NestraTheme.emerald
+        }
+    }
+
+    static func symbolGlyph(for author: String) -> String {
+        switch author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "astra": "●"
+        case "neon": "◆"
+        default: "■"
+        }
+    }
+
+    static func isDiamond(_ author: String) -> Bool {
+        author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "neon"
+    }
+
+    static func outcomeColor(_ outcome: ClimbTrialOutcome) -> Color {
+        switch outcome {
+        case .kept: NestraTheme.emerald
+        case .regression, .noise: NestraTheme.muted
+        case .guardFailed, .challenge: NestraTheme.rose
+        case .infra, .interrupted: NestraTheme.amber
+        }
+    }
+
+    static func verdictColor(_ tone: ClimbVerdictTone) -> Color {
+        switch tone {
+        case .verified: NestraTheme.emerald
+        case .progress: NestraTheme.cyan
+        case .warning: NestraTheme.amber
+        case .neutral: NestraTheme.muted
+        }
+    }
+}
+
+private struct ClimbDiamondShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Accessible non-color-only point mark: shape encodes author (circle = Astra, diamond = Neon),
+/// fill encodes decision (solid = kept, hollow = rejected, cross = error/missing metric).
+private struct ClimbPointGlyph: View {
+    let author: String
+    let outcome: ClimbTrialOutcome
+    let isMissingMetric: Bool
+    let selected: Bool
+    let dimmed: Bool
+    let compact: Bool
+
+    var body: some View {
+        let tint = ClimbAuthorStyle.color(for: author)
+        let size: CGFloat = compact ? 9 : 13
+        let isDiamond = ClimbAuthorStyle.isDiamond(author)
+        ZStack {
+            if selected {
+                Circle()
+                    .stroke(NestraTheme.ink, lineWidth: 1.8)
+                    .frame(width: size + 9, height: size + 9)
+            }
+            if isDiamond {
+                if outcome.isKept {
+                    ClimbDiamondShape()
+                        .fill(tint)
+                        .frame(width: size + 2, height: size + 2)
+                } else {
+                    ClimbDiamondShape()
+                        .fill(NestraTheme.surface)
+                        .overlay {
+                            ClimbDiamondShape()
+                                .stroke(isMissingMetric ? NestraTheme.amber : tint, lineWidth: 2)
+                        }
+                        .frame(width: size + 2, height: size + 2)
+                }
+            } else {
+                if outcome.isKept {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: size, height: size)
+                } else {
+                    Circle()
+                        .fill(NestraTheme.surface)
+                        .overlay {
+                            Circle()
+                                .stroke(isMissingMetric ? NestraTheme.amber : tint, lineWidth: 2)
+                        }
+                        .frame(width: size, height: size)
+                }
+            }
+            if outcome.isFailureCross || isMissingMetric {
+                Image(systemName: "xmark")
+                    .font(.system(size: compact ? 6 : 7.5, weight: .bold))
+                    .foregroundStyle(isMissingMetric ? NestraTheme.amber : NestraTheme.rose)
+            }
+        }
+        .opacity(dimmed ? 0.24 : 1.0)
+    }
+}
+
+// MARK: - Inline Draft Climb Card (ChatView)
+
+struct HillClimbDraftCard: View {
+    let card: ChatPlanCard
+    let climb: ClimbObjective
+    let projectName: String?
+    let polish: Bool
+    let hostUnsupported: Bool
+    let disabled: Bool
+    let onReview: () -> Void
+    let onRevise: () -> Void
+
+    private var gate: String { card.executionGate ?? "manual_review_required" }
+    private var isReady: Bool { gate == "ready" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Label(polish ? "Optymalizacja" : "Optimization", systemImage: "chart.line.uptrend.xyaxis")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(NestraTheme.cyan)
+                Spacer()
+                Text(polish ? (isReady ? "Gotowy" : "Do sprawdzenia") : (isReady ? "Ready" : "Manual review"))
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(isReady ? NestraTheme.emerald : NestraTheme.amber)
+                    .background((isReady ? NestraTheme.emerald : NestraTheme.amber).opacity(0.12), in: Capsule())
+            }
+
+            if let projectName, !projectName.isEmpty {
+                Label(projectName, systemImage: "folder")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(NestraTheme.muted)
+            }
+
+            Text(card.goal)
+                .font(.title3.bold())
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    metricChip(
+                        title: polish ? "Cel" : "Target",
+                        value: "\(HillClimbPresentation.metricLabel(climb.metric, polish: polish)) \(HillClimbPresentation.formatTarget(climb, polish: polish))",
+                        tint: NestraTheme.emerald
+                    )
+                    metricChip(
+                        title: polish ? "Min. zysk" : "Min gain",
+                        value: HillClimbPresentation.formatMinDelta(climb, polish: polish),
+                        tint: NestraTheme.cyan
+                    )
+                }
+                HStack(spacing: 12) {
+                    Label(
+                        polish ? "\(climb.maxTrials) prób" : "\(climb.maxTrials) trials",
+                        systemImage: "number"
+                    )
+                    Label(
+                        HillClimbPresentation.formatDuration(climb.wallS, polish: polish),
+                        systemImage: "clock"
+                    )
+                    if climb.patience > 0 {
+                        Label(
+                            polish ? "Stop: \(climb.patience)" : "Patience: \(climb.patience)",
+                            systemImage: "pause.circle"
+                        )
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+
+                if !climb.authors.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(polish ? "Autorzy:" : "Authors:")
+                            .font(.caption)
+                            .foregroundStyle(NestraTheme.muted)
+                        ForEach(climb.authors, id: \.self) { author in
+                            Text("\(ClimbAuthorStyle.symbolGlyph(for: author)) \(HillClimbPresentation.authorDisplayName(author))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(ClimbAuthorStyle.color(for: author))
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text(HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
+                    Text("·")
+                    Text(climb.profile)
+                    Text("·")
+                    Text(String(climb.objectiveSha256.prefix(8)))
+                        .font(.caption.monospaced())
+                }
+                .font(.caption)
+                .foregroundStyle(NestraTheme.muted)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NestraTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            if !climb.guards.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(polish ? "Obowiązkowe kontrole" : "Mandatory guards")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NestraTheme.muted)
+                    ForEach(climb.guards.prefix(3), id: \.self) { guardCheck in
+                        Label(guardCheck, systemImage: "checkmark.shield")
+                            .font(.caption)
+                            .foregroundStyle(NestraTheme.ink)
+                    }
+                }
+            }
+
+            if hostUnsupported {
+                Label(HillClimbPresentation.unsupportedHostMessage(polish: polish), systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.amber)
+            }
+
+            if !isReady, let reason = card.executionGateReason, !reason.isEmpty {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.amber)
+            }
+
+            Button(action: onReview) {
+                Label(polish ? "Sprawdź i uruchom" : "Review & Launch", systemImage: "doc.text.magnifyingglass")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraPrimaryButtonStyle())
+            .accessibilityIdentifier("climb-review-launch-button")
+
+            Button(polish ? "Popraw w czacie" : "Revise in chat", action: onRevise)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityIdentifier("climb-revise-chat-button")
+        }
+        .nestraCard()
+        .disabled(disabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-draft-card")
+    }
+
+    private func metricChip(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(NestraTheme.muted)
+            Text(value)
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+// MARK: - Live Inline Climb Card (ChatView)
+
+struct InlineLiveClimbCard: View {
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let objectiveHint: ClimbObjective?
+    let polish: Bool
+    let highlightTrial: Int?
+    let highlightAuthor: String?
+    let disabled: Bool
+    @Environment(\.demoPreview) private var preview
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var fetchError: String?
+
+    private var online: Bool {
+        coordinator.nodeStatuses[item.node.id]?.online == true
+    }
+
+    private var snapshot: ClimbSnapshot? {
+        coordinator.climbSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
+    }
+
+    private var updatedAt: Date? {
+        coordinator.climbUpdatedAt(nodeId: item.node.id, runKey: item.run.runKey)
+    }
+
+    var body: some View {
+        let objective = snapshot?.objective ?? objectiveHint
+        let statusText = snapshot.map { HillClimbPresentation.statusLabel($0.normalizedStatus, polish: polish) }
+            ?? (online ? item.run.status : (polish ? "Offline" : "Offline"))
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                if let snapshot, snapshot.isRunningLike, online {
+                    LivePulseDot(color: NestraTheme.emerald)
+                }
+                Text(statusText)
+                    .font(NestraTheme.Typography.label)
+                    .foregroundStyle(snapshot?.isRunningLike == true && online ? NestraTheme.emerald : NestraTheme.cyan)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(NestraTheme.secondarySurface, in: Capsule())
+                Spacer()
+                Text(item.node.displayName)
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.muted)
+            }
+
+            Text(item.run.goal)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let snapshot {
+                let unit = snapshot.objective.unit
+                HStack(alignment: .firstTextBaseline) {
+                    Text("\(HillClimbPresentation.formatMetric(snapshot.baseline, unit: unit, polish: polish)) → \(HillClimbPresentation.formatMetric(snapshot.best, unit: unit, polish: polish))")
+                        .font(.title2.bold().monospacedDigit())
+                    Spacer()
+                    Text("\(polish ? "Cel" : "Target") \(HillClimbPresentation.formatTarget(snapshot.objective, polish: polish))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(NestraTheme.emerald)
+                }
+
+                if let score = snapshot.holdout {
+                    let result = HillClimbPresentation.formatMetric(score, unit: unit, polish: polish)
+                    let label = snapshot.verified
+                        ? (polish ? "Potwierdzony wynik końcowy" : "Verified holdout")
+                        : (polish ? "Pomiar końcowy bez potwierdzenia" : "Unverified holdout")
+                    Text("\(label) · \(result)")
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .accessibilityIdentifier("climb-inline-holdout")
+                }
+                CompactClimbChart(
+                    snapshot: snapshot,
+                    polish: polish,
+                    highlightTrial: highlightTrial,
+                    highlightAuthor: highlightAuthor
+                )
+
+                ProgressView(value: snapshot.timeProgressFraction) {
+                    HStack {
+                        Text(polish
+                             ? "Próby: \(snapshot.trials.count)/\(snapshot.objective.maxTrials)"
+                             : "Trials: \(snapshot.trials.count)/\(snapshot.objective.maxTrials)")
+                        Spacer()
+                        Text("\(HillClimbPresentation.formatDuration(snapshot.elapsedS, polish: polish)) / \(HillClimbPresentation.formatDuration(snapshot.objective.wallS, polish: polish))")
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(NestraTheme.muted)
+                }
+                .tint(NestraTheme.cyan)
+
+                HStack(spacing: 8) {
+                    if let active = snapshot.activeAuthor, snapshot.isRunningLike {
+                        Label(
+                            polish ? "Aktywny: \(HillClimbPresentation.authorDisplayName(active))"
+                                   : "Active: \(HillClimbPresentation.authorDisplayName(active))",
+                            systemImage: "sparkles"
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(ClimbAuthorStyle.color(for: active))
+                    } else if let reason = HillClimbPresentation.stopLabel(for: snapshot, polish: polish) {
+                        Text(reason)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NestraTheme.muted)
+                    }
+                    Spacer()
+                    Text(HillClimbPresentation.formatDataAge(since: updatedAt, polish: polish))
+                        .font(.caption2)
+                        .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
+                }
+            } else if let objective {
+                HStack {
+                    Text("\(HillClimbPresentation.metricLabel(objective.metric, polish: polish)) \(HillClimbPresentation.formatTarget(objective, polish: polish))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NestraTheme.emerald)
+                    Spacer()
+                    if fetchError == nil {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+
+            if let fetchError {
+                Text(fetchError)
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.amber)
+            }
+
+            if highlightTrial != nil || highlightAuthor != nil {
+                NavigationLink {
+                    ProjectDetailView(
+                        coordinator: coordinator,
+                        item: item,
+                        initialTrial: highlightTrial,
+                        initialAuthor: highlightAuthor
+                    )
+                } label: {
+                    Label(
+                        polish ? "Otwórz wykresy i szczegóły" : "Open Charts & Details",
+                        systemImage: "chart.xyaxis.line"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .accessibilityIdentifier("climb-open-details-button")
+            } else {
+                NavigationLink(value: item) {
+                    Label(
+                        polish ? "Otwórz wykresy i szczegóły" : "Open Charts & Details",
+                        systemImage: "chart.xyaxis.line"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .accessibilityIdentifier("climb-open-details-button")
+            }
+        }
+        .nestraCard()
+        .disabled(disabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-inline-live-card")
+        .task(id: item.id) {
+            guard preview == nil else { return }
+            await refreshReadOnly()
+            await listenClimbStream()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, preview == nil {
+                Task { await refreshReadOnly() }
+            }
+        }
+    }
+
+    private func refreshReadOnly() async {
+        do {
+            _ = try await coordinator.refreshClimbSnapshot(on: item.node, runKey: item.run.runKey)
+            fetchError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            if snapshot == nil {
+                fetchError = HillClimbPresentation.errorMessage(for: error, polish: polish)
+            }
+        }
+    }
+
+    private func listenClimbStream() async {
+        let api: NestraAPIClient
+        do { api = try coordinator.client(for: item.node) }
+        catch { return }
+        var cursor: String?
+        while !Task.isCancelled {
+            do {
+                for try await event in api.streamEvents(runKey: item.run.runKey, lastEventId: cursor) {
+                    guard !Task.isCancelled else { return }
+                    if let id = event.id { cursor = id }
+                    if let climb = event.climbUpdate(nodeId: item.node.nodeId, runKey: item.run.runKey) {
+                        let merge = coordinator.applyClimbStreamSnapshot(climb, nodeId: item.node.id, runKey: item.run.runKey)
+                        if merge == .appliedWithGap {
+                            await refreshReadOnly()
+                        }
+                    } else if event.shouldTriggerDetailRefresh {
+                        await refreshReadOnly()
+                    }
+                }
+                if !Task.isCancelled { await refreshReadOnly() }
+            } catch NestraError.unauthorized, NestraError.forbidden, NestraError.missingToken {
+                coordinator.clearClimbSnapshot(nodeId: item.node.id, runKey: item.run.runKey)
+                return
+            } catch NestraError.permissionsChanged {
+                guard !Task.isCancelled, coordinator.currentNode(for: item.node) == item.node else { return }
+                await refreshReadOnly()
+            } catch {
+                if !Task.isCancelled { await refreshReadOnly() }
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+}
+
+@AxisContentBuilder
+private func climbAxis(_ series: ClimbChartSeries, polish: Bool, count: Int) -> some AxisContent {
+    AxisMarks(position: .leading, values: .automatic(desiredCount: count)) { value in
+        if let y = value.as(Double.self), series.isNumericTick(y) {
+            AxisGridLine()
+            AxisValueLabel()
+        }
+    }
+    if let band = series.missingBandY {
+        AxisMarks(position: .leading, values: [band]) { _ in
+            AxisValueLabel(collisionResolution: .disabled) {
+                Text(polish ? "Brak pomiaru" : "No metric")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(NestraTheme.amber)
+            }
+        }
+    }
+}
+
+private struct CompactClimbChart: View {
+    let snapshot: ClimbSnapshot
+    let polish: Bool
+    let highlightTrial: Int?
+    let highlightAuthor: String?
+
+    var body: some View {
+        let series = HillClimbPresentation.buildChartSeries(for: snapshot)
+        let unit = snapshot.objective.unit
+        let xMax = max(1, max(snapshot.objective.maxTrials, snapshot.trials.count))
+
+        Chart {
+            RuleMark(y: .value("Target", snapshot.objective.target))
+                .foregroundStyle(NestraTheme.emerald)
+                .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
+
+            if let sep = series.missingSeparatorY {
+                RuleMark(y: .value("MissingSeparator", sep))
+                    .foregroundStyle(NestraTheme.hairline)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+            }
+
+            ForEach(series.stepPoints) { point in
+                LineMark(
+                    x: .value("Trial", point.trial),
+                    y: .value("Best", point.best)
+                )
+                .interpolationMethod(.stepEnd)
+                .foregroundStyle(NestraTheme.ink)
+                .lineStyle(StrokeStyle(lineWidth: 2))
+            }
+
+            ForEach(series.trialPoints) { point in
+                let authorMatch = highlightAuthor == nil
+                    || point.trial.author.caseInsensitiveCompare(highlightAuthor ?? "") == .orderedSame
+                let isHighlighted = highlightTrial == point.trial.trial
+                PointMark(
+                    x: .value("Trial", point.trial.trial),
+                    y: .value("Score", point.plottedY)
+                )
+                .symbol {
+                    ClimbPointGlyph(
+                        author: point.trial.author,
+                        outcome: point.trial.outcome,
+                        isMissingMetric: point.isMissingMetric,
+                        selected: isHighlighted,
+                        dimmed: !authorMatch && !isHighlighted,
+                        compact: true
+                    )
+                }
+            }
+        }
+        .chartXScale(domain: 0...xMax)
+        .chartYScale(domain: series.yMin...series.yMax)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4))
+        }
+        .chartYAxis {
+            climbAxis(series, polish: polish, count: 3)
+        }
+        .frame(height: 112)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(polish ? "Wykres postępu optymalizacji" : "Optimization progress chart")
+        .accessibilityValue(
+            polish
+                ? "Start \(HillClimbPresentation.formatMetric(snapshot.baseline, unit: unit, polish: true)), najlepszy \(HillClimbPresentation.formatMetric(snapshot.best, unit: unit, polish: true)), cel \(HillClimbPresentation.formatTarget(snapshot.objective, polish: true)), \(snapshot.trials.count) prób."
+                : "Start \(HillClimbPresentation.formatMetric(snapshot.baseline, unit: unit, polish: false)), best \(HillClimbPresentation.formatMetric(snapshot.best, unit: unit, polish: false)), target \(HillClimbPresentation.formatTarget(snapshot.objective, polish: false)), \(snapshot.trials.count) trials."
+        )
+    }
+}
+
+// MARK: - Chat Climb Control Card (explicit Face ID confirmation, never automatic)
+
+struct ClimbControlChatCard: View {
+    let coordinator: NestraCoordinator
+    let node: PairedNodeConfig
+    let control: ClimbControlInstruction
+    let polish: Bool
+    let disabled: Bool
+    @State private var confirmingAction: ClimbOwnerAction?
+    @State private var busy = false
+    @State private var feedback: String?
+    @State private var feedbackIsError = false
+
+    private var federatedItem: FederatedRunItem? {
+        coordinator.federatedRun(nodeId: node.id, runKey: control.runKey)
+    }
+
+    private var snapshot: ClimbSnapshot? {
+        coordinator.climbSnapshot(nodeId: node.id, runKey: control.runKey)
+    }
+
+    private var online: Bool {
+        coordinator.nodeStatuses[node.id]?.online == true
+    }
+
+    var body: some View {
+        Group {
+            if control.action == .status {
+                if let item = federatedItem {
+                    InlineLiveClimbCard(
+                        coordinator: coordinator,
+                        item: item,
+                        objectiveHint: nil,
+                        polish: polish,
+                        highlightTrial: control.trial,
+                        highlightAuthor: control.author,
+                        disabled: disabled
+                    )
+                } else {
+                    Label(
+                        polish ? "Odśwież, aby zobaczyć aktualny wykres misji." : "Refresh to view the latest optimization chart.",
+                        systemImage: "chart.line.uptrend.xyaxis"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.muted)
+                    .nestraCard()
+                }
+            } else if let ownerAction = control.action.ownerAction {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(
+                        polish ? "Potwierdzenie właściciela" : "Owner confirmation required",
+                        systemImage: "faceid"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.amber)
+
+                    let confirmation = HillClimbPresentation.confirmation(for: ownerAction, polish: polish)
+                    Text(confirmation.message)
+                        .font(.footnote)
+                        .foregroundStyle(NestraTheme.muted)
+
+                    if let feedback {
+                        Text(feedback)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(feedbackIsError ? NestraTheme.rose : NestraTheme.emerald)
+                    }
+
+                    Button {
+                        confirmingAction = ownerAction
+                    } label: {
+                        Label(
+                            HillClimbPresentation.actionTitle(ownerAction, polish: polish),
+                            systemImage: HillClimbPresentation.actionSymbol(ownerAction)
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NestraPrimaryButtonStyle(tint: confirmation.isDestructive ? NestraTheme.rose : nil))
+                    .disabled(disabled || busy || !online || !node.hasScope("decide")
+                              || snapshot.map { !HillClimbPresentation.availableActions(for: $0).contains(ownerAction) } == true)
+                    .accessibilityIdentifier("climb-chat-control-\(ownerAction.rawValue)")
+                }
+                .nestraCard()
+                .confirmationDialog(
+                    confirmingAction.map { HillClimbPresentation.confirmation(for: $0, polish: polish).title } ?? "",
+                    isPresented: Binding(
+                        get: { confirmingAction != nil },
+                        set: { if !$0 { confirmingAction = nil } }
+                    ),
+                    titleVisibility: .visible
+                ) {
+                    if let action = confirmingAction {
+                        let copy = HillClimbPresentation.confirmation(for: action, polish: polish)
+                        Button(copy.confirmTitle, role: copy.isDestructive ? .destructive : nil) {
+                            Task { await execute(action) }
+                        }
+                        Button(polish ? "Anuluj" : "Cancel", role: .cancel) {}
+                    }
+                } message: {
+                    if let action = confirmingAction {
+                        Text(HillClimbPresentation.confirmation(for: action, polish: polish).message)
+                    }
+                }
+            }
+        }
+    }
+
+    private func execute(_ action: ClimbOwnerAction) async {
+        guard !busy else { return }
+        busy = true
+        feedback = nil
+        feedbackIsError = false
+        defer { busy = false }
+        do {
+            let currentSeq: Int
+            if let existing = snapshot {
+                currentSeq = existing.seq
+            } else {
+                let fetched = try await coordinator.refreshClimbSnapshot(on: node, runKey: control.runKey)
+                guard HillClimbPresentation.availableActions(for: fetched).contains(action) else { throw NestraError.staleClimb }
+                currentSeq = fetched.seq
+            }
+            _ = try await coordinator.performClimbAction(
+                on: node,
+                runKey: control.runKey,
+                action: action,
+                seq: currentSeq,
+                polish: polish
+            )
+            NestraHaptics.success()
+            feedback = polish ? "Potwierdzono i zapisano na Macu." : "Confirmed and recorded on your Mac."
+            feedbackIsError = false
+        } catch {
+            NestraHaptics.warning()
+            feedback = HillClimbPresentation.errorMessage(for: error, polish: polish)
+            feedbackIsError = true
+        }
+    }
+}
+
+// MARK: - Plan Agreement Section for PlanPreview
+
+struct HillClimbPlanAgreementCard: View {
+    let draft: PlanDraft
+    let climb: ClimbObjective
+    let polish: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(
+                    polish ? "Kontrakt optymalizacji" : "Optimization contract",
+                    systemImage: "chart.line.uptrend.xyaxis"
+                )
+                .font(.headline)
+                .foregroundStyle(NestraTheme.cyan)
+                Spacer()
+                if let version = draft.schemaVersion {
+                    Text("v\(version)")
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(NestraTheme.muted)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent(polish ? "Metryka" : "Metric", value: "\(HillClimbPresentation.metricLabel(climb.metric, polish: polish)) (\(HillClimbPresentation.directionLabel(climb.direction, polish: polish)))")
+                LabeledContent(polish ? "Cel" : "Target", value: HillClimbPresentation.formatTarget(climb, polish: polish))
+                LabeledContent(polish ? "Min. poprawa" : "Min delta", value: HillClimbPresentation.formatMinDelta(climb, polish: polish))
+                LabeledContent(polish ? "Profil" : "Profile", value: climb.profile)
+                LabeledContent(polish ? "Próbkowanie" : "Sampling", value: HillClimbPresentation.samplingLabel(climb.sampling, polish: polish))
+                LabeledContent(polish ? "Limit prób" : "Max trials", value: String(climb.maxTrials))
+                if climb.patience > 0 {
+                    LabeledContent(polish ? "Limit stagnacji" : "Patience", value: polish ? "\(climb.patience) próby" : "\(climb.patience) trials")
+                }
+                LabeledContent(polish ? "Limit czasu" : "Time limit", value: HillClimbPresentation.formatDuration(climb.wallS, polish: polish))
+                if !climb.authors.isEmpty {
+                    LabeledContent(
+                        polish ? "Autorzy" : "Authors",
+                        value: climb.authors.map(HillClimbPresentation.authorDisplayName).joined(separator: ", ")
+                    )
+                }
+                LabeledContent(polish ? "Odcisk celu" : "Objective hash", value: String(climb.objectiveSha256.prefix(12)))
+                LabeledContent(polish ? "Wersja bazowa" : "Base commit", value: String(draft.baseCommit.prefix(10)))
+            }
+            .font(.subheadline)
+
+            if !climb.guards.isEmpty {
+                Divider()
+                Text(polish ? "Obowiązkowe kontrole poprawności" : "Mandatory correctness guards")
+                    .font(.subheadline.bold())
+                ForEach(climb.guards, id: \.self) { guardText in
+                    Label(guardText, systemImage: "checkmark.shield.fill")
+                        .font(.footnote)
+                        .foregroundStyle(NestraTheme.emerald)
+                }
+            }
+
+            Divider()
+            Label(
+                polish
+                    ? "Jedna zgoda Face ID obejmuje całą misję w tych granicach. Zmiany nie zostaną automatycznie scalone ani wdrożone."
+                    : "One Face ID approval covers this entire optimization within these boundaries. Changes are never auto-merged or deployed.",
+                systemImage: "lock.shield"
+            )
+            .font(.footnote)
+            .foregroundStyle(NestraTheme.muted)
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-agreement-card")
+    }
+}
+
+// MARK: - Full Interactive Climb Detail & Swift Charts View (ProjectDetailView)
+
+struct HillClimbDetailView: View {
+    private enum XAxisMode: String, CaseIterable {
+        case trial
+        case time
+    }
+
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let snapshot: ClimbSnapshot
+    let updatedAt: Date?
+    let online: Bool
+    let connected: Bool
+    let polish: Bool
+    let initialTrial: Int?
+    let initialAuthor: String?
+    let onRefresh: () async -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var axisMode: XAxisMode = .trial
+    @State private var selectedTrialID: Int?
+    @State private var focusedAuthor: String?
+    @State private var showHistoryTable = false
+    @State private var pendingAction: ClimbOwnerAction?
+    @State private var isMutating = false
+    @State private var actionError: String?
+    @State private var actionNotice: String?
+
+    private var series: ClimbChartSeries {
+        HillClimbPresentation.buildChartSeries(for: snapshot)
+    }
+
+    private var activeSelectedTrial: ClimbTrial? {
+        if let id = selectedTrialID, let found = snapshot.trials.first(where: { $0.trial == id }) {
+            return found
+        }
+        if let initial = initialTrial, let found = snapshot.trials.first(where: { $0.trial == initial }) {
+            return found
+        }
+        return snapshot.trials.last
+    }
+
+    private var distinctAuthors: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in snapshot.objective.authors + snapshot.agents.map(\.author) + snapshot.trials.map(\.author) {
+            let key = raw.lowercased()
+            if !key.isEmpty, seen.insert(key).inserted {
+                result.append(HillClimbPresentation.authorDisplayName(raw))
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !online || !connected {
+                connectionBanner
+            }
+            verdictAndMetricCard
+            interactiveChartCard
+            if let trial = activeSelectedTrial {
+                selectedTrialInspector(trial)
+            }
+            agentContributionCard
+            accessibleHistoryTable
+            ownerControlsCard
+        }
+        .onAppear {
+            if selectedTrialID == nil {
+                selectedTrialID = initialTrial ?? snapshot.trials.last?.trial
+            }
+            if focusedAuthor == nil, let initialAuthor {
+                focusedAuthor = HillClimbPresentation.authorDisplayName(initialAuthor)
+            }
+        }
+        .onChange(of: snapshot.trials.count) { _, _ in
+            if selectedTrialID == nil || !snapshot.trials.contains(where: { $0.trial == selectedTrialID }) {
+                selectedTrialID = snapshot.trials.last?.trial
+            }
+        }
+        .alert(
+            pendingAction.map { HillClimbPresentation.confirmation(for: $0, polish: polish).title } ?? "",
+            isPresented: Binding(
+                get: { pendingAction != nil },
+                set: { if !$0 { pendingAction = nil } }
+            )
+        ) {
+            if let action = pendingAction {
+                let copy = HillClimbPresentation.confirmation(for: action, polish: polish)
+                Button(copy.confirmTitle, role: copy.isDestructive ? .destructive : nil) {
+                    Task { await performOwnerAction(action) }
+                }
+                Button(polish ? "Anuluj" : "Cancel", role: .cancel) {}
+            }
+        } message: {
+            if let action = pendingAction {
+                Text(HillClimbPresentation.confirmation(for: action, polish: polish).message)
+            }
+        }
+    }
+
+    private var connectionBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: online ? "arrow.triangle.2.circlepath" : "wifi.slash")
+                .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(online
+                     ? (polish ? "Ostatnia synchronizacja · tylko odczyt" : "Read-only sync")
+                     : (polish ? "Brak łączności · widok tylko do odczytu" : "Offline · read-only view"))
+                    .font(.footnote.weight(.semibold))
+                Text(HillClimbPresentation.formatDataAge(since: updatedAt, polish: polish))
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.muted)
+            }
+            Spacer()
+            if online {
+                Button(polish ? "Odśwież" : "Refresh") {
+                    Task { await onRefresh() }
+                }
+                .font(.caption.weight(.semibold))
+            }
+        }
+        .nestraCard(padding: 12, radius: 14)
+        .accessibilityIdentifier("climb-data-age-banner")
+    }
+
+    private var verdictAndMetricCard: some View {
+        let verdict = HillClimbPresentation.verdict(for: snapshot, polish: polish)
+        let toneColor = ClimbAuthorStyle.verdictColor(verdict.tone)
+        let unit = snapshot.objective.unit
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                if snapshot.isRunningLike && online && connected {
+                    LivePulseDot(color: NestraTheme.emerald)
+                }
+                Text(verdict.title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(toneColor)
+                Spacer()
+                Text("seq #\(snapshot.seq)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(NestraTheme.muted)
+            }
+
+            Text(verdict.detail)
+                .font(.footnote)
+                .foregroundStyle(NestraTheme.muted)
+
+            if let reason = HillClimbPresentation.stopLabel(for: snapshot, polish: polish), reason != verdict.detail {
+                Label(reason, systemImage: "flag.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.amber)
+                    .accessibilityIdentifier("climb-stop-reason")
+            }
+
+            Divider()
+
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(HillClimbPresentation.metricLabel(snapshot.objective.metric, polish: polish)) · \(HillClimbPresentation.directionLabel(snapshot.objective.direction, polish: polish))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NestraTheme.muted)
+                    Text("\(HillClimbPresentation.formatMetric(snapshot.baseline, unit: unit, polish: polish)) → \(HillClimbPresentation.formatMetric(snapshot.best, unit: unit, polish: polish))")
+                        .font(.title.bold().monospacedDigit())
+                        .accessibilityIdentifier("climb-headline-metric")
+                }
+                Spacer()
+                if let gain = snapshot.totalGain {
+                    Text(HillClimbPresentation.formatSignedGain(gain, unit: unit, polish: polish))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(gain > 0 ? NestraTheme.emerald : NestraTheme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background((gain > 0 ? NestraTheme.emerald : NestraTheme.muted).opacity(0.12), in: Capsule())
+                }
+            }
+
+            HStack(spacing: 12) {
+                Label(
+                    "\(polish ? "Cel" : "Target") \(HillClimbPresentation.formatTarget(snapshot.objective, polish: polish))",
+                    systemImage: "target"
+                )
+                .foregroundStyle(NestraTheme.emerald)
+                if let holdout = snapshot.holdout {
+                    Label(
+                        "\(polish ? "Końcowy" : "Holdout"): \(HillClimbPresentation.formatMetric(holdout, unit: unit, polish: polish))",
+                        systemImage: snapshot.verified ? "checkmark.seal.fill" : "seal"
+                    )
+                    .foregroundStyle(snapshot.verified ? NestraTheme.emerald : NestraTheme.amber)
+                }
+            }
+            .font(.caption.weight(.semibold).monospacedDigit())
+
+            ProgressView(value: snapshot.timeProgressFraction) {
+                HStack {
+                    Text(polish
+                         ? "\(snapshot.trials.count) z \(snapshot.objective.maxTrials) prób"
+                         : "\(snapshot.trials.count) of \(snapshot.objective.maxTrials) trials")
+                    Spacer()
+                    Text("\(HillClimbPresentation.formatDuration(snapshot.elapsedS, polish: polish)) / \(HillClimbPresentation.formatDuration(snapshot.objective.wallS, polish: polish))")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(NestraTheme.muted)
+            }
+            .tint(NestraTheme.cyan)
+        }
+        .nestraCard()
+    }
+
+    private var interactiveChartCard: some View {
+        let currentSeries = series
+        let xTrialMax = max(1, max(snapshot.objective.maxTrials, snapshot.trials.count))
+        let xTimeMax = max(
+            1.0,
+            max(snapshot.objective.wallS / 60.0, currentSeries.trialPoints.map(\.cumulativeElapsedMinutes).max() ?? 1.0)
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(polish ? "Przebieg prób" : "Trial progression")
+                    .font(.headline)
+                Spacer()
+                Picker(polish ? "Oś X" : "X Axis", selection: $axisMode) {
+                    Text(polish ? "Próba" : "Trial").tag(XAxisMode.trial)
+                    Text(polish ? "Czas" : "Time").tag(XAxisMode.time)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 150)
+                .accessibilityIdentifier("climb-axis-picker")
+            }
+
+            // Legend (color-independent shapes and fills)
+            HStack(spacing: 12) {
+                legendItem(symbol: "—", text: polish ? "Zachowany" : "Kept best", color: NestraTheme.ink)
+                legendItem(symbol: "┄", text: polish ? "Cel" : "Target", color: NestraTheme.emerald)
+                legendItem(symbol: "○", text: polish ? "Odrzucona" : "Rejected", color: NestraTheme.muted)
+                legendItem(symbol: "×", text: polish ? "Błąd / brak" : "Error / missing", color: NestraTheme.rose)
+            }
+            .font(.caption2)
+            .foregroundStyle(NestraTheme.muted)
+
+            Chart {
+                // Dashed target line
+                RuleMark(y: .value("Target", snapshot.objective.target))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    .annotation(position: .top, alignment: .trailing) {
+                        Text("\(polish ? "Cel" : "Target") \(HillClimbPresentation.formatMetric(snapshot.objective.target, unit: snapshot.objective.unit, polish: polish))")
+                            .font(.caption2.bold().monospacedDigit())
+                            .foregroundStyle(NestraTheme.emerald)
+                            .padding(.horizontal, 4)
+                    }
+
+                // Missing-metric band separator & label (never plotted as 0)
+                if let sepY = currentSeries.missingSeparatorY {
+                    RuleMark(y: .value("MissingBandSeparator", sepY))
+                        .foregroundStyle(NestraTheme.amber.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
+                // Step line of accepted best results
+                ForEach(currentSeries.stepPoints) { point in
+                    LineMark(
+                        x: .value("X", axisMode == .trial ? Double(point.trial) : point.elapsedMinutes),
+                        y: .value("Best", point.best)
+                    )
+                    .interpolationMethod(.stepEnd)
+                    .foregroundStyle(NestraTheme.ink)
+                    .lineStyle(StrokeStyle(lineWidth: 2.2, lineJoin: .round))
+                }
+
+                if let baseline = snapshot.baseline {
+                    PointMark(
+                        x: .value("X", 0.0),
+                        y: .value("Baseline", baseline)
+                    )
+                    .symbolSize(32)
+                    .foregroundStyle(NestraTheme.ink)
+                }
+
+                // Individual trial points
+                ForEach(currentSeries.trialPoints) { point in
+                    let xVal = axisMode == .trial ? Double(point.trial.trial) : point.cumulativeElapsedMinutes
+                    let isSelected = activeSelectedTrial?.trial == point.trial.trial
+                    let authorDisplay = HillClimbPresentation.authorDisplayName(point.trial.author)
+                    let isDimmed = focusedAuthor != nil && focusedAuthor != authorDisplay && !isSelected
+
+                    PointMark(
+                        x: .value("X", xVal),
+                        y: .value("Score", point.plottedY)
+                    )
+                    .symbol {
+                        ClimbPointGlyph(
+                            author: point.trial.author,
+                            outcome: point.trial.outcome,
+                            isMissingMetric: point.isMissingMetric,
+                            selected: isSelected,
+                            dimmed: isDimmed,
+                            compact: false
+                        )
+                    }
+                }
+            }
+            .chartXScale(domain: axisMode == .trial ? 0.0...Double(xTrialMax) : 0.0...xTimeMax)
+            .chartYScale(domain: currentSeries.yMin...currentSeries.yMax)
+            .chartYAxis { climbAxis(currentSeries, polish: polish, count: 5) }
+            .chartXAxisLabel(axisMode == .trial
+                             ? (polish ? "Numer próby" : "Trial #")
+                             : (polish ? "Czas (min)" : "Elapsed (min)"))
+            .chartYAxisLabel("\(HillClimbPresentation.metricLabel(snapshot.objective.metric, polish: polish)) (\(snapshot.objective.unit))")
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let plotFrame = proxy.plotFrame else { return }
+                            let origin = geo[plotFrame].origin
+                            let relX = location.x - origin.x
+                            guard let xValue: Double = proxy.value(atX: relX) else { return }
+                            selectNearestTrial(to: xValue, series: currentSeries)
+                        }
+                }
+            }
+            .frame(height: 224)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(polish ? "Interaktywny wykres wyników prób" : "Interactive trial performance chart")
+            .accessibilityValue(
+                polish
+                    ? "\(snapshot.trials.count) prób, najlepszy wynik \(HillClimbPresentation.formatMetric(snapshot.best, unit: snapshot.objective.unit, polish: true)), cel \(HillClimbPresentation.formatTarget(snapshot.objective, polish: true)). Pełne dane w tabeli poniżej."
+                    : "\(snapshot.trials.count) trials, best \(HillClimbPresentation.formatMetric(snapshot.best, unit: snapshot.objective.unit, polish: false)), target \(HillClimbPresentation.formatTarget(snapshot.objective, polish: false)). Full data in the table below."
+            )
+            .accessibilityIdentifier("climb-detail-chart")
+
+            // Author filter pills (preserves full mission trajectory!)
+            if !distinctAuthors.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        authorFilterButton(label: polish ? "Wszyscy" : "All", author: nil, id: "climb-filter-all")
+                        ForEach(distinctAuthors, id: \.self) { author in
+                            authorFilterButton(
+                                label: "\(ClimbAuthorStyle.symbolGlyph(for: author)) \(author)",
+                                author: author,
+                                id: "climb-filter-\(author.lowercased())"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Accessible trial selector chips (supports VoiceOver & direct XCUITest selection)
+            if !snapshot.trials.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(snapshot.trials) { trial in
+                            let isSelected = activeSelectedTrial?.trial == trial.trial
+                            let tint = ClimbAuthorStyle.color(for: trial.author)
+                            Button {
+                                selectTrial(trial.trial)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("#\(trial.trial)")
+                                        .font(.caption.bold().monospacedDigit())
+                                    Text(ClimbAuthorStyle.symbolGlyph(for: trial.author))
+                                        .font(.caption2)
+                                        .foregroundStyle(isSelected ? NestraTheme.onAction : tint)
+                                    if trial.score == nil {
+                                        Text("×").font(.caption2.bold())
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(minHeight: 36)
+                                .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.ink)
+                                .background(isSelected ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("climb-trial-button-\(trial.trial)")
+                            .accessibilityLabel(
+                                polish
+                                    ? "Próba \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: true))"
+                                    : "Trial \(trial.trial), \(HillClimbPresentation.authorDisplayName(trial.author)), \(HillClimbPresentation.outcomeLabel(trial.outcome, polish: false))"
+                            )
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .nestraCard()
+    }
+
+    private func legendItem(symbol: String, text: String, color: Color) -> some View {
+        HStack(spacing: 3) {
+            Text(symbol).bold().foregroundStyle(color)
+            Text(text)
+        }
+    }
+
+    private func authorFilterButton(label: String, author: String?, id: String) -> some View {
+        let selected = focusedAuthor == author
+        return Button {
+            if reduceMotion {
+                focusedAuthor = author
+            } else {
+                withAnimation(.snappy(duration: 0.18)) { focusedAuthor = author }
+            }
+            if let author,
+               let first = snapshot.trials.first(where: { HillClimbPresentation.authorDisplayName($0.author) == author }) {
+                selectedTrialID = first.trial
+            }
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? NestraTheme.onAction : NestraTheme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: 36)
+                .background(selected ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func selectTrial(_ number: Int) {
+        if reduceMotion {
+            selectedTrialID = number
+        } else {
+            withAnimation(.snappy(duration: 0.18)) { selectedTrialID = number }
+        }
+    }
+
+    private func selectNearestTrial(to xValue: Double, series: ClimbChartSeries) {
+        guard !series.trialPoints.isEmpty else { return }
+        let nearest = series.trialPoints.min { lhs, rhs in
+            let lx = axisMode == .trial ? Double(lhs.trial.trial) : lhs.cumulativeElapsedMinutes
+            let rx = axisMode == .trial ? Double(rhs.trial.trial) : rhs.cumulativeElapsedMinutes
+            return abs(lx - xValue) < abs(rx - xValue)
+        }
+        if let nearest {
+            selectTrial(nearest.trial.trial)
+        }
+    }
+
+    private func selectedTrialInspector(_ trial: ClimbTrial) -> some View {
+        let unit = snapshot.objective.unit
+        let outcomeColor = ClimbAuthorStyle.outcomeColor(trial.outcome)
+        let authorName = HillClimbPresentation.authorDisplayName(trial.author)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("\(polish ? "Próba" : "Trial") #\(trial.trial) · \(ClimbAuthorStyle.symbolGlyph(for: trial.author)) \(authorName)")
+                    .font(.headline)
+                    .foregroundStyle(NestraTheme.ink)
+                Spacer()
+                Text(HillClimbPresentation.outcomeLabel(trial.outcome, polish: polish))
+                    .font(.caption.bold())
+                    .foregroundStyle(outcomeColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(outcomeColor.opacity(0.12), in: Capsule())
+            }
+
+            if !trial.hypothesis.isEmpty {
+                Text(HillClimbPresentation.hypothesisLabel(trial.hypothesis, polish: polish))
+                    .font(.subheadline)
+                    .foregroundStyle(NestraTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent(
+                    polish ? "Pomiar" : "Score",
+                    value: HillClimbPresentation.formatMetric(trial.score, unit: unit, polish: polish)
+                )
+                if let spread = trial.spread, snapshot.objective.sampling == .pairedAB {
+                    LabeledContent(
+                        polish ? "Rozstęp pomiarów" : "Sample range",
+                        value: HillClimbPresentation.formatMetric(spread, unit: unit, polish: polish)
+                    )
+                }
+                if let before = trial.before, let after = trial.after {
+                    LabeledContent(
+                        polish ? "Najlepszy przed → po" : "Best before → after",
+                        value: "\(HillClimbPresentation.formatMetric(before, unit: unit, polish: polish)) → \(HillClimbPresentation.formatMetric(after, unit: unit, polish: polish))"
+                    )
+                }
+                if trial.outcome.isKept {
+                    LabeledContent(
+                        polish ? "Zysk" : "Gain",
+                        value: HillClimbPresentation.formatSignedGain(trial.gain, unit: unit, polish: polish)
+                    )
+                }
+                LabeledContent(
+                    polish ? "Czas próby" : "Duration",
+                    value: HillClimbPresentation.formatDuration(trial.elapsedS, polish: polish)
+                )
+                LabeledContent(
+                    polish ? "Zmienione pliki" : "Changed files",
+                    value: String(trial.changedFiles)
+                )
+                if let reviewer = trial.reviewer {
+                    LabeledContent(
+                        polish ? "Recenzent" : "Reviewer",
+                        value: HillClimbPresentation.authorDisplayName(reviewer)
+                    )
+                }
+            }
+            .font(.footnote)
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-trial-inspector")
+    }
+
+    private var agentContributionCard: some View {
+        let unit = snapshot.objective.unit
+        let positiveTotal = max(0.0001, snapshot.agents.reduce(0.0) { $0 + max(0, $1.gain) })
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(polish ? "Wkład autorów" : "Agent contributions")
+                    .font(.headline)
+                Text(polish
+                     ? "Suma zysku z przyjętych prób i pełne mianowniki w tej misji"
+                     : "Total gain from kept trials and full denominators in this mission")
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.muted)
+            }
+
+            if snapshot.agents.isEmpty {
+                Text(polish ? "Brak danych o autorach." : "No agent data yet.")
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.muted)
+            } else {
+                ForEach(snapshot.agents) { agent in
+                    let color = ClimbAuthorStyle.color(for: agent.author)
+                    let name = HillClimbPresentation.authorDisplayName(agent.author)
+                    let barFraction = snapshot.hasAcceptedImprovement && agent.gain > 0
+                        ? min(1.0, max(0.04, agent.gain / positiveTotal))
+                        : 0.0
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("\(ClimbAuthorStyle.symbolGlyph(for: agent.author)) \(name)")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(color)
+                            Spacer()
+                            Text(HillClimbPresentation.formatSignedGain(agent.gain, unit: unit, polish: polish))
+                                .font(.subheadline.bold().monospacedDigit())
+                        }
+                        GeometryReader { proxy in
+                            Capsule()
+                                .fill(NestraTheme.secondarySurface)
+                                .overlay(alignment: .leading) {
+                                    Capsule()
+                                        .fill(color)
+                                        .frame(width: proxy.size.width * barFraction)
+                                }
+                        }
+                        .frame(height: 8)
+
+                        Text(HillClimbPresentation.acceptanceText(for: agent, polish: polish))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NestraTheme.ink)
+
+                        HStack(spacing: 10) {
+                            Text("\(polish ? "Mediana" : "Median"): \(HillClimbPresentation.medianGainText(for: agent, unit: unit, polish: polish))")
+                            Text("·")
+                            Text(HillClimbPresentation.timeShareText(for: agent, totalElapsedS: snapshot.elapsedS, polish: polish))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(NestraTheme.muted)
+
+                        Text(
+                            polish
+                                ? "Rozpoczęte: \(agent.attempts) · Rozstrzygnięte: \(agent.valid) · Awarie lab.: \(agent.infra) · Przerwane: \(agent.interrupted)"
+                                : "Started: \(agent.attempts) · Resolved: \(agent.valid) · Lab errors: \(agent.infra) · Interrupted: \(agent.interrupted)"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(NestraTheme.muted)
+                        if agent.reviews > 0 {
+                            Text(polish ? "Recenzje: \(agent.reviews) · Odrzucone zmiany: \(agent.vetoes)"
+                                        : "Reviews: \(agent.reviews) · Vetoes: \(agent.vetoes)")
+                                .font(.caption)
+                                .foregroundStyle(NestraTheme.muted)
+                        }
+                    }
+                    .padding(12)
+                    .background(NestraTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                }
+
+                if snapshot.overheadElapsedS >= 1 {
+                    Text(
+                        polish
+                            ? "Czas poza zakończonymi próbami: \(HillClimbPresentation.formatDuration(snapshot.overheadElapsedS, polish: true))."
+                            : "Time outside completed trials: \(HillClimbPresentation.formatDuration(snapshot.overheadElapsedS, polish: false))."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.muted)
+                }
+            }
+
+            Text(HillClimbPresentation.nonWinnerFootnote(polish: polish))
+                .font(.caption2)
+                .foregroundStyle(NestraTheme.muted)
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-agents-card")
+    }
+
+    private var accessibleHistoryTable: some View {
+        let unit = snapshot.objective.unit
+        return DisclosureGroup(isExpanded: $showHistoryTable) {
+            if snapshot.trials.isEmpty {
+                Text(polish ? "Brak zarejestrowanych prób." : "No trials recorded yet.")
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.muted)
+                    .padding(.top, 8)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(snapshot.trials) { trial in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("#\(trial.trial)")
+                                .font(.caption.bold().monospacedDigit())
+                                .frame(width: 28, alignment: .leading)
+                            Text(HillClimbPresentation.authorDisplayName(trial.author))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(ClimbAuthorStyle.color(for: trial.author))
+                                .frame(width: 46, alignment: .leading)
+                            Text(HillClimbPresentation.formatMetric(trial.score, unit: unit, polish: polish))
+                                .font(.caption.monospacedDigit())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(HillClimbPresentation.outcomeLabel(trial.outcome, polish: polish))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(ClimbAuthorStyle.outcomeColor(trial.outcome))
+                            Text(HillClimbPresentation.formatMetric(trial.after, unit: unit, polish: polish))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(NestraTheme.muted)
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                        if trial.trial != snapshot.trials.last?.trial {
+                            Divider()
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+        } label: {
+            Label(
+                polish ? "Tabela wszystkich prób (\(snapshot.trials.count))" : "All trials table (\(snapshot.trials.count))",
+                systemImage: "tablecells"
+            )
+            .font(.subheadline.weight(.semibold))
+        }
+        .nestraCard()
+        .accessibilityIdentifier("climb-history-table-toggle")
+    }
+
+    private var ownerControlsCard: some View {
+        let actions = HillClimbPresentation.availableActions(for: snapshot)
+        let canDecide = online && item.node.hasScope("decide")
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(polish ? "Sterowanie właściciela" : "Owner controls", systemImage: "faceid")
+                .font(.headline)
+
+            if let actionNotice {
+                Label(actionNotice, systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(NestraTheme.emerald)
+                    .accessibilityIdentifier("climb-action-notice")
+            }
+
+            if let actionError {
+                Label(actionError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(NestraTheme.rose)
+                    .accessibilityIdentifier("climb-action-error")
+            }
+
+            if actions.isEmpty {
+                Text(polish
+                     ? "Brak dalszych akcji sterujących dla bieżącego stanu misji."
+                     : "No further control actions are available for this mission state.")
+                    .font(.footnote)
+                    .foregroundStyle(NestraTheme.muted)
+            } else {
+                ForEach(actions, id: \.self) { action in
+                    let conf = HillClimbPresentation.confirmation(for: action, polish: polish)
+                    Button {
+                        pendingAction = action
+                    } label: {
+                        Label(
+                            HillClimbPresentation.actionTitle(action, polish: polish),
+                            systemImage: HillClimbPresentation.actionSymbol(action)
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(
+                        action == .keep || action == .resume
+                            ? NestraPrimaryButtonStyle(tint: nil)
+                            : NestraPrimaryButtonStyle(tint: conf.isDestructive ? NestraTheme.rose : NestraTheme.amber)
+                    )
+                    .disabled(!canDecide || isMutating)
+                    .accessibilityIdentifier("climb-action-\(action.rawValue)")
+                }
+            }
+
+            if !online {
+                Text(polish
+                     ? "Offline · Połącz z Makiem, aby sterować misją."
+                     : "Offline · Reconnect to your Mac to control this mission.")
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.amber)
+            } else if !item.node.hasScope("decide") {
+                Text(polish
+                     ? "To urządzenie ma dostęp tylko do odczytu."
+                     : "This device has read-only access.")
+                    .font(.caption)
+                    .foregroundStyle(NestraTheme.muted)
+            }
+        }
+        .nestraCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("climb-controls-card")
+    }
+
+    private func performOwnerAction(_ action: ClimbOwnerAction) async {
+        guard !isMutating else { return }
+        isMutating = true
+        actionError = nil
+        actionNotice = nil
+        defer { isMutating = false }
+        do {
+            _ = try await coordinator.performClimbAction(
+                on: item.node,
+                runKey: item.run.runKey,
+                action: action,
+                seq: snapshot.seq,
+                polish: polish
+            )
+            NestraHaptics.success()
+            actionNotice = polish
+                ? "Zatwierdzono: \(HillClimbPresentation.actionTitle(action, polish: true))."
+                : "Confirmed: \(HillClimbPresentation.actionTitle(action, polish: false))."
+            await onRefresh()
+        } catch {
+            NestraHaptics.warning()
+            actionError = HillClimbPresentation.errorMessage(for: error, polish: polish)
+        }
+    }
+}

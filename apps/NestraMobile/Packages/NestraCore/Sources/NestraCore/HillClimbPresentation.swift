@@ -1,0 +1,662 @@
+import Foundation
+
+public enum ClimbVerdictTone: Equatable, Sendable {
+    case verified
+    case progress
+    case warning
+    case neutral
+}
+
+public struct ClimbVerdictPresentation: Equatable, Sendable {
+    public let title: String
+    public let detail: String
+    public let tone: ClimbVerdictTone
+
+    public init(title: String, detail: String, tone: ClimbVerdictTone) {
+        self.title = title
+        self.detail = detail
+        self.tone = tone
+    }
+}
+
+public struct ClimbActionConfirmation: Equatable, Sendable {
+    public let title: String
+    public let message: String
+    public let confirmTitle: String
+    public let isDestructive: Bool
+
+    public init(title: String, message: String, confirmTitle: String, isDestructive: Bool) {
+        self.title = title
+        self.message = message
+        self.confirmTitle = confirmTitle
+        self.isDestructive = isDestructive
+    }
+}
+
+public struct ClimbChartStepPoint: Identifiable, Hashable, Sendable {
+    public let id: Int
+    public let trial: Int
+    public let elapsedMinutes: Double
+    public let best: Double
+
+    public init(trial: Int, elapsedMinutes: Double, best: Double) {
+        self.id = trial
+        self.trial = trial
+        self.elapsedMinutes = elapsedMinutes
+        self.best = best
+    }
+}
+
+public struct ClimbChartTrialPoint: Identifiable, Hashable, Sendable {
+    public var id: Int { trial.trial }
+    public let trial: ClimbTrial
+    public let cumulativeElapsedMinutes: Double
+    public let plottedY: Double
+    public let isMissingMetric: Bool
+    public let bestAfter: Double?
+
+    public init(
+        trial: ClimbTrial,
+        cumulativeElapsedMinutes: Double,
+        plottedY: Double,
+        isMissingMetric: Bool,
+        bestAfter: Double?
+    ) {
+        self.trial = trial
+        self.cumulativeElapsedMinutes = cumulativeElapsedMinutes
+        self.plottedY = plottedY
+        self.isMissingMetric = isMissingMetric
+        self.bestAfter = bestAfter
+    }
+}
+
+public struct ClimbChartSeries: Equatable, Sendable {
+    public let stepPoints: [ClimbChartStepPoint]
+    public let trialPoints: [ClimbChartTrialPoint]
+    public let yMin: Double
+    public let yMax: Double
+    public let missingBandY: Double?
+    public let missingSeparatorY: Double?
+    public let hasMissingMetrics: Bool
+
+    public func isNumericTick(_ y: Double) -> Bool {
+        guard let separator = missingSeparatorY, let band = missingBandY else { return true }
+        return band < separator ? y > separator : y < separator
+    }
+
+    public init(
+        stepPoints: [ClimbChartStepPoint],
+        trialPoints: [ClimbChartTrialPoint],
+        yMin: Double,
+        yMax: Double,
+        missingBandY: Double?,
+        missingSeparatorY: Double?,
+        hasMissingMetrics: Bool
+    ) {
+        self.stepPoints = stepPoints
+        self.trialPoints = trialPoints
+        self.yMin = yMin
+        self.yMax = yMax
+        self.missingBandY = missingBandY
+        self.missingSeparatorY = missingSeparatorY
+        self.hasMissingMetrics = hasMissingMetrics
+    }
+}
+
+public enum HillClimbPresentation {
+    public static func preferPolish(
+        threadLanguage: String? = nil,
+        text: String? = nil,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> Bool {
+        if let lang = threadLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !lang.isEmpty {
+            if lang.hasPrefix("pl") { return true }
+            if lang.hasPrefix("en") { return false }
+        }
+        if let sample = text?.lowercased(), !sample.isEmpty {
+            let polishChars = CharacterSet(charactersIn: "ąćęłńóśźż")
+            if sample.rangeOfCharacter(from: polishChars) != nil { return true }
+            for token in ["optymaliz", "przyspiesz", "przez ", "minut", "czatu", "wstrzymaj", "wznow", "anuluj", "zakoncz", "proby"]
+                where sample.contains(token) {
+                return true
+            }
+        }
+        return preferredLanguages.first?.lowercased().hasPrefix("pl") == true
+    }
+
+    public static func authorDisplayName(_ author: String) -> String {
+        let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Agent" }
+        switch trimmed.lowercased() {
+        case "astra": return "Astra"
+        case "neon": return "Neon"
+        default: return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+        }
+    }
+
+    public static func formatMetric(_ value: Double?, unit: String, polish: Bool) -> String {
+        guard let value, value.isFinite else {
+            return polish ? "brak pomiaru" : "No metric"
+        }
+        let raw = String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), value)
+        let number = polish ? raw.replacingOccurrences(of: ".", with: ",") : raw
+        let cleanUnit = unit.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanUnit.isEmpty { return number }
+        if cleanUnit == "%" { return "\(number)%" }
+        return "\(number) \(cleanUnit)"
+    }
+
+    public static func formatSignedGain(_ gain: Double?, unit: String, polish: Bool) -> String {
+        guard let gain, gain.isFinite else {
+            return polish ? "brak danych" : "No data"
+        }
+        let sign = gain > 0.0001 ? "+" : (gain < -0.0001 ? "−" : "")
+        let deltaUnit = unit == "%" ? (polish ? "p.p." : "pp") : unit
+        return "\(sign)\(formatMetric(abs(gain), unit: deltaUnit, polish: polish))"
+    }
+
+    public static func formatTarget(_ objective: ClimbObjective, polish: Bool) -> String {
+        let op = objective.direction == .max ? "≥" : "≤"
+        return "\(op) \(formatMetric(objective.target, unit: objective.unit, polish: polish))"
+    }
+
+    public static func formatMinDelta(_ objective: ClimbObjective, polish: Bool) -> String {
+        formatSignedGain(objective.minDelta,
+                         unit: objective.unit, polish: polish)
+    }
+
+    public static func formatDuration(_ seconds: Double, polish: Bool) -> String {
+        guard let value = Int(exactly: seconds.rounded()) else { return "—" }
+        let total = max(0, value)
+        if total < 60 {
+            return "\(total) s"
+        }
+        let mins = total / 60
+        let rem = total % 60
+        if mins < 60 {
+            return rem == 0 ? "\(mins) min" : "\(mins) min \(rem) s"
+        }
+        let hours = mins / 60
+        let remMins = mins % 60
+        if polish {
+            return remMins == 0 ? "\(hours) godz." : "\(hours) godz. \(remMins) min"
+        }
+        return remMins == 0 ? "\(hours) h" : "\(hours) h \(remMins) min"
+    }
+
+    public static func formatDataAge(since updatedAt: Date?, now: Date = Date(), polish: Bool) -> String {
+        guard let updatedAt else {
+            return polish ? "Brak aktualizacji" : "Not updated yet"
+        }
+        let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))
+        if elapsed < 15 {
+            return polish ? "Zaktualizowano przed chwilą" : "Updated just now"
+        }
+        if elapsed < 60 {
+            return polish ? "Dane sprzed \(elapsed) s" : "Updated \(elapsed)s ago"
+        }
+        let mins = elapsed / 60
+        if mins < 60 {
+            return polish ? "Dane sprzed \(mins) min" : "Updated \(mins)m ago"
+        }
+        let hours = mins / 60
+        return polish ? "Dane sprzed \(hours) godz." : "Updated \(hours)h ago"
+    }
+
+    public static func metricLabel(_ metric: String, polish: Bool) -> String {
+        switch metric {
+        case "accuracy": polish ? "Trafność" : "Accuracy"
+        case "latency", "latency_ms": polish ? "Czas odpowiedzi" : "Latency"
+        default: metric.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    public static func directionLabel(_ direction: ClimbDirection, polish: Bool) -> String {
+        switch direction {
+        case .max: polish ? "Wyżej = lepiej" : "Higher is better"
+        case .min: polish ? "Niżej = lepiej" : "Lower is better"
+        }
+    }
+
+    public static func samplingLabel(_ sampling: ClimbSampling, polish: Bool) -> String {
+        switch sampling {
+        case .fixedBaseline: polish ? "Stały zestaw bazowy" : "Fixed baseline"
+        case .pairedAB: polish ? "Pary pomiarów A/B" : "Paired A/B"
+        case .other(let raw):
+            raw.isEmpty
+                ? (polish ? "Profil hosta" : "Host profile")
+                : raw.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    public static func hypothesisLabel(_ text: String, polish: Bool) -> String {
+        guard polish else { return text }
+        return [
+            "Improve input parsing": "Popraw rozpoznawanie danych wejściowych",
+            "Refine matching rules": "Doprecyzuj reguły dopasowania",
+            "Change evaluation order": "Zmień kolejność sprawdzania",
+            "Batch repeated work": "Grupuj powtarzające się operacje",
+            "Reuse earlier calculations": "Wykorzystaj wcześniejsze obliczenia",
+            "Reduce allocations": "Ogranicz przydzielanie pamięci",
+            "Change algorithm": "Zmień algorytm",
+            "Check edge cases": "Sprawdź przypadki graniczne",
+            "Alternative implementation": "Inny sposób realizacji",
+            "Incomplete trial": "Niedokończona próba",
+            "Invalid proposal": "Nieprawidłowa propozycja",
+            "Repeated strategy": "Powtórzona strategia"
+        ][text] ?? text
+    }
+
+    public static func outcomeLabel(_ outcome: ClimbTrialOutcome, polish: Bool) -> String {
+        switch outcome {
+        case .kept: polish ? "Zachowano" : "Kept"
+        case .regression: polish ? "Pogorszenie" : "Regression"
+        case .noise: polish ? "Za mały zysk / szum" : "Below threshold / noise"
+        case .guardFailed: polish ? "Nie przeszła kontroli" : "Guard failed"
+        case .challenge: polish ? "Weto recenzenta" : "Reviewer veto"
+        case .infra: polish ? "Awaria środowiska" : "Lab / infra error"
+        case .interrupted: polish ? "Przerwano" : "Interrupted"
+        }
+    }
+
+    public static func lostAccess(_ error: Error) -> Bool {
+        guard let error = error as? NestraError else { return false }
+        switch error {
+        case .forbidden, .unauthorized, .missingToken, .permissionsChanged: return true
+        default: return false
+        }
+    }
+
+    public static func stopLabel(for snapshot: ClimbSnapshot, polish: Bool) -> String? {
+        guard snapshot.reason != "target" || snapshot.holdoutTargetConfirmed else { return nil }
+        return reasonLabel(snapshot.reason, polish: polish)
+    }
+
+    public static func reasonLabel(_ reason: String, polish: Bool) -> String? {
+        let key = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return nil }
+        switch key {
+        case "target":
+            return polish ? "Osiągnięto cel" : "Target reached"
+        case "plateau":
+            return polish ? "Seria prób bez poprawy (stagnacja)" : "Stopped after plateau (no further gain)"
+        case "budget":
+            return polish ? "Wyczerpano limit czasu lub prób" : "Time or trial budget reached"
+        case "cancelled", "canceled":
+            return polish ? "Anulowano przez właściciela" : "Cancelled by owner"
+        case "owner_finish":
+            return polish ? "Zakończono na polecenie właściciela" : "Finished by owner"
+        case "blocked":
+            return polish ? "Zablokowano przez kontrolę lub środowisko" : "Blocked by guard or environment"
+        case "no_gain":
+            return polish ? "Brak potwierdzonej poprawy" : "No confirmed improvement"
+        case "holdout":
+            return polish ? "Niezaliczona weryfikacja na zbiorze końcowym" : "Holdout verification failed"
+        case "review":
+            return polish ? "Zatrzymano po niezależnej recenzji" : "Stopped by independent review"
+        case "improved":
+            return polish ? "Potwierdzono poprawę, ale cel pozostaje poza zasięgiem" : "Verified improvement below the target"
+        case "owner_changed":
+            return polish ? "Zmieniły się uprawnienia lub projekt" : "Project or permissions changed"
+        case "provider":
+            return polish ? "Agent niedostępny" : "Agent unavailable"
+        case "quota":
+            return polish ? "Wyczerpano limit modelu" : "Model usage limit reached"
+        case "baseline":
+            return polish ? "Nie udało się potwierdzić pomiaru początkowego" : "Baseline check failed"
+        case "calibration_required":
+            return polish ? "Skalibruj profil na Macu" : "Calibrate the profile on your Mac"
+        case "immutable_path", "climb_profile_changed", "branch_changed", "no_editable_sources":
+            return polish ? "Sprawdź zakres i profil na Macu" : "Review scope and profile on your Mac"
+        case "paused":
+            return polish ? "Wstrzymano przez właściciela" : "Paused by owner"
+        default:
+            return humanizeRunReason(reason)
+        }
+    }
+
+    public static func statusLabel(_ status: String, polish: Bool) -> String {
+        switch status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "RUNNING", "STARTED", "IN_PROGRESS": polish ? "W trakcie" : "Running"
+        case "PAUSED", "INTERRUPTED": polish ? "Wstrzymano" : "Paused"
+        case "VERIFYING": polish ? "Weryfikacja końcowa" : "Final verification"
+        case "COMPLETED", "DONE", "FINISHED": polish ? "Zakończono" : "Completed"
+        case "CANCELLED", "CANCELED": polish ? "Anulowano" : "Cancelled"
+        case "BLOCKED", "STALLED": polish ? "Zablokowano" : "Blocked"
+        case "KEPT": polish ? "Zachowano gałąź" : "Branch kept"
+        case "DISCARDED": polish ? "Odrzucono propozycję" : "Proposal discarded"
+        case "BUDGET_EXHAUSTED": polish ? "Wyczerpano limit" : "Budget exhausted"
+        case "READY": polish ? "Gotowa do startu" : "Ready to launch"
+        default: polish ? "Stan niedostępny" : "Status unavailable"
+        }
+    }
+
+    public static func verdict(for snapshot: ClimbSnapshot, polish: Bool) -> ClimbVerdictPresentation {
+        if snapshot.normalizedStatus == "KEPT" {
+            return ClimbVerdictPresentation(
+                title: polish ? "Gałąź zachowana do przeglądu" : "Branch kept for review",
+                detail: polish
+                    ? "Decyzja zapisana. Włączenie do głównej gałęzi i wydanie pozostają osobnym krokiem."
+                    : "Decision recorded. Merging to main and releasing remain separate steps.",
+                tone: .verified
+            )
+        }
+        if snapshot.normalizedStatus == "DISCARDED" {
+            return ClimbVerdictPresentation(
+                title: polish ? "Propozycja odrzucona" : "Proposal discarded",
+                detail: polish
+                    ? "Decyzja zapisana bez usuwania repozytorium. Historia prób pozostała zachowana."
+                    : "Decision recorded without deleting your repository. Trial history is preserved.",
+                tone: .neutral
+            )
+        }
+        if snapshot.holdoutTargetConfirmed {
+            let holdoutText = formatMetric(snapshot.holdout, unit: snapshot.objective.unit, polish: polish)
+            return ClimbVerdictPresentation(
+                title: polish ? "Cel potwierdzony na zbiorze końcowym" : "Target confirmed on holdout",
+                detail: polish
+                    ? "Osobne sprawdzenie końcowe potwierdziło \(holdoutText)."
+                    : "Independent holdout verification confirmed \(holdoutText).",
+                tone: .verified
+            )
+        }
+        if snapshot.verified && snapshot.hasAcceptedImprovement {
+            let holdoutText = snapshot.holdout.map { formatMetric($0, unit: snapshot.objective.unit, polish: polish) }
+            return ClimbVerdictPresentation(
+                title: polish ? "Potwierdzona poprawa poniżej celu" : "Verified improvement below target",
+                detail: holdoutText.map {
+                    polish ? "Zbiór końcowy: \($0). Cel nie został jeszcze w pełni osiągnięty."
+                           : "Holdout score: \($0). Target was not fully reached."
+                } ?? (polish ? "Zweryfikowano poprawę względem wersji początkowej." : "Verified improvement over baseline."),
+                tone: .progress
+            )
+        }
+        if snapshot.isPausedLike || snapshot.normalizedStatus == "READY" || snapshot.normalizedStatus == "CANCELLED" {
+            return ClimbVerdictPresentation(
+                title: statusLabel(snapshot.normalizedStatus, polish: polish),
+                detail: stopLabel(for: snapshot, polish: polish) ?? (polish ? "Oczekiwanie na start." : "Waiting to start."),
+                tone: .neutral
+            )
+        }
+        if !snapshot.hasAcceptedImprovement && !snapshot.isRunningLike {
+            return ClimbVerdictPresentation(
+                title: polish ? "Brak poprawy" : "No improvement",
+                detail: polish
+                    ? "Żadna próba nie przyniosła bezpiecznej poprawy. Integracja nie jest proponowana."
+                    : "No trial produced a safe improvement. Integration is not recommended.",
+                tone: .warning
+            )
+        }
+        if snapshot.isRunningLike {
+            let actor = snapshot.activeAuthor.map(authorDisplayName)
+            return ClimbVerdictPresentation(
+                title: polish ? "Optymalizacja w trakcie" : "Optimization running",
+                detail: actor.map {
+                    polish ? "Aktywny autor: \($0). Wynik roboczy przed końcową weryfikacją."
+                           : "Active author: \($0). Working score before final verification."
+                } ?? (polish ? "Wynik roboczy przed końcową weryfikacją." : "Working score before final verification."),
+                tone: .progress
+            )
+        }
+        return ClimbVerdictPresentation(
+            title: polish ? "Wynik roboczy (niezweryfikowany)" : "Working best (unverified)",
+            detail: polish
+                ? "Osiągnięcie celu zgłaszamy dopiero po niezależnej weryfikacji na zbiorze końcowym."
+                : "Target attainment is only reported after independent holdout verification.",
+            tone: .warning
+        )
+    }
+
+    /// Formats resolved denominator string, strictly displaying "brak danych" / "No data" when `valid == 0`.
+    public static func acceptanceText(for agent: ClimbAgentStats, polish: Bool) -> String {
+        guard agent.valid > 0 else {
+            return polish ? "brak danych (0 rozstrzygniętych)" : "No data (0 resolved)"
+        }
+        let pct = Int((min(1, Double(agent.kept) / Double(agent.valid)) * 100.0).rounded())
+        return polish
+            ? "Przyjęte: \(agent.kept) z \(agent.valid) (\(pct)%)"
+            : "Kept: \(agent.kept) of \(agent.valid) (\(pct)%)"
+    }
+
+    public static func medianGainText(for agent: ClimbAgentStats, unit: String, polish: Bool) -> String {
+        guard agent.valid > 0, agent.kept > 0, let median = agent.medianGain, median.isFinite else {
+            return polish ? "brak danych" : "No data"
+        }
+        return formatSignedGain(median, unit: unit, polish: polish)
+    }
+
+    public static func timeShareText(for agent: ClimbAgentStats, totalElapsedS: Double, polish: Bool) -> String {
+        let dur = formatDuration(agent.elapsedS, polish: polish)
+        guard totalElapsedS > 0 else { return dur }
+        let share = Int(min(100, max(0, (agent.elapsedS / totalElapsedS) * 100.0)).rounded())
+        return "\(dur) (\(share)%)"
+    }
+
+    public static func nonWinnerFootnote(polish: Bool) -> String {
+        polish
+            ? "Wynik zależy od kolejności prób i trudności zadań w tej misji. Dane z końcowej weryfikacji nie zmieniają wkładu autorów. Nie wyłaniamy globalnego zwycięzcy."
+            : "Results reflect trial order and task difficulty within this mission. Holdout verification does not alter author attribution. No global winner is declared."
+    }
+
+    public static func unsupportedHostMessage(polish: Bool) -> String {
+        polish
+            ? "Zaktualizuj Nestrę na Macu, aby uruchamiać i przeglądać optymalizację hill climbing."
+            : "Update Nestra on your Mac to run and inspect hill climbing optimizations."
+    }
+
+    public static func actionTitle(_ action: ClimbOwnerAction, polish: Bool) -> String {
+        switch action {
+        case .pause: polish ? "Wstrzymaj" : "Pause"
+        case .resume: polish ? "Wznów" : "Resume"
+        case .finish: polish ? "Zakończ i sprawdź najlepszą" : "Finish & Verify Best"
+        case .cancel: polish ? "Anuluj misję" : "Cancel Mission"
+        case .keep: polish ? "Zachowaj gałąź do przeglądu" : "Keep Branch for Review"
+        case .discard: polish ? "Odrzuć propozycję" : "Discard Proposal"
+        }
+    }
+
+    public static func actionSymbol(_ action: ClimbOwnerAction) -> String {
+        switch action {
+        case .pause: "pause.fill"
+        case .resume: "play.fill"
+        case .finish: "checkmark.seal"
+        case .cancel: "xmark.circle"
+        case .keep: "checkmark.circle.fill"
+        case .discard: "trash"
+        }
+    }
+
+    public static func biometricReason(for action: ClimbOwnerAction, hostName: String, polish: Bool) -> String {
+        switch action {
+        case .pause:
+            return polish ? "Wstrzymaj optymalizację na \(hostName)" : "Pause optimization on \(hostName)"
+        case .resume:
+            return polish ? "Wznów optymalizację na \(hostName)" : "Resume optimization on \(hostName)"
+        case .finish:
+            return polish ? "Zakończ i zweryfikuj najlepszą wersję na \(hostName)" : "Finish and verify best version on \(hostName)"
+        case .cancel:
+            return polish ? "Anuluj optymalizację na \(hostName)" : "Cancel optimization on \(hostName)"
+        case .keep:
+            return polish ? "Zapisz decyzję o zachowaniu gałęzi na \(hostName)" : "Record decision to keep branch on \(hostName)"
+        case .discard:
+            return polish ? "Zapisz decyzję o odrzuceniu propozycji na \(hostName)" : "Record decision to discard proposal on \(hostName)"
+        }
+    }
+
+    public static func confirmation(for action: ClimbOwnerAction, polish: Bool) -> ClimbActionConfirmation {
+        switch action {
+        case .pause:
+            return ClimbActionConfirmation(
+                title: polish ? "Wstrzymać optymalizację?" : "Pause optimization?",
+                message: polish
+                    ? "Bieżąca praca zatrzyma się na bezpiecznej granicy. Zegar limitu czasu nadal biegnie."
+                    : "Current work stops at a safe boundary. The wall-clock time limit continues running.",
+                confirmTitle: polish ? "Wstrzymaj z Face ID" : "Pause with Face ID",
+                isDestructive: false
+            )
+        case .resume:
+            return ClimbActionConfirmation(
+                title: polish ? "Wznowić optymalizację?" : "Resume optimization?",
+                message: polish
+                    ? "Nestra wznowi pętlę od ostatniej zatwierdzonej wersji w tych samych granicach."
+                    : "Nestra will resume from the latest kept version within the approved boundaries.",
+                confirmTitle: polish ? "Wznów z Face ID" : "Resume with Face ID",
+                isDestructive: false
+            )
+        case .finish:
+            return ClimbActionConfirmation(
+                title: polish ? "Zakończyć i sprawdzić najlepszą wersję?" : "Finish and verify best version?",
+                message: polish
+                    ? "Przerwie dalsze próby i uruchomi niezależną końcową recenzję oraz sprawdzenie na zbiorze końcowym."
+                    : "Stops searching and runs independent final review plus holdout verification on the best version.",
+                confirmTitle: polish ? "Zakończ z Face ID" : "Finish with Face ID",
+                isDestructive: false
+            )
+        case .cancel:
+            return ClimbActionConfirmation(
+                title: polish ? "Anulować optymalizację?" : "Cancel optimization?",
+                message: polish
+                    ? "Zatrzyma procesy, zachowa historię prób i nie uruchomi dalszych testów."
+                    : "Stops running processes, preserves trial history, and skips further tests.",
+                confirmTitle: polish ? "Anuluj z Face ID" : "Cancel with Face ID",
+                isDestructive: true
+            )
+        case .keep:
+            return ClimbActionConfirmation(
+                title: polish ? "Zachować gałąź do przeglądu?" : "Keep branch for review?",
+                message: polish
+                    ? "Zapisuje wyłącznie decyzję właściciela. Nie scala zmian z główną gałęzią ani niczego nie wdraża."
+                    : "Records your decision only. Does not merge into main or deploy.",
+                confirmTitle: polish ? "Zachowaj z Face ID" : "Keep with Face ID",
+                isDestructive: false
+            )
+        case .discard:
+            return ClimbActionConfirmation(
+                title: polish ? "Odrzucić propozycję?" : "Discard proposal?",
+                message: polish
+                    ? "Zapisuje decyzję o odrzuceniu propozycji bez usuwania repozytorium ani historii prób."
+                    : "Records your decision to discard this proposal without deleting your repository or history.",
+                confirmTitle: polish ? "Odrzuć z Face ID" : "Discard with Face ID",
+                isDestructive: true
+            )
+        }
+    }
+
+    public static func errorMessage(for error: Error, polish: Bool) -> String {
+        if let nestra = error as? NestraError {
+            switch nestra {
+            case .staleClimb:
+                return polish
+                    ? "Stan optymalizacji zmienił się na Macu. Odświeżono najnowszy wynik — sprawdź go przed kolejną akcją."
+                    : "Optimization state changed on your Mac. Refreshed the latest snapshot — review it before acting."
+            case .httpError(404, _):
+                return unsupportedHostMessage(polish: polish)
+            case .forbidden:
+                return polish
+                    ? "To urządzenie nie ma uprawnień do sterowania optymalizacją na tym Macu."
+                    : "This device doesn’t have permission to control optimization on this Mac."
+            case .unauthorized, .missingToken:
+                return polish
+                    ? "Dostęp wygasł lub został cofnięty. Sparuj ponownie to urządzenie z Makiem."
+                    : "Access was revoked or expired. Pair this device with your Mac again."
+            case .biometricsFailed, .biometricsUnavailable:
+                return polish
+                    ? "Potwierdzenie Face ID nie zostało ukończone. Żadna akcja nie została wykonana."
+                    : "Face ID verification did not complete. No action was taken."
+            default:
+                break
+            }
+        }
+        return polish
+            ? "Nie udało się potwierdzić operacji na Macu. Odśwież widok."
+            : "Couldn’t confirm the action on your Mac. Refresh and try again."
+    }
+
+    public static func availableActions(for snapshot: ClimbSnapshot) -> [ClimbOwnerAction] {
+        if snapshot.isDecisionRecorded || (snapshot.pending != nil && snapshot.pending != "resume") { return [] }
+        if snapshot.isRunningLike {
+            return snapshot.normalizedStatus == "VERIFYING" ? [.pause, .cancel] : [.pause, .finish, .cancel]
+        }
+        if snapshot.isPausedLike {
+            return [.resume, .cancel]
+        }
+        if snapshot.isFinishedForDecision && snapshot.verified && snapshot.hasAcceptedImprovement {
+            return [.keep, .discard]
+        }
+        return []
+    }
+
+    /// Builds chart series separating valid numeric scores from missing metrics (`score == nil`),
+    /// placing missing metrics beyond the worse end of the numeric scale so they are never plotted as `0`.
+    public static func buildChartSeries(for snapshot: ClimbSnapshot) -> ClimbChartSeries {
+        let sortedTrials = snapshot.trials.sorted { $0.trial < $1.trial }
+        let baseline = snapshot.baseline ?? sortedTrials.first?.before
+
+        var numericValues: [Double] = [snapshot.objective.target]
+        if let baseline, baseline.isFinite { numericValues.append(baseline) }
+        if let best = snapshot.best, best.isFinite { numericValues.append(best) }
+        if let holdout = snapshot.holdout, holdout.isFinite { numericValues.append(holdout) }
+        for trial in sortedTrials {
+            if let s = trial.score, s.isFinite { numericValues.append(s) }
+            if let a = trial.after, a.isFinite { numericValues.append(a) }
+        }
+
+        let rawMin = numericValues.min() ?? 0
+        let rawMax = numericValues.max() ?? 100
+        let span = max(abs(rawMax - rawMin), max(abs(snapshot.objective.minDelta) * 2, 1.0))
+        let pad = span * 0.14
+        let validLower = rawMin - pad
+        let validUpper = rawMax + pad
+
+        let hasMissing = sortedTrials.contains { $0.score == nil }
+        let minimize = snapshot.objective.direction == .min
+        let edge = minimize ? validUpper : validLower
+        let step = minimize ? span : -span
+        let missingSeparatorY: Double? = hasMissing ? edge + step * 0.06 : nil
+        let missingBandY: Double? = hasMissing ? edge + step * 0.27 : nil
+        let yMin = hasMissing && !minimize ? edge + step * 0.48 : validLower
+        let yMax = hasMissing && minimize ? edge + step * 0.48 : validUpper
+
+        var stepPoints: [ClimbChartStepPoint] = []
+        var runningBest = baseline
+        var cumulativeSeconds: Double = 0
+        if let startBest = runningBest {
+            stepPoints.append(ClimbChartStepPoint(trial: 0, elapsedMinutes: 0, best: startBest))
+        }
+
+        var trialPoints: [ClimbChartTrialPoint] = []
+        for trial in sortedTrials {
+            cumulativeSeconds += max(0, trial.elapsedS)
+            let minutes = cumulativeSeconds / 60.0
+            if let after = trial.after, after.isFinite {
+                runningBest = after
+            } else if trial.outcome.isKept, let score = trial.score {
+                runningBest = score
+            }
+            if let currentBest = runningBest {
+                stepPoints.append(ClimbChartStepPoint(trial: trial.trial, elapsedMinutes: minutes, best: currentBest))
+            }
+            let isMissing = trial.score == nil
+            let plottedY = trial.score ?? missingBandY ?? validLower
+            trialPoints.append(
+                ClimbChartTrialPoint(
+                    trial: trial,
+                    cumulativeElapsedMinutes: minutes,
+                    plottedY: plottedY,
+                    isMissingMetric: isMissing,
+                    bestAfter: runningBest
+                )
+            )
+        }
+
+        return ClimbChartSeries(
+            stepPoints: stepPoints,
+            trialPoints: trialPoints,
+            yMin: yMin,
+            yMax: yMax,
+            missingBandY: missingBandY,
+            missingSeparatorY: missingSeparatorY,
+            hasMissingMetrics: hasMissing
+        )
+    }
+}

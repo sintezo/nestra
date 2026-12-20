@@ -15,10 +15,18 @@ extension DraftLifecyclePhase {
 struct PlanPreview: View {
     let coordinator: NestraCoordinator
     let draft: PlanDraft
+    var preferPolish: Bool? = nil
     @State private var runName = ""
     @State private var message: String?
     @State private var busy = false
     @State private var openedRun: FederatedRunItem?
+
+    private var polish: Bool {
+        if let preferPolish { return preferPolish }
+        guard current.isHillClimb else { return false }
+        let sample = ([current.goal] + (current.climb?.guards ?? [])).joined(separator: " ")
+        return HillClimbPresentation.preferPolish(text: sample)
+    }
 
     private var needsManualCheckReview: Bool {
         current.executionGate == "manual_review_required"
@@ -52,14 +60,27 @@ struct PlanPreview: View {
                         Label(project.name, systemImage: "folder").font(.subheadline).foregroundStyle(NestraTheme.cyan)
                     }
                     Text(draft.goal).font(NestraTheme.Typography.title)
+                    if let climb = current.climb {
+                        HillClimbPlanAgreementCard(draft: current, climb: climb, polish: polish)
+                        if coordinator.nodeStatuses[node.id]?.supportsHillClimb == false {
+                            Label(HillClimbPresentation.unsupportedHostMessage(polish: polish),
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(NestraTheme.amber)
+                                .nestraCard(padding: 12, radius: 14)
+                        }
+                    }
                     if draft.plannerStatus == "model_unavailable" {
                         Label("The planner was unavailable. Check this fallback plan carefully before approving.",
                               systemImage: "exclamationmark.triangle")
                             .font(.subheadline).foregroundStyle(NestraTheme.amber)
                     }
-                    MissionHeading(title: "Milestone Preview", count: draft.milestones.count)
-                    ForEach(Array(draft.milestones.enumerated()), id: \.element.id) { index, milestone in
-                        milestoneCard(milestone, index: index)
+                    if !draft.milestones.isEmpty {
+                        MissionHeading(title: current.isHillClimb && polish ? "Podgląd etapów" : "Milestone Preview",
+                                       count: draft.milestones.count)
+                        ForEach(Array(draft.milestones.enumerated()), id: \.element.id) { index, milestone in
+                            milestoneCard(milestone, index: index)
+                        }
                     }
                     review
                     if let message {
@@ -75,7 +96,7 @@ struct PlanPreview: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(NestraTheme.canvas.ignoresSafeArea())
-        .navigationTitle("Plan Review")
+        .navigationTitle(current.isHillClimb ? (polish ? "Przegląd optymalizacji" : "Optimization Review") : "Plan Review")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(NestraTheme.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -198,33 +219,46 @@ struct PlanPreview: View {
     @ViewBuilder private func actions(_ node: PairedNodeConfig, phase: DraftLifecyclePhase) -> some View {
         let online = coordinator.nodeStatuses[node.id]?.online == true
         let allowed = node.hasScope("decide")
+        let climbUnsupported = current.isHillClimb && coordinator.nodeStatuses[node.id]?.supportsHillClimb == false
         if !online || !allowed {
-            Text(online ? "Approval access is required on this Mac." : "Reconnect to your Mac to make changes.")
+            Text(online
+                 ? (current.isHillClimb && polish ? "To urządzenie wymaga uprawnień do zatwierdzania na tym Macu." : "Approval access is required on this Mac.")
+                 : (current.isHillClimb && polish ? "Połącz ponownie z Makiem, aby wprowadzić zmiany." : "Reconnect to your Mac to make changes."))
                 .font(.footnote).foregroundStyle(NestraTheme.amber)
         }
         switch phase {
         case .draft:
-            DisclosureGroup("Custom mission name") {
-                TextField("Automatic", text: $runName)
+            DisclosureGroup(current.isHillClimb && polish ? "Własna nazwa misji" : "Custom mission name") {
+                TextField(current.isHillClimb && polish ? "Automatyczna" : "Automatic", text: $runName)
                     .padding(.top, 10)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             }
             .nestraCard()
             Button { Task { await approve(node) } } label: {
-                Label("Approve & Launch with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+                Label(
+                    current.isHillClimb && polish ? "Zatwierdź i uruchom z Face ID" : "Approve & Launch with Face ID",
+                    systemImage: "faceid"
+                ).frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle())
-            .disabled(!online || !allowed || needsManualCheckReview)
+            .disabled(!online || !allowed || needsManualCheckReview || climbUnsupported)
+            .accessibilityIdentifier("plan-approve-launch-button")
         case .approvedReady:
             Button { Task { await retry(node) } } label: {
-                Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+                Label(
+                    current.isHillClimb && polish ? "Ponów start z Face ID" : "Retry Start with Face ID",
+                    systemImage: "faceid"
+                ).frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
-            .disabled(!online || !allowed || retryBlockedByManualReview)
+            .disabled(!online || !allowed || retryBlockedByManualReview || climbUnsupported)
         case .approvedUnlinked:
-            Text("Approved. Refresh to find the mission on your Mac.").font(.footnote)
+            Text(current.isHillClimb && polish
+                 ? "Zatwierdzono. Odśwież, aby znaleźć misję na Macu."
+                 : "Approved. Refresh to find the mission on your Mac.").font(.footnote)
             Button { Task { await coordinator.refreshNode(node) } } label: {
-                Label("Refresh Mac", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                Label(current.isHillClimb && polish ? "Odśwież Maca" : "Refresh Mac", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraSecondaryButtonStyle())
         case .started:
@@ -232,7 +266,10 @@ struct PlanPreview: View {
         }
         if let key = phase.runKey, let item = coordinator.federatedRun(nodeId: node.id, runKey: key) {
             Button { openedRun = item } label: {
-                Label("Open Run", systemImage: "arrow.up.right.square").frame(maxWidth: .infinity)
+                Label(
+                    current.isHillClimb && polish ? "Otwórz wykresy i szczegóły" : "Open Run",
+                    systemImage: current.isHillClimb ? "chart.xyaxis.line" : "arrow.up.right.square"
+                ).frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraSecondaryButtonStyle())
         }

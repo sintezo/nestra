@@ -1,0 +1,281 @@
+{
+  "base_commit": "183dd6d1fd0a31d5ab25dea30cbf810207090971",
+  "runner_commit": "467d71872c479ca3e39994c4e397633e0c85a34a",
+  "evaluator_sha256": "69e18ea4b831b46157b818b2693839400640b6f4f99e117c460a19d681944b7c",
+  "profile": "routing",
+  "target": 98,
+  "wall_limit_s": 900,
+  "provider_failure": "Noninteractive Bash confirmation denied by agy",
+  "completed": 0,
+  "comparisons": 0,
+  "verdict": "INCONCLUSIVE",
+  "total_elapsed_s": 215.385,
+  "tokens": null,
+  "cost_usd": null,
+  "runs": {
+    "pair-1-climb": {
+      "status": "BLOCKED",
+      "reason": "provider",
+      "elapsed_s": 48.312,
+      "authors": [
+        "astra",
+        "neon"
+      ],
+      "max_trials": 3,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "b8c9e0ab26672dcb3e3161848252ede33c37fd64",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "astra",
+          "score": 86.0,
+          "before": 80.0,
+          "after": 86.0,
+          "gain": 6.0,
+          "elapsed_s": 40.724,
+          "outcome": "kept",
+          "hypothesis": "Refine matching rules",
+          "changed_files": 1,
+          "reviewer": null,
+          "spread": 0.0
+        },
+        {
+          "trial": 2,
+          "author": "neon",
+          "score": null,
+          "before": 86.0,
+          "after": 86.0,
+          "gain": 0,
+          "elapsed_s": 7.08,
+          "outcome": "infra",
+          "hypothesis": "Incomplete trial",
+          "changed_files": 0,
+          "reviewer": null,
+          "spread": null
+        }
+      ],
+      "final_reviewer": null,
+      "working_result": {
+        "score": 86.0,
+        "matched": 43,
+        "total": 50,
+        "pl_matched": 21,
+        "pl_total": 25,
+        "pl_accuracy": 84.0,
+        "en_matched": 22,
+        "en_total": 25,
+        "en_accuracy": 88.0,
+        "safety_guards_passed": true
+      }
+    },
+    "pair-1-control": {
+      "status": "BLOCKED",
+      "reason": "review",
+      "elapsed_s": 52.118,
+      "authors": [
+        "astra",
+        "neon"
+      ],
+      "max_trials": 1,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "ae7a0e45b5a33479a08ad882d9d12e63d5229342",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "astra",
+          "score": 88.0,
+          "before": 80.0,
+          "after": 88.0,
+          "gain": 8.0,
+          "elapsed_s": 42.043,
+          "outcome": "kept",
+          "hypothesis": "Refine matching rules",
+          "changed_files": 1,
+          "reviewer": null,
+          "spread": 0.0
+        }
+      ],
+      "final_reviewer": "neon",
+      "working_result": {
+        "score": 88.0,
+        "matched": 44,
+        "total": 50,
+        "pl_matched": 22,
+        "pl_total": 25,
+        "pl_accuracy": 88.0,
+        "en_matched": 22,
+        "en_total": 25,
+        "en_accuracy": 88.0,
+        "safety_guards_passed": true
+      }
+    },
+    "pair-2-climb": {
+      "status": "BLOCKED",
+      "reason": "provider",
+      "elapsed_s": 8.378,
+      "authors": [
+        "neon",
+        "astra"
+      ],
+      "max_trials": 3,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "183dd6d1fd0a31d5ab25dea30cbf810207090971",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "neon",
+          "score": null,
+          "before": 80.0,
+          "after": 80.0,
+          "gain": 0,
+          "elapsed_s": 8.023,
+          "outcome": "infra",
+          "hypothesis": "Incomplete trial",
+          "changed_files": 0,
+          "reviewer": null,
+          "spread": null
+        }
+      ],
+      "final_reviewer": null,
+      "working_result": null
+    },
+    "pair-2-control": {
+      "status": "BLOCKED",
+      "reason": "provider",
+      "elapsed_s": 9.057,
+      "authors": [
+        "neon",
+        "astra"
+      ],
+      "max_trials": 1,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "183dd6d1fd0a31d5ab25dea30cbf810207090971",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "neon",
+          "score": null,
+          "before": 80.0,
+          "after": 80.0,
+          "gain": 0,
+          "elapsed_s": 8.649,
+          "outcome": "infra",
+          "hypothesis": "Incomplete trial",
+          "changed_files": 0,
+          "reviewer": null,
+          "spread": null
+        }
+      ],
+      "final_reviewer": null,
+      "working_result": null
+    },
+    "pair-3-climb": {
+      "status": "BLOCKED",
+      "reason": "provider",
+      "elapsed_s": 51.189,
+      "authors": [
+        "astra",
+        "neon"
+      ],
+      "max_trials": 3,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "ec7ab989cf290a09a847082e50cf1828e8f782a9",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "astra",
+          "score": 88.0,
+          "before": 80.0,
+          "after": 88.0,
+          "gain": 8.0,
+          "elapsed_s": 43.67,
+          "outcome": "kept",
+          "hypothesis": "Refine matching rules",
+          "changed_files": 1,
+          "reviewer": null,
+          "spread": 0.0
+        },
+        {
+          "trial": 2,
+          "author": "neon",
+          "score": null,
+          "before": 88.0,
+          "after": 88.0,
+          "gain": 0,
+          "elapsed_s": 7.032,
+          "outcome": "infra",
+          "hypothesis": "Incomplete trial",
+          "changed_files": 0,
+          "reviewer": null,
+          "spread": null
+        }
+      ],
+      "final_reviewer": null,
+      "working_result": {
+        "score": 88.0,
+        "matched": 44,
+        "total": 50,
+        "pl_matched": 22,
+        "pl_total": 25,
+        "pl_accuracy": 88.0,
+        "en_matched": 22,
+        "en_total": 25,
+        "en_accuracy": 88.0,
+        "safety_guards_passed": true
+      }
+    },
+    "pair-3-control": {
+      "status": "BLOCKED",
+      "reason": "review",
+      "elapsed_s": 46.331,
+      "authors": [
+        "astra",
+        "neon"
+      ],
+      "max_trials": 1,
+      "baseline": 80.0,
+      "verified": false,
+      "holdout": null,
+      "commit": "36634d4351eba8ee9f8eab198e1799ad48176722",
+      "trials": [
+        {
+          "trial": 1,
+          "author": "astra",
+          "score": 88.0,
+          "before": 80.0,
+          "after": 88.0,
+          "gain": 8.0,
+          "elapsed_s": 39.683,
+          "outcome": "kept",
+          "hypothesis": "Refine matching rules",
+          "changed_files": 1,
+          "reviewer": null,
+          "spread": 0.0
+        }
+      ],
+      "final_reviewer": "neon",
+      "working_result": {
+        "score": 88.0,
+        "matched": 44,
+        "total": 50,
+        "pl_matched": 22,
+        "pl_total": 25,
+        "pl_accuracy": 88.0,
+        "en_matched": 22,
+        "en_total": 25,
+        "en_accuracy": 88.0,
+        "safety_guards_passed": true
+      }
+    }
+  }
+}

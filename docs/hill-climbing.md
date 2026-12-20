@@ -1,0 +1,84 @@
+# AI hill climbing in Nestra 0.26.0
+
+This experimental Autopilot mode improves a measured property of a selected project. It needs a registered evaluator and a repository with an initial commit. Astra and Neon alternate proposals. The Mac measures changes, enforces the approved scope and keeps a separate branch. The owner decides what to integrate.
+
+## Start in chat
+
+Select the project on your Mac or iPhone, then ask for a measurable goal. For the routing pilot in a Nestra checkout, try **Optymalizuj routing czatu do 98% przez 30 minut**. Check the project, profile, direction, threshold, scope and budget. Edit the draft in the same conversation. Approve once after checking those values. An unavailable or ambiguous measurement requires calibration first. The host resolves profiles locally and never accepts a shell command from the model as a measurement.
+
+Look at the mission details or the linked chat card to follow the experiment. Read individual points before drawing conclusions about an agent. The second author builds on the first author's accepted work. The gain bars only describe one mission. A crash in the candidate counts against it. An environment failure counts separately. A gap represents an absent measurement.
+
+## Reproducible CLI workflow
+
+Run these commands from a registered project on the Mac. The CLI uses the same project and node identity as Mission Control. If your host uses a custom authentication directory, set `NESTRA_AUTH_DIR` to match it before drafting and approval. Drafts for unregistered repositories stay local to the CLI. Replace the goal, profile and output directory for a different experiment. Generating the plan has no approval or execution side effects.
+
+```sh
+work=$(mktemp -d)
+nestra climb-plan --repo "$PWD" --profile routing --goal "Improve chat action selection" \
+  --target 98 --wall-s 1800 --max-trials 8 --out "$work/plan.json"
+nestra validate --plan "$work/plan.json" --json
+cat "$work/plan.json"
+```
+
+Use `--authors neon,astra` to reverse the starting order or `--authors astra` or `--authors neon` for one proposer. A separate reviewer is still required. The order is part of the approval.
+
+Only after owner approval, choose a unique run ID. The example uses explicit persistent state outside the checkout. Omit `--state-dir` at approval to use the normal Mission Control runs directory, and use the returned state directory for subsequent commands.
+
+```sh
+id="routing-$(date +%Y%m%d-%H%M%S)"
+state="$HOME/.nestra/experiments/$id"
+nestra approve --repo "$PWD" --plan "$work/plan.json" --run-id "$id" --state-dir "$state"
+nestra run --state-dir "$state"
+nestra status --state-dir "$state" --json
+```
+
+While running, use another terminal to read `climb.seq` with `status --json`. Pass that revision to an action, for example `nestra climb-control --state-dir "$state" --seq 8 pause`. Stale actions require a fresh read. Use `nestra resume --state-dir "$state"` for a paused or interrupted process. A pause consumes wall time. Use `finish` to validate the current best, or `cancel` to end without further verification. After successful verification, `keep` and `discard` record a decision. Neither action merges, publishes, deletes files or rewrites history.
+
+## Decision rules
+
+- The authority is the approved 0.7 plan, including the objective digest, base commit, immutable inputs, metric, guard policy, permitted files, trial count and time. Ordinary plans retain their existing behavior. A pre-0.26 host refuses the new schema.
+- The worker sees a copy of eligible tracked text sources and proposes exact replacements. It cannot supply an executable check. Each trial starts from the best accepted SHA. The candidate is retained under a local trial ref. A scope violation blocks the run.
+- Both built-in proposers get the same scrubbed context. Up to 64 KiB of JSON goes inline. For larger tasks the host ranks complete source definitions using the goal, identifiers and file paths, labels the excerpts and retains the full scoped workspace. When no whole excerpt fits, only file access is used. Reviews include the full bounded diff. Neon also gets the complete scrubbed context inline up to 512 KiB, otherwise through scoped files.
+- A failed proposal consumes its approved slot. It contributes no score and does not advance stagnation. The next authorized slot can continue. Two consecutive outages end search. An existing gain still requires independent review and a single final check. Quota, approval changes, scope violations or a missing required reviewer stop execution. The only approving response is the exact line `CHALLENGE_VERDICT: APPROVE`.
+- Run `nestra validate --plan PLAN --climb-repo REPO --json` before approval to check the binding, profile, sandbox availability and source payload size offline. This does not test provider availability. In `status --json`, `climb.calls` reports stage, author, transport, prompt bytes, seconds, progress count, failure and reported input plus output tokens. Missing usage remains null. Treat `degraded` runs as inconclusive in pair manifests. Historical reports without telemetry remain unchanged.
+- Deterministic profiles measure a fixed baseline once. Timing profiles warm both sides, alternate measurement order, require four wins in five pairs and check the median against the approved noise threshold and previous best. Missing or failing controls cannot promote a change.
+- A rejected attempt never changes the best score. A worker interruption consumes its slot. Infrastructure gets one bounded remeasurement of the same candidate. Provider quota, a changed registration, unavailable review or inconsistent state block progress. Cost is limited by elapsed time and proposal count. There is no monetary cap or guaranteed token accounting.
+- The default stagnation limit is three unsuccessful decisions. A separate reserve covers final independent review and a single held-out evaluation of the original and best commits. Reaching the search target alone does not verify the result. An interrupted holdout cannot be replayed. A verified improvement can remain short of the target.
+- Inspect `evidence/digest.html`, `digest.md`, `digest.json` or `trajectory.jsonl` in the state directory. The durable journal drives recovery and the chart, including rejected trials. The initial branch, candidate refs and local records are retained for review.
+
+## Scope of this release
+
+Use the [profile instructions](climb-profiles.md) to prepare measurements. The [design and pilot criteria](vision/ai-hill-climbing.md) describe the acceptance experiment. The [illustrative chart](vision/hill-climbing-demo.html) uses simulated data. A successful smoke test demonstrates operation of the loop. Comparative effectiveness requires the matched multi-run pilot and held-out results.
+
+### First six-run pilot on `183dd6d`
+
+The [recorded trial data](../benchmarks/climb_pilot_183dd6d.json) cover three pairs of isolated runs, each with a 900-second limit. Each pair compared up to three trials with a single proposal. The proposer order was Astra first, Neon first, then Astra first. The runner was `467d718` and the evaluator was frozen at the target revision.
+
+All six runs stopped when the unattended Neon CLI requested interactive shell confirmation. Four stops occurred during proposals and two during final review. Four Astra proposals passed the working guards and reproduced 43 or 44 correct decisions out of 50, up from 40. No candidate reached the held-out evaluation. There are zero completed comparisons, so the pilot cannot establish an advantage for either strategy or agent. The mode remains experimental.
+
+The subsequent input change supplies bounded source snapshots directly to Neon. Offline regression tests exercise both author orders and a missing reviewer.
+
+### Repeat with the corrected input transport
+
+The [second series](../benchmarks/climb_pilot_183dd6d_repeat.json) used six fresh copies of the same revision and the same frozen evaluator, limits, and author order. Only the runner changed to `d48bddd`. None of the four Neon proposals returned a usable response before the 240-second idle cutoff. One control stopped during final review. The logs do not establish the underlying cause of inactivity or distinguish a veto from an invalid review response.
+
+Astra's single proposal in the third control passed Neon's review and all mandatory checks. On the 50 held-out inputs, the score increased from 40 to 43 correct decisions (22/25 Polish, 21/25 English). The isolated control commit `f08be213` also passed 67 chat tests. The change remains separate from the product code. Neither series produced a complete pair. The 98% target and comparative benefit remain unproven. Token counts and monetary cost were unavailable.
+
+### Two one-trial reliability probes
+
+On 20 December 2026 the [two authorized probes](../benchmarks/climb_canary_183dd6d.json) ran on separate remote-free copies of `183dd6d`. Both used the frozen routing evaluator from that revision, runner `c9c3a66`, the same four editable files, one proposal and a 600-second limit. Both started at 40/50 on the working set, with a target of 49/50.
+
+- Astra's proposal scored 45/50. Neon returned an explicit veto on final review. The strict one-line verdict carries no rationale. The candidate remained isolated and did not proceed to the held-out evaluation.
+- Neon as proposer recorded one credited progress event. The 240-second idle watchdog ended the call without a usable proposal. The candidate score is absent. The diagnostics establish inactivity under the watchdog rule and do not establish its cause.
+
+The providers reported 45,002 input-plus-output tokens for the Astra proposal, 73,172 for the Neon review and 72,967 for the timed-out Neon call. These are provider-reported counts with unknown monetary cost. There are zero verified successes, so cost per success is undefined. Neither run supports a ranking of the agents or a claim that the 98% target was met.
+
+Later deadline and crash-recovery corrections in `1d3d43f` were exercised offline. The probes did not run on that revision. Keep unattended optimization experimental until a new authorized evaluation demonstrates reliable completion.
+
+### Live agent activity and time budgets
+
+The mission view on iPhone and Mac reads a separate stream of model activity as it arrives. You can see the author, proposal or review stage, tool activity, time since the last signal, and token totals when the provider supplies them. A quiet provider can leave the display on “Waiting for model”. The elapsed time keeps increasing without fabricating progress. Activity never advances the approval sequence. The activity file contains fixed labels and counters only. Commands, responses, private reasoning and source text stay out of it.
+
+Each agent call starts a rolling silence clock. A new tool operation, planning update, higher generation counter or response chunk restarts it. Empty updates, repeated work, generic logs and heartbeats do not. If the provider sends no signals, the host cannot distinguish a busy model from a stalled one. The feed shows the last observed activity.
+
+Use `NESTRA_IDLE_TIMEOUT_S` to configure the shared interval (default 240 seconds). Override it with `--idle-timeout-seconds` on a bridge, run or resume. Zero disables the inactivity check. New climb plans allocate time from the signed mission budget and reserve time for independent verification. Existing session caps, absolute deadlines, cancellation and permission checks still apply even during continuous progress.

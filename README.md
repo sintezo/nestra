@@ -10,6 +10,10 @@ It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a
 
 ---
 
+## Experimental AI hill climbing in v0.26.0
+
+Set a measurable goal from a selected project in chat. Review a bounded plan, follow individual trials and agent contributions on iPhone or in Mission Control, then inspect the verified branch. See the [owner guide and CLI example](docs/hill-climbing.md).
+
 ## What 7 Blind Benchmarks Actually Proved (Honest Empirical Baseline)
 
 Most multi-agent repos claim two models beat one everywhere. We built [**Nestra Arena**](benchmarks/README.md) and ran **7 real blind evaluations** across `v0.2.0` (`7543d62`, lanes `neon/astra/challenge/blind`) through `main` (`e2c39ca..70b4402`, adding experimental `diverge/craft`) to test where dual-model collaboration genuinely pays off — and where it doesn't:
@@ -32,7 +36,7 @@ Most multi-agent repos claim two models beat one everywhere. We built [**Nestra 
 1. **`SOLO` by default** — routine tasks, local edits, and pure surface UI styling stay single-model with zero overhead.
 2. **Hard recursion guard in code (`NESTRA_DEPTH`)** — not just a prompt request; both CLI bridges enforce `NESTRA_DEPTH < NESTRA_MAX_DEPTH` and exit `78` on nested attempts.
 3. **Disposable `--verify-worktree` for `CHALLENGE`** — solves the classic conflict between `read-only` sandboxes and *"physically verify counterexamples"*: mirrors `HEAD` + uncommitted edits into a temporary detached Git worktree so the reviewer can run `pytest` / `cargo test` / repro scripts freely, then deletes the worktree cleanly.
-4. **Symmetric `stdin` transport and progress watchdog (v0.7.5)** — both CLI bridges stream briefs over `stdin` and stop the process group after 240 seconds without credible progress (`exit 124`). Active work can continue until the independent wall limit. Silent reasoning produces no intermediate token events. Logs and repeated tool loops cannot keep a review alive. Quota exhaustion returns `75`. See [watchdog settings](skill/SKILL.md#2d-progress-watchdog-v075).
+4. **Symmetric `stdin` transport and progress watchdog (v0.7.5)** — chat, planning, negotiation, approvals, missions and both CLI bridges measure silence since the last distinct work event (`NESTRA_IDLE_TIMEOUT_S`, default 240 seconds, exit 124). New tool, planning and response events restart the interval. Signed budgets and absolute deadlines stay fixed. If a provider sends no updates, its internal progress is unknown. Logs and repeated tool loops cannot keep a review alive. Quota exhaustion returns `75`. See [watchdog settings](skill/SKILL.md#2d-progress-watchdog-v075).
 5. **Honest Calibration v2** — separates `verified_fix` from `unverified_change` and `regression`, supports ~10% random **SOLO shadow audits** (`shadow_audit: true`) to measure router false-negative rate, and computes **95% Wilson confidence intervals** instead of tuning on noisy small samples.
 
 ---
@@ -231,7 +235,7 @@ Tested across **12 frozen tasks** (`4` reproductions, `4` new interactive web ap
 
 - **External control plane (`--state-dir`, default `~/.nestra/runs/<repo_id>/<run_id>/`):** freezes `approval.json` (`plan_sha256`, `criteria_sha256`, `permissions_sha256`, `limits_sha256`), acquires an exclusive `fcntl.flock`, appends `fsync`-backed `journal.jsonl` (tolerant of torn trailing lines after `SIGKILL`), and stores commit-pinned evidence outside the worktree.
 - **Honest isolation boundary:** the default `codex exec` worker runs under `--sandbox workspace-write` confined to the worktree; custom unsandboxed `--worker-argv` commands rely on hash verification and OS permissions rather than filesystem-level confinement.
-- **Live events (v0.7.7)** — `--worker-argv` and `--challenge-argv` wrappers should flush `codex exec --json`, `agy --output-format stream-json`, Nestra bridge lines, or `{"nestra_progress":"distinct step"}` to stdout. Tail `<state-dir>/evidence/events_*.jsonl` or use `--event-log PATH` on either bridge. Each record explains whether it reset the 240-second idle clock. Text alone triggers `custom_launcher_unstructured_output` and earns no credit.
+- **Live events (v0.7.7)** — `--worker-argv` and `--challenge-argv` wrappers should flush `codex exec --json`, `agy --output-format stream-json`, Nestra bridge lines, or `{"nestra_progress":"distinct step"}` to stdout. Tail `<state-dir>/evidence/events_*.jsonl` or use `--event-log PATH` on either bridge. Each record explains whether it reset the rolling idle clock. Text alone triggers `custom_launcher_unstructured_output` and earns no credit.
 - **Crash & timeout recovery (`rc=124` / `SIGINT` / `SIGKILL`):** reconciles `Nestra-Run / Nestra-Milestone / Nestra-Attempt` Git trailers, preserves dirty/untracked worktree state (zero `git reset --hard`), **verifies recovered work before spawning another worker**, and makes `resume` on `COMPLETED` a strict no-op (`0` new sessions, `0` new commits).
 - **CHALLENGE idle extension** — after an idle timeout, Neon can justify one longer interval (up to 600 seconds by default). Astra must approve it explicitly. The decision calls and retry share the original `wall_s` budget. The journal enforces one extension per milestone attempt across resumes.
 - **Cross-milestone regression + fail-closed `CHALLENGE`:** re-runs all previously passed milestone/criteria checks on every milestone (counted inside `wall_s`), and triggers an independent read-only `CHALLENGE` (`run_neon.py`) whenever risk comes from `milestone.risk` or the actual diff (unavailable reviewer → `BLOCKED`).

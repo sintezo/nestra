@@ -30,6 +30,31 @@ _TINY_PNG = (
 )
 
 
+class JourneyOwnerActionTests(unittest.TestCase):
+    def test_only_exact_climb_actions_are_allowed_in_mixed_journeys(self):
+        import runpy
+        script = SCRIPT_DIR.parents[1] / "apps/NestraMobile/scripts/live_simulator_server.py"
+        check = runpy.run_path(str(script))["check_journey_actions"]
+        history = [[200, "/api/v1/interventions/propose-one"]]
+        check(history, {}, 0)
+        meta = {"threads": {"chat": {"draft_id": "draft-1", "run_key": "run-1"}},
+                "actions": [{"run_key": "run-1", "action": action}
+                            for action in ("pause", "resume", "finish", "keep")]}
+        requests = history + [[201, "/api/v1/drafts/draft-1/approve"],
+                              [200, "/api/v1/runs/run-1/actions/start"],
+                              [200, "/api/v1/runs/run-1/climb"]] + [
+                                  [200, "/api/v1/runs/run-1/actions/climb"]] * 4
+        check(requests, meta, 1)
+        for route in ["drafts/draft-10/approve", "runs/run-1/actions/start",
+                      "runs/run-1/actions/answer", "runs/run-1/actions/resume"]:
+            with self.assertRaises(SystemExit):
+                check(requests + [[200, "/api/v1/" + route]], meta, 1)
+        with self.assertRaises(SystemExit):
+            check(requests, {**meta, "actions": meta["actions"][::-1]}, 1)
+        with self.assertRaises(SystemExit):
+            check(history + [[201, "/api/v1/drafts/draft-1/approve"]], {}, 0)
+
+
 class MultimodalImageParityTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="nestra-v016-test-"))

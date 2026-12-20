@@ -36,7 +36,7 @@ class ChatAdapter(unittest.TestCase):
         ok = subprocess.CompletedProcess([], 0, stdout=f"=== NEON RESPONSE ===\n{outline}\n=== END NEON RESPONSE ===")
         with mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(run_neon, "find_agy_binary", return_value="agy"), \
-                mock.patch("subprocess.run", side_effect=[empty, ok]) as run:
+                mock.patch.object(nr, "_run_bounded_argv", side_effect=[nr.BoundedResult(r.returncode, r.stdout, "", 0, None, False, None) for r in (empty, ok)]) as run:
             plan, status = nc.build_plan_from_vision(vision="Cache offline maps", require_llm=True,
                                                      allow_code_read=False)
         self.assertEqual(status, "llm")
@@ -56,14 +56,14 @@ class ChatAdapter(unittest.TestCase):
             with self.subTest(binary=binary), mock.patch.dict(os.environ, {}, clear=True), \
                     mock.patch.object(run_neon, "find_agy_binary", return_value=binary == "agy"), \
                     mock.patch.object(run_astra, "find_codex_binary", return_value=binary == "codex"), \
-                    mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=output)) as run:
+                    mock.patch.object(nr, "_run_bounded_argv", return_value=nr.BoundedResult(0, output, "", 0, None, False, None)) as run:
                 self.assertEqual(nc.HostLLMAdapter()._invoke_prompt("chat", "test input"), ("model text", "llm"))
                 argv = run.call_args.args[0]
                 self.assertEqual(Path(argv[1]).name, launcher.__name__ + ".py")
                 args = launcher.parse_args(argv[2:])
                 self.assertEqual(args.mode, "read-only")
                 self.assertEqual(args.task_file, "-")
-                self.assertEqual(run.call_args.kwargs["input"], "test input")
+                self.assertEqual(run.call_args.kwargs["stdin_text"], "test input")
 
     def test_offline_consult_reports_complete_plain_status_and_never_launches(self):
         snapshot = {"status": "RUNNING", "milestones_done": 0, "milestones_total": 1,

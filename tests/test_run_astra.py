@@ -74,9 +74,11 @@ print('{"type":"turn.completed"}')
             self.assertTrue(all(r["credited_progress"] for r in rows[3:13]))
             self.assertEqual([r["phase"] for r in rows[11:13]], ["commentary", "final_answer"])
             self.assertEqual([r["credit_reason"] for r in rows[13:15]], ["empty_payload"] * 2)
-            self.assertEqual([r["credit_reason"] for r in rows[15:23]], ["accepted"] * 6 + ["duplicate_loop"] * 2)
+            self.assertEqual([r["credit_reason"] for r in rows[15:23]], ["accepted"] * 2 + ["duplicate_loop"] * 6)
             self.assertEqual(rows[23]["kind"], "turn.completed")
-            for text in ("web_search", "add żółć.py", "lookup", "found", "denied", "checking",
+            self.assertNotIn("checking", log.read_text())
+            self.assertNotIn("checking", proc.stdout)
+            for text in ("web_search", "add żółć.py", "lookup", "found", "denied", "Completed planning step",
                          "commentary", "working now", "final_answer", "exit_code=3", "preview3"):
                 self.assertIn(text, proc.stdout)
                 self.assertTrue(any(text in r["summary"] for r in rows), text)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -32,6 +33,24 @@ class TestInstaller(unittest.TestCase):
             self.assertFalse((home / ".gemini").exists())
             self.assertFalse((home / ".nestra").exists())
 
+    @unittest.skipUnless((REPO_ROOT / ".git").exists(), "Planning requires a Git checkout")
+    def test_installed_climb_planner_uses_packaged_routing_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            installed = self.run_installer(home)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            exe = home / ".local/bin/nestra"
+            plan = home / "demo.json"
+            for args in [
+                ["climb-plan", "--repo", str(REPO_ROOT), "--profile", "routing", "--goal",
+                 "Improve chat routing", "--authors", "neon,astra", "--out", str(plan)],
+                ["validate", "--plan", str(plan), "--json"],
+            ]:
+                result = subprocess.run([exe, *args], cwd=home, capture_output=True, text=True,
+                                        env={**os.environ, "HOME": tmp, "PYTHONPATH": ""})
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(json.loads(plan.read_text())["climb"]["authors"], ["neon", "astra"])
+
     def test_install_idempotent_backup_and_uninstall(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -52,6 +71,10 @@ class TestInstaller(unittest.TestCase):
                 self.assertTrue((base / "scripts" / "intent_fidelity.py").is_file())
                 self.assertTrue((base / "scripts" / "verify_delivery.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_run.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_climb.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_climb_eval.py").is_file())
+                self.assertTrue((base / "scripts" / "nestra_climb_chat.py").is_file())
+                self.assertTrue((base / "benchmarks" / "climb_routing_manifest.json").is_file())
                 self.assertTrue((base / "scripts" / "nestra_interventions.py").is_file())
                 self.assertTrue((base / "scripts" / "nestra_ui.py").is_file())
                 self.assertTrue(os.access(base / "scripts" / "run_neon.py", os.X_OK))

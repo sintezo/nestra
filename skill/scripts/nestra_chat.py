@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator
 
 import nestra_agent_tools as nat
 import nestra_auth as na
+import nestra_climb_chat as ncc
 import nestra_ideas as ni
 import nestra_project_setup as setup
 from nestra_shared_folders import parse_shared_request
@@ -60,7 +61,6 @@ _SCOPE_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_MESSAGE_CHARS = 4000
 _MAX_CHAT_HISTORY = 100
 _MAX_LLM_CONTEXT_CHARS = 6000
-_LLM_TIMEOUT_S = 60.0
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _EXPLORATION_QUESTIONS = (
     "Reply concisely in the user's language (max 6-8 short lines):\n"
@@ -182,6 +182,7 @@ _POLISH_MARKERS = (
     " na macu ", " przegladaj ", " wybierz ", " zarzadzaj ", " udostepnionymi ", " cofnij ", " udostepnianie ",
     " udostepnij ", " udostepnione ", " przestan ", " udostepniac ", " zaloz ", " utworz ", " stworz ", " podlacz ", " otworz ", " projekt ", " zarejestruj ",
     " aplikacj", " ekran", " blad ", " pomysl", " pokaz ", " przygotuj ",
+    " przyspiesz", " zoptymalizuj", " optymalizacj", " wstrzymaj", " wznow", " anuluj", " zachowaj", " odrzuc", " pomiar", " minut ", " minuty", " prob ", " proby",
     " lecimy ", " dawaj ", " spoko ", " jasne ", " rozkmin", " nie ",
     " prosze ", " wersj", " popraw ", " dodaj ", " planu ", " projektu ", " z planem", " zapisz ",
 )
@@ -265,7 +266,7 @@ def _offers_plan(reply: str) -> bool:
         r"want me to|would you like|i can|can i)\b", reply, re.I))
 
 
-_PROJECT_ACTIONS = {"draft_plan", "negotiate_and_plan", "resume_negotiate", "save_idea"}
+_PROJECT_ACTIONS = {"draft_plan", "draft_climb", "negotiate_and_plan", "resume_negotiate", "save_idea"}
 _READ_ACTIONS = {"list_projects", "list_ideas", "project_status", "plan_status"}
 
 
@@ -663,20 +664,24 @@ class HostLLMAdapter:
         self,
         runner: Callable[[str, str, float], str] | None = None,
         *,
-        timeout_s: float = _LLM_TIMEOUT_S,
+        timeout_s: float | None = None,
     ) -> None:
         self._runner = runner
-        self.timeout_s = max(1.0, float(timeout_s))
+        # timeout_s is the silence interval. A wall budget is independent and opt-in.
+        self.timeout_s = nr.idle_window(timeout_s)
+        self.wall_s = None
+        self.activity = None
+        self.polish = False
 
     _negotiation = False
     _detailed_errors = False
 
-    def for_negotiation(self, limit_s: float) -> HostLLMAdapter:
+    def for_negotiation(self, limit_s: float | None) -> HostLLMAdapter:
         # Never change the adapter shared by concurrent chat / plan requests.
         adapter = copy.copy(self)
         adapter._negotiation = True
         adapter._detailed_errors = True
-        adapter.timeout_s = limit_s
+        adapter.wall_s = limit_s
         return adapter
 
     def _failure(self, reason: str) -> tuple[None, str]:
@@ -696,7 +701,9 @@ class HostLLMAdapter:
         if os.environ.get("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
             return None
         options = ["--task-file", "-", "--mode", "read-only", "--nestra-mode", "SOLO",
-                   "--timeout-seconds", str(max(1, self.timeout_s - 3))]
+                   "--idle-timeout-seconds", str(self.timeout_s)]
+        if self.wall_s is not None:
+            options.extend(["--timeout-seconds", str(self.wall_s)])
         if mode in ("chat", "idea_explore"):
             options.extend(["--lens", "mobile-chat"])
         elif mode == "plan":
@@ -745,7 +752,7 @@ class HostLLMAdapter:
         if self._runner is not None:
             try:
                 runner_mode = f"{mode}:{partner}" if partner else mode
-                return self._model_reply(self._runner(runner_mode, prompt, self.timeout_s))
+                return self._model_reply(self._runner(runner_mode, prompt, self.wall_s if self.wall_s is not None else self.timeout_s))
             except (TimeoutError, subprocess.TimeoutExpired):
                 return self._failure("timeout")
             except Exception:
@@ -780,94 +787,48 @@ class HostLLMAdapter:
             env = ns.build_minimal_subprocess_env()
             # Keep prompts off the process command line and built-in clients out of the host repo.
             with (tempfile.TemporaryDirectory(prefix="nestra-chat-") if wrapper else nullcontext()) as workspace:
-                if cancel_event is None and proc_holder is None:
-                    res = subprocess.run(
-                        argv, input=prompt, cwd=workspace,
-                        capture_output=True, text=True, timeout=self.timeout_s, check=False, env=env,
-                    )
-                    if res.returncode != 0:
-                        return self._exit_failure(res.returncode, res.stdout or "")
-                    out = (res.stdout or "").strip()
-                else:
-                    proc = subprocess.Popen(
-                        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        cwd=workspace, text=True, env=env, start_new_session=True,
-                    )
-                    if proc_holder is not None:
-                        proc_holder.append(proc)
+                actor = wrapper.title() if wrapper else "Nestra"
+                previous = None
+                last_sent = 0.0
+                def progress(kind, reason):
+                    nonlocal previous, last_sent
+                    phase = nr.ACTIVITY_PHASES.get(kind)
+                    if reason != "accepted" or not self.activity or not phase:
+                        return
+                    now = time.monotonic()
+                    if phase == previous and now - last_sent < 1:
+                        return
+                    previous, last_sent = phase, now
+                    labels = {
+                        "connected": ("Połączono", "Connected"),
+                        "planning": ("Planowanie", "Planning"),
+                        "tool": ("Praca z narzędziem", "Tool activity"),
+                        "responding": ("Odbieranie odpowiedzi", "Receiving response"),
+                        "working": ("Praca w toku", "Working"),
+                        "result": ("Odebrano wynik", "Received result"),
+                    }
+                    self.activity(f"{actor} · {labels[phase][0 if self.polish else 1]}")
 
-                    def _kill_proc_tree() -> None:
-                        pgid: int | None = None
-                        try:
-                            pgid = os.getpgid(proc.pid)
-                        except OSError:
-                            pgid = None
-                        if pgid is not None:
-                            try:
-                                os.killpg(pgid, signal.SIGTERM)
-                            except OSError:
-                                pass
-                        else:
-                            try:
-                                proc.terminate()
-                            except OSError:
-                                pass
-                        try:
-                            proc.wait(timeout=0.25)
-                        except subprocess.TimeoutExpired:
-                            pass
-                        # Always SIGKILL the entire process group so grandchildren ignoring SIGTERM cannot survive!
-                        if pgid is not None:
-                            try:
-                                os.killpg(pgid, signal.SIGKILL)
-                            except OSError:
-                                pass
-                        else:
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
-                        try:
-                            proc.communicate(timeout=1.0)
-                        except (OSError, subprocess.SubprocessError):
-                            pass
+                def cancelled():
+                    return ((cancel_event is not None and cancel_event.is_set())
+                            or (cancel_check is not None and cancel_check()))
 
-                    deadline = time.monotonic() + self.timeout_s
-                    first_slice = True
-                    stdout_text = ""
-                    cancelled_mid = False
-                    timed_out = False
-                    try:
-                        while True:
-                            if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
-                                cancelled_mid = True
-                                _kill_proc_tree()
-                                break
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                timed_out = True
-                                _kill_proc_tree()
-                                break
-                            step_to = min(remaining, 0.15) if (cancel_event is not None or cancel_check is not None) else remaining
-                            try:
-                                if first_slice:
-                                    first_slice = False
-                                    stdout_text, _ = proc.communicate(input=prompt, timeout=step_to)
-                                else:
-                                    stdout_text, _ = proc.communicate(timeout=step_to)
-                                break
-                            except subprocess.TimeoutExpired:
-                                continue
-                    finally:
-                        if proc_holder is not None and proc in proc_holder:
-                            proc_holder.remove(proc)
-                    if cancelled_mid or (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
-                        return None, "cancelled"
-                    if timed_out:
-                        return self._failure("timeout")
-                    if proc.returncode != 0:
-                        return self._exit_failure(proc.returncode, stdout_text or "")
-                    out = (stdout_text or "").strip()
+                result = nr._run_bounded_argv(
+                    argv, cwd=Path(workspace) if workspace else None, env=env,
+                    stdin_text=prompt, timeout_seconds=self.wall_s, idle_timeout_seconds=self.timeout_s,
+                    cancel_check=cancelled, proc_holder=proc_holder, on_progress=progress,
+                )
+                if result.interrupted or cancelled():
+                    return None, "cancelled"
+                if result.launch_error:
+                    return self._failure("missing_binary" if result.rc is None else "process_error")
+                if result.rc != 0:
+                    return self._exit_failure(result.rc, result.stdout)
+                out = result.stdout.strip()
+                if not wrapper:
+                    # Custom adapters may emit separate progress records before their reply.
+                    out = "\n".join(line for line in out.splitlines()
+                                    if nr.classify_runtime_line(line)[0].kind != "nestra_progress")
             if wrapper:
                 # The bundled launchers also print diagnostics and progress to stdout.
                 _, start, body = out.partition(f"=== {wrapper} RESPONSE ===\n")
@@ -1214,7 +1175,6 @@ class HostLLMAdapter:
         adapter = copy.copy(self) if direct else self
         if direct:
             adapter._detailed_errors = True
-        deadline = time.monotonic() + min(90.0, self.timeout_s * 2)
         attempts = 2 if direct else 1
         for attempt in range(attempts):
             raw, status = adapter._invoke_prompt(
@@ -1228,11 +1188,8 @@ class HostLLMAdapter:
                     raw or "", redactor, allowed_scope, limits, secret_refs, allow_outline)
                 if plan is not None:
                     return plan, status
-            remaining = deadline - time.monotonic()
-            if (attempt + 1 == attempts or status not in ("empty_response", "invalid_response", "timeout")
-                    or remaining < 1):
+            if attempt + 1 == attempts or status not in ("empty_response", "invalid_response", "timeout"):
                 break
-            adapter.timeout_s = min(self.timeout_s, remaining)
             prompt += ("\nThe previous response was missing or unusable. Return one concise JSON object "
                        "with goal and milestones only, directly in the answer. Do not call tools.")
         return None, status
@@ -1808,6 +1765,7 @@ class ChatAndDraftStore:
         repo_path: Path | None = None,
         allow_code_read: bool = False,
         snapshot: dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        climb_snapshot: Callable[[str], Any] | None = None,
         author: str = "owner",
         redactor: ns.RedactionGuard | None = None,
     ) -> dict[str, Any]:
@@ -1832,6 +1790,10 @@ class ChatAndDraftStore:
         action_topic = content
         from_offer = False
         shared_request = setup_request = None
+        climb_draft_req: dict[str, Any] | None = None
+        calibration_req: dict[str, Any] | None = None
+        climb_ctrl_req: dict[str, Any] | None = None
+        linked_climb_run_key: str | None = None
         thread_lang = "en"
         try:
             with self._thread_flock(thread_id, blocking=False), self._locked():
@@ -1925,7 +1887,7 @@ class ChatAndDraftStore:
                                     isinstance(sa, dict)
                                     and sa.get("id") == clean_action_id
                                     and not sa.get("consumed_at")
-                                    and sa.get("kind") in ("draft_plan", "negotiate_and_plan", "resume_negotiate")
+                                    and sa.get("kind") in ("draft_plan", "draft_climb", "negotiate_and_plan", "resume_negotiate")
                                 ):
                                     matched_kind = str(sa["kind"])
                                     from_offer = same_offer
@@ -1937,7 +1899,14 @@ class ChatAndDraftStore:
                     _consume_last_asst_actions(last_asst)
                     if isinstance(pending, dict) and not pending.get("consumed_at"):
                         pending["consumed_at"] = now
+                    if from_offer and isinstance(pending, dict):
+                        if isinstance(pending.get("calibration_request"), dict):
+                            calibration_req = dict(pending["calibration_request"])
+                        if isinstance(pending.get("climb_request"), dict):
+                            climb_draft_req = dict(pending["climb_request"])
                 previous_neg = next((m for m in reversed(prior_messages) if m.get("negotiate_summary")), None)
+                linked_climb_run_key = self._latest_linked_climb_run_key_unlocked(thread, norm_ctx)
+                latest_unapproved_climb = self._latest_unapproved_climb_draft_unlocked(thread)
                 if routed_action is None and norm_intent == "resume_negotiate":
                     raise ActionConsumedError("resume_requires_action_id")
                 immediate = bool(last_asst and prior_messages[-1] is last_asst)
@@ -1949,8 +1918,32 @@ class ChatAndDraftStore:
                         routed_action = "shared_folders"
                     elif (setup_request := setup.parse_request(content, default_folder=setup_default_folder)):
                         routed_action = "project_setup"
+                    elif (current_offer and isinstance(pending.get("calibration_request"), dict)
+                            and ncc.is_calibration_opt_in(content)):
+                        routed_action = "draft_plan"
+                        from_offer = True
+                        calibration_req = dict(pending["calibration_request"])
                     else:
                         routed_action, idea_text = _owner_command(content)
+                        # Prefer deterministic climb draft/refinement/control when explicit climb syntax matches.
+                        if routed_action in (None, "draft_plan"):
+                            if routed_action is None:
+                                parsed_ctrl = ncc.parse_climb_control_request(
+                                    content, has_linked_climb=bool(linked_climb_run_key)
+                                )
+                                if parsed_ctrl is not None:
+                                    routed_action = "climb_control"
+                                    climb_ctrl_req = parsed_ctrl
+                            if routed_action in (None, "draft_plan") and latest_unapproved_climb is not None:
+                                refined = ncc.parse_climb_refinement(content, latest_unapproved_climb)
+                                if refined is not None:
+                                    routed_action = "draft_climb"
+                                    climb_draft_req = refined
+                            if routed_action in (None, "draft_plan"):
+                                parsed_climb = ncc.parse_climb_draft_request(content)
+                                if parsed_climb is not None:
+                                    routed_action = "draft_climb"
+                                    climb_draft_req = parsed_climb
                     if (not routed_action and current_offer and pending.get("retry_draft")
                             and re.fullmatch(r"(?:spróbuj ponownie(?: przygotować plan)?|ponów|retry(?: drafting plan)?|try again)[.!]?", content, re.I)):
                         routed_action, from_offer = "draft_plan", True
@@ -1970,6 +1963,12 @@ class ChatAndDraftStore:
                 if routed_action is None:
                     if norm_intent in ("negotiate_plan", "negotiate_and_plan"):
                         routed_action = "negotiate_and_plan"
+                    elif norm_intent in ("draft_climb", "hill_climb", "climb_plan", "revise_climb"):
+                        routed_action = "draft_climb"
+                        if norm_intent == "revise_climb" and latest_unapproved_climb is not None:
+                            climb_draft_req = ncc.parse_climb_refinement(content, latest_unapproved_climb)
+                        if climb_draft_req is None:
+                            climb_draft_req = ncc.parse_climb_draft_request(content, intent=norm_intent)
                     elif norm_intent in ("draft_plan", "plan", "revise_plan"):
                         routed_action = "draft_plan"
                     else:
@@ -1984,6 +1983,10 @@ class ChatAndDraftStore:
                         elif current_offer and _accept_offer(pending, content, target):
                             routed_action = pending["kind"]
                             from_offer = True
+                            if isinstance(pending.get("calibration_request"), dict):
+                                calibration_req = dict(pending["calibration_request"])
+                            if isinstance(pending.get("climb_request"), dict):
+                                climb_draft_req = dict(pending["climb_request"])
                         elif (not project_id and not thread.get("project_id") and not pending and immediate
                               and not last_asst.get("plan_card") and not last_asst.get("suggested_actions")
                               and nat.classify_owner_confirmation(content, has_pending=True) == "confirm"
@@ -2026,15 +2029,15 @@ class ChatAndDraftStore:
                     if pending_active:
                         pending["consumed_at"] = now
                     if from_offer:
-                        if pending.get("retry_draft"):
-                            # A retry cannot follow a new General selection or a replaced registration.
-                            pid = pending["project_id"]
-                            if not project_id and resolve_project:
+                        if pending.get("retry_draft") or isinstance(pending.get("calibration_request"), dict):
+                            # A retry or calibration opt-in cannot follow a new General selection or a replaced registration.
+                            pid = pending.get("project_id")
+                            if pid and not project_id and resolve_project:
                                 registered = resolve_project(pid)
                                 if registered:
                                     project_id, project_uid = pid, registered["project_uid"]
                                     repo_path = Path(registered["repo_path"])
-                            if project_id != pid:
+                            if pid and project_id != pid:
                                 raise ActionConsumedError("action_already_consumed_or_expired")
                         if (project_id and pending.get("project_uids") is not None
                                 and pending["project_uids"].get(project_id) != project_uid):
@@ -2042,6 +2045,23 @@ class ChatAndDraftStore:
                         action_topic = pending.get("topic") or content
                         if routed_action == "save_idea":
                             idea_text = pending["summary"]
+                    if (
+                        routed_action == "draft_climb"
+                        and isinstance(climb_draft_req, dict)
+                        and climb_draft_req.get("is_refinement")
+                        and not project_id
+                        and not thread.get("project_id")
+                        and not named
+                        and resolve_project
+                        and isinstance(latest_unapproved_climb, dict)
+                    ):
+                        prev_pid = latest_unapproved_climb.get("project_id")
+                        prev_puid = latest_unapproved_climb.get("project_uid")
+                        if prev_pid:
+                            registered = resolve_project(str(prev_pid))
+                            if registered and (not prev_puid or registered["project_uid"] == prev_puid):
+                                project_id, project_uid = registered["project_id"], registered["project_uid"]
+                                repo_path = Path(registered["repo_path"])
                     if routed_action == "save_idea" and not from_offer:
                         # Only a project qualifier before the colon selects a project.
                         # Everything following the separator is literal owner text.
@@ -2068,8 +2088,14 @@ class ChatAndDraftStore:
                                     and (pinned is None or pinned.get(target["project_id"]) == target["project_uid"])):
                                 project_id, project_uid = project["project_id"], project["project_uid"]
                                 repo_path = Path(project["repo_path"])
-                code_read_active = bool(allow_code_read and repo_path is not None
-                                        and routed_action not in _READ_ACTIONS | {"save_idea", "confirm_idea", "project_setup", "shared_folders"})
+                code_read_active = bool(
+                    allow_code_read and repo_path is not None
+                    and routed_action not in _READ_ACTIONS | {
+                        "save_idea", "confirm_idea", "project_setup", "shared_folders",
+                        "draft_climb", "climb_control",
+                    }
+                    and calibration_req is None
+                )
 
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -2165,12 +2191,16 @@ class ChatAndDraftStore:
         def _worker() -> None:
             try:
                 use_pl = thread_lang == "pl"
+                turn_adapter = copy.copy(self.llm_adapter)
+                turn_adapter.activity = _emit_act
+                turn_adapter.polish = use_pl
                 eff_pid = project_id or thread_summary.get("project_id")
                 eff_puid = project_uid or thread_summary.get("project_uid")
 
                 staged_draft: dict[str, Any] | None = None
                 staged_idea: str | None = None
                 plan_card: dict[str, Any] | None = None
+                climb_control_payload: dict[str, Any] | None = None
                 draft_failed_info: dict[str, Any] | None = None
                 negotiate_summary: dict[str, Any] | None = None
                 new_pending: dict[str, Any] | None = None
@@ -2249,11 +2279,11 @@ class ChatAndDraftStore:
                             repo_ev = ""
 
                     def _invoke(partner, stage, prompt, limit):
-                        text, status = self.llm_adapter.for_negotiation(limit).invoke_partner(
+                        text, status = turn_adapter.for_negotiation(limit).invoke_partner(
                             partner, stage, prompt, cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs)
                         return guard.scrub_text(text) if text else None, status
 
-                    def _build_canon(synth_vision: str, limit: float) -> tuple[dict[str, Any] | None, str]:
+                    def _build_canon(synth_vision: str, limit: float | None) -> tuple[dict[str, Any] | None, str]:
                         try:
                             synth_part = _trim_cleanly(synth_vision, 2400)
                             bounded_conv = _conversation(original, guard, preserve_all_owner_reqs=True,
@@ -2264,7 +2294,7 @@ class ChatAndDraftStore:
                                 author=guard.scrub_text(author), redactor=guard, require_llm=True,
                                 allow_code_read=allow_code_read, cancel_event=cancel_ev,
                                 cancel_check=_stopped, proc_holder=procs, persist=False,
-                                planner=self.llm_adapter.for_negotiation(limit),
+                                planner=turn_adapter.for_negotiation(limit),
                             )
                             return draft, "llm"
                         except InterruptedError:
@@ -2330,7 +2360,7 @@ class ChatAndDraftStore:
                             allow_code_read=allow_code_read,
                             cancel_event=cancel_ev,
                             cancel_check=_stopped,
-                            proc_holder=procs,
+                            proc_holder=procs, planner=turn_adapter,
                             persist=False,
                         )
                         return draft_obj, None
@@ -2370,12 +2400,17 @@ class ChatAndDraftStore:
                             if kind == "negotiate_and_plan":
                                 clean_reply = (f"Rozpocząć negocjacje dla projektu {pid}?" if use_pl
                                                else f"Start negotiating for project {pid}?")
+                            elif kind == "draft_climb":
+                                clean_reply = (f"Przygotować kartę optymalizacji dla projektu {pid}?" if use_pl
+                                               else f"Prepare an optimization card for project {pid}?")
                             else:
                                 clean_reply = (f"Przygotować plan dla projektu {pid}?" if use_pl
                                                else f"Prepare a plan for project {pid}?")
                         new_pending = {"kind": kind, "summary": idea_text or clean_reply,
                                        "topic": action_topic, "awaiting_project": not confirm_only}
-                        if kind in ("draft_plan", "negotiate_and_plan"):
+                        if kind == "draft_climb" and isinstance(climb_draft_req, dict):
+                            new_pending["climb_request"] = dict(climb_draft_req)
+                        if kind in ("draft_plan", "draft_climb", "negotiate_and_plan"):
                             suggested_actions = [{
                                 "id": f"act_{secrets.token_hex(6)}", "kind": kind,
                                 "label": "Wybierz projekt" if use_pl else "Choose project",
@@ -2433,8 +2468,139 @@ class ChatAndDraftStore:
                         snapshot(thread_summary) if callable(snapshot) else (snapshot or {}))
                     clean_reply = _read_reply(routed_action, snap)
                     _emit_answer_deltas(clean_reply)
+                elif routed_action == "climb_control":
+                    if not linked_climb_run_key:
+                        clean_reply = (
+                            "Z tą rozmową nie jest jeszcze powiązana zatwierdzona misja optymalizacji."
+                            if use_pl
+                            else "No approved optimization run is linked to this conversation yet."
+                        )
+                    else:
+                        snap_data: dict[str, Any] | None = None
+                        snap_updated_at: str | None = None
+                        if callable(climb_snapshot):
+                            try:
+                                raw_snap = climb_snapshot(linked_climb_run_key)
+                                if isinstance(raw_snap, tuple) and len(raw_snap) == 2:
+                                    snap_data, snap_updated_at = raw_snap[0], raw_snap[1]
+                                elif isinstance(raw_snap, dict):
+                                    snap_data = raw_snap
+                                    snap_updated_at = raw_snap.get("updated_at") if isinstance(raw_snap.get("updated_at"), str) else None
+                            except Exception:
+                                snap_data = None
+                        ctrl_act = str((climb_ctrl_req or {}).get("action") or "status")
+                        climb_control_payload = {"run_key": linked_climb_run_key, "action": ctrl_act}
+                        if isinstance((climb_ctrl_req or {}).get("trial"), int):
+                            climb_control_payload["trial"] = int(climb_ctrl_req["trial"])
+                        if isinstance((climb_ctrl_req or {}).get("author"), str) and climb_ctrl_req["author"]:
+                            climb_control_payload["author"] = str(climb_ctrl_req["author"])
+                        if ctrl_act == "status":
+                            clean_reply = _trim_cleanly(
+                                guard.scrub_text(
+                                    ncc.format_climb_status_reply(
+                                        snap_data,
+                                        polish=use_pl,
+                                        trial=climb_control_payload.get("trial"),
+                                        author=climb_control_payload.get("author"),
+                                        updated_at=snap_updated_at,
+                                    )
+                                ),
+                                _MAX_MESSAGE_CHARS,
+                            )
+                        else:
+                            # Chat NEVER mutates run state directly; emit climb_control for explicit confirmation.
+                            clean_reply = _trim_cleanly(
+                                guard.scrub_text(
+                                    ncc.format_climb_control_reply(
+                                        ctrl_act,
+                                        snap_data,
+                                        polish=use_pl,
+                                        updated_at=snap_updated_at,
+                                    )
+                                ),
+                                _MAX_MESSAGE_CHARS,
+                            )
+                    _emit_answer_deltas(clean_reply)
                 elif not project_ready and routed_action in _PROJECT_ACTIONS and routed_action != "resume_negotiate":
                     _request_project(routed_action)
+                elif routed_action == "draft_climb":
+                    req_spec = climb_draft_req or ncc.parse_climb_draft_request(content, intent="draft_climb") or {
+                        "goal": content,
+                        "wall_s": 1800,
+                        "target": None,
+                        "profile": None,
+                        "max_trials": 8,
+                        "is_refinement": False,
+                    }
+                    _emit_act("Przygotowuję kartę Optymalizacja…" if use_pl else "Preparing Optimization card…")
+                    try:
+                        staged_draft = self.create_climb_draft(
+                            node_id=node_id,
+                            repo_path=repo_path,
+                            project_id=eff_pid,
+                            project_uid=eff_puid,
+                            goal=str(req_spec.get("goal") or content),
+                            wall_s=int(req_spec.get("wall_s") or 1800),
+                            target=req_spec.get("target"),
+                            profile=req_spec.get("profile"),
+                            max_trials=int(req_spec.get("max_trials") or 8),
+                            author=author,
+                            redactor=guard,
+                            persist=False,
+                        )
+                        gate = evaluate_plan_execution_gate(staged_draft["plan"])
+                        clean_reply = guard.scrub_text(
+                            ncc.format_climb_draft_reply(
+                                staged_draft,
+                                gate,
+                                polish=use_pl,
+                                is_refinement=bool(req_spec.get("is_refinement")),
+                            )
+                        )
+                    except ValueError as exc:
+                        if "calibration_required" in str(exc):
+                            clean_reply = guard.scrub_text(
+                                ncc.format_calibration_offer_reply(str(req_spec.get("goal") or content), polish=use_pl)
+                            )
+                            new_pending = {
+                                "kind": "draft_plan",
+                                "summary": clean_reply,
+                                "calibration_request": {
+                                    "goal": str(req_spec.get("goal") or content),
+                                    "profile": req_spec.get("profile"),
+                                    "target": req_spec.get("target"),
+                                },
+                            }
+                            suggested_actions = [{
+                                "id": f"act_{secrets.token_hex(6)}",
+                                "kind": "draft_plan",
+                                "label": "Przygotuj pomiar" if use_pl else "Prepare measurement",
+                            }]
+                        else:
+                            reason = guard.scrub_text(str(exc))[:180] or "climb_draft_failed"
+                            draft_failed_info = {
+                                "error": "climb_draft_failed",
+                                "message": (
+                                    f"Nie udało się zbudować karty optymalizacji: {reason}"
+                                    if use_pl
+                                    else f"Could not draft optimization card: {reason}"
+                                ),
+                            }
+                            clean_reply = draft_failed_info["message"]
+                            self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
+                    except Exception as exc:
+                        reason = guard.scrub_text(str(exc))[:180] or "hill_climb_unavailable"
+                        draft_failed_info = {
+                            "error": "hill_climb_unavailable" if "hill_climb_unavailable" in reason else "climb_draft_failed",
+                            "message": (
+                                f"Nie udało się zbudować karty optymalizacji: {reason}"
+                                if use_pl
+                                else f"Could not draft optimization card: {reason}"
+                            ),
+                        }
+                        clean_reply = draft_failed_info["message"]
+                        self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
+                    _emit_answer_deltas(clean_reply)
                 elif routed_action == "save_idea":
                     # Commit at the same cancellation boundary as a staged draft.
                     staged_idea = idea_text
@@ -2462,6 +2628,45 @@ class ChatAndDraftStore:
                     _emit_answer_deltas(clean_reply)
 
                 # Path B: Explicit routed draft_plan (via button or "Tak" confirming pending_action — skips wasted grep!)
+                elif routed_action == "draft_plan" and calibration_req is not None:
+                    _emit_act("Tworzę kartę kalibracji pomiaru…" if use_pl else "Drafting calibration measurement plan…")
+                    try:
+                        staged_draft = self.create_calibration_draft(
+                            node_id=node_id,
+                            repo_path=repo_path,
+                            project_id=eff_pid,
+                            project_uid=eff_puid,
+                            goal=str(calibration_req.get("goal") or content),
+                            profile=calibration_req.get("profile"),
+                            target=calibration_req.get("target"),
+                            polish=use_pl,
+                            author=author,
+                            redactor=guard,
+                            persist=False,
+                        )
+                        ms_label = _plural_milestones(len(staged_draft["plan"]["milestones"]), polish=use_pl)
+                        clean_reply = (
+                            f"Gotowy szkic **Przygotuj pomiar** ({ms_label}): **{staged_draft['plan']['goal']}**.\n"
+                            "To osobne zadanie kalibracyjne na bezpiecznych przykładach (bez uruchamiania optymalizacji). "
+                            "Po przygotowaniu pomiaru uruchomienie eksperymentów będzie wymagało osobnego zatwierdzenia planu."
+                            if use_pl
+                            else f"Calibration-only **Prepare measurement** draft ready ({ms_label}): **{staged_draft['plan']['goal']}**.\n"
+                            "This prepares safe fixtures and a variance report without starting optimization trials. "
+                            "Running optimization later will require approving its own separate plan."
+                        )
+                    except Exception as exc:
+                        reason = guard.scrub_text(str(exc))[:180] or "calibration_draft_failed"
+                        draft_failed_info = {
+                            "error": "calibration_draft_failed",
+                            "message": (
+                                f"Nie udało się zbudować szkicu kalibracji: {reason}"
+                                if use_pl
+                                else f"Could not draft calibration plan: {reason}"
+                            ),
+                        }
+                        clean_reply = draft_failed_info["message"]
+                        self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
+                    _emit_answer_deltas(clean_reply)
                 elif routed_action == "draft_plan" and routed_from_pending:
                     staged_draft, draft_failed_info = _run_direct_draft_plan()
                     if staged_draft is not None:
@@ -2484,7 +2689,7 @@ class ChatAndDraftStore:
                 # Path C: Grounded conversational turn with 2-round batched Git-object tools & structured actions
                 else:
                     snap_obj = snapshot(thread_summary) if callable(snapshot) else (snapshot or {})
-                    env_res, model_status = self.llm_adapter.chat_with_tools(
+                    env_res, model_status = turn_adapter.chat_with_tools(
                         message=content,
                         history=history_snapshot,
                         snapshot=snap_obj,
@@ -2634,6 +2839,10 @@ class ChatAndDraftStore:
                             "approved": bool(staged_draft.get("approved")),
                             "approved_run_key": staged_draft.get("approved_run_key"),
                         }
+                        if staged_draft["plan"].get("plan_kind") == "hill_climb" or isinstance(staged_draft["plan"].get("climb"), dict):
+                            plan_card["plan_kind"] = str(staged_draft["plan"].get("plan_kind") or "hill_climb")
+                            if isinstance(staged_draft["plan"].get("climb"), dict):
+                                plan_card["climb"] = copy.deepcopy(staged_draft["plan"]["climb"])
                         self._append_turn_event_unlocked(tdir, "draft.ready", {"plan_card": plan_card})
                         latest_thread["pending_action"] = None
                     elif new_pending is not None:
@@ -2642,14 +2851,17 @@ class ChatAndDraftStore:
                             next((sa["id"] for sa in suggested_actions if sa["kind"] == new_pending["kind"]), None)
                             or f"act_{secrets.token_hex(6)}"
                         )
-                        latest_thread["pending_action"] = {
+                        pending_obj: dict[str, Any] = {
                             "action_id": primary_act_id,
                             "kind": str(new_pending["kind"]),
                             "summary": guard.scrub_text(str(new_pending["summary"]))[:ni.MAX_TEXT_CHARS],
                             "awaiting_project": bool(new_pending.get("awaiting_project")),
                             "topic": new_pending.get("topic", content) if new_pending["kind"] == "negotiate_and_plan" else None,
-                            "project_uids": ({eff_pid: eff_puid} if new_pending.get("retry_draft") else
-                                             {t["project_id"]: t["project_uid"] for t in targets}),
+                            "project_uids": (
+                                {eff_pid: eff_puid}
+                                if (new_pending.get("retry_draft") or isinstance(new_pending.get("calibration_request"), dict))
+                                else {t["project_id"]: t["project_uid"] for t in targets}
+                            ),
                             "retry_draft": bool(new_pending.get("retry_draft")),
                             # A project mentioned during a discussion isn't a target for a later confirmation.
                             "project_id": eff_pid,
@@ -2658,6 +2870,11 @@ class ChatAndDraftStore:
                             "expires_at": exp_at,
                             "consumed_at": None,
                         }
+                        if isinstance(new_pending.get("climb_request"), dict):
+                            pending_obj["climb_request"] = dict(new_pending["climb_request"])
+                        if isinstance(new_pending.get("calibration_request"), dict):
+                            pending_obj["calibration_request"] = dict(new_pending["calibration_request"])
+                        latest_thread["pending_action"] = pending_obj
                     elif not routed_from_pending and self._is_pending_action_active(latest_thread.get("pending_action")):
                         previous = latest_thread["pending_action"]
                         if preserve_choice and current_offer and previous.get("awaiting_project"):
@@ -2683,6 +2900,8 @@ class ChatAndDraftStore:
                         asst_msg["project_setup"] = setup_request
                     if plan_card is not None:
                         asst_msg["plan_card"] = plan_card
+                    if climb_control_payload is not None:
+                        asst_msg["climb_control"] = climb_control_payload
                     if negotiate_summary is not None:
                         asst_msg["negotiate_summary"] = negotiate_summary
                     if draft_failed_info is not None:
@@ -2700,6 +2919,8 @@ class ChatAndDraftStore:
                     cur["status"] = "completed"
                     cur["assistant_message_id"] = asst_msg["message_id"]
                     cur["plan_card"] = plan_card
+                    if climb_control_payload is not None:
+                        cur["climb_control"] = climb_control_payload
                     cur["negotiate_summary"] = negotiate_summary
                     cur["draft_failed"] = draft_failed_info
                     cur["updated_at"] = done_at
@@ -2707,15 +2928,18 @@ class ChatAndDraftStore:
                     # Admit the next POST now. It still waits on the store lock
                     # until both the terminal event and turn metadata are durable.
                     release_thread()
+                    completed_payload: dict[str, Any] = {
+                        "assistant_message": asst_msg,
+                        "plan_card": plan_card,
+                        "negotiate_summary": negotiate_summary,
+                        "draft_failed": draft_failed_info,
+                    }
+                    if climb_control_payload is not None:
+                        completed_payload["climb_control"] = climb_control_payload
                     self._append_turn_event_unlocked(
                         tdir,
                         "completed",
-                        {
-                            "assistant_message": asst_msg,
-                            "plan_card": plan_card,
-                            "negotiate_summary": negotiate_summary,
-                            "draft_failed": draft_failed_info,
-                        },
+                        completed_payload,
                     )
                     na._atomic_write_json_0600(tdir / "turn.json", cur)
             except InterruptedError:
@@ -2812,9 +3036,79 @@ class ChatAndDraftStore:
     def _thread_summary(data: dict[str, Any]) -> dict[str, Any]:
         summary = {key: value for key, value in data.items() if key != "messages"}
         if isinstance(summary.get("pending_action"), dict):
-            summary["pending_action"] = {key: value for key, value in summary["pending_action"].items()
-                                         if key not in ("topic", "project_uids")}
+            summary["pending_action"] = {
+                key: value
+                for key, value in summary["pending_action"].items()
+                if key not in ("topic", "project_uids", "climb_request", "calibration_request")
+            }
         return summary
+
+    def _read_draft_unlocked(self, draft_id: str) -> dict[str, Any] | None:
+        did = (draft_id or "").strip()
+        if not _DRAFT_ID_RE.fullmatch(did):
+            return None
+        try:
+            raw = na._read_json_nofollow(self._drafts_dir / f"{did}.json")
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    def _latest_unapproved_climb_draft_unlocked(self, thread: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the latest unapproved climb draft on this thread (caller holds store lock)."""
+        for m in reversed(thread.get("messages") or []):
+            if not isinstance(m, dict):
+                continue
+            pc = m.get("plan_card")
+            if not isinstance(pc, dict):
+                continue
+            if pc.get("approved") or not isinstance(pc.get("climb"), dict):
+                return None
+            draft = self._read_draft_unlocked(str(pc.get("draft_id") or ""))
+            if draft and not draft.get("approved") and isinstance(draft.get("plan"), dict):
+                if draft["plan"].get("plan_kind") == "hill_climb":
+                    return draft
+            return None
+        return None
+
+    def _latest_linked_climb_run_key_unlocked(
+        self, thread: dict[str, Any], norm_ctx: dict[str, Any] | None
+    ) -> str | None:
+        """Resolve the linked approved hill-climb run_key on this thread (caller holds store lock)."""
+        if isinstance(norm_ctx, dict) and norm_ctx.get("run_key"):
+            ctx_rk = str(norm_ctx["run_key"]).strip()
+            if ctx_rk:
+                for m in reversed(thread.get("messages") or []):
+                    pc = m.get("plan_card") if isinstance(m, dict) else None
+                    if (
+                        isinstance(pc, dict)
+                        and pc.get("approved")
+                        and pc.get("approved_run_key") == ctx_rk
+                        and isinstance(pc.get("climb"), dict)
+                    ):
+                        return ctx_rk
+                for lr in reversed(thread.get("linked_runs") or []):
+                    if isinstance(lr, dict) and lr.get("run_key") == ctx_rk:
+                        draft = self._read_draft_unlocked(str(lr.get("draft_id") or ""))
+                        if draft and isinstance(draft.get("plan"), dict) and draft["plan"].get("plan_kind") == "hill_climb":
+                            return ctx_rk
+        for m in reversed(thread.get("messages") or []):
+            if not isinstance(m, dict):
+                continue
+            pc = m.get("plan_card")
+            if (
+                isinstance(pc, dict)
+                and pc.get("approved")
+                and pc.get("approved_run_key")
+                and isinstance(pc.get("climb"), dict)
+            ):
+                return str(pc["approved_run_key"])
+        for lr in reversed(thread.get("linked_runs") or []):
+            if not isinstance(lr, dict) or not lr.get("run_key"):
+                continue
+            draft = self._read_draft_unlocked(str(lr.get("draft_id") or ""))
+            if draft and isinstance(draft.get("plan"), dict) and draft["plan"].get("plan_kind") == "hill_climb":
+                return str(lr["run_key"])
+        return None
 
     def create_thread(
         self, *, title: str = "", project_id: str | None = None, project_uid: str | None = None,
@@ -2917,6 +3211,7 @@ class ChatAndDraftStore:
         cancel_event: threading.Event | None = None,
         cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
+        planner: HostLLMAdapter | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
         if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
@@ -2938,7 +3233,7 @@ class ChatAndDraftStore:
             node_id=node_id, repo_path=repo_path, project_id=project_id, vision=vision,
             author=guard.scrub_text(author), redactor=guard, require_llm=True,
             allow_code_read=allow_code_read,
-            cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder, persist=persist,
+            cancel_event=cancel_event, cancel_check=cancel_check, proc_holder=proc_holder, persist=persist, planner=planner,
         )
         if not persist:
             return draft
@@ -3161,6 +3456,139 @@ class ChatAndDraftStore:
                 self._persist_draft_unlocked(draft)
         return draft
 
+    def create_climb_draft(
+        self,
+        *,
+        node_id: str,
+        repo_path: Path,
+        project_id: str,
+        project_uid: str,
+        goal: str,
+        wall_s: int = 1800,
+        target: float | None = None,
+        profile: str | None = None,
+        max_trials: int = 8,
+        author: str = "owner",
+        redactor: ns.RedactionGuard | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Deterministically compile an IMMUTABLE v0.7 hill-climbing plan draft via lazy-imported `nestra_climb`."""
+        na.reject_symlink_chain(repo_path, label="repo_path")
+        resolved_repo = repo_path.expanduser().resolve()
+        if not resolved_repo.is_dir():
+            raise FileNotFoundError(f"repository not found: {resolved_repo}")
+        base_commit = _git_head_sha(resolved_repo)
+        hc = ncc.load_climb_engine()
+        if hc is None:
+            raise RuntimeError("hill_climb_unavailable")
+        guard = redactor or ns.RedactionGuard()
+        scrubbed_goal = guard.scrub_text(goal).strip()
+        plan = hc.make_plan(
+            resolved_repo,
+            project_id,
+            project_uid,
+            node_id,
+            scrubbed_goal,
+            wall_s=int(wall_s),
+            target=target,
+            profile=profile,
+            max_trials=int(max_trials),
+        )
+        if not isinstance(plan, dict) or plan.get("plan_kind") != "hill_climb" or not isinstance(plan.get("climb"), dict):
+            raise ValueError("invalid_climb_plan")
+        climb_block = plan["climb"]
+        if climb_block.get("base_sha") and str(climb_block["base_sha"]).strip() != base_commit:
+            raise ValueError("climb_base_sha_mismatch")
+        plan_sha = nr._canonical_hash(plan)
+        draft_id = f"draft_{secrets.token_hex(8)}"
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved_repo.name).strip("._-")[:40] or "project"
+        suggested_run_id = f"{slug}-climb-{draft_id[-6:]}"
+        draft = {
+            "draft_id": draft_id,
+            "version": 1,
+            "immutable": True,
+            "node_id": node_id,
+            "project_id": project_id,
+            "project_uid": project_uid,
+            "repo_path": str(resolved_repo),
+            "base_commit": base_commit,
+            "plan_sha256": plan_sha,
+            "suggested_run_id": suggested_run_id,
+            "planner_status": "host_compiler",
+            "plan": plan,
+            "permissions": plan["permissions"],
+            "limits": plan["limits"],
+            "secrets": list(plan.get("secrets") or []),
+            "created_at": na.utc_now(),
+            "created_by": author[:64],
+            "approved": False,
+            "approved_run_key": None,
+        }
+        if persist:
+            with self._locked():
+                self._persist_draft_unlocked(draft)
+        return draft
+
+    def create_calibration_draft(
+        self,
+        *,
+        node_id: str,
+        repo_path: Path,
+        project_id: str,
+        project_uid: str | None = None,
+        goal: str,
+        profile: str | None = None,
+        target: float | None = None,
+        polish: bool = False,
+        author: str = "owner",
+        redactor: ns.RedactionGuard | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Build an IMMUTABLE standard v0.6 calibration-only draft (explicit opt-in; never starts hill climbing)."""
+        na.reject_symlink_chain(repo_path, label="repo_path")
+        resolved_repo = repo_path.expanduser().resolve()
+        if not resolved_repo.is_dir():
+            raise FileNotFoundError(f"repository not found: {resolved_repo}")
+        base_commit = _git_head_sha(resolved_repo)
+        guard = redactor or ns.RedactionGuard()
+        scrubbed_goal = guard.scrub_text(goal).strip()
+        plan = ncc.build_calibration_plan(
+            goal=scrubbed_goal,
+            profile=profile,
+            target=target,
+            polish=polish,
+        )
+        plan_sha = nr._canonical_hash(plan)
+        draft_id = f"draft_{secrets.token_hex(8)}"
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved_repo.name).strip("._-")[:38] or "project"
+        suggested_run_id = f"{slug}-cal-{draft_id[-6:]}"
+        draft: dict[str, Any] = {
+            "draft_id": draft_id,
+            "version": 1,
+            "immutable": True,
+            "node_id": node_id,
+            "project_id": project_id,
+            "repo_path": str(resolved_repo),
+            "base_commit": base_commit,
+            "plan_sha256": plan_sha,
+            "suggested_run_id": suggested_run_id,
+            "planner_status": "host_calibration",
+            "plan": plan,
+            "permissions": plan["permissions"],
+            "limits": plan["limits"],
+            "secrets": list(plan.get("secrets") or []),
+            "created_at": na.utc_now(),
+            "created_by": author[:64],
+            "approved": False,
+            "approved_run_key": None,
+        }
+        if project_uid:
+            draft["project_uid"] = project_uid
+        if persist:
+            with self._locked():
+                self._persist_draft_unlocked(draft)
+        return draft
+
     def get_draft(self, draft_id: str) -> dict[str, Any]:
         did = (draft_id or "").strip()
         if not _DRAFT_ID_RE.fullmatch(did):
@@ -3222,6 +3650,12 @@ class ChatAndDraftStore:
             "execution_gate": gate["execution_gate"],
             "execution_gate_reason": gate["reason"],
         }
+        plan_obj = draft.get("plan") if isinstance(draft.get("plan"), dict) else {}
+        if plan_obj.get("plan_kind") == "hill_climb" or isinstance(plan_obj.get("climb"), dict):
+            view["schema_version"] = str(plan_obj.get("schema_version") or "0.7")
+            view["plan_kind"] = str(plan_obj.get("plan_kind") or "hill_climb")
+            if isinstance(plan_obj.get("climb"), dict):
+                view["climb"] = copy.deepcopy(plan_obj["climb"])
         if include_paths:
             view["repo_path"] = draft.get("repo_path")
         return view

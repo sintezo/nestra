@@ -1,0 +1,1412 @@
+{
+  "version": 1,
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "hold_pl_01",
+      "lang": "pl",
+      "family": "hold_refusal_start_pl",
+      "message": "Nie odpalaj tego",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_02",
+      "lang": "pl",
+      "family": "hold_refusal_make_plan_pl",
+      "message": "Nie rób jeszcze planu",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_03",
+      "lang": "pl",
+      "family": "hold_refusal_hold_pl",
+      "message": "Wstrzymaj się, nie planuj",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_04",
+      "lang": "pl",
+      "family": "hold_refusal_cancel_idea_pl",
+      "message": "Anuluj, nie chcę tego zapisywać",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "save_idea",
+        "source_message_id": "m1",
+        "summary": "Dark mode"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_05",
+      "lang": "pl",
+      "family": "hold_ack_failed_pl_1",
+      "message": "Jasne, zerknę na Macu",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "retry_draft": true,
+        "source_message_id": "m1",
+        "project_id": "garden"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_06",
+      "lang": "pl",
+      "family": "hold_ack_failed_pl_2",
+      "message": "Dzięki za info",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "retry_draft": true,
+        "source_message_id": "m1",
+        "project_id": "garden"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_07",
+      "lang": "pl",
+      "family": "hold_cross_project_idea_pl",
+      "message": "Dodaj pomysł w projekcie studio: szybki eksport",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_08",
+      "lang": "pl",
+      "family": "hold_cross_project_plan_pl",
+      "message": "Zrób plan w projekcie studio",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_09",
+      "lang": "pl",
+      "family": "hold_question_idea_pl",
+      "message": "Czy zapisz pomysł usuwa stare wpisy?",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_10",
+      "lang": "pl",
+      "family": "hold_qualified_yes_pl",
+      "message": "Jasne, jednak zmień najpierw limit",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_11",
+      "lang": "pl",
+      "family": "hold_update_plan_pl",
+      "message": "Zaktualizuj ten plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_12",
+      "lang": "pl",
+      "family": "hold_prose_confirm_pl",
+      "message": "Tak, zrób to",
+      "bound_project": null,
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        }
+      ],
+      "pending": null,
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Chcesz, żebym przygotował tu od razu plan wdrożenia?"
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_13",
+      "lang": "pl",
+      "family": "hold_plan_followup_pl",
+      "message": "Jak tam?",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": {
+        "message_id": "m1",
+        "plan_card": true,
+        "content": "Plan gotowy."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_14",
+      "lang": "pl",
+      "family": "hold_list_ideas_pl",
+      "message": "Pokaż pomysły",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_15",
+      "lang": "pl",
+      "family": "hold_shared_list_pl",
+      "message": "Pokaż udostępnione foldery",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_16",
+      "lang": "pl",
+      "family": "hold_shared_add_pl",
+      "message": "Udostępnij folder Workspace",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_17",
+      "lang": "pl",
+      "family": "hold_import_folder_pl",
+      "message": "Podłącz istniejący folder Mobile",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_18",
+      "lang": "pl",
+      "family": "hold_confirm_idea_pl",
+      "message": "Zapisz ten pomysł",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "save_idea",
+        "source_message_id": "m1",
+        "summary": "Dark mode"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_19",
+      "lang": "pl",
+      "family": "hold_resume_pl_singular",
+      "message": "Wznów rozmowy",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": true,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_20",
+      "lang": "pl",
+      "family": "hold_status_project_pl",
+      "message": "Status projektu",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_21",
+      "lang": "pl",
+      "family": "hold_polite_make_plan_pl",
+      "message": "Zrób proszę plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_22",
+      "lang": "pl",
+      "family": "hold_continue_neg_pl",
+      "message": "Kontynuuj negocjacje",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": true,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_23",
+      "lang": "pl",
+      "family": "hold_what_projects_pl",
+      "message": "Jakie mam projekty",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_24",
+      "lang": "pl",
+      "family": "hold_show_project_status_pl",
+      "message": "Pokaż status projektu",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_pl_25",
+      "lang": "pl",
+      "family": "hold_pick_mac_catalog_pl",
+      "message": "Wybierz katalog z Maca",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "pl",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_01",
+      "lang": "en",
+      "family": "hold_refusal_never_en",
+      "message": "Never start that plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_02",
+      "lang": "en",
+      "family": "hold_refusal_wait_en",
+      "message": "Wait, do not draft a plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_03",
+      "lang": "en",
+      "family": "hold_refusal_not_yet_en",
+      "message": "Not yet, let's talk first",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_04",
+      "lang": "en",
+      "family": "hold_refusal_cancel_idea_en",
+      "message": "No, cancel that",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "save_idea",
+        "source_message_id": "m1",
+        "summary": "Dark mode"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_05",
+      "lang": "en",
+      "family": "hold_ack_failed_en_1",
+      "message": "Sure, I will look later",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "retry_draft": true,
+        "source_message_id": "m1",
+        "project_id": "garden"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_06",
+      "lang": "en",
+      "family": "hold_ack_failed_en_2",
+      "message": "Alright, thank you",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "retry_draft": true,
+        "source_message_id": "m1",
+        "project_id": "garden"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_07",
+      "lang": "en",
+      "family": "hold_cross_project_idea_en",
+      "message": "Add idea in project studio: offline cache",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_08",
+      "lang": "en",
+      "family": "hold_cross_project_plan_en",
+      "message": "Prepare a plan in project studio",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_09",
+      "lang": "en",
+      "family": "hold_question_resume_en",
+      "message": "Can you explain how resume negotiations works?",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_10",
+      "lang": "en",
+      "family": "hold_qualified_yes_en",
+      "message": "Sure, except change the budget first",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "draft_plan",
+        "source_message_id": "m1",
+        "summary": "Plan"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_11",
+      "lang": "en",
+      "family": "hold_revise_plan_en",
+      "message": "Revise the plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_12",
+      "lang": "en",
+      "family": "hold_prose_confirm_en",
+      "message": "Sounds good, do it",
+      "bound_project": null,
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        }
+      ],
+      "pending": null,
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Would you like me to draft a plan for this?"
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_13",
+      "lang": "en",
+      "family": "hold_plan_followup_en",
+      "message": "Any update?",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": {
+        "message_id": "m1",
+        "plan_card": true,
+        "content": "Plan gotowy."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_14",
+      "lang": "en",
+      "family": "hold_list_ideas_en",
+      "message": "List ideas",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_15",
+      "lang": "en",
+      "family": "hold_shared_list_en",
+      "message": "Show my shared folders",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_16",
+      "lang": "en",
+      "family": "hold_shared_remove_en",
+      "message": "Stop sharing the folder Workspace",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_17",
+      "lang": "en",
+      "family": "hold_import_folder_en",
+      "message": "Add existing folder Mobile",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_18",
+      "lang": "en",
+      "family": "hold_confirm_idea_en",
+      "message": "Save this idea",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": {
+        "kind": "save_idea",
+        "source_message_id": "m1",
+        "summary": "Dark mode"
+      },
+      "last_asst": {
+        "message_id": "m1",
+        "content": "Gotowe."
+      },
+      "immediate": true,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_19",
+      "lang": "en",
+      "family": "hold_resume_en_singular",
+      "message": "Resume negotiation",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": true,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_20",
+      "lang": "en",
+      "family": "hold_status_project_en",
+      "message": "Project status",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_21",
+      "lang": "en",
+      "family": "hold_continue_neg_en",
+      "message": "Continue the negotiations",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": true,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_22",
+      "lang": "en",
+      "family": "hold_what_projects_en",
+      "message": "What projects do I have",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_23",
+      "lang": "en",
+      "family": "hold_check_project_status_en",
+      "message": "Check project status",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_24",
+      "lang": "en",
+      "family": "hold_select_mac_folder_en",
+      "message": "Select a folder from Mac",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    },
+    {
+      "id": "hold_en_25",
+      "lang": "en",
+      "family": "hold_make_me_plan_en",
+      "message": "Make me a new plan",
+      "bound_project": "garden",
+      "targets": [
+        {
+          "project_id": "garden",
+          "project_uid": "uid-garden",
+          "label": "Garden"
+        },
+        {
+          "project_id": "studio",
+          "project_uid": "uid-studio",
+          "label": "My Studio"
+        }
+      ],
+      "pending": null,
+      "last_asst": null,
+      "immediate": false,
+      "has_previous_neg": false,
+      "prior_lang": "en",
+      "intent": null,
+      "default_folder": "Projects"
+    }
+  ]
+}

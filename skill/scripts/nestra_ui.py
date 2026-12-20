@@ -26,6 +26,7 @@ import hashlib
 import heapq
 import hmac
 import http.server
+import importlib
 import json
 import os
 import pwd
@@ -50,6 +51,7 @@ import urllib.parse
 import webbrowser
 import zlib
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -59,6 +61,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import nestra_auth as na  # noqa: E402
 import nestra_chat as nc  # noqa: E402
+import nestra_climb_chat as ncc  # noqa: E402
 from nestra_common import classify_runtime_line  # noqa: E402
 import nestra_gateway as ng  # noqa: E402
 import nestra_ideas as ni  # noqa: E402
@@ -69,7 +72,7 @@ import nestra_qr as nqr  # noqa: E402
 import nestra_run as nr  # noqa: E402
 import nestra_secrets as ns  # noqa: E402
 
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1029,12 +1032,27 @@ def _worker_step(raw: bytes) -> tuple[str, str, str, str] | None:
         return None
     if not all(isinstance(s, str) for s in (kind, runtime, stage, hint)):
         return None
-    if kind in ("log", "user_input", "warning", "") or row.get("credit_reason") == "duplicate_loop":
+    if kind in ("log", "user_input", "warning", "") or row.get("credit_reason", "accepted") != "accepted":
         return None
     if not runtime and kind not in ("nestra_progress", "progress"):
         runtime = "agy" if kind in ("init", "tool", "agent_response", "result") else "codex"
     actor = {"codex": "Astra", "astra": "Astra", "agy": "Neon", "neon": "Neon",
              "gemini": "Neon"}.get(runtime.lower(), "Nestra")
+    if kind == "climb_activity":
+        action = {"propose": "Proposal", "review": "Trial review", "final": "Final review"}.get(
+            str(row.get("stage")))
+        activity = {"starting": "Waiting for model", "connected": "Connected", "planning": "Planning",
+                    "tool": "Tool activity", "working": "Working", "responding": "Receiving response",
+                    "result": "Received result", "returned": "Call finished", "stopped": "Call stopped"}.get(stage)
+        counts = [row.get("updates"), row.get("tools")]
+        if row.get("tokens") is not None:
+            counts.append(row["tokens"])
+        if not action or not activity or any(type(n) is not int or not 0 <= n < 10**13 for n in counts):
+            return None
+        summary = f"{action} · {activity} · {counts[0]} updates · {counts[1]} tool events"
+        if row.get("tokens") is not None:
+            summary += f" · {counts[2]} tokens"
+        return ng.event_timestamp(row), actor, "running" if action == "Proposal" else "reviewing", summary
     done = stage.lower() in ("completed", "done", "success")
     # Ignore tool output when identifying the action. It can describe unrelated commands.
     hint = re.split(r" (?:output|result|error|tool_output|tool_result)=", hint[:512], maxsplit=1)[0].lower()
@@ -1257,6 +1275,11 @@ def get_run_detail(runs_root: Path, run_key: str) -> dict[str, Any]:
         "primary_image": images[0] if images else None,
         "seam_comparison": seam_comparison,
         "secrets": list(plan.get("secrets") or []),
+        **(
+            {"climb": climb_snap}
+            if (climb_snap := _get_climb_snapshot(st_dir)) is not None
+            else {}
+        ),
     }
 
 
@@ -1433,6 +1456,7 @@ def approve_via_cockpit(
     expected_plan_sha256: str | None = None,
     expected_base_sha: str | None = None,
     reviewed_on_mac: bool = True,
+    climb_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
     resolved_root = _validate_runs_root(runs_root)
@@ -1451,6 +1475,7 @@ def approve_via_cockpit(
         plan_path=resolved_plan,
         expected_plan_sha256=expected_plan_sha256,
         expected_base_sha=expected_base_sha,
+        climb_owner=climb_owner,
         run_id=run_id,
         state_dir=state_dir,
     )
@@ -1497,6 +1522,13 @@ def launch_detached_run(
                 return 409, {"ok": False, "error": "run_is_archived", "run_key": run_key}
 
             st = nr.get_status(st_dir)
+            if st.get("climb") is not None:
+                # Detached handoffs can outlive the request that authorized a resume.
+                _, approval = nr._load_and_verify_approval(st_dir)
+                try:
+                    _check_climb_launch_owner(approval)
+                except ClimbValidationError as exc:
+                    return exc.status, {"ok": False, "error": exc.code}
             if st["status"] == "COMPLETED":
                 return 200, {
                     "ok": True,
@@ -1688,6 +1720,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   :root {
     --paper:#FAF7F2; --white:#FFFFFF; --ink:#1A1D1A; --muted:#626963; --line:#E4E2DA;
     --green:#0F766E; --terra:#C85A32; --serif:Georgia, "Times New Roman", serif;
+    --climb-astra:#4263D8; --climb-neon:#B35A13; --climb-good:#087D5D; --climb-wash:#EFF3F7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --climb-astra:#93AEFF; --climb-neon:#FFB966; --climb-good:#56D4AD; --climb-wash:#252B33;
+    }
   }
   * { box-sizing:border-box }
   body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere }
@@ -1944,6 +1982,43 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .inbox-form { margin-top:12px; display:grid; gap:8px }
   .inbox-opts { display:flex; flex-wrap:wrap; gap:6px }
   .inbox-form input { width:100%; padding:9px 11px; border:1px solid #DFBDAE; border-radius:8px; background:var(--white) }
+  .climb-panel { padding:clamp(22px,3vw,36px); font-variant-numeric:tabular-nums }
+  .climb-panel h3 { font:normal 24px var(--serif); letter-spacing:-.5px; margin:0 }
+  .climb-panel h4 { font-size:15px; font-weight:600; margin:18px 0 4px }
+  .climb-head,.climb-summary,.climb-tags,.climb-controls,.climb-confirm { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+  .climb-summary { align-items:baseline; margin:10px 0 6px }
+  .climb-summary strong { font-size:28px; letter-spacing:-.8px; line-height:1.15 }
+  .climb-gain { color:var(--climb-good); font-weight:600; font-size:15px }
+  .climb-tags { justify-content:flex-start; gap:8px 14px; font-size:12px; color:var(--muted); margin:8px 0 }
+  .climb-tags button { padding:5px 10px; font-size:12px }
+  .climb-tags button[aria-pressed=true] { background:var(--climb-wash); border-color:var(--ink); color:var(--ink) }
+  .climb-legend-line { display:inline-block; width:16px; border-top:2px solid var(--ink); vertical-align:middle; margin-right:4px }
+  .climb-legend-goal { border-color:var(--climb-good); border-top-style:dashed }
+  .climb-chart { display:block; width:100%; height:auto; max-height:245px; overflow:visible; margin:6px 0 }
+  .climb-chart text { fill:var(--muted); font-size:11px; stroke:none }
+  .climb-chart .climb-hit { cursor:pointer; fill:transparent; stroke:none }
+  .climb-detail { margin:10px 0 16px; background:var(--paper); border:1px solid var(--line); padding:14px 16px; border-radius:12px }
+  .climb-detail p { font-size:13px; margin:6px 0 }
+  .climb-slider { width:100%; margin:8px 0 0; padding:0; border:none; accent-color:var(--green) }
+  .climb-stat { display:grid; grid-template-columns:84px 1fr 78px; gap:8px 12px; align-items:center; margin-top:12px }
+  .climb-stat b { text-align:right; font-size:13px }
+  .climb-track { height:9px; border-radius:5px; background:var(--paper); border:1px solid var(--line); overflow:hidden }
+  .climb-track div { height:100%; border-radius:4px }
+  .climb-stat small { grid-column:2/-1; margin-top:-4px; color:var(--muted); font-size:12px }
+  .climb-controls { justify-content:flex-start; margin-top:16px; padding-top:14px; border-top:1px solid var(--line) }
+  .climb-controls button { padding:8px 13px; font-size:13px }
+  .climb-confirm { margin-top:12px; padding:12px 14px; border-radius:10px; background:#FCEDE5; border:1px solid #DFBDAE; color:#7A2F17; font-size:13px }
+  @media (prefers-color-scheme: dark) {
+    .climb-confirm { background:#38271F; border-color:#975F46; color:#FFDBB8 }
+  }
+  .climb-table-wrap { overflow-x:auto; margin-top:14px; border-top:1px solid var(--line); font-size:13px }
+  .climb-table-wrap summary { padding:12px 0 4px }
+  .climb-table { border-collapse:collapse; width:100%; font-size:12px; margin-top:6px }
+  .climb-table th,.climb-table td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top }
+  .climb-table th { color:var(--muted); font-weight:600 }
+  @media (prefers-reduced-motion: reduce) {
+    .climb-panel * { transition:none !important; animation:none !important }
+  }
 </style>
 </head>
 <body>
@@ -2171,6 +2246,26 @@ let sseAbort = null;
 let sseTargetKey = "";
 let liveActivity = [];
 let peerStatuses = [];
+let climbUiState = {
+  selectedTrial: null,
+  focusAuthor: "",
+  xAxis: "trial",
+  pendingAction: null,
+  tableOpen: false,
+  lastSeq: -1,
+  lastUpdatedAt: "",
+};
+function resetClimbUiState() {
+  climbUiState = {
+    selectedTrial: null,
+    focusAuthor: "",
+    xAxis: "trial",
+    pendingAction: null,
+    tableOpen: false,
+    lastSeq: -1,
+    lastUpdatedAt: "",
+  };
+}
 
 function getLocalToken() {
   try { return localStorage.getItem(TOKEN_STORAGE_KEY) || ""; } catch { return ""; }
@@ -2383,6 +2478,8 @@ function renderRuns(list) {
 }
 
 function decision(d, current) {
+  // The climb panel owns all controls once started, except recovery of a crashed runner.
+  if (d.climb && d.status !== "READY" && (d.is_running || d.climb.status !== "IN_PROGRESS")) return "";
   if (d.status === "WAITING_FOR_OWNER" && d.open_question) {
     const q = d.open_question;
     const opts = Array.isArray(q.options) ? q.options : [];
@@ -2654,6 +2751,405 @@ function stopLiveStream() {
   sseCursor = "";
 }
 
+function fmtClimbMetric(val, unit = "") {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+  const num = Number(val);
+  const str = Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, "");
+  if (!unit) return str;
+  return unit === "%" ? `${str}%` : `${str} ${unit}`;
+}
+function fmtClimbDuration(seconds) {
+  const exact = Math.max(0, Number(seconds) || 0);
+  if (exact < 10) return fmtClimbMetric(exact, "s");
+  const sec = Math.round(exact);
+  if (sec < 60) return `${sec} s`;
+  const m = Math.floor(sec / 60), r = sec % 60;
+  return r ? `${m} min ${r} s` : `${m} min`;
+}
+function climbAuthorColor(author) {
+  const low = String(author || "").toLowerCase();
+  if (low === "astra") return "var(--climb-astra)";
+  if (low === "neon") return "var(--climb-neon)";
+  return "var(--green)";
+}
+function climbAuthorGlyph(author) {
+  const low = String(author || "").toLowerCase();
+  if (low === "astra") return "●";
+  if (low === "neon") return "◆";
+  return "■";
+}
+function climbOutcomeLabel(outcome) {
+  const map = {
+    kept: "Kept",
+    regression: "Regression",
+    noise: "Below threshold",
+    guard: "Guard failed",
+    challenge: "Reviewer veto",
+    infra: "Infra error",
+    interrupted: "Interrupted",
+  };
+  return map[String(outcome || "").toLowerCase()] || String(outcome || "Unknown");
+}
+function climbStatusTone(status) {
+  const low = String(status || "").toLowerCase();
+  if (["running", "active", "in_progress", "verifying", "completed", "verified", "kept", "target"].includes(low)) return "good";
+  if (["paused", "ready", "awaiting_decision", "finished"].includes(low)) return "ready";
+  return "attention";
+}
+function climbControlActionsFor(climb) {
+  if (climb?.decision || (climb?.pending && climb.pending !== "resume")) return [];
+  const low = String(climb?.status || "").toLowerCase();
+  if (["running", "active", "verifying", "in_progress"].includes(low)) {
+    return [
+      { action: "pause", label: "Pause", desc: "Pause at the next safe boundary (does not extend the time budget)." },
+      { action: "finish", label: "Finish & verify best", desc: "Stop new trials and run final holdout/CHALLENGE verification on the best version." },
+      { action: "cancel", label: "Cancel", desc: "Stop processes, keep history, and run no further tests." },
+    ].filter(a => a.action !== "finish" || (!climb.verifying && low !== "verifying"));
+  }
+  if (low === "paused" || (low === "interrupted" && climb.reason === "paused")) {
+    return [
+      { action: "resume", label: "Resume", primary: true, desc: "Re-validate project registration and resume from the last durable checkpoint." },
+      { action: "cancel", label: "Cancel", desc: "Cancel this climb mission while keeping full history." },
+    ];
+  }
+  if (low !== "completed" || climb.verified !== true) return [];
+  return [
+    { action: "keep", label: "Keep branch for review", primary: true, desc: "Record keep decision for review (never auto-merges into main)." },
+    { action: "discard", label: "Discard proposal", desc: "Record discard decision (never deletes history automatically)." },
+  ];
+}
+function buildClimbSvg(climb, state) {
+  const obj = climb.objective || {};
+  const unit = obj.unit || "";
+  const direction = obj.direction === "min" ? "min" : "max";
+  const trials = Array.isArray(climb.trials) ? climb.trials : [];
+  const baseline = typeof climb.baseline === "number" ? climb.baseline : null;
+  const target = typeof obj.target === "number" ? obj.target : null;
+  const compact = window.innerWidth < 650;
+  const W = compact ? 350 : 680, padL = 60, padR = 26, yTop = 18, yBot = 158, yMissing = 188, yAxisLbl = 216;
+
+  const nums = [];
+  if (baseline !== null) nums.push(baseline);
+  if (target !== null) nums.push(target);
+  for (const t of trials) {
+    if (typeof t.score === "number") nums.push(t.score);
+    if (typeof t.before === "number") nums.push(t.before);
+    if (typeof t.after === "number") nums.push(t.after);
+  }
+  let vMin = nums.length ? Math.min(...nums) : 0;
+  let vMax = nums.length ? Math.max(...nums) : 100;
+  if (vMin === vMax) { vMin -= 5; vMax += 5; }
+  const span = vMax - vMin;
+  vMin -= span * 0.08;
+  vMax += span * 0.08;
+  if (unit === "%" && nums.every(x => x >= 0 && x <= 100)) {
+    vMin = Math.max(0, vMin);
+    vMax = Math.min(100, vMax);
+  }
+  const yFor = val => {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return yMissing;
+    const ratio = (Number(val) - vMin) / (vMax - vMin);
+    return Number((yBot - ratio * (yBot - yTop)).toFixed(1));
+  };
+
+  let cum = 0;
+  const cumTimes = trials.map(t => { cum += Math.max(0, Number(t.elapsed_s) || 0); return cum; });
+  const maxTime = Math.max(0.001, cum);
+  const count = Math.max(1, trials.length);
+  const xFor = idx => {
+    if (idx <= 0) return padL;
+    if (state.xAxis === "time") {
+      return Number((padL + (cumTimes[idx - 1] / maxTime) * (W - padL - padR)).toFixed(1));
+    }
+    return Number((padL + (idx / count) * (W - padL - padR)).toFixed(1));
+  };
+
+  let html = "";
+  for (let k = 0; k <= 4; k++) {
+    const tv = vMin + (k / 4) * (vMax - vMin);
+    const ty = yFor(tv);
+    html += `<text x="0" y="${ty + 4}">${esc(fmtClimbMetric(tv, ""))}</text>`;
+    html += `<path d="M${padL - 8} ${ty}H${W - padR}" stroke="var(--line)" stroke-width="1"/>`;
+  }
+  if (target !== null) {
+    const gy = yFor(target);
+    html += `<path d="M${padL - 8} ${gy}H${W - padR}" stroke="var(--climb-good)" stroke-width="1.5" stroke-dasharray="5 4"/>`;
+  }
+  html += `<path d="M${padL - 8} ${yMissing}H${W - padR}" stroke="var(--line)" stroke-dasharray="2 3" stroke-width="1"/>`;
+  html += `<text x="0" y="${yMissing + 4}">No score</text>`;
+  html += `<text x="${padL}" y="${yAxisLbl}" text-anchor="middle">Start</text>`;
+
+  if (baseline !== null) {
+    let bestSoFar = baseline;
+    let dPath = `M${padL} ${yFor(baseline)}`;
+    trials.forEach((t, idx) => {
+      if (typeof t.after === "number") bestSoFar = t.after;
+      dPath += `H${xFor(idx + 1)}V${yFor(bestSoFar)}`;
+    });
+    html += `<path d="${dPath}" fill="none" stroke="var(--ink)" stroke-width="2.1" stroke-linejoin="round"/>`;
+    html += `<circle cx="${padL}" cy="${yFor(baseline)}" r="4" fill="var(--ink)" stroke="none"/>`;
+  }
+
+  const tickGap = state.xAxis === "time" ? 51 : 26;
+  let previousTick = padL;
+  trials.forEach((t, idx) => {
+    const tNum = Number(t.trial || (idx + 1));
+    const cx = xFor(idx + 1);
+    const hasScore = typeof t.score === "number";
+    const cy = hasScore ? yFor(t.score) : yMissing;
+    const authorLow = String(t.author || "").toLowerCase();
+    const color = climbAuthorColor(authorLow);
+    const active = tNum === state.selectedTrial;
+    const dim = state.focusAuthor && authorLow !== state.focusAuthor && !active;
+    const outcome = String(t.outcome || "").toLowerCase();
+    const isKept = outcome === "kept";
+    const isFailedCheck = !hasScore || ["guard", "challenge", "infra", "interrupted"].includes(outcome);
+    const shape = authorLow === "astra"
+      ? `<circle r="5.6" fill="${color}" stroke="none"/>`
+      : authorLow === "neon"
+        ? `<path d="M0 -7L7 0 0 7 -7 0Z" fill="${color}" stroke="none"/>`
+        : `<rect x="-5.5" y="-5.5" width="11" height="11" fill="${color}" stroke="none"/>`;
+    let overlay = "";
+    if (!isKept && isFailedCheck) {
+      overlay = `<path d="M-3 -3L3 3M-3 3L3 -3" stroke="var(--white)" stroke-width="1.8"/>`;
+    } else if (!isKept) {
+      overlay = `<circle r="2.8" fill="var(--white)" stroke="none"/>`;
+    }
+    html += `<g transform="translate(${cx} ${cy})" opacity="${dim ? 0.22 : 1}">`;
+    if (active) html += `<circle r="11" fill="none" stroke="var(--ink)" stroke-width="1.6"/>`;
+    html += `${shape}${overlay}</g>`;
+    const xLbl = state.xAxis === "time" ? fmtClimbDuration(cumTimes[idx]) : String(tNum);
+    const last = idx === trials.length - 1;
+    if (cx - previousTick >= tickGap && (last || W - padR - cx >= tickGap)) {
+      html += `<text x="${cx}" y="${yAxisLbl}" text-anchor="middle" font-weight="${active ? 700 : 400}">${esc(xLbl)}</text>`;
+      previousTick = cx;
+    }
+    const hitX = (cx + xFor(idx)) / 2;
+    const hitW = (last ? W : (cx + xFor(idx + 2)) / 2) - hitX;
+    const titleTxt = `Trial #${tNum} · ${t.author || "agent"} · ${hasScore ? fmtClimbMetric(t.score, unit) : "No score"} · ${climbOutcomeLabel(outcome)}`;
+    html += `<rect class="climb-hit" data-climb-trial="${tNum}" x="${hitX}" y="0" width="${hitW}" height="224"><title>${esc(titleTxt)}</title></rect>`;
+  });
+
+  const dirLabel = direction === "min" ? "Lower is better." : "Higher is better.";
+  return `<svg class="climb-chart" viewBox="0 0 ${W} 226" role="img" aria-label="Optimization trajectory in ${esc(unit || obj.metric || "units")}. ${dirLabel} Full values are in the table below.">${html}</svg>`;
+}
+function renderClimbSection() {
+  const box = root.querySelector(".climb-panel");
+  if (!box) return;
+  const climb = currentDetail?.climb;
+  if (!climb || typeof climb !== "object") {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const obj = climb.objective || {};
+  const unit = obj.unit || "";
+  const metric = obj.metric || "metric";
+  const gainUnit = unit === "%" ? "pp" : unit;
+  const direction = obj.direction === "min" ? "min" : "max";
+  const trials = Array.isArray(climb.trials) ? climb.trials : [];
+  const agents = Array.isArray(climb.agents) ? climb.agents : [];
+  const seq = Number(climb.seq || 0);
+  if (seq >= climbUiState.lastSeq) {
+    climbUiState.lastSeq = seq;
+    if (!climbUiState.lastUpdatedAt) climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
+  }
+  if (climbUiState.pendingAction && climbUiState.pendingAction.seq !== seq) {
+    climbUiState.pendingAction = null;
+  }
+  const trialNums = trials.map((t, i) => Number(t.trial || (i + 1)));
+  if (!trialNums.includes(climbUiState.selectedTrial)) {
+    climbUiState.selectedTrial = trialNums.length ? trialNums[trialNums.length - 1] : null;
+  }
+
+  const baseline = typeof climb.baseline === "number" ? climb.baseline : null;
+  const best = typeof climb.best === "number" ? climb.best : null;
+  let gainText = "No gain yet";
+  if (baseline !== null && best !== null) {
+    const rawDelta = direction === "min" ? (baseline - best) : (best - baseline);
+    if (Math.abs(rawDelta) > 1e-9) {
+      const pct = unit !== "%" && baseline !== 0 ? ` (${Math.abs((rawDelta / baseline) * 100).toFixed(1)}%)` : "";
+      const sign = rawDelta > 0 ? "+" : "-";
+      gainText = `${sign}${fmtClimbMetric(Math.abs(rawDelta), gainUnit)}${pct} ${direction === "min" ? "faster" : "gain"}`;
+    }
+  } else {
+    gainText = "Waiting for baseline";
+  }
+
+  const wallS = Math.max(1, Number(obj.wall_s) || 1800);
+  const elapsedS = Math.max(0, Number(climb.elapsed_s) || 0);
+  const maxTrials = Number(obj.max_trials) || trials.length || 8;
+  const dirSym = direction === "min" ? "≤" : "≥";
+  const targetBadge = obj.target != null ? `Target ${dirSym} ${fmtClimbMetric(obj.target, unit)}` : (direction === "min" ? "Minimize" : "Maximize");
+  const confirmedTarget = climb.verified && climb.holdout != null && obj.target != null &&
+    (direction === "min" ? climb.holdout <= obj.target : climb.holdout >= obj.target);
+  const stateText = climb.decision === "keep" ? "Kept for review" : climb.decision === "discard" ? "Discarded" :
+    climb.verifying ? "Final verification" : String(climb.status || "unknown").toLowerCase().replaceAll("_", " ");
+  const reason = climb.reason === "target" ? (confirmedTarget ? "target confirmed" : "") :
+    String(climb.reason || "").replaceAll("_", " ");
+  const verifiedBadge = climb.verified
+    ? `<span class="pill good">Verified${climb.holdout != null ? " · Holdout " + esc(fmtClimbMetric(climb.holdout, unit)) : ""}</span>`
+    : (climb.holdout != null ? `<span class="pill ready">Holdout ${esc(fmtClimbMetric(climb.holdout, unit))}</span>` : "");
+
+  const authorSet = new Set();
+  for (const a of (obj.authors || [])) authorSet.add(String(a).toLowerCase());
+  for (const a of agents) if (a?.author) authorSet.add(String(a.author).toLowerCase());
+  for (const t of trials) if (t?.author) authorSet.add(String(t.author).toLowerCase());
+  const authorsList = Array.from(authorSet).filter(Boolean);
+
+  const selTrial = trials.find((t, i) => Number(t.trial || (i + 1)) === climbUiState.selectedTrial) || null;
+  let inspectorHtml = '<div class="climb-detail"><p class="meta">No trials recorded yet. Waiting for the first hypothesis.</p></div>';
+  if (selTrial) {
+    const tNum = Number(selTrial.trial || climbUiState.selectedTrial);
+    const tAuthor = String(selTrial.author || "agent");
+    const tName = tAuthor.charAt(0).toUpperCase() + tAuthor.slice(1);
+    const scoreTxt = typeof selTrial.score === "number" ? fmtClimbMetric(selTrial.score, unit) : "No score";
+    const gainTxt = Number(selTrial.gain) ? ` · gain ${fmtClimbMetric(selTrial.gain, gainUnit)}` : "";
+    const spreadTxt = selTrial.spread != null ? " · Spread " + esc(fmtClimbMetric(selTrial.spread, gainUnit)) : "";
+    const revTxt = selTrial.reviewer ? ` · Reviewer: ${esc(selTrial.reviewer)}` : "";
+    const filesTxt = selTrial.changed_files != null ? ` · ${intVal(selTrial.changed_files)} file${intVal(selTrial.changed_files) === 1 ? "" : "s"}` : "";
+    inspectorHtml = `<div class="climb-detail">
+      <div aria-live="polite">
+        <div class="climb-head">
+          <strong>Trial #${tNum} · ${esc(tName)}</strong>
+          <span><strong>${esc(climbOutcomeLabel(selTrial.outcome))}</strong> · ${esc(scoreTxt)}</span>
+        </div>
+        <p>${esc(selTrial.hypothesis || "No hypothesis recorded.")}</p>
+        <small class="meta">Best: ${esc(fmtClimbMetric(selTrial.before, unit))} → ${esc(fmtClimbMetric(selTrial.after, unit))}${esc(gainTxt)} · ${esc(fmtClimbDuration(selTrial.elapsed_s))}${spreadTxt}${filesTxt}${revTxt}</small>
+      </div>
+      ${trials.length > 1 ? `<input class="climb-slider" type="range" aria-label="Select trial to inspect" min="1" max="${trials.length}" value="${trials.indexOf(selTrial) + 1}">` : ""}
+    </div>`;
+  }
+
+  const totalAgentGain = agents.reduce((s, a) => s + Math.max(0, Number(a?.gain) || 0), 0);
+  const totalAgentTime = elapsedS;
+  const agentsHtml = agents.length
+    ? agents.map(a => {
+        const aName = String(a.author || "agent");
+        const cap = aName.charAt(0).toUpperCase() + aName.slice(1);
+        const gainVal = Number(a.gain) || 0;
+        const pctW = totalAgentGain > 0 ? Math.max(0, Math.min(100, (Math.max(0, gainVal) / totalAgentGain) * 100)) : 0;
+        const kept = intVal(a.kept), valid = intVal(a.valid), attempts = intVal(a.attempts), infra = intVal(a.infra);
+        const medTxt = kept > 0 ? fmtClimbMetric(a.median_gain, gainUnit) : "No data";
+        const timePct = totalAgentTime > 0 ? `${Math.round(((Number(a.elapsed_s) || 0) / totalAgentTime) * 100)}%` : "No data";
+        return `<div class="climb-stat">
+          <strong><span style="color:${climbAuthorColor(aName)}">${climbAuthorGlyph(aName)}</span> ${esc(cap)}</strong>
+          <div class="climb-track"><div style="width:${pctW.toFixed(1)}%;background:${climbAuthorColor(aName)}"></div></div>
+          <b>${esc(fmtClimbMetric(gainVal, gainUnit))}</b>
+          <small>Kept ${valid ? kept + "/" + valid : "—"} resolved (${attempts} started, ${infra} infra, ${intVal(a.interrupted)} interrupted) · Median ${esc(medTxt)} · ${esc(fmtClimbDuration(a.elapsed_s))} (${timePct} of run) · ${intVal(a.reviews)} reviews, ${intVal(a.vetoes)} vetoes</small>
+        </div>`;
+      }).join("")
+    : '<p class="meta">No agent statistics yet.</p>';
+
+  const actions = climbControlActionsFor(climb);
+  let confirmHtml = "";
+  if (climbUiState.pendingAction) {
+    const spec = actions.find(a => a.action === climbUiState.pendingAction.action);
+    if (spec) {
+      confirmHtml = `<div class="climb-confirm" role="region" aria-label="Confirm climb action">
+        <div><strong>Confirm: ${esc(spec.label)}</strong> (state #${seq})<br>${esc(spec.desc)}</div>
+        <div class="actions">
+          <button type="button" class="primary" data-climb-confirm="${esc(spec.action)}">Confirm ${esc(spec.label)}</button>
+          <button type="button" data-climb-abort="1">Cancel</button>
+        </div>
+      </div>`;
+    }
+  }
+  const controlsHtml = `<div class="climb-controls">
+    ${actions.map(a => `<button type="button" class="${a.primary ? "primary" : ""}" data-climb-action="${esc(a.action)}">${esc(a.label)}</button>`).join("")}
+    <button type="button" class="plain" data-climb-refresh="1">Refresh snapshot</button>
+  </div>${confirmHtml}`;
+
+  const tableRows = trials.map((t, i) => `<tr>
+    <td>${intVal(t.trial || (i + 1))}</td>
+    <td>${esc(t.author || "—")}</td>
+    <td>${typeof t.score === "number" ? esc(fmtClimbMetric(t.score, unit)) : "No score"}</td>
+    <td>${esc(fmtClimbMetric(t.after, unit))}</td>
+    <td>${esc(fmtClimbMetric(t.gain, gainUnit))}</td>
+    <td>${esc(climbOutcomeLabel(t.outcome))}</td>
+    <td>${esc(fmtClimbDuration(t.elapsed_s))}</td>
+    <td>${t.changed_files != null ? intVal(t.changed_files) : "—"}</td>
+    <td>${esc(t.reviewer || "—")}</td>
+    <td>${esc(t.hypothesis || "—")}</td>
+  </tr>`).join("") || '<tr><td colspan="10">No trials yet.</td></tr>';
+
+  const html = `
+    <div class="climb-head">
+      <div>
+        <h3>Hill Climbing · ${esc(metric)}</h3>
+        <div class="meta">Profile: ${esc(obj.profile || "default")} · ${esc(obj.sampling || "fixed_baseline")} · ${direction === "min" ? "Lower is better" : "Higher is better"} · State #${seq}${climbUiState.lastUpdatedAt ? " · Updated " + esc(climbUiState.lastUpdatedAt) : ""}</div>
+      </div>
+      <div class="row" style="gap:6px">
+        <span class="pill ${climbStatusTone(climb.status)}">${esc(stateText)}${reason ? " · " + esc(reason) : ""}</span>
+        ${verifiedBadge}
+      </div>
+    </div>
+    <div class="climb-summary">
+      <strong>${esc(fmtClimbMetric(baseline, unit))} → ${esc(fmtClimbMetric(best, unit))}</strong>
+      <span class="climb-gain">${esc(gainText)}</span>
+    </div>
+    <div class="meta" style="margin-top:0">
+      <span>${trials.length} / ${maxTrials} trials · ${esc(fmtClimbDuration(elapsedS))} / ${esc(fmtClimbDuration(wallS))}</span>
+      ${climb.active_author ? `<span>Active: <strong>${esc(climb.active_author)}</strong></span>` : ""}
+    </div>
+    <progress aria-label="Climb wall time used" max="${wallS}" value="${Math.min(wallS, elapsedS)}" style="margin:6px 0 10px"></progress>
+    <div class="climb-head">
+      <div class="climb-tags">
+        <span><i class="climb-legend-line"></i>Kept best</span>
+        <span><i class="climb-legend-line climb-legend-goal"></i>${esc(targetBadge)}</span>
+        <span>× Failed check / error</span>
+        <span>○ Below threshold</span>
+      </div>
+      <div class="climb-tags" aria-label="X-axis mode">
+        <button type="button" data-climb-xaxis="trial" aria-pressed="${climbUiState.xAxis === "trial"}">By trial</button>
+        <button type="button" data-climb-xaxis="time" aria-pressed="${climbUiState.xAxis === "time"}">By time</button>
+      </div>
+    </div>
+    ${buildClimbSvg(climb, climbUiState)}
+    <div class="climb-tags" aria-label="Highlight author trials">
+      <button type="button" data-climb-author="" aria-pressed="${climbUiState.focusAuthor === ""}">All authors</button>
+      ${authorsList.map(a => {
+        const cap = a.charAt(0).toUpperCase() + a.slice(1);
+        return `<button type="button" data-climb-author="${esc(a)}" aria-pressed="${climbUiState.focusAuthor === a}"><span style="color:${climbAuthorColor(a)}">${climbAuthorGlyph(a)}</span> ${esc(cap)}</button>`;
+      }).join("")}
+    </div>
+    ${inspectorHtml}
+    <h4>Agent contributions</h4>
+    <small class="meta" style="display:block">Total kept gain in this mission (order and task difficulty influence attribution; no global winner).</small>
+    ${agentsHtml}
+    ${controlsHtml}
+    <details class="climb-table-wrap" ${climbUiState.tableOpen ? "open" : ""}>
+      <summary>${icon("arrow")} Full trials table (${trials.length})</summary>
+      <table class="climb-table">
+        <thead><tr><th>#</th><th>Author</th><th>Score</th><th>Best</th><th>Gain</th><th>Outcome</th><th>Time</th><th>Files</th><th>Reviewer</th><th>Hypothesis</th></tr></thead>
+        <tbody>${tableRows}</tbody>
+      </table>
+    </details>`;
+  update(box, html);
+  const tbl = box.querySelector(".climb-table-wrap");
+  if (tbl) tbl.ontoggle = () => { if (tbl.isConnected) climbUiState.tableOpen = tbl.open; };
+}
+async function refreshClimbOnly() {
+  if (!selectedKey) return;
+  const key = selectedKey, state = climbUiState;
+  const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+  try {
+    const res = await apiGet(`/api/v1/runs/${encodeURIComponent(runKey)}/climb`, peerUrl);
+    if (res && res.climb && currentDetail && key === selectedKey && state === climbUiState && Number(res.climb.seq) >= state.lastSeq) {
+      currentDetail.climb = res.climb;
+      climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
+      renderClimbSection();
+    }
+  } catch (e) {
+    if (key !== selectedKey || state !== climbUiState) return;
+    if (e.status === 401 || e.status === 403) {
+      if (currentDetail) currentDetail.climb = null;
+      resetClimbUiState();
+      renderClimbSection();
+    }
+  }
+}
+
 function renderLiveFeed() {
   const box = root.querySelector(".live-feed");
   if (!box) return;
@@ -2662,14 +3158,22 @@ function renderLiveFeed() {
     return;
   }
   box.hidden = false;
-  const rows = liveActivity.slice(-12).reverse().map(ev => `
+  const localTime = ts => Number.isFinite(Date.parse(ts)) ? new Date(ts).toLocaleTimeString() : "";
+  const summary = ev => (ev.summary || "").replace(/\b1 updates\b/g, "1 update").replace(/\b1 tool events\b/g, "1 tool event");
+  const rows = liveActivity.slice(-12).reverse().map((ev, index) => `
     <div class="live-item credited">
-      <time>${esc((ev.ts || "").slice(11, 19))}</time>
+      <time data-live-at="${index === 0 ? esc(ev.ts || "") : ""}">${esc(localTime(ev.ts))}</time>
       <span class="badge">${esc(ev.actor)}</span>
-      <span>${esc(ev.summary || "")}</span>
+      <span>${esc(summary(ev))}</span>
     </div>`).join("");
   update(box.querySelector(".live-feed-list"), rows);
 }
+
+setInterval(() => {
+  const clock = root.querySelector(".live-feed time[data-live-at]");
+  const ts = Date.parse(clock?.dataset.liveAt || "");
+  if (Number.isFinite(ts)) clock.textContent = Math.max(0, Math.floor((Date.now() - ts) / 1000)) + "s ago";
+}, 1000);
 
 async function pollLiveStreamStep(ckey) {
   if (sseTargetKey !== ckey) return;
@@ -2682,6 +3186,13 @@ async function pollLiveStreamStep(ckey) {
     if (res.status === 401 && !peerUrl && IS_REMOTE_GATEWAY) {
       setLocalToken("");
       renderPairingGate("This device was revoked. Pair again to continue.");
+      stopLiveStream();
+      return;
+    }
+    if (res.status === 401 || res.status === 403) {
+      if (currentDetail) currentDetail.climb = null;
+      resetClimbUiState();
+      renderClimbSection();
       stopLiveStream();
       return;
     }
@@ -2704,7 +3215,26 @@ async function pollLiveStreamStep(ckey) {
           stopLiveStream();
           return;
         }
+        if (evName === "permissions_changed") {
+          resetClimbUiState();
+          if (currentDetail) currentDetail.climb = null;
+          renderClimbSection();
+          showToast("Permissions changed — view cleared. Refreshing…");
+          stopLiveStream();
+          refreshAll();
+          return;
+        }
+        if (evName === "climb" && payload.run_key === runKey && payload.climb) {
+          const nextSeq = Number(payload.climb.seq ?? -1);
+          if (currentDetail && nextSeq >= 0 && nextSeq >= climbUiState.lastSeq) {
+            currentDetail.climb = payload.climb;
+            climbUiState.lastSeq = Math.max(climbUiState.lastSeq, nextSeq);
+            climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
+            renderClimbSection();
+          }
+        }
         if (evName === "live_activity" && payload.run_key === runKey) {
+          if (currentDetail) currentDetail.is_running = Boolean(payload.is_running);
           liveActivity = payload.is_running && Array.isArray(payload.live_activity) ? payload.live_activity : [];
         }
       } catch {}
@@ -2725,10 +3255,13 @@ function connectLiveStream(ckey) {
 }
 
 function renderDetail(d) {
+  if (d.climb && currentDetail?.climb && d.run_key === currentDetail.run_key &&
+      Number(d.climb.seq) < climbUiState.lastSeq) d.climb = currentDetail.climb;
   currentDetail = d;
   liveActivity = Array.isArray(d.live_activity) ? d.live_activity : [];
   if (!root.querySelector(".hero")) {
     root.innerHTML = `<section class="panel hero"></section>
+      ${d.climb ? '<section class="panel climb-panel" hidden></section>' : ""}
       <section class="panel changes" hidden></section>
       <section class="panel live-feed" hidden><div class="live-feed-head"><span>Happening Now</span><span>Live</span></div><div class="live-feed-list"></div></section>
       <details class="tech-drawer">
@@ -2740,17 +3273,19 @@ function renderDetail(d) {
           <pre class="log-view" hidden></pre>
         </div>
       </details>`;
+    root.querySelector(".climb-panel")?.before(root.querySelector(".live-feed"));
     const drawer = root.querySelector(".tech-drawer");
     drawer.open = techDrawerOpen;
     drawer.ontoggle = () => { if (drawer.isConnected) techDrawerOpen = drawer.open; };
   }
   update(root.querySelector(".hero"), hero(d));
+  renderClimbSection();
   renderLiveFeed();
   const drawer = root.querySelector(".tech-drawer");
   const digest = morningDigest(d);
   if (drawer.digest !== digest) {
     root.querySelector(".digest")?.remove();
-    root.querySelector(".hero").insertAdjacentHTML("afterend", digest);
+    (root.querySelector(".climb-panel") || root.querySelector(".hero")).insertAdjacentHTML("afterend", digest);
     drawer.digest = digest;
   }
   const preview = result(d, !!digest);
@@ -2818,11 +3353,13 @@ async function chooseProject(key) {
   const request = ++detailRequest;
   if (key !== selectedKey) {
     selectedKey = key;
+    currentDetail = null;
     activeLogName = "";
     techDrawerOpen = false;
     diffDrawerOpen = false;
     changesCache = null;
     liveActivity = [];
+    resetClimbUiState();
     stopLiveStream();
     revokeBlobUrls();
     lightbox.close();
@@ -2838,9 +3375,10 @@ async function chooseProject(key) {
     const { peerUrl, runKey } = splitCompositeKey(key);
     const detail = run.status === "CORRUPT" ? run : await apiGet("/api/v1/runs/" + encodeURIComponent(runKey), peerUrl);
     if (request === detailRequest) {
+      if (detail.climb) climbUiState.lastUpdatedAt = new Date().toTimeString().slice(0, 8);
       renderDetail(detail);
       loadChanges(detail, request);
-      if (detail.is_running) connectLiveStream(key);
+      if (detail.is_running || detail.climb) connectLiveStream(key);
       else stopLiveStream();
     }
   } catch (e) {
@@ -2912,7 +3450,24 @@ byId("runs-list").onclick = event => {
   chooseProject(card.dataset.key);
   renderRuns(runs);
 };
+root.addEventListener("input", event => {
+  const slider = event.target.closest(".climb-slider");
+  if (!slider || !currentDetail?.climb) return;
+  const trials = Array.isArray(currentDetail.climb.trials) ? currentDetail.climb.trials : [];
+  const idx = Math.max(0, Math.min(trials.length - 1, Number(slider.value) - 1));
+  const hit = trials[idx];
+  if (hit) {
+    climbUiState.selectedTrial = Number(hit.trial || (idx + 1));
+    renderClimbSection();
+  }
+});
 root.onclick = async event => {
+  const hit = event.target.closest("[data-climb-trial]");
+  if (hit && currentDetail?.climb) {
+    climbUiState.selectedTrial = Number(hit.dataset.climbTrial);
+    renderClimbSection();
+    return;
+  }
   const link = event.target.closest("a[data-evidence-link]");
   if (link && useAuthBlobForCurrent()) {
     event.preventDefault();
@@ -2925,6 +3480,61 @@ root.onclick = async event => {
   }
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.dataset.climbXaxis) {
+    climbUiState.xAxis = button.dataset.climbXaxis === "time" ? "time" : "trial";
+    renderClimbSection();
+    return;
+  }
+  if (Object.hasOwn(button.dataset, "climbAuthor")) {
+    const auth = button.dataset.climbAuthor || "";
+    climbUiState.focusAuthor = auth;
+    if (auth && currentDetail?.climb?.trials) {
+      const first = currentDetail.climb.trials.find(t => String(t.author || "").toLowerCase() === auth);
+      if (first) climbUiState.selectedTrial = Number(first.trial || climbUiState.selectedTrial);
+    }
+    renderClimbSection();
+    return;
+  }
+  if (button.dataset.climbRefresh) {
+    await refreshClimbOnly();
+    showToast("Climb snapshot refreshed.");
+    return;
+  }
+  if (button.dataset.climbAction && currentDetail?.climb) {
+    climbUiState.pendingAction = { action: button.dataset.climbAction, seq: Number(currentDetail.climb.seq || 0) };
+    renderClimbSection();
+    return;
+  }
+  if (button.dataset.climbAbort) {
+    climbUiState.pendingAction = null;
+    renderClimbSection();
+    return;
+  }
+  if (button.dataset.climbConfirm && currentDetail?.climb) {
+    const act = button.dataset.climbConfirm;
+    const seq = Number(currentDetail.climb.seq || 0);
+    button.disabled = true;
+    try {
+      const { peerUrl, runKey } = splitCompositeKey(selectedKey);
+      await apiPost(`/api/v1/runs/${encodeURIComponent(runKey)}/actions/climb`, { action: act, seq }, peerUrl);
+      climbUiState.pendingAction = null;
+      showToast(`Climb action "${act}" applied.`);
+      await refreshClimbOnly();
+      await refreshAll();
+    } catch (e) {
+      climbUiState.pendingAction = null;
+      if (e.status === 409 && e.message === "stale_climb") {
+        showToast("Climb state changed — refreshed latest snapshot. Confirm again if still needed.");
+      } else {
+        showToast(e.message || `Could not apply climb action "${act}".`);
+      }
+      await refreshClimbOnly();
+      await refreshAll();
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   if (button.id === "btn-brainstorm") return copyBrainstorm(currentDetail);
   if (button.dataset.preview) {
     const imgEl = lightbox.querySelector("img");
@@ -3819,6 +4429,155 @@ setInterval(() => { if (!refreshing) refreshAll(); }, 2500);
 """
 
 
+class ClimbValidationError(Exception):
+    """Raised when a hill-climbing plan or run fails live identity/registration validation."""
+
+    def __init__(self, code: str, status: int = 409) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def _load_climb_engine() -> Any | None:
+    """Lazy-import `nestra_climb` so ordinary runs work cleanly when the climb engine is absent."""
+    try:
+        return importlib.import_module("nestra_climb")
+    except ImportError:
+        return None
+
+
+def _check_climb_launch_owner(approval: dict[str, Any]) -> None:
+    if not approval.get("climb_owner"):
+        return
+    hc = _load_climb_engine()
+    if hc is None:
+        raise ClimbValidationError("hill_climb_unavailable", 503)
+    try:
+        hc.check_approval_owner(approval)
+    except ValueError as exc:
+        raise ClimbValidationError("owner_changed") from exc
+
+
+def _get_climb_snapshot(st_dir: Path) -> dict[str, Any] | None:
+    hc = _load_climb_engine()
+    if hc is None:
+        return None
+    snap = hc.snapshot(st_dir)
+    return snap if isinstance(snap, dict) else None
+
+
+def _climb_snapshot_timestamp(st_dir: Path, snap: dict[str, Any] | None) -> str | None:
+    if isinstance(snap, dict) and isinstance(snap.get("updated_at"), str) and snap["updated_at"].strip():
+        return str(snap["updated_at"]).strip()
+    try:
+        jpath = st_dir / "journal.jsonl"
+        if jpath.is_file():
+            mtime = jpath.stat().st_mtime
+            return datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    except OSError:
+        pass
+    return na.utc_now() if isinstance(snap, dict) else None
+
+
+def _is_climb_plan(plan: Any) -> bool:
+    return isinstance(plan, dict) and (plan.get("plan_kind") == "hill_climb" or isinstance(plan.get("climb"), dict))
+
+
+def _climb_owner(server, principal):
+    if not principal or (not principal.is_loopback_owner and
+                         not {"read", "chat", "code_read", "decide"} <= set(principal.scopes)):
+        raise PermissionError("insufficient_scope")
+    return {
+        "auth_dir": str(server.device_store.auth_dir.resolve()),
+        "device_id": None if principal.is_loopback_owner else principal.device_id,
+        "permissions_revision": principal.permissions_revision,
+        "credential_generation": principal.credential_generation,
+    }
+
+
+def _validate_climb_identity(
+    server: MissionControlServer,
+    plan: Any,
+    *,
+    expected_repo_path: Path | None = None,
+    expected_base_sha: str | None = None,
+    expected_project_id: str | None = None,
+    expected_project_uid: str | None = None,
+    require_head_match: bool = False,
+) -> dict[str, Any] | None:
+    """Validate that a climb plan's identity still matches the live project registration, node, and base_sha."""
+    if not _is_climb_plan(plan):
+        return None
+    if not isinstance(plan, dict) or plan.get("plan_kind") != "hill_climb" or not isinstance(plan.get("climb"), dict):
+        raise ClimbValidationError("invalid_climb_plan", 400)
+    if str(plan.get("schema_version") or "").strip() != "0.7":
+        raise ClimbValidationError("invalid_climb_schema_version", 400)
+    climb = plan["climb"]
+    c_pid = str(climb.get("project_id") or "").strip()
+    c_puid = str(climb.get("project_uid") or "").strip()
+    c_nid = str(climb.get("node_id") or "").strip()
+    c_base = str(climb.get("base_sha") or "").strip()
+    if not (c_pid and c_puid and c_nid and c_base):
+        raise ClimbValidationError("climb_identity_incomplete", 400)
+    if c_nid != server.node_id:
+        raise ClimbValidationError("climb_node_mismatch", 409)
+    if expected_project_id and expected_project_id != c_pid:
+        raise ClimbValidationError("climb_project_mismatch", 409)
+    if expected_project_uid and expected_project_uid != c_puid:
+        raise ClimbValidationError("climb_project_uid_mismatch", 409)
+    proj = server.project_registry.get(c_pid)
+    if proj is None:
+        raise ClimbValidationError("climb_project_unregistered", 409)
+    if str(proj.get("project_uid") or "") != c_puid:
+        raise ClimbValidationError("climb_project_uid_mismatch", 409)
+    try:
+        proj_repo = Path(str(proj["repo_path"])).expanduser().resolve()
+    except OSError as exc:
+        raise ClimbValidationError("climb_repo_unavailable", 409) from exc
+    if expected_repo_path is not None:
+        try:
+            exp_repo = expected_repo_path.expanduser().resolve()
+        except OSError as exc:
+            raise ClimbValidationError("climb_repo_unavailable", 409) from exc
+        if proj_repo != exp_repo:
+            raise ClimbValidationError("climb_repo_mismatch", 409)
+    if expected_base_sha and c_base != expected_base_sha:
+        raise ClimbValidationError("climb_base_sha_mismatch", 409)
+    if require_head_match:
+        try:
+            head_sha = _read_git(proj_repo, "rev-parse", "HEAD").decode("ascii").strip()
+        except (OSError, ValueError) as exc:
+            raise ClimbValidationError("climb_base_sha_mismatch", 409) from exc
+        if head_sha != c_base:
+            raise ClimbValidationError("climb_base_sha_mismatch", 409)
+    return proj
+
+
+def _load_climb_snapshot_for_chat(
+    server: MissionControlServer,
+    run_key: str,
+    project: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read-only, project-scoped climb snapshot loader for chat status/control turns."""
+    try:
+        st_dir = resolve_run_dir(server.runs_root, run_key)
+        app_rec = na._read_json_nofollow(st_dir / "approval.json")
+        if project and isinstance(app_rec, dict):
+            app_repo = str(app_rec.get("repo_root") or app_rec.get("repo_path") or "").strip()
+            if app_repo and Path(app_repo).expanduser().resolve() != Path(str(project["repo_path"])).expanduser().resolve():
+                return None, None
+            plan_snap = app_rec.get("plan_snapshot")
+            if isinstance(plan_snap, dict) and isinstance(plan_snap.get("climb"), dict):
+                c_pid = str(plan_snap["climb"].get("project_id") or "").strip()
+                c_puid = str(plan_snap["climb"].get("project_uid") or "").strip()
+                if (c_pid and c_pid != project.get("project_id")) or (c_puid and c_puid != project.get("project_uid")):
+                    return None, None
+        snap = _get_climb_snapshot(st_dir)
+        return snap, _climb_snapshot_timestamp(st_dir, snap)
+    except (FileNotFoundError, ValueError, OSError):
+        return None, None
+
+
 def _redact_remote_host_paths(obj: Any) -> Any:
     """Recursively strip absolute host filesystem paths from remote `/api/v1/runs/<k>` payloads."""
     _HOST_PATH_KEYS = frozenset({
@@ -4173,7 +4932,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
-                "agent_tools", "pending_actions", "mobile_negotiate",
+                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
@@ -4236,6 +4995,28 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 return send_raw(raw)
 
             last_pulse: tuple[bool, list[dict[str, Any]]] | None = None
+            last_climb_sig: tuple[Any, ...] | None = None
+
+            def send_climb(force: bool = False) -> bool:
+                nonlocal last_climb_sig
+                snap = _get_climb_snapshot(st_dir)
+                if snap is None:
+                    return True
+                if ctx.principal and not ctx.principal.is_loopback_owner:
+                    snap = _redact_remote_host_paths(snap)
+                sig = (
+                    snap.get("seq"),
+                    snap.get("status"),
+                    snap.get("reason"),
+                    len(snap.get("trials") or []),
+                    snap.get("best"),
+                    snap.get("active_author"),
+                    snap.get("verified"),
+                )
+                if not force and last_climb_sig == sig:
+                    return True
+                last_climb_sig = sig
+                return send_frame(ng.format_sse_frame("climb", {"run_key": run_key, "climb": snap}))
 
             def send_activity(event: dict[str, Any]) -> bool:
                 # Even pre-v0.15 replay labels are unnecessary during a live run.
@@ -4298,11 +5079,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 ):
                     if not send_snapshot(state, "cursor_reset"):
                         return
+                    if not send_climb(force=True):
+                        return
                     cur_vec = state["totals"]
                 else:
                     cur_vec = parsed_cur[2]
                     running = _is_run_lock_held(st_dir)
                     if not send_pulse(running, read_live_worker_activity(st_dir) if running else []):
+                        return
+                    if not send_climb(force=True):
                         return
                     for ev in ng.slice_run_stream_events(state, since=cur_vec):
                         if not send_activity(ev):
@@ -4312,6 +5097,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             cur_vec = p_ev[2]
             else:
                 if not send_snapshot(state, "initial"):
+                    return
+                if not send_climb(force=True):
                     return
                 recent = ng.slice_run_stream_events(state, since=(0, 0, 0))[-30:]
                 for ev in recent:
@@ -4338,6 +5125,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if cursor_has_gap(cur_vec, state):
                     if not send_snapshot(state, "gap_reset"):
                         return
+                    if not send_climb(force=True):
+                        return
                     cur_vec = state["totals"]
                 else:
                     # The runner can release its lock after the last journal entry.
@@ -4345,6 +5134,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         running = _is_run_lock_held(st_dir)
                         if not send_pulse(running, read_live_worker_activity(st_dir) if running else []):
                             return
+                    if not send_climb(force=False):
+                        return
                     for ev in ng.slice_run_stream_events(state, since=cur_vec):
                         if not send_activity(ev):
                             return
@@ -4691,6 +5482,20 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         detail = _redact_remote_host_paths(detail)
                     self._send_json(200, detail, ctx=ctx)
                     return
+                if len(run_parts) == 3 and run_parts[2] == "climb":
+                    st_d = resolve_run_dir(self.server.runs_root, run_parts[1])
+                    snap = _get_climb_snapshot(st_d)
+                    if snap is None:
+                        self._send_json(404, {"error": "climb_not_found"}, ctx=ctx)
+                        return
+                    if ctx.principal and not ctx.principal.is_loopback_owner:
+                        snap = _redact_remote_host_paths(snap)
+                    self._send_json(
+                        200,
+                        {"node_id": self.server.node_id, "run_key": run_parts[1], "climb": snap},
+                        ctx=ctx,
+                    )
+                    return
                 if len(run_parts) == 3 and run_parts[2] == "changes":
                     self._send_json(200, get_run_changes(self.server.runs_root, run_parts[1]), ctx=ctx)
                     return
@@ -4937,7 +5742,6 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
         last_write = time.monotonic()
-        deadline = time.monotonic() + 300.0
         terminal_events = {"completed", "failed", "cancelled"}
 
         def _check_turn_access() -> bool:
@@ -4973,7 +5777,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             return False
 
         try:
-            while time.monotonic() < deadline:
+            while True:  # A live turn ends on a terminal event, disconnection or lost access.
                 if not _check_turn_access():
                     return
                 if _emit_events(store.read_turn_events(thread_id, turn_id, after_seq=cursor)):
@@ -5082,6 +5886,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     repo_path=repo_path,
                     allow_code_read=allow_code_read,
                     snapshot=lambda th: _chat_snapshot(self.server, self._thread_project(body.get("project_id"), th)),
+                    climb_snapshot=lambda rk: _load_climb_snapshot_for_chat(self.server, rk, project),
                     author=principal.label if principal else "owner",
                 )
                 self._send_json(202, {"node_id": node_id, **result}, ctx=ctx)
@@ -5522,6 +6327,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("draft_plan_sha256_mismatch")
                     if req_base != draft.get("base_commit"):
                         raise ValueError("draft_base_commit_mismatch")
+                    _validate_climb_identity(
+                        self.server,
+                        draft["plan"],
+                        expected_repo_path=Path(str(draft["repo_path"])),
+                        expected_base_sha=draft["base_commit"],
+                        expected_project_id=draft.get("project_id"),
+                        expected_project_uid=draft.get("project_uid"),
+                        require_head_match=True,
+                    )
                     if not is_loopback:
                         gate = nc.evaluate_plan_execution_gate(draft["plan"])
                         if gate["execution_gate"] != "ready":
@@ -5547,6 +6361,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             expected_plan_sha256=draft["plan_sha256"],
                             expected_base_sha=draft["base_commit"],
                             reviewed_on_mac=is_loopback,
+                            climb_owner=_climb_owner(self.server, ctx.principal) if "climb" in draft["plan"] else None,
                         )
                     finally:
                         if tmp_fd >= 0:
@@ -5643,12 +6458,32 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 expected_sha = body.get("plan_sha256")
                 if ctx.principal and not ctx.principal.is_loopback_owner and not expected_sha:
                     raise ValueError("plan_sha256 is required for remote approval")
+                _, resolved_plan_file = _plan_paths(repo_str, plan_str)
+                raw_plan_obj = nr.normalize_and_validate_plan(na._read_json_nofollow(resolved_plan_file))
+                plan_hash = nr._canonical_hash(raw_plan_obj)
+                if expected_sha and expected_sha != plan_hash:
+                    raise ValueError("The plan changed since inspection. Go back and inspect it again.")
+                is_loopback = bool(ctx.principal and ctx.principal.is_loopback_owner)
+                climb_owner = None
+                if _is_climb_plan(raw_plan_obj):
+                    climb_owner = _climb_owner(self.server, ctx.principal)
+                    if not is_loopback and nc.evaluate_plan_execution_gate(raw_plan_obj)["execution_gate"] != "ready":
+                        raise PermissionError("manual_review_required_on_mac")
+                    _validate_climb_identity(
+                        self.server,
+                        raw_plan_obj,
+                        expected_repo_path=Path(repo_str),
+                        expected_project_id=str(body.get("project_id") or "").strip() or None,
+                        require_head_match=True,
+                    )
                 res = approve_via_cockpit(
                     runs_root=self.server.runs_root,
                     repo_path=repo_str,
                     plan_path=plan_str,
                     run_id=run_id,
-                    expected_plan_sha256=expected_sha,
+                    expected_plan_sha256=plan_hash,
+                    reviewed_on_mac=is_loopback,
+                    climb_owner=climb_owner,
                 )
                 if ctx.principal and not ctx.principal.is_loopback_owner:
                     res.pop("state_dir", None)
@@ -5663,11 +6498,112 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             elif len(parts) == 4 and parts[:2] == ["api", "runs"]:
                 run_key, action = parts[2], parts[3]
 
+            if run_key and action == "climb":
+                ok_access, acc_reason = self.server.device_store.check_principal_access(
+                    ctx.principal, required_scopes=("decide",)
+                )
+                if not ok_access:
+                    self._send_json(
+                        401 if acc_reason == "device_revoked" else 403,
+                        {"error": acc_reason},
+                        ctx=ctx,
+                    )
+                    return
+                climb_action = body.get("action")
+                if not isinstance(climb_action, str) or climb_action not in ncc.VALID_CLIMB_CONTROL_ACTIONS:
+                    raise ValueError("invalid_climb_action")
+                seq_val = body.get("seq")
+                if isinstance(seq_val, bool) or not isinstance(seq_val, int) or seq_val < 0:
+                    raise ValueError("invalid_climb_seq")
+                st_dir_climb = resolve_run_dir(self.server.runs_root, run_key)
+                _, app_obj = nr._load_and_verify_approval(st_dir_climb)
+                plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
+                if not _is_climb_plan(plan_obj):
+                    self._send_json(404, {"error": "not_a_climb_run"}, ctx=ctx)
+                    return
+                app_repo = str(app_obj.get("repo_root") or app_obj.get("repo_path") or "").strip()
+                _validate_climb_identity(
+                    self.server,
+                    plan_obj,
+                    expected_repo_path=Path(app_repo) if app_repo else None,
+                    expected_base_sha=str(app_obj.get("base_sha") or "").strip() or None,
+                    require_head_match=False,
+                )
+                if climb_action == "resume" and ctx.principal and not ctx.principal.is_loopback_owner:
+                    gate = nc.evaluate_plan_execution_gate(plan_obj)
+                    if gate["execution_gate"] != "ready":
+                        mac_rev = na._read_json_nofollow(st_dir_climb / "mac_reviewed.json")
+                        app_sha = app_obj.get("plan_sha256") if isinstance(app_obj, dict) else None
+                        reviewed_ok = (
+                            isinstance(mac_rev, dict)
+                            and mac_rev.get("reviewed_on_mac") is True
+                            and app_sha
+                            and mac_rev.get("plan_sha256") == app_sha
+                        )
+                        if not reviewed_ok:
+                            self._send_json(
+                                403,
+                                {"error": "manual_review_required_on_mac", "reason": gate["reason"]},
+                                ctx=ctx,
+                            )
+                            return
+                hc = _load_climb_engine()
+                if hc is None:
+                    self._send_json(503, {"error": "hill_climb_unavailable"}, ctx=ctx)
+                    return
+                try:
+                    hc.control(st_dir_climb, climb_action, seq_val)
+                except ValueError as exc:
+                    if str(exc) in ("stale_climb", "owner_changed"):
+                        self._send_json(409, {"error": str(exc)}, ctx=ctx)
+                        return
+                    raise
+                resp_payload: dict[str, Any] = {
+                    "ok": True,
+                    "action": climb_action,
+                    "run_key": run_key,
+                    "node_id": self.server.node_id,
+                }
+                if climb_action == "resume":
+                    _lcode, launch_res = launch_detached_run(
+                        self.server.runs_root,
+                        run_key,
+                        force_resume=True,
+                        worker_argv=self.server.worker_argv,
+                        auth_dir=self.server.device_store.auth_dir,
+                        challenge_argv=self.server.challenge_argv,
+                    )
+                    if _lcode == 409 and launch_res.get("error") == "already_running":
+                        _schedule_handoff_resume_watcher(
+                            self.server.runs_root,
+                            run_key,
+                            st_dir_climb,
+                            worker_argv=self.server.worker_argv,
+                            auth_dir=self.server.device_store.auth_dir,
+                            challenge_argv=self.server.challenge_argv,
+                        )
+                        launch_res = dict(launch_res, handoff_scheduled=True)
+                    resp_payload["launch"] = launch_res
+                self._send_json(200, resp_payload, ctx=ctx)
+                return
+
             if run_key and action in ("start", "run", "resume"):
+                st_dir_check = resolve_run_dir(self.server.runs_root, run_key)
+                app_obj = na._read_json_nofollow(st_dir_check / "approval.json")
+                plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
+                if _is_climb_plan(plan_obj):
+                    _, app_obj = nr._load_and_verify_approval(st_dir_check)
+                    plan_obj = app_obj.get("plan_snapshot")
+                    app_repo = str(app_obj.get("repo_root") or app_obj.get("repo_path") or "").strip() if isinstance(app_obj, dict) else ""
+                    _validate_climb_identity(
+                        self.server,
+                        plan_obj,
+                        expected_repo_path=Path(app_repo) if app_repo else None,
+                        expected_base_sha=str(app_obj.get("base_sha") or "").strip() or None if isinstance(app_obj, dict) else None,
+                        require_head_match=False,
+                    )
+                    _check_climb_launch_owner(app_obj)
                 if ctx.principal and not ctx.principal.is_loopback_owner:
-                    st_dir_check = resolve_run_dir(self.server.runs_root, run_key)
-                    app_obj = na._read_json_nofollow(st_dir_check / "approval.json")
-                    plan_obj = app_obj.get("plan_snapshot") if isinstance(app_obj, dict) else None
                     if isinstance(plan_obj, dict):
                         gate = nc.evaluate_plan_execution_gate(plan_obj)
                         if gate["execution_gate"] != "ready":
@@ -5702,6 +6638,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "not_found"}, ctx=ctx)
+        except ClimbValidationError as exc:
+            self._send_json(exc.status, {"error": exc.code})
         except PermissionError as exc:
             self._send_json(403, {"error": str(exc)})
         except FileNotFoundError as exc:
@@ -5812,6 +6750,9 @@ def _render_watch_frame(runs: list[dict[str, Any]], selected_idx: int, detail: d
         lines.append(f" BRANCH : {detail['branch']}  HEAD={(detail.get('worktree_head') or '-')[:12]}  DIRTY={detail['worktree_dirty']}")
         if detail.get("reason"):
             lines.append(f" REASON : {detail['reason'][:88]}")
+        if detail.get("climb"):
+            import nestra_climb as hc
+            lines.extend(hc.terminal_lines(detail["climb"]))
         lines.append(" LAST EVENTS:")
         for e in (detail.get("journal") or [])[-6:]:
             lines.append(f"   #{e.get('seq')} {(e.get('ts') or '')[11:19]} {str(e.get('event')):<16s} {str(e.get('milestone') or '-'):<4s} {str(e.get('note') or '')[:55]}")
@@ -6017,7 +6958,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     # Delegate core Autopilot commands seamlessly
-    for name in ("validate", "approve", "run", "resume", "status"):
+    for name in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
         p_del = sub.add_parser(name, add_help=False, help=f"Forward `{name}` directly to nestra_run.py.")
         p_del.add_argument("rest", nargs=argparse.REMAINDER)
 
@@ -6033,7 +6974,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     # Forward Autopilot and v0.18 Product Baseline subcommands verbatim
-    if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status"):
+    if raw_argv and raw_argv[0] in ("validate", "approve", "run", "resume", "status", "climb-plan", "climb-control"):
         return nr.main(raw_argv)
     if raw_argv and raw_argv[0] == "product":
         import nestra_baseline as nbase
