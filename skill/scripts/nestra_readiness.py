@@ -70,7 +70,7 @@ def _unique_pairs(pairs):
     return dict(pairs)
 
 
-def predict(repo, draft):
+def predict(repo, draft, *, recheck=None):
     """Two explicit read-only calls. Publish the pair atomically only after full coverage."""
     arch.require_builtin_models()
     repo = arch.project_root(repo)
@@ -86,6 +86,8 @@ def predict(repo, draft):
         models[call["actor"]] = _validate_predictions(rows, graph["order"])
     arch.require(models.keys() == arch.MODELS.keys(), "both assessments required")
     arch.require(nr._git_head(repo, read_only=True) == draft["base_sha"], "base changed")
+    if recheck:
+        recheck()
     auth._atomic_write_json_0600(path, dict(draft_sha256=arch.digest(draft), providers=arch.MODELS,
                                            models=models, usage=arch.planning_usage({"negotiations": []}, calls)))
 

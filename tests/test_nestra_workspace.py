@@ -41,6 +41,8 @@ class WorkspaceTests(unittest.TestCase):
 
     def reply(self, actor, mode, prompt):
         self.calls.append(actor)
+        if "Independently assess" in prompt:
+            return json.dumps({"library":["browser"],"cli":["browser"]}), 5
         if mode == "CHALLENGE":
             return "CHALLENGE_VERDICT: APPROVE", 10
         if "SIGN_OFF:" in prompt:
@@ -59,7 +61,7 @@ class WorkspaceTests(unittest.TestCase):
     def stage(self, stage):
         for _ in range(120):
             result = self.api()["jobs"][0]
-            if result["stage"] not in ("planning", "reviewing", "approving"):
+            if result["stage"] not in ("planning", "reviewing", "approving", "assessing"):
                 break
             time.sleep(.025)
         self.assertEqual(result["stage"], stage, result.get("error"))
@@ -182,3 +184,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(linked["linked"])
         self.assertEqual(linked["status"], "COMPLETED")
         self.assertTrue(Project.execute(self, resume=True)[1]["noop"])
+
+    def test_explicit_predictions_preserve_approval_and_budget(self):
+        self.api(self.plan)
+        draft = self.stage("draft")
+        self.assertFalse(draft["assessed"])
+        request = self.action(draft, "assess")
+        self.api(request)
+        updated = self.stage("draft")
+        self.assertTrue(updated["assessed"], updated["error"])
+        self.assertEqual(updated["sha256"], draft["sha256"])
+        report = json.loads(updated["details"])["readiness"]
+        self.assertEqual(len(report["tasks"]), 2)
+        self.assertEqual(len([b for b in report["blockers"] if b["key"] == "browser"]), 1)
+        self.api(request)
+        self.assertEqual(len(self.calls), 7)

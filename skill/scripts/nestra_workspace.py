@@ -15,10 +15,11 @@ import nestra_agent_tools as tools
 import nestra_architect as arch
 import nestra_auth as auth
 import nestra_run as runner
+import nestra_readiness as readiness
 import nestra_secrets as secrets_guard
 
 SCOPES = ("read", "chat", "code_read", "decide")
-BUSY = ("planning", "reviewing", "approving")
+BUSY = ("planning", "reviewing", "approving", "assessing")
 LIMITS = {"wall_s": 86400, "sessions": 100, "session_s": 3600, "retries": 10}
 
 
@@ -43,12 +44,23 @@ def _mac_only(data):
             or any(not tools.validate_verification_argv(p["argv"])[0] for p in graph["experiments"]))
 
 
-def _public(job):
+def _draft(job):
+    return job["data"].get("architect", {}).get("draft", job["data"])
+
+
+def _public(job, repo, node):
     card = dict(id=job["id"], stage=job["stage"], goal=job["goal"], summary="",
                 details="", sha256="", run_key=job.get("run_key", ""), mac_only=False,
                 error=job.get("error", ""))
     if job.get("data"):
         info = arch.inspect(job["data"])
+        if job["stage"] in ("draft", "reviewed", "assessing", "reviewing", "approving"):
+            try:
+                info["readiness"] = readiness.assess(_draft(job), repo=repo, node_id=node)
+                card["readiness"] = readiness.summary(info["readiness"])
+                card["assessed"] = bool(info["readiness"]["model_usage"])
+            except (OSError, RuntimeError, ValueError):
+                card["readiness"] = "Readiness unavailable. Check prerequisites on the Mac."
         card.update(sha256=info["sha256"], mac_only=_mac_only(job["data"]),
                     summary=arch.outline(info["graph"], info["blueprint"]),
                     details=json.dumps(info, ensure_ascii=False, indent=2))
@@ -162,7 +174,7 @@ class Workspace:
         runs = self._runs()
         self._check()
         return dict(node_id=self.node, thread_id=self.tid, project_id=self.pid, project_uid=self.uid,
-                    runs=runs, jobs=[_public(j) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
+                    runs=runs, jobs=[_public(j, self.repo, self.node) for j in sorted(jobs, key=lambda x: x["created"], reverse=True)])
 
     def submit(self, body):
         action, req = body.get("action"), body.get("request_id")
@@ -187,7 +199,7 @@ class Workspace:
                     return
                 if old["stage"] in BUSY:
                     raise Conflict("operation_in_progress")
-            if action in ("plan", "review") and os.getenv("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
+            if action in ("plan", "review", "assess") and os.getenv("NESTRA_CHAT_LLM_DISABLED", "").strip() == "1":
                 raise Conflict("model_disabled")
             if action == "plan":
                 if set(body) != {"action", "request_id", "goal", "scope", *LIMITS}:
@@ -213,6 +225,7 @@ class Workspace:
                 path = self.root / ("job_" + job_id + ".json")
                 job = self._read(path)
                 if (job["stage"], action) not in {("draft", "review"), ("reviewed", "approve"),
+                                                    ("draft", "assess"), ("reviewed", "assess"),
                                                     ("draft", "decline"), ("reviewed", "decline")}:
                     raise Conflict("stale_decision")
                 if arch.digest(job["data"]) != body.get("expected_sha256"):
@@ -224,9 +237,14 @@ class Workspace:
                     self._publish(job)
                     return
                 self._check(job["base"])
-                if not self.principal.is_loopback_owner and _mac_only(job["data"]):
+                if action == "assess":
+                    if len(job["requests"]) >= 12:
+                        raise Conflict("assessment_limit")
+                    job.update(return_stage=job["stage"], stage="assessing", error="")
+                elif not self.principal.is_loopback_owner and _mac_only(job["data"]):
                     raise PermissionError("manual_review_required_on_mac")
-                job["stage"] = "reviewing" if action == "review" else "approving"
+                else:
+                    job["stage"] = "reviewing" if action == "review" else "approving"
             job["requests"][req] = signature
             active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
@@ -251,6 +269,9 @@ class Workspace:
                     if draft["base_sha"] != job["base"]:
                         raise Conflict("base_changed")
                     job.update(stage="draft", data=draft)
+                elif job["stage"] == "assessing":
+                    readiness.predict(self.repo, _draft(job), recheck=guard)
+                    job.update(stage=job.pop("return_stage"))
                 elif job["stage"] == "reviewing":
                     plan = arch.review(self.repo, job["data"], arch.digest(job["data"]), recheck=guard)
                     guard()
@@ -272,7 +293,7 @@ class Workspace:
                     reason = "permissions_changed"
                 elif isinstance(err, ValueError):
                     reason = "validation_failed"
-                job.update(stage="failed", error=reason)
+                job.update(stage=job.pop("return_stage", "failed"), error=reason)
             if len(json.dumps(job, indent=2, ensure_ascii=False).encode()) > 990_000:
                 job.pop("data", None)
                 job.update(stage="failed", error="plan_too_large")

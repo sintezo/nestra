@@ -29,9 +29,12 @@ public struct WorkspaceRun: Codable, Hashable, Sendable, Identifiable {
 public struct WorkspaceJob: Codable, Hashable, Sendable, Identifiable {
     public let id, stage, goal, summary, details, sha256, runKey, error: String
     public let macOnly: Bool
-    public var isBusy: Bool { ["planning", "reviewing", "approving"].contains(stage) }
+    public var readiness: String? = nil
+    public var assessed: Bool? = nil
+    public var isBusy: Bool { ["planning", "reviewing", "approving", "assessing"].contains(stage) }
 
     enum CodingKeys: String, CodingKey {
+        case readiness, assessed
         case id, stage, goal, summary, details, sha256, error, runKey = "run_key", macOnly = "mac_only"
     }
 }
