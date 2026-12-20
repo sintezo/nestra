@@ -161,7 +161,8 @@ struct CommandView: View {
                 .font(.subheadline).foregroundStyle(NestraTheme.amber)
         }
         rows("Active", other.filter { $0.run.hasLiveActivity || $0.run.status == "READY" })
-        rows("Morning Digests", other.filter { !$0.run.hasLiveActivity && $0.run.status != "READY" })
+        rows("T3 · Read only", other.filter { $0.run.status == "OBSERVING" })
+        rows("Morning Digests", other.filter { !$0.run.hasLiveActivity && !["READY","OBSERVING"].contains($0.run.status) })
         rows("Recent Wins", runs.filter { $0.run.status == "COMPLETED" }
             .sorted { ($0.run.approvedAt ?? "") > ($1.run.approvedAt ?? "") })
         if runs.isEmpty && !filtering {

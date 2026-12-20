@@ -99,7 +99,7 @@ private struct MissionDetail: View {
             VStack(alignment: .leading, spacing: 20) {
                 hero
                 if let pipeline = pipelineSnapshot {
-                    PipelineMissionCard(
+                    let card = PipelineMissionCard(
                         pipeline: pipeline,
                         updatedAt: pipelineUpdatedAt,
                         online: online,
@@ -110,6 +110,12 @@ private struct MissionDetail: View {
                         onOpenActivity: { studio = .activity },
                         onOpenDiff: { studio = .diff }
                     )
+                    if pipeline.activity == nil && ["build", "optimize", "verified"].contains(pipeline.phase) {
+                        DisclosureGroup(climbPolish ? "Wynik i koszt misji" : "Outcome and usage") { card }
+                            .font(.subheadline.weight(.medium))
+                    } else {
+                        card
+                    }
                 }
                 if item.run.status != "OBSERVING" {
                     Picker("Mission studio", selection: $studio) {

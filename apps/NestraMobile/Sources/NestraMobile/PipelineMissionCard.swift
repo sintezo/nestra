@@ -29,6 +29,9 @@ struct PipelineMissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow
+            Text(HillClimbPresentation.formatDataAge(since: updatedAt, polish: polish))
+                .font(.caption2)
+                .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
             if pipeline.phase != "observe" { stageRail }
             verdictBanner
             goalAndNextAction
@@ -83,12 +86,7 @@ struct PipelineMissionCard: View {
             .padding(.vertical, 5)
             .background(tint.opacity(0.12), in: Capsule())
 
-            Spacer(minLength: 4)
-
-            Text(HillClimbPresentation.formatDataAge(since: updatedAt, polish: polish))
-                .font(.caption2)
-                .foregroundStyle(online ? NestraTheme.muted : NestraTheme.amber)
-                .lineLimit(1)
+            Spacer(minLength: 0)
         }
     }
 
@@ -139,19 +137,6 @@ struct PipelineMissionCard: View {
 
     private var goalAndNextAction: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(polish ? "Cel misji" : "Mission outcome")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(NestraTheme.muted)
-                Spacer()
-                Text(pipeline.pipelineId)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(NestraTheme.muted)
-                    .lineLimit(1)
-            }
-            Text(pipeline.goal)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
             if !pipeline.nextAction.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "arrow.turn.down.right")
