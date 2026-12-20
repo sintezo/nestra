@@ -1283,44 +1283,50 @@ struct HillClimbDetailView: View {
 
             // Accessible trial selector chips (lazy for 100+ trial missions; supports VoiceOver & direct XCUITest selection)
             if !snapshot.trials.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(snapshot.trials) { trial in
-                            let isSelected = activeSelectedTrial?.trial == trial.trial
-                            let tint = ClimbAuthorStyle.color(for: trial.author)
-                            let check = reviewCheckByTrial[trial.trial]
-                            Button {
-                                selectTrial(trial.trial)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("#\(trial.trial)")
-                                        .font(.caption.bold().monospacedDigit())
-                                    Text(ClimbAuthorStyle.symbolGlyph(for: trial.author))
-                                        .font(.caption2)
-                                        .foregroundStyle(isSelected ? NestraTheme.onAction : tint)
-                                    if check?.isRepairAttempt == true {
-                                        Text("↺")
-                                            .font(.caption2.bold())
-                                            .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.cyan)
+                ScrollViewReader { strip in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 8) {
+                            ForEach(snapshot.trials) { trial in
+                                let isSelected = activeSelectedTrial?.trial == trial.trial
+                                let tint = ClimbAuthorStyle.color(for: trial.author)
+                                let check = reviewCheckByTrial[trial.trial]
+                                Button {
+                                    selectTrial(trial.trial)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("#\(trial.trial)")
+                                            .font(.caption.bold().monospacedDigit())
+                                        Text(ClimbAuthorStyle.symbolGlyph(for: trial.author))
+                                            .font(.caption2)
+                                            .foregroundStyle(isSelected ? NestraTheme.onAction : tint)
+                                        if check?.isRepairAttempt == true {
+                                            Text("↺")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.cyan)
+                                        }
+                                        if trial.score == nil {
+                                            Text("×").font(.caption2.bold())
+                                        }
                                     }
-                                    if trial.score == nil {
-                                        Text("×").font(.caption2.bold())
-                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(minHeight: 36)
+                                    .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.ink)
+                                    .background(isSelected ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Capsule())
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .frame(minHeight: 36)
-                                .foregroundStyle(isSelected ? NestraTheme.onAction : NestraTheme.ink)
-                                .background(isSelected ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Capsule())
+                                .buttonStyle(.plain)
+                                .id(trial.trial)
+                                .accessibilityIdentifier("climb-trial-button-\(trial.trial)")
+                                .accessibilityLabel(trialChipAccessibilityLabel(trial, check: check))
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("climb-trial-button-\(trial.trial)")
-                            .accessibilityLabel(trialChipAccessibilityLabel(trial, check: check))
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
+                    .accessibilityIdentifier("climb-trial-strip")
+                    .onChange(of: activeSelectedTrial?.trial, initial: true) { _, number in
+                        if let number { strip.scrollTo(number, anchor: .center) }
+                    }
                 }
-                .accessibilityIdentifier("climb-trial-strip")
             }
         }
         .nestraCard()
@@ -2675,35 +2681,21 @@ private struct ClimbReviewEvidenceCard: View {
         let summary = HillClimbPresentation.reviewEvidenceSummary(for: snapshot)
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                Label(
-                    polish ? "Dowody recenzji i naprawy" : "Review evidence & repairs",
-                    systemImage: "checkmark.shield"
-                )
-                .font(.headline)
-                .foregroundStyle(NestraTheme.ink)
-                Spacer()
-                if let policy = snapshot.objective.reviewPolicy {
-                    Text(HillClimbPresentation.reviewPolicyLabel(policy, polish: polish))
-                        .font(.caption2.bold())
-                        .foregroundStyle(NestraTheme.cyan)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(NestraTheme.cyan.opacity(0.12), in: Capsule())
-                        .lineLimit(1)
-                }
-            }
+            Label(
+                polish ? "Recenzje i poprawki" : "Reviews and repairs",
+                systemImage: "checkmark.shield"
+            )
+            .font(.headline)
+            .foregroundStyle(NestraTheme.ink)
 
             HStack(spacing: 8) {
                 kpiTile(
-                    title: polish ? "Potwierdzone" : "Verified",
-                    value: summary.uniqueCaseCount > 0
-                        ? "\(summary.reproducedCount) (\(summary.uniqueCaseCount))"
-                        : String(summary.reproducedCount),
+                    title: polish ? "Błędy" : "Issues",
+                    value: String(summary.uniqueCaseCount),
                     tint: summary.reproducedCount > 0 ? NestraTheme.rose : NestraTheme.muted
                 )
                 kpiTile(
-                    title: polish ? "Niepotwierdzone" : "Unconfirmed",
+                    title: polish ? "Do oceny" : "To review",
                     value: String(summary.unconfirmedVetoCount),
                     tint: summary.unconfirmedVetoCount > 0 ? NestraTheme.amber : NestraTheme.muted
                 )
@@ -2786,7 +2778,7 @@ private struct ClimbReviewEvidenceCard: View {
                 )
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(badgeColor)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !isSimplePassed {
@@ -2794,7 +2786,7 @@ private struct ClimbReviewEvidenceCard: View {
                     Text(HillClimbPresentation.reviewVerdictLabel(check, polish: polish))
                         .font(.caption)
                         .foregroundStyle(NestraTheme.ink)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Text(HillClimbPresentation.reviewOutcomeLabel(check.outcome, polish: polish))
                         .font(.caption2.bold())
@@ -2825,14 +2817,14 @@ private struct ClimbReviewEvidenceCard: View {
                         Text(polish ? "„\(firstCase.message)”" : "\"\(firstCase.message)\"")
                             .font(.caption2)
                             .foregroundStyle(NestraTheme.muted)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.top, 2)
                 } else if check.isUnconfirmedVeto {
                     Text(
                         polish
-                            ? "Brak odtworzenia w publicznym katalogu — nadal blokuje zmianę."
-                            : "Not reproduced on public catalog — still blocks this change."
+                            ? "Mac nie odtworzył błędu. Zmiana wymaga ręcznej oceny."
+                            : "The Mac could not reproduce this issue. Manual review required."
                     )
                     .font(.caption2)
                     .foregroundStyle(NestraTheme.amber)
