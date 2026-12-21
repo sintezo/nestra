@@ -45,16 +45,23 @@ public struct ArchitectTermsView: View {
         seconds > 0 && seconds.isMultiple(of: 60) ? "\(seconds / 60) min" : "\(seconds) s"
     }
 
+    private func term(_ title: String, _ value: String) -> some View {
+        LabeledContent(title) {
+            Text(verbatim: value).foregroundStyle(Color.studio(0x605C6D, 0xC6C1D0))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
     private func compactTerms(_ terms: Terms) -> some View {
         let limits = terms.limits
         let experiments = terms.graph?.experiments ?? terms.experiments ?? []
         return VStack(alignment: .leading, spacing: 10) {
-            LabeledContent(pl ? "Pliki" : "Files", value: terms.scope.joined(separator: ", "))
-            LabeledContent(pl ? "Łącznie" : "Total", value: duration(limits.wall_s))
-            LabeledContent(pl ? "Sesje" : "Sessions", value: "\(limits.sessions) × " + duration(limits.session_s))
-            LabeledContent(pl ? "Ponowienia" : "Retries", value: String(limits.retries))
+            term(pl ? "Pliki" : "Files", terms.scope.joined(separator: ", "))
+            term(pl ? "Łącznie" : "Total", duration(limits.wall_s))
+            term(pl ? "Sesje" : "Sessions", "\(limits.sessions) × " + duration(limits.session_s))
+            term(pl ? "Ponowienia" : "Retries", String(limits.retries))
             Divider()
-            LabeledContent(pl ? "Eksperymenty" : "Experiments", value: String(experiments.count))
+            term(pl ? "Eksperymenty" : "Experiments", String(experiments.count))
             ForEach(experiments.indices, id: \.self) { i in
                 let experiment = experiments[i]
                 if let data = try? JSONEncoder().encode(experiment.argv) {
