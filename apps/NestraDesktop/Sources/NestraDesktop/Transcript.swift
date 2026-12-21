@@ -119,8 +119,7 @@ struct Transcript: View {
                                             detail: loaded.detail,
                                             changes: loaded.changes,
                                             canReadCode: app.canReadCode,
-                                            isLocalHost: app.local,
-                                            hasLocalProject: app.project != nil
+                                            isLocalHost: app.local
                                         )
                                         if index == 0 {
                                             CompletedWorkCard(
@@ -511,10 +510,10 @@ struct CompletedWorkCard: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                Button("Open task") { app.sheet = .run(outcome.runKey) }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .disabled(!app.online || app.busy)
+                if case .draftFollowUp = outcome.nextStep.action {
+                    Button("Open task") { app.sheet = .run(outcome.runKey) }
+                        .buttonStyle(.link).font(.caption).disabled(!app.online || app.busy)
+                }
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -667,10 +666,6 @@ struct CompletedWorkCard: View {
         switch action {
         case .openTask(let key):
             app.sheet = .run(key)
-        case .openLocalFiles:
-            app.sheet = .tools(.files)
-        case .openLocalGit:
-            app.sheet = .tools(.git)
         case .draftFollowUp(let prompt):
             var draft = app.draft(for: chat.thread)
             if draft.text.trimmed.isEmpty {

@@ -25,8 +25,6 @@ enum CompletedOutcomeKind: Equatable, Sendable {
 
 enum OutcomeNextAction: Equatable, Sendable {
     case openTask(runKey: String)
-    case openLocalFiles
-    case openLocalGit
     case draftFollowUp(prompt: String)
 }
 
@@ -93,8 +91,7 @@ struct CompletedOutcome: Equatable, Sendable {
         detail: RunDetail,
         changes: RunChanges?,
         canReadCode: Bool,
-        isLocalHost: Bool,
-        hasLocalProject: Bool
+        isLocalHost: Bool
     ) -> CompletedOutcome {
         let previewImage = primaryPreviewImage(for: detail)
         let imageCount = max(detail.evidence.images.count, previewImage == nil ? 0 : 1)
@@ -200,9 +197,7 @@ struct CompletedOutcome: Equatable, Sendable {
         let nextStep = buildNextStep(
             detail: detail,
             kind: kind,
-            canReadCode: canReadCode,
-            isLocalHost: isLocalHost,
-            hasLocalProject: hasLocalProject
+            canReadCode: canReadCode
         )
 
         return CompletedOutcome(
@@ -357,9 +352,7 @@ struct CompletedOutcome: Equatable, Sendable {
     private static func buildNextStep(
         detail: RunDetail,
         kind: CompletedOutcomeKind,
-        canReadCode: Bool,
-        isLocalHost: Bool,
-        hasLocalProject: Bool
+        canReadCode: Bool
     ) -> OutcomeNextStep {
         if let question = detail.openQuestion {
             return OutcomeNextStep(
@@ -385,16 +378,9 @@ struct CompletedOutcome: Equatable, Sendable {
                 action: .openTask(runKey: detail.runKey)
             )
         }
+        // The task owns a separate worktree. The project checkout may still be at the base revision.
         switch kind {
         case .app:
-            if isLocalHost && hasLocalProject && canReadCode {
-                return OutcomeNextStep(
-                    title: "Inspect project files & preview",
-                    detail: "Compare the preview with the app on your Mac.",
-                    symbol: "doc.text.magnifyingglass",
-                    action: .openLocalFiles
-                )
-            }
             return OutcomeNextStep(
                 title: "Inspect preview & task report",
                 detail: "Review screenshots and checks before approving any next step.",
@@ -402,14 +388,6 @@ struct CompletedOutcome: Equatable, Sendable {
                 action: .openTask(runKey: detail.runKey)
             )
         case .code:
-            if canReadCode && isLocalHost && hasLocalProject {
-                return OutcomeNextStep(
-                    title: "Review changes in Git",
-                    detail: "Check the changed lines on this Mac.",
-                    symbol: "arrow.triangle.branch",
-                    action: .openLocalGit
-                )
-            }
             if canReadCode {
                 return OutcomeNextStep(
                     title: "Review diff in task",

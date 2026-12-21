@@ -68,13 +68,15 @@ struct RunView: View {
                         Divider()
                         Text("Results & changes").font(.headline)
                         if !run.evidence.images.isEmpty {
-                            HStack(spacing: 8) {
-                                ForEach(run.evidence.images, id: \.self) { file in
-                                    Button(file, systemImage: "photo") {
-                                        loadPreviewImage(filename: file)
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 8) {
+                                    ForEach(run.evidence.images, id: \.self) { file in
+                                        Button(file, systemImage: "photo") {
+                                            loadPreviewImage(filename: file)
+                                        }
+                                        .buttonStyle(.link)
+                                        .fontWeight(selectedImageName == file ? .semibold : .regular)
                                     }
-                                    .buttonStyle(.link)
-                                    .fontWeight(selectedImageName == file ? .semibold : .regular)
                                 }
                             }
                         }
@@ -174,8 +176,7 @@ struct RunView: View {
             detail: detail,
             changes: changes,
             canReadCode: app.canReadCode,
-            isLocalHost: app.local,
-            hasLocalProject: app.project != nil
+            isLocalHost: app.local
         )
         VStack(alignment: .leading, spacing: 10) {
             HStack {

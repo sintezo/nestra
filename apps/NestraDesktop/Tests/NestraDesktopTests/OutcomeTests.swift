@@ -103,8 +103,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: detail,
         changes: changes,
         canReadCode: true,
-        isLocalHost: true,
-        hasLocalProject: true
+        isLocalHost: true
     )
     #expect(localOutcome.kind == .app)
     #expect(localOutcome.statusLabel == "Verified")
@@ -114,15 +113,14 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
     #expect(localOutcome.files.map(\.path) == ["Sources/InvoiceView.swift", "Tests/InvoiceViewTests.swift"])
     #expect(localOutcome.limitations.contains(where: { $0.contains("physical device") }))
     #expect(localOutcome.deploymentNote?.contains("separate approval") == true)
-    #expect(localOutcome.nextStep.action == .openLocalFiles)
+    #expect(localOutcome.nextStep.action == .openTask(runKey: "run-app"))
 
     // Remote host never offers local Mac file tools; opens task sheet instead.
     let remoteOutcome = CompletedOutcome.build(
         detail: detail,
         changes: changes,
         canReadCode: true,
-        isLocalHost: false,
-        hasLocalProject: false
+        isLocalHost: false
     )
     #expect(remoteOutcome.nextStep.action == .openTask(runKey: "run-app"))
     #expect(remoteOutcome.limitations.contains(where: { $0.contains("Mac that owns this project") }))
@@ -173,8 +171,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: detail,
         changes: changes,
         canReadCode: true,
-        isLocalHost: true,
-        hasLocalProject: true
+        isLocalHost: true
     )
     #expect(authorized.kind == .code)
     #expect(!authorized.filesAccessGated)
@@ -183,7 +180,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
     #expect(authorized.files.map(\.path) == ["Sources/CSVParser.swift", "Sources/Scratch.swift"])
     #expect(authorized.limitations.contains(where: { $0.contains("uncommitted") }))
     #expect(authorized.limitations.contains(where: { $0.contains("full diff") }))
-    #expect(authorized.nextStep.action == .openLocalGit)
+    #expect(authorized.nextStep.action == .openTask(runKey: "run-code"))
     #expect(authorized.deploymentNote?.contains("Not merged or deployed automatically") == true)
 
     // Without code_read: ZERO file paths, ZERO branch/commit details, explicit lock limitation.
@@ -191,8 +188,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: detail,
         changes: changes,
         canReadCode: false,
-        isLocalHost: false,
-        hasLocalProject: false
+        isLocalHost: false
     )
     #expect(gated.kind == .code)
     #expect(gated.filesAccessGated)
@@ -236,8 +232,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: emptyDetail,
         changes: noDiff,
         canReadCode: true,
-        isLocalHost: true,
-        hasLocalProject: true
+        isLocalHost: true
     )
     #expect(outcome.kind == .noArtifact)
     #expect(outcome.previewImageFilename == nil)
@@ -459,12 +454,11 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: loaded.detail,
         changes: loaded.changes,
         canReadCode: desktop.canReadCode,
-        isLocalHost: desktop.local,
-        hasLocalProject: desktop.project != nil
+        isLocalHost: desktop.local
     )
     #expect(outcome.kind == .app)
     #expect(outcome.files.contains(where: { $0.path == "dashboard.py" }))
-    #expect(outcome.nextStep.action == .openLocalFiles)
+    #expect(outcome.nextStep.action == .openTask(runKey: runKey))
     #expect(chat.visitChange?.completedRuns.map(\.runKey) == [runKey])
     #expect(chat.visitChange?.restoredDraft == true)
 
@@ -494,8 +488,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
         detail: gatedLoaded.detail,
         changes: gatedLoaded.changes,
         canReadCode: gatedDesktop.canReadCode,
-        isLocalHost: gatedDesktop.local,
-        hasLocalProject: false
+        isLocalHost: gatedDesktop.local
     )
     #expect(gatedOutcome.filesAccessGated)
     #expect(gatedOutcome.files.isEmpty)
