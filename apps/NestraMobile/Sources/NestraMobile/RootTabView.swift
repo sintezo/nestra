@@ -108,8 +108,8 @@ struct RootTabView: View {
                         path.append(match)
                     }
                 }
-                .task(id: phase == .background) {
-                    guard preview == nil, phase != .background else { return }
+                .task(id: phase == .active) {
+                    guard preview == nil, phase == .active else { return }
                     await coordinator.runIndependentForegroundPolling { notes in
                         await LocalNotificationBridge.postZeroContent(notes)
                     }

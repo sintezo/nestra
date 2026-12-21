@@ -1009,6 +1009,7 @@ def approve_plan(
     pipeline_sha256: str | None = None,
     handoff_head: str | None = None,
     architect_consent: bool = False,
+    worker_version: str | None = None,
 ) -> dict[str, Any]:
     """Validate `.nestra/plan.json`, freeze approval hashes outside worktree, and create persistent worktree."""
     if not _RUN_ID_RE.match(run_id):
@@ -1120,6 +1121,8 @@ def approve_plan(
         approval.update(schema_version="0.7", objective_sha256=plan["climb"]["objective_sha256"])
         if climb_owner is not None:
             approval["climb_owner"] = climb_owner
+    if worker_version:
+        approval["worker_version"] = worker_version
     if pipeline_sha256:
         approval["pipeline_sha256"] = pipeline_sha256
         if handoff_head:
@@ -4065,6 +4068,10 @@ def execute_run(
                         owner_answers=list(answered_questions.values()),
                         question_out_path=question_out,
                     )
+                    if approval.get("worker_version"):
+                        import nestra_worker
+                        kind = "repair" if attempt_num > 1 else "build"
+                        prompt_text = nestra_worker.policy()["instructions"][kind] + "\n" + prompt_text
                     prompt_file.write_text(prompt_text, encoding="utf-8")
 
                     env = ns.build_minimal_subprocess_env(
@@ -4851,7 +4858,9 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OK
 
         if args.command == "approve":
+            import nestra_update
             approval = approve_plan(
+                worker_version=nestra_update.version_of(Path(__file__).with_name("nestra_ui.py")),
                 repo_path=Path(args.repo).expanduser(),
                 plan_path=Path(args.plan).expanduser(),
                 run_id=args.run_id,

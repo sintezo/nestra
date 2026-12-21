@@ -104,6 +104,13 @@ struct Transcript: View {
                 }
             } catch { /* The status poll reconciles disconnects and terminal events. */ }
         }
+        #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        .task(id: chat.loading) {
+            guard !chat.loading else { return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            app.updates.restorePosition()
+        }
+        #endif
         .onAppear { composing = app.sheet == nil }
         .onChange(of: app.sheet == nil) { _, closed in composing = closed }
     }
@@ -222,6 +229,9 @@ struct Transcript: View {
                 }.font(.system(size: 14)).lineSpacing(4)
                     .frame(maxWidth: 752, alignment: .leading).padding(.horizontal, 34)
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
+                    #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                    .background(RestartProbe { [weak updates = app.updates] view in updates?.history = view })
+                    #endif
             }
             .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
             .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
@@ -653,6 +663,10 @@ struct CompletedWorkCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            RunResultSections(outcome.cardValues)
+                .id(outcome.runKey)
+                .tint(Color.signal)
 
             // Preview
             VStack(alignment: .leading, spacing: 5) {

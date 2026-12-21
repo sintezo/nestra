@@ -74,7 +74,10 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.46.0"
+import nestra_update as updates
+import nestra_live as live
+
+VERSION = "0.48.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1495,6 +1498,7 @@ def approve_via_cockpit(
     expected_base_sha: str | None = None,
     reviewed_on_mac: bool = True,
     architect_consent: bool = False,
+    worker_version: str | None = None,
     climb_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
@@ -1509,7 +1513,9 @@ def approve_via_cockpit(
     if not nr._is_relative_to(state_dir.resolve(), resolved_root):
         raise ValueError("state_dir escapes runs_root")
 
+    generation = live.resolve(worker_version)
     approval = nr.approve_plan(
+        worker_version=generation.version if generation else None,
         repo_path=resolved_repo,
         plan_path=resolved_plan,
         expected_plan_sha256=expected_plan_sha256,
@@ -1589,14 +1595,22 @@ def launch_detached_run(
                 }
 
             subcmd = "resume" if (force_resume or st["sessions_used"] > 0) else "run"
-            cmd = [sys.executable, str(NESTRA_RUN_SCRIPT), subcmd, "--state-dir", str(st_dir), "--json"]
+            _, approval = nr._load_and_verify_approval(st_dir)
+            try:
+                generation = live.resolve(approval.get("worker_version") or (
+                    VERSION if live.version() else None))
+            except updates.UpdateError:
+                return 409, {"error": "worker_unavailable", "run_key": run_key}
+            scripts = generation.scripts if generation else SCRIPT_DIR
+            runner = scripts / "nestra_run.py" if generation else NESTRA_RUN_SCRIPT
+            cmd = [sys.executable, str(runner), subcmd, "--state-dir", str(st_dir), "--json"]
             if worker_argv is not None:
                 cmd.extend(["--worker-argv", json.dumps(worker_argv)])
             if challenge_argv is not None:
                 cmd.extend(["--challenge-argv", json.dumps(challenge_argv)])
 
             if managed:
-                cmd = [sys.executable, str(SCRIPT_DIR / "nestra_pipeline.py"), "run",
+                cmd = [sys.executable, str(scripts / "nestra_pipeline.py"), "run",
                        "--state-dir", str(st_dir), "--follow"]
 
             # Validate ALL output paths BEFORE spawning so PID publication cannot fail after launch!
@@ -5020,6 +5034,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         sse_heartbeat_interval: float = 10.0,
     ) -> None:
         self.address_family = socket.AF_INET6 if ":" in str(server_address[0]) else socket.AF_INET
+        self.admission = updates.Admission()
         self.runs_root = runs_root
         self.csrf_token = csrf_token
         self.worker_argv = worker_argv
@@ -5052,6 +5067,15 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self._scan_lock = threading.Lock()
         self._scan: concurrent.futures.Future | None = None
         super().__init__(server_address, _MissionControlHandler)
+
+    def busy_for_update(self) -> bool:
+        # Called with write admission locked. All asynchronous submissions register
+        # their thread or detached process before the initiating request returns.
+        if any(t.name.startswith(("nestra-turn-", "nestra-workspace-")) for t in threading.enumerate()):
+            return True
+        if _HANDOFF_WATCHERS or any(p.poll() is None for p in _DETACHED_PROCS):
+            return True
+        return any(run["is_running"] for run in discover_runs(self.runs_root, include_archived=True))
 
     def discover_plans(self) -> list[dict[str, Any]]:
         """Bound the HTTP wait even if a mounted workspace stalls inside a filesystem call."""
@@ -5170,13 +5194,14 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "node_id": self.server.node_id,
             "hostname": socket.gethostname().split(".")[0],
             "version": VERSION,
+            "host_update": dict(updates.status(VERSION), worker_version=live.version() or VERSION),
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
-            ],
+            ] + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],
@@ -5439,6 +5464,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(500, {"error": "push_store_unavailable"}, ctx=ctx)
 
     def do_DELETE(self) -> None:  # noqa: N802
+        with self.server.admission.admit() as accepted:
+            if not accepted:
+                self._send_json(503, {"error": "host_restarting"}, extra_headers={"Retry-After": "2"})
+                return
+            self._delete()
+
+    def _delete(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/v1/push/unregister":
             self._handle_device_push(path)
@@ -5722,6 +5754,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if len(run_parts) == 2:
                     detail = get_run_detail(self.server.runs_root, run_parts[1])
                     detail["node_id"] = self.server.node_id
+                    detail["presentation"] = live.presentation(detail)
                     try:
                         st_d = resolve_run_dir(self.server.runs_root, run_parts[1])
                         app_rec = na._read_json_nofollow(st_d / "approval.json")
@@ -6083,6 +6116,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             except PermissionError as exc:
                 reason = "manual_review_required_on_mac" if str(exc) == "manual_review_required_on_mac" else "insufficient_scope"
                 self._send_json(403, {"error": reason}, ctx=ctx)
+            except updates.UpdateError:
+                self._send_json(409, {"error": "worker_unavailable"}, ctx=ctx)
             except workspace.Conflict as exc:
                 self._send_json(409, {"error": str(exc)}, ctx=ctx)
             except FileNotFoundError:
@@ -6199,6 +6234,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(503, {"error": "model_unavailable", "thread_id": thread_id}, ctx=ctx)
 
     def do_POST(self) -> None:  # noqa: N802
+        with self.server.admission.admit() as accepted:
+            if not accepted:
+                self._send_json(503, {"error": "host_restarting"}, extra_headers={"Retry-After": "2"})
+                return
+            self._post()
+
+    def _post(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
@@ -6388,7 +6430,14 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 run_key = parts[3]
                 detail = get_run_detail(self.server.runs_root, run_key)
                 changes = get_run_changes(self.server.runs_root, run_key)
+                worker_version = None
+                if live.version():
+                    directory = resolve_run_dir(self.server.runs_root, run_key)
+                    if not pipeline.is_mirror(directory):
+                        _, approval = nr._load_and_verify_approval(directory)
+                        worker_version = approval.get("worker_version")
                 entry = self.server.chat_store.append_consult_exchange(
+                    worker_version=worker_version,
                     scope_key=f"run:{run_key}",
                     question=str(body.get("message") or ""),
                     run_snapshot=detail,
@@ -6650,6 +6699,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             run_id=run_id,
                             expected_plan_sha256=draft["plan_sha256"],
                             expected_base_sha=draft["base_commit"],
+                            worker_version=draft.get("worker_version"),
                             reviewed_on_mac=is_loopback,
                             climb_owner=_climb_owner(self.server, ctx.principal) if "climb" in draft["plan"] else None,
                         )
@@ -6944,6 +6994,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "not_found"}, ctx=ctx)
+        except updates.UpdateError:
+            self._send_json(409, {"error": "worker_unavailable"})
         except ClimbValidationError as exc:
             self._send_json(exc.status, {"error": exc.code})
         except PermissionError as exc:
@@ -7149,6 +7201,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command")
 
     p_ui = sub.add_parser("ui", help="Launch loopback-only Web Mission Control & Private Gateway.")
+    sub.add_parser("update", help="Manage automatic host updates on this Mac.")
     p_ui.add_argument("--runs-root", default="", help="Root directory for Autopilot runs (default: ~/.nestra/runs).")
     p_ui.add_argument("--auth-dir", default="", help="Auth/pairing store directory (default: ~/.nestra/auth).")
     p_ui.add_argument("--projects-dir", action="append", default=[],
@@ -7290,6 +7343,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "update":
+        try:
+            return updates.command(Path(__file__).resolve(), raw_argv[1:])
+        except (OSError, ValueError, updates.BadZipFile, subprocess.SubprocessError) as error:
+            print(f"Nestra update: {error}", file=sys.stderr)
+            return 1
     if raw_argv and raw_argv[0] == "library":
         import nestra_library
         return nestra_library.main(raw_argv[1:])
@@ -7728,6 +7787,17 @@ def main(argv: list[str] | None = None) -> int:
                 public_origins=args.public_origin,
                 cors_origins=args.cors_origin,
             )
+            control = os.environ.pop("NESTRA_CONTROL_FD", None)
+            if control is not None:
+                srv.supervised = True
+                seed = os.environ.pop("NESTRA_SUPERVISOR_SEED", None)
+                if seed:
+                    srv.live_seed = Path(seed)
+                    live.start(srv.live_seed, SCRIPT_DIR / "nestra_ui.py")
+                srv.admission.closed = True
+                channel = socket.socket(fileno=int(control))
+                threading.Thread(target=updates.child_control,
+                                 args=(srv, channel, srv.busy_for_update, VERSION), daemon=True).start()
             extra = f" | public_origins={list(args.public_origin)}" if args.public_origin else ""
             print(f"Nestra v{VERSION} Mission Control listening at {url} (loopback-only{extra}; Ctrl+C stops UI without killing detached runs)", flush=True)
             if args.open_browser:

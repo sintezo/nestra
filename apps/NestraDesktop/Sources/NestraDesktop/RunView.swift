@@ -6,6 +6,7 @@ struct RunView: View {
     let api: NestraAPIClient
     let key: String
     @State private var run: RunDetail?
+    @State private var card = RunCardVisit()
     @State private var answer = ""
     @State private var notice = ""
     @State private var changes: RunChanges?
@@ -20,10 +21,11 @@ struct RunView: View {
             if let error { Notice(error) }
             if let run {
                 Text(run.goal).font(.system(size: 17, weight: .semibold)).lineLimit(3).help(run.goal).textSelection(.enabled)
-                Label(taskProgress(status: run.status, done: run.milestonesDone, total: run.milestonesTotal),
+                let headerTotal = card.sections.contains(.progress) ? 0 : run.milestonesTotal
+                Label(taskProgress(status: run.status, done: run.milestonesDone, total: headerTotal),
                       systemImage: run.isRunning ? "waveform.path.ecg" : "list.bullet")
                     .fontWeight(.medium).foregroundStyle(Color.signal)
-                if run.milestonesTotal > 0 {
+                if headerTotal > 0 {
                     ProgressView(value: Double(run.milestonesDone), total: Double(run.milestonesTotal)).controlSize(.small)
                 }
                 if run.hasLiveActivity, let activity = ActivitySummary.latest(run.liveActivity) {
@@ -49,23 +51,7 @@ struct RunView: View {
                                 Text(humanizeRunReason(next)).foregroundStyle(.secondary)
                             }
                         }
-                        if !run.milestones.isEmpty {
-                            DisclosureGroup("Milestones (\(run.milestones.count))") {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(run.milestones) { item in
-                                        DisclosureGroup("\(item.status.replacingOccurrences(of: "_", with: " ").lowercased().capitalized)  ·  \(item.title)") {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                ForEach(CompletedOutcome.milestoneLines(for: item, canReadCode: app.canReadCode), id: \.self) { line in
-                                                    Text(line).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                                                }
-                                            }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.vertical, 4)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        RunFacts(run: run, sections: card.sections, canReadCode: app.canReadCode)
                         Divider()
                         Label("Results & changes", systemImage: "square.stack").font(.headline)
                         if !run.evidence.images.isEmpty {
@@ -122,10 +108,15 @@ struct RunView: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
-                        DisclosureGroup("Usage & activity log") {
+                        let remaining = [RunPresentation.Section.sessions, .duration].filter { !card.sections.contains($0) }
+                        DisclosureGroup(remaining.isEmpty ? "Activity log" : "Usage & activity log") {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("\(run.sessionsUsed)/\(run.sessionsLimit) sessions  ·  \(Int(run.wallUsedS))/\(Int(run.wallLimitS)) s")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                if card.sections.isEmpty {
+                                    Text("\(run.sessionsUsed)/\(run.sessionsLimit) sessions  ·  \(Int(run.wallUsedS))/\(Int(run.wallLimitS)) s")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                } else if !remaining.isEmpty {
+                                    RunCardSections(remaining, values: RunCardValues(run)) { EmptyView() }
+                                }
                                 if run.journal.isEmpty {
                                     Text("No activity entries recorded yet.").font(.caption).foregroundStyle(.secondary)
                                 } else {
@@ -150,6 +141,7 @@ struct RunView: View {
                 do {
                     let result = try await api.fetchRunDetail(runKey: key)
                     guard !Task.isCancelled else { return }
+                    card.receive(result)
                     run = result
                     error = nil
                     if !loadedInitialArtifacts {
@@ -267,9 +259,10 @@ struct RunView: View {
                 app.perform {
                     try await app.authorize("Answer the displayed question without resuming", on: api)
                     let receipts = ReceiptBook(api, thread: "question-" + key, defaults: app.defaults)
-                    let id = receipts.requestID([question.questionId, String(question.seq), value])
-                    let result = try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
-                        answer: value, expectedStateSeq: question.seq, idempotencyKey: id, resume: false)
+                    let result = try await receipts.submit([question.questionId, String(question.seq), value]) { id in
+                        try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
+                            answer: value, expectedStateSeq: question.seq, idempotencyKey: id, resume: false)
+                    }
                     notice = result.alreadyCommitted == true ? "Decision recorded." : "Decision queued."
                     answer = ""
                     refresh += 1
@@ -310,6 +303,41 @@ struct RunView: View {
             notice = result.error ?? result.message ?? result.status ?? (result.ok ? "Request received." : "Request not accepted.")
             refresh += 1
             await app.refresh()
+        }
+    }
+}
+
+/// Keep the full milestone disclosure available even when a host only promotes usage.
+struct RunFacts: View {
+    let run: RunDetail
+    let sections: [RunPresentation.Section]
+    let canReadCode: Bool
+
+    var body: some View {
+        if !sections.isEmpty {
+            RunCardSections(sections, values: RunCardValues(run)) { milestones }
+                .tint(Color.signal)
+        }
+        if !sections.contains(.milestones) { milestones }
+    }
+
+    @ViewBuilder private var milestones: some View {
+        if !run.milestones.isEmpty {
+            DisclosureGroup("Milestones (\(run.milestones.count))") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(run.milestones) { item in
+                        DisclosureGroup("\(item.status.replacingOccurrences(of: "_", with: " ").lowercased().capitalized)  ·  \(item.title)") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(CompletedOutcome.milestoneLines(for: item, canReadCode: canReadCode), id: \.self) { line in
+                                    Text(line).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
         }
     }
 }

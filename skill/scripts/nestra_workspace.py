@@ -14,6 +14,7 @@ from pathlib import Path
 import nestra_agent_tools as tools
 import nestra_architect as arch
 import nestra_auth as auth
+import nestra_live as live
 import nestra_run as runner
 import nestra_readiness as readiness
 import nestra_secrets as secrets_guard
@@ -361,12 +362,17 @@ class Workspace:
                 else:
                     job.update(return_stage=job["stage"], stage="reviewing" if action == "review" else "approving", error="")
                     job.pop("notice", None)
+            # Never consume a decision ID until the pinned generation is usable.
+            # Only a new plan may fall back to another healthy release.
+            worker = live.resolve(job.get("worker_version"))
+            if worker:
+                job["worker_version"] = worker.version
             job["requests"][req] = signature
             active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
                 fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 auth._atomic_write_json_0600(path, job)
-                threading.Thread(target=self._work, args=(job, path, active), daemon=True).start()
+                threading.Thread(target=self._work, name="nestra-workspace-" + job["id"], args=(job, path, active), daemon=True).start()
             except BaseException:
                 os.close(active)
                 raise
@@ -439,6 +445,7 @@ class Workspace:
             guard()
             try:
                 result = self.approve(runs_root=self.server.runs_root, repo_path=str(self.repo),
+                    worker_version=job.get("worker_version"),
                     plan_path=str(plan_file), run_id="arch-" + job["id"][:18],
                     expected_plan_sha256=arch.digest(job["data"]), expected_base_sha=job["base"],
                     reviewed_on_mac=self.principal.is_loopback_owner, architect_consent=True)
@@ -459,7 +466,8 @@ class Workspace:
     def _work(self, job, path, active):
         try:
             try:
-                self._attempt(job, path)
+                with live.bind(job.get("worker_version")):
+                    self._attempt(job, path)
             except (ValueError, RuntimeError, OSError, TypeError, KeyError) as err:
                 reason = "operation_failed"
                 if isinstance(err, Conflict):

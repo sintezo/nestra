@@ -4,6 +4,9 @@ import SwiftUI
 /// write a transcript to disk or interpret terminal control sequences as UI.
 @MainActor @Observable
 final class Shell {
+    #if NESTRA_DIRECT && !NESTRA_SANDBOX
+    weak var owner: DirectUpdates?
+    #endif
     private var process: Process?
     private var input: Pipe?
     private var output: Pipe?
@@ -35,10 +38,21 @@ final class Shell {
                     .replacingOccurrences(of: #"\x1B\[[0-?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
             }
         }
+        #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        let tracker = owner
+        #endif
         child.terminationHandler = { [weak self] _ in
-            Task { @MainActor in if self?.session == current { self?.running = false } }
+            Task { @MainActor in
+                #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                tracker?.sessions.remove(current)
+                #endif
+                if self?.session == current { self?.running = false }
+            }
         }
         try child.run()
+        #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        tracker?.sessions.insert(current)
+        #endif
         process = child
         input = writer
         output = reader

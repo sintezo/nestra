@@ -199,6 +199,20 @@ struct ReceiptBook {
         return id
     }
 
+    /// Only a definite outcome releases the id. A dropped response keeps it for reconciliation.
+    @MainActor
+    func submit<Result>(_ fields: [String], operation: @MainActor (String) async throws -> Result) async rethrows -> Result {
+        let id = requestID(fields)
+        do {
+            let result = try await operation(id)
+            received(id)
+            return result
+        } catch {
+            if Self.isDefinitiveRejection(error) { received(id) }
+            throw error
+        }
+    }
+
     func received(_ id: String) {
         let key = prefix + ".pending"
         defaults.set(defaults.dictionary(forKey: key)?.filter { $0.value as? String != id }, forKey: key)

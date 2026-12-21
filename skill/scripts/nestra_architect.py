@@ -13,6 +13,7 @@ import tempfile
 import unicodedata
 
 import nestra_run as nr
+import nestra_live as live
 import nestra_secrets as ns
 
 digest = nr._canonical_hash
@@ -299,7 +300,11 @@ class PlanningTimeout(ValueError):
 
 def _invoke(actor, mode, prompt):
     import nestra_pipeline as pipeline
-    bridge = Path(__file__).with_name(f"run_{actor}.py")
+    generation = live.bound()
+    scripts = generation.scripts if generation else Path(__file__).parent
+    bridge = scripts / f"run_{actor}.py"
+    if generation:
+        prompt = generation.prompt("architect", prompt)
     argv = [sys.executable, str(bridge), "--task-file", "-", "--mode", "read-only",
             "--model", MODELS[actor], "--lens", "architect",
             "--nestra-mode", mode, "--timeout-seconds", "240"]
@@ -355,7 +360,7 @@ def ask(stage, actor, instruction, material, *, retry_timeout=False):
 
 def pair(stage, instruction, material, *, retry_timeout=False):
     with ThreadPoolExecutor(max_workers=2) as pool:
-        return list(pool.map(lambda a: ask(stage, a, instruction, material, retry_timeout=retry_timeout), MODELS))
+        return list(pool.map(live.inherit(lambda a: ask(stage, a, instruction, material, retry_timeout=retry_timeout)), MODELS))
 
 
 def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_timeout=False, recheck=None,
@@ -549,7 +554,7 @@ def review(repo, draft, expected, *, recheck=None):
     with ThreadPoolExecutor(max_workers=2) as pool:
         if recheck:
             recheck()
-        calls.extend(pool.map(lambda actor: verdict("sign", actor, bundle), MODELS))
+        calls.extend(pool.map(live.inherit(lambda actor: verdict("sign", actor, bundle)), MODELS))
     if recheck:
         recheck()
     calls.append(verdict("challenge", "neon", bundle))

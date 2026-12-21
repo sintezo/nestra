@@ -227,7 +227,7 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 # Verify /api/v1/node version & new capabilities
                 st_n, node_info = _http_json(origin, "GET", "/api/v1/node", token=tok)
                 self.assertEqual(st_n, 200)
-                self.assertEqual(node_info["version"], "0.46.0")
+                self.assertEqual(node_info["version"], "0.48.0")
                 for cap in ("agent_tools", "pending_actions", "mobile_negotiate"):
                     self.assertIn(cap, node_info["capabilities"])
 
@@ -747,7 +747,9 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
             sleep_script = tmp / "slow_llm.py"
             sleep_script.write_text(
                 f"import os, pathlib, sys, time\n"
-                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                f"pid = pathlib.Path({str(pid_file)!r})\n"
+                f"pid.with_suffix('.tmp').write_text(str(os.getpid()))\n"
+                f"pid.with_suffix('.tmp').replace(pid)\n"
                 f"time.sleep(30)\n"
                 f"print('late')\n",
                 encoding="utf-8",

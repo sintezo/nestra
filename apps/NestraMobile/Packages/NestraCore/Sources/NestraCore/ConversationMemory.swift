@@ -76,3 +76,47 @@ public struct ConversationMemory {
         return messages.dropFirst(index + 1).filter { $0.role == .assistant }.count
     }
 }
+
+extension ConversationMemory {
+    /// Keep the original bookmark wire format. A host upgrade or rollback can change
+    /// Auto routing between an interrupted submission and an explicit manual retry.
+    public struct Receipt: Codable, Sendable {
+        public struct Submission: Equatable, Codable, Sendable {
+            public let threadID: String
+            public let projectID: String?
+            public let content: String
+            public let context: TurnContext?
+            public let intent: String?
+            public let actionID: String?
+
+            public init(threadID: String, projectID: String?, content: String, context: TurnContext?,
+                        intent: String?, actionID: String?) {
+                self.threadID = threadID
+                self.projectID = projectID
+                self.content = content
+                self.context = context
+                self.intent = intent
+                self.actionID = actionID
+            }
+        }
+
+        public let mode: String
+        public let intent: String?
+        public let request: Submission
+        public let id: String
+
+        public init(mode: String, intent: String?, request: Submission, id: String) {
+            self.mode = mode
+            self.intent = intent
+            self.request = request
+            self.id = id
+        }
+
+        public func matches(threadID: String?, projectID: String?, content: String, context: TurnContext?,
+                            mode: ConversationMode, intent: String?) -> Bool {
+            request.actionID == nil && request.threadID == threadID && request.projectID == projectID &&
+                request.content == content && request.context == context &&
+                self.mode == mode.rawValue && self.intent == intent
+        }
+    }
+}

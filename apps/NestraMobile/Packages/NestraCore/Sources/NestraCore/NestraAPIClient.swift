@@ -4,6 +4,8 @@ import Foundation
 public final class NestraAPIClient: Sendable {
     public let nodeId: String
     public let approvedOrigin: String
+    private let recovery = HostReadRecovery()
+    var recoveryGeneration: Int { recovery.generation }
     private let tokenStore: any SecretTokenStore
     let session: URLSession
     private let redirectDelegate: StrictRedirectDelegate
@@ -340,6 +342,7 @@ public final class NestraAPIClient: Sendable {
                     if afterSeq > 0 {
                         req.setValue(String(afterSeq), forHTTPHeaderField: "Last-Event-ID")
                     }
+                    try await recovery.waitForRead()
                     let (bytes, rawResponse) = try await llmSession.bytes(for: req)
                     guard let http = rawResponse as? HTTPURLResponse else {
                         throw NestraError.networkFailure("Non-HTTP SSE response")
@@ -348,6 +351,7 @@ public final class NestraAPIClient: Sendable {
                         throw NestraError.redirectBlocked(blocked)
                     }
                     guard http.statusCode == 200 else {
+                        recovery.observe(http)
                         throw Self.mapHTTPError(status: http.statusCode, data: Data())
                     }
                     var dataLines: [String] = []
@@ -908,6 +912,7 @@ public final class NestraAPIClient: Sendable {
                         accept: "text/event-stream",
                         lastEventId: lastEventId
                     )
+                    try await recovery.waitForRead()
                     let (bytes, rawResponse) = try await session.bytes(for: req)
                     guard let http = rawResponse as? HTTPURLResponse else {
                         throw NestraError.networkFailure("Invalid SSE response")
@@ -916,6 +921,7 @@ public final class NestraAPIClient: Sendable {
                         throw NestraError.redirectBlocked(blocked)
                     }
                     guard http.statusCode == 200 else {
+                        recovery.observe(http)
                         throw Self.mapHTTPError(status: http.statusCode, data: Data())
                     }
 
@@ -1085,7 +1091,7 @@ public final class NestraAPIClient: Sendable {
         let longRequest = timeoutSeconds > 20
         let (data, response) = try await Self.perform(
             req, session: longRequest ? llmSession : session,
-            delegate: longRequest ? llmRedirectDelegate : redirectDelegate
+            delegate: longRequest ? llmRedirectDelegate : redirectDelegate, recovery: recovery
         )
         guard expectedStatuses.contains(response.statusCode) else {
             let error = Self.mapHTTPError(status: response.statusCode, data: data)
@@ -1098,12 +1104,14 @@ public final class NestraAPIClient: Sendable {
     private static func perform(
         _ request: URLRequest,
         session: URLSession,
-        delegate: StrictRedirectDelegate
+        delegate: StrictRedirectDelegate,
+        recovery: HostReadRecovery = HostReadRecovery()
     ) async throws -> (Data, HTTPURLResponse) {
         let isIdempotentGet = (request.httpMethod ?? "GET").uppercased() == "GET"
         var attempt = 0
         while true {
             attempt += 1
+            if isIdempotentGet { try await recovery.waitForRead() }
             let data: Data
             let rawResponse: URLResponse
             do {
@@ -1117,9 +1125,12 @@ public final class NestraAPIClient: Sendable {
                 if urlErr.code == .cancelled {
                     throw CancellationError()
                 }
-                // Silently retry once on stale keep-alive drops over Cloudflare Tunnel for idempotent GETs.
-                if isIdempotentGet && attempt == 1 && (urlErr.code == .networkConnectionLost || urlErr.code == .cannotConnectToHost) {
-                    try await Task.sleep(nanoseconds: 300_000_000)
+                // A restart can drop the response after a write committed. Signal a
+                // read-only resync even if normal polling never sees an offline host.
+                let dropped = urlErr.code == .networkConnectionLost || urlErr.code == .cannotConnectToHost
+                if !isIdempotentGet || dropped { recovery.interrupted() }
+                if isIdempotentGet && attempt < 3 && dropped {
+                    try await Task.sleep(for: attempt == 1 ? .milliseconds(300) : .seconds(1))
                     continue
                 }
                 if urlErr.code == .timedOut { throw NestraError.requestTimedOut }
@@ -1139,6 +1150,7 @@ public final class NestraAPIClient: Sendable {
             if (300...399).contains(http.statusCode), let loc = http.value(forHTTPHeaderField: "Location") {
                 throw NestraError.redirectBlocked(loc)
             }
+            if recovery.observe(http), isIdempotentGet, attempt < 3 { continue }
             return (data, http)
         }
     }
