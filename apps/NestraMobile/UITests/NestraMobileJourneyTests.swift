@@ -228,6 +228,9 @@ final class NestraMobileJourneyTests: XCTestCase {
         app.launch()
         let copy = ready(app.buttons["copy-code"])
         try capture("reply", "Conversation", "Read a Swift example", "Keep code legible and selectable", showing: copy)
+        XCTAssertEqual(copy.label, "Kopiuj")
+        copy.tap()
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Skopiowano", timeout: 2))
         ready(app.buttons["Threads"]).tap()
         try capture("chats", "Rozmowy", "Open history", "Show conversations and active project",
                     showing: button(containing: "Nawigacja na zegarku"))

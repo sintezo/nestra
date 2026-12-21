@@ -1286,7 +1286,8 @@ struct ChatView: View {
                                 summary: message.negotiateSummary,
                                 draftFailed: message.draftFailed
                             ) {
-                            ChatBubble(content: displayText(message), user: message.role == .user, tag: message.context?.title)
+                            ChatBubble(content: displayText(message), user: message.role == .user,
+                                       tag: message.context?.title, polish: chat.polish)
                                 .equatable()
                         }
                         if message.role == .assistant {
@@ -1323,7 +1324,7 @@ struct ChatView: View {
                             summary: live.summary,
                             draftFailed: live.draftFailure
                         ) {
-                            ChatBubble(content: live.answer, user: false)
+                            ChatBubble(content: live.answer, user: false, polish: chat.polish)
                                 .equatable()
                         }
                         turnDetails(live.summary, live.draftFailure)
@@ -2746,9 +2747,34 @@ struct MessageFailureBanner: View {
     }
 }
 
+private struct CopyCodeButton: View {
+    let code: String
+    let pl: Bool
+    @State private var copied = false
+
+    var body: some View {
+        let title = copied ? (pl ? "Skopiowano" : "Copied") : (pl ? "Kopiuj" : "Copy")
+        Button {
+            UIPasteboard.general.string = code
+            copied = true
+        } label: {
+            Label(title, systemImage: copied ? "checkmark" : "doc.on.doc")
+                .foregroundStyle(copied ? NestraTheme.emerald : NestraTheme.ink)
+                .frame(minHeight: 44)
+        }
+        .accessibilityLabel(title).accessibilityIdentifier("copy-code")
+        .onChange(of: code) { copied = false }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
 private struct StudioReply: View {
     let content: String
-    private let pl = Locale.preferredLanguages.first?.hasPrefix("pl") == true
+    let pl: Bool
 
     var body: some View {
         let blocks = ReplyBlock.parse(content)
@@ -2765,12 +2791,7 @@ private struct StudioReply: View {
                             Label(language.isEmpty ? (pl ? "Kod" : "Code") : language, systemImage: "chevron.left.forwardslash.chevron.right")
                                 .lineLimit(1).foregroundStyle(NestraTheme.neon)
                             Spacer()
-                            Button {
-                                UIPasteboard.general.string = code
-                            } label: {
-                                Label(pl ? "Kopiuj" : "Copy", systemImage: "doc.on.doc")
-                                    .frame(minHeight: 44).fixedSize(horizontal: true, vertical: false)
-                            }.accessibilityIdentifier("copy-code")
+                            CopyCodeButton(code: code, pl: pl).layoutPriority(1)
                         }.font(.caption.weight(.medium)).padding(.horizontal, 12)
                         Divider()
                         ScrollView(.horizontal) {
@@ -2790,6 +2811,7 @@ struct ChatBubble: View, Equatable {
     let content: String
     let user: Bool
     var tag: String? = nil
+    var polish = Locale.preferredLanguages.first?.hasPrefix("pl") == true
 
     var body: some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 19, bottomLeadingRadius: user ? 19 : 5,
@@ -2811,7 +2833,7 @@ struct ChatBubble: View, Equatable {
                     .padding(.horizontal, 15).padding(.vertical, 12)
                     .background(NestraTheme.secondarySurface, in: shape)
             } else {
-                StudioReply(content: content)
+                StudioReply(content: content, pl: polish)
                     .font(.callout).lineSpacing(4).textSelection(.enabled)
                     .foregroundStyle(NestraTheme.ink).padding(.top, 3)
             }
