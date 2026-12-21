@@ -747,7 +747,9 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
             sleep_script = tmp / "slow_llm.py"
             sleep_script.write_text(
                 f"import os, pathlib, sys, time\n"
-                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                f"pid = pathlib.Path({str(pid_file)!r})\n"
+                f"pid.with_suffix('.tmp').write_text(str(os.getpid()))\n"
+                f"pid.with_suffix('.tmp').replace(pid)\n"
                 f"time.sleep(30)\n"
                 f"print('late')\n",
                 encoding="utf-8",

@@ -2,6 +2,12 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
+## Nestra Studio 0.48.0
+
+A managed Mac can [update the agents behind the conversation](docs/background-updates.md) while work continues. The next independent task can use new prompts and provider bridges. A paused review resumes with its original version. Native task cards refresh their numbers in place and pick up a new layout when you open them again.
+
+In the direct Mac edition, open **Nestra → Software Updates** to enable background downloads and, separately, **Restart when hidden or minimized**. The Mac host and the Apple-distributed apps each have their own update settings.
+
 ## Nestra Studio 0.47.0
 
 [Background updates](docs/background-updates.md) let each Mac download signed host releases while you work and switch between tasks. On a managed 0.47 installation, use `nestra update enable` once per Mac. Apple clients reconnect without resending messages or approvals. The direct Mac distribution has a separate Sparkle update channel.

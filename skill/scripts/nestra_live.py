@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ def compatible(source, candidate):
     # Shared request handlers, validation, execution protocol and approval
     # readers must remain byte-identical. An unknown new module is a cold update.
     def core(folder):
-        return {p.name: p.read_bytes() for p in folder.glob("*.py")
+        return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.glob("*.py")
                 if p.name not in HOT and p.name != "nestra_ui.py"}
     return (core(source.parent) == core(candidate.parent)
             and source.read_bytes().replace(f'VERSION = "{updates.version_of(source)}"'.encode(),
@@ -82,7 +83,7 @@ def warm(script):
                     and data.get("api") == 1 and set(data) == {"api", "instructions", "layouts"},
                     "incompatible worker")
     rules = data["instructions"]
-    updates.require(isinstance(rules, dict) and set(rules) == {"chat", "plan", "architect", "build", "repair"}
+    updates.require(isinstance(rules, dict) and rules.keys() == nestra_worker.policy()["instructions"].keys()
                     and all(isinstance(s, str) and 0 < len(s) <= 1024 for s in rules.values()),
                     "invalid worker instructions")
     layouts = data["layouts"]

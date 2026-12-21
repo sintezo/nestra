@@ -3559,7 +3559,7 @@ class ChatAndDraftStore:
                 for key, value in summary["pending_action"].items()
                 if key not in (
                     "topic", "project_uids", "climb_request", "calibration_request",
-                    "retry_negotiate", "negotiate_source_message_id",
+                    "retry_negotiate", "negotiate_source_message_id", "worker_version",
                 )
             }
         return summary

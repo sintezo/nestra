@@ -202,6 +202,20 @@ def selected(seed):
     return seed
 
 
+def cli_script(seed, args):
+    if args and args[0] in ('run', 'resume') and not {'-h', '--help'}.intersection(args):
+        import nestra_run as runner
+        state = Path(runner.parse_args(args).state_dir).expanduser()
+        _, approval = runner._load_and_verify_approval(state)
+        release = approval.get('worker_version')
+        if release is not None:
+            number(release)
+            if release == version_of(seed):
+                return seed
+            return validate_slot(ROOT/release, release)
+    return selected(seed)
+
+
 def recover(seed):
     """Only the supervisor changes runtime pointers, never a status reader."""
     try:
@@ -622,7 +636,8 @@ def main():
         require(config.host in nestra_ui.LOOPBACK_HOSTS, 'loopback only')
         with lock('host-'+str(config.port)+'.lock'):
             return supervise(seed, args, config.host, config.port)
-    os.execv(sys.executable, [sys.executable, '-B', str(selected(seed)), *args])
+    sys.path.insert(0, str(seed.parent))
+    os.execv(sys.executable, [sys.executable, '-B', str(cli_script(seed, args)), *args])
 
 
 if __name__ == '__main__':

@@ -151,6 +151,11 @@ public struct PairedNodeConfig: Codable, Identifiable, Hashable, Sendable {
 }
 
 public struct NodeInfo: Decodable, Sendable {
+    public struct HostUpdate: Decodable, Sendable {
+        public let workerVersion: String?
+        enum CodingKeys: String, CodingKey { case workerVersion = "worker_version" }
+    }
+    public let hostUpdate: HostUpdate?
     public let nodeId: String?
     public let version: String?
     public let capabilities: [String]?
@@ -162,6 +167,7 @@ public struct NodeInfo: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case version, capabilities, role, scopes
+        case hostUpdate = "host_update"
         case nodeId = "node_id"
         case deviceId = "device_id"
         case permissionsRevision = "permissions_revision"

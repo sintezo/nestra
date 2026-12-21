@@ -479,3 +479,72 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
             self.assertEqual(get.call_count, 1)
             self.assertEqual(u.status('0.48.0')['state'], 'deferred')
             self.assertIsNone(u.read('pending'))
+
+    def test_cli_resume_resolves_trusted_pins(self):
+        import nestra_run
+        live, candidate = self.stage_worker()
+        seed = live._seed
+        with patch.object(nestra_run, '_load_and_verify_approval') as load:
+            args = ['resume', '--state-dir=example']
+            load.return_value = (None, {'worker_version': self.version})
+            self.assertEqual(u.cli_script(seed, args), candidate)
+            u.write('current', self.version)
+            load.return_value = (None, {'worker_version': '0.48.0'})
+            self.assertEqual(u.cli_script(seed, args), seed)
+            self.assertEqual(u.cli_script(seed, ['status']), candidate)
+            load.return_value = (None, {'worker_version': '../0.48.0'})
+            with self.assertRaises(u.UpdateError):
+                u.cli_script(seed, args)
+
+    def test_real_bridge_processes_overlap(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import run_astra
+        live, candidate = self.stage_worker()
+        # Two executable provider doubles, each loaded from its own release slot.
+        bridge = b"""
+import sys,time
+from pathlib import Path
+if '--help' in sys.argv:
+    raise SystemExit(0)
+work = Path(sys.stdin.read().strip().splitlines()[-1])
+label = 'RELEASE'
+(work/label).touch()
+for _ in range(300):
+    if label == 'new' or (work/'allow').exists():
+        break
+    time.sleep(.05)
+print('=== ASTRA RESPONSE ===')
+print(label)
+print('=== END ASTRA RESPONSE ===')
+"""
+        (live._seed.parent/'run_astra.py').write_bytes(bridge.replace(b'RELEASE', b'old'))
+        # Construct a second release to ensure that the newest wins.
+        files = self.files.copy()
+        self.version = '0.48.2'
+        files['scripts/nestra_ui.py'] = files['scripts/nestra_ui.py'].replace(b'0.48.0', b'0.48.2')
+        files['scripts/run_astra.py'] = bridge.replace(b'RELEASE', b'new')
+        host_release.package(files, self.version, self.key, self.feed)
+        with patch.object(u, 'download', side_effect=self.download):
+            u.check(live._seed)
+        def invoke():
+            adapter = ui.nc.HostLLMAdapter()
+            adapter.generation = live.resolve()
+            return adapter._invoke_prompt('chat', str(self.tmp), partner='astra')
+        with patch.object(run_astra, 'find_codex_binary', return_value='unused'), \
+                patch.dict(os.environ, {'NESTRA_CHAT_LLM_DISABLED': '', 'PYTHONDONTWRITEBYTECODE': '1'}), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            previous = pool.submit(invoke)
+            try:
+                for _ in range(120):
+                    if (self.tmp/'old').exists():
+                        break
+                    time.sleep(.025)
+                self.assertTrue((self.tmp/'old').exists())
+                self.assertEqual(live.prepare(candidate), b'N')
+                self.assertEqual(live.prepare(u.staged(live._seed)), b'L')
+                self.assertEqual(invoke(), ('new', 'llm'))
+                self.assertFalse(previous.done())
+            finally:
+                (self.tmp/'allow').touch()
+            self.assertEqual(previous.result(), ('old', 'llm'))
+            self.assertEqual(u.candidate(live._seed).parent, live.resolve().scripts)

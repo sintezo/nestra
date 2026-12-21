@@ -48,6 +48,9 @@ import Testing
     #expect(saved.summary(running: nil).contains("retry"))
     let legacy = try JSONDecoder().decode(NodeInfo.self, from: Data(#"{"version":"0.46.0"}"#.utf8))
     #expect(saved.summary(running: legacy).contains("0.46.0"))
+    let live = try JSONDecoder().decode(NodeInfo.self, from: Data(
+        #"{"version":"0.48.0","capabilities":["managed_host_updates"],"host_update":{"worker_version":"0.48.1"}}"#.utf8))
+    #expect(saved.summary(running: live).contains("New tasks 0.48.1"))
     await updates.runHost(.disable)
     #expect(updates.host?.enabled == false)
 }

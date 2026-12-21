@@ -2,7 +2,9 @@
 
 Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. All builds run independently of T3 Code.
 
-## Workspace in 0.47.0 (56)
+## Workspace in 0.48.0 (57)
+
+Open a linked task to see the latest layout supplied by your Mac. Session, time and progress values keep updating without moving the controls. Closing and reopening the task picks up the next layout.
 
 Project setup, Mac management, plans, task details and the tool library open over the conversation. Press Escape to close an idle dialog. File selection and authentication use macOS panels.
 
@@ -24,7 +26,7 @@ This sandboxed client supports conversations, projects, approvals, task results,
 
 Install the Developer ID release in a writable Applications folder. On first launch choose Mac downloads and host updates independently, or close the panel to leave the settings unchanged. Return through **Nestra → Software Updates…** or the Mac menu in the sidebar.
 
-- **Update Nestra for Mac** enables Sparkle checks about every six hours and automatic downloads from GitHub Releases. The app requires signed feeds and verifies updates before extraction. It stays open while you work. An update marked **Update ready** installs on quit. Turning off future checks leaves an already staged installation in place. If installation needs elevated permissions, install a fresh signed release manually.
+- **Update Nestra for Mac** enables Sparkle checks about once an hour and automatic downloads from GitHub Releases. The app requires signed feeds and verifies updates before extraction. It stays open while you work. An update marked **Update ready** installs on quit. Turning off future checks leaves an already staged installation in place. If installation needs elevated permissions, install a fresh signed release manually.
 - **Restart when hidden or minimized** is a separate choice, off by default. Enable Mac downloads first. After Sparkle stages a signed update, hide Nestra or minimize its window and switch to another app. Every window must stay out of view for at least 90 seconds. Reading an idle window, covering it or switching Spaces never qualifies on its own. Showing the window or waking the Mac resets the wait. Automatic restarts are at least three hours apart. Turning off downloads also turns off automatic restarts.
 - **Restart and install** only appears for a staged update. Close project tools first. The client checks pending conversations, active plans, local host operations and draft storage before proceeding. Detached tasks continue on the host while the client relaunches. A disconnected conversation with a pending receipt can delay an immediate restart until you reopen it. The next launch restores the saved selection and drafts under the same identity and permissions.
 - **Update the local host** controls the host for your current Mac account, even while viewing a paired Mac. Enabling or disabling it does not restart the host. Each enabled switch has its own **Check now** button. A failed network check keeps your choices intact. **Start local host** is a separate action when This Mac is offline. Existing unmanaged services need the [host migration](../../docs/background-updates.md) before they can switch versions automatically.
@@ -51,7 +53,7 @@ These modes fetch the pinned [Sparkle 2.11.0 distribution](https://github.com/sp
 
 For a real universal release, provide an existing Developer ID Application identity in `DEVELOPER_ID`, a configured notarytool profile name in `NOTARY_PROFILE`, the persistent Sparkle Ed25519 public key in `SPARKLE_PUBLIC_KEY` and an absolute path to the matching private key export outside the checkout in `SPARKLE_KEY_FILE`. Keep the signing identity and key stable across releases. Run `apps/NestraDesktop/Scripts/build-app.sh --direct-release` on a release Mac. This mode signs the nested helpers and app with hardened runtime, submits to Apple for notarization, staples and verifies the result, then signs and validates the archive and feed. It fails without signing inputs and never publishes to GitHub.
 
-Attach both `dist/direct-release/assets/Nestra-Mac-0.47.0.zip` and `dist/direct-release/assets/appcast.xml` from the desktop directory to the matching stable `v0.47.0` release in `sintezo/nestra`. Publish them together. The client follows the latest stable release’s appcast, and each enclosure names its specific version tag. For subsequent releases bump the version and build number in the build script. Test an actual signed upgrade on a separate Mac before rollout. Keep another app frontmost and verify that it retains focus through the swap. Repeat with a visible window, a last-second unhide and a pending message to confirm each defers the update.
+Attach both `dist/direct-release/assets/Nestra-Mac-0.48.0.zip` and `dist/direct-release/assets/appcast.xml` from the desktop directory to the matching stable `v0.48.0` release in `sintezo/nestra`. Publish them together. The client follows the latest stable release’s appcast, and each enclosure names its specific version tag. For subsequent releases bump the version and build number in the build script. Test an actual signed upgrade on a separate Mac before rollout. Keep another app frontmost and verify that it retains focus through the swap. Repeat with a visible window, a last-second unhide and a pending message to confirm each defers the update.
 
 ## Local build and launch
 

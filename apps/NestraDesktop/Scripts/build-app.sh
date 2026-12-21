@@ -113,7 +113,7 @@ if [[ "$mode" != --local ]]; then
     plutil -insert SURequireSignedFeed -bool YES "$plist"
     plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
     plutil -insert SUAllowsPackageUpdates -bool NO "$plist"
-    plutil -insert SUScheduledCheckInterval -integer 21600 "$plist"
+    plutil -insert SUScheduledCheckInterval -integer 3600 "$plist"
     if [[ "$mode" == --direct-test ]]; then
         plutil -replace CFBundleIdentifier -string dev.nestra.desktop.directtest "$plist"
     fi

@@ -4858,7 +4858,9 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OK
 
         if args.command == "approve":
+            import nestra_update
             approval = approve_plan(
+                worker_version=nestra_update.version_of(Path(__file__).with_name("nestra_ui.py")),
                 repo_path=Path(args.repo).expanduser(),
                 plan_path=Path(args.plan).expanduser(),
                 run_id=args.run_id,

@@ -17,7 +17,8 @@ struct HostUpdateStatus: Decodable, Sendable {
         }
         let label = switch state {
         case "checking": "Checking for updates…"
-        case "ready": "Downloaded · Waiting for a break in work"
+        case "ready": "Downloaded · Checking compatibility or waiting for idle"
+        case "deferred": "Waiting for free disk space"
         case "restarting": "Verifying the new host…"
         case "rolled_back": "Restored the previous version"
         case "rejected": "Couldn’t verify update · Kept current version"
@@ -25,6 +26,9 @@ struct HostUpdateStatus: Decodable, Sendable {
         case "current": "Up to date"
         case "disabled": "Off"
         default: "Automatic checks enabled"
+        }
+        if let gateway = running?.version, let worker = running?.hostUpdate?.workerVersion, worker != gateway {
+            return "Host \(gateway) · New tasks \(worker) · \(label)"
         }
         return running?.version.map { "\($0) · \(label)" } ?? label
     }
@@ -213,7 +217,7 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         updater?.sendsSystemProfile = false
         updater?.automaticallyDownloadsUpdates = value
         updater?.automaticallyChecksForUpdates = value
-        if !staged { message = value ? "Checks every six hours" : "Off" }
+        if !staged { message = value ? "Checks hourly" : "Off" }
     }
 
     func checkApp() {
@@ -478,7 +482,7 @@ struct UpdatePreferences: View {
                                 set: { value in Task { await updates.runHost(value ? .enable : .disable) } }
                             )).labelsHidden().disabled(updates.host == nil || updates.hostBusy)
                         }
-                        Text("Download signed host updates and apply them between jobs. Paired Macs keep their own settings.")
+                        Text("Check every 15 minutes. New tasks can use updates while earlier work continues. Each Mac has its own setting.")
                         HStack {
                             if updates.hostBusy { ProgressView().controlSize(.small) }
                             if updates.hostError {

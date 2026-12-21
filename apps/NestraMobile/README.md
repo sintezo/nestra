@@ -2,7 +2,11 @@
 
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
-## Automatic updates and reconnecting in 0.47.0 (56)
+## Task cards in 0.48.0 (57)
+
+Open a linked task to see its progress, milestones, session count and elapsed time. The host can choose the order of those facts. The layout stays fixed during your visit, even when the numbers change. Reopen the task to see a new layout. An older Mac or an unknown layout keeps the original display. Controls for decisions and starting or stopping work stay local to the app.
+
+## Automatic updates and reconnecting
 
 Apple installs the app itself. To enable automatic updates, choose the setting for your installation.
 

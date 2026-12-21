@@ -11,6 +11,9 @@ def policy():
         "api": 1,
         "instructions": {
             "chat": "Answer the immediate question first. Keep progress updates concise.",
+            "negotiate_r0": "Identify the main uncertainty and a concrete way to resolve it.",
+            "negotiate_r1": "Check the competing approach against the same constraints.",
+            "negotiate_r2": "Base your verdict only on the exact proposal under review.",
             "plan": "Make each proposed milestone independently verifiable.",
             "build": "Verify this milestone against the owner criteria and preserve prior completed work.",
             "repair": "Reproduce the previous failure first. Keep successful checks passing as you fix it.",
