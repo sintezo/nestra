@@ -121,7 +121,7 @@ final class MacSession {
         let generation = api.hostGeneration
         func check() throws {
             guard epoch == stamp, generation == api.hostGeneration, grant == nil, !chat.sending,
-                  chat.canControl(app), chat.activeTurn == nil, chat.receipts.active == nil,
+                  chat.canControl(app), selection.target == nil || app.canUseAccessibility, chat.activeTurn == nil, chat.receipts.active == nil,
                   chat.computer == nil, !chat.loading, chat.historyError == nil, selection.valid(lookup: lookup),
                   chat.unconfirmed == chat.receipts.unconfirmed,
                   chat.unconfirmed.map({ $0.kind == "control" && $0.folderDigest == selection.fingerprint }) != false
@@ -140,7 +140,8 @@ final class MacSession {
             clear()
             return false
         }
-        return now() < grant.deadline && grant.selection == selection && grant.selection.valid(lookup: lookup)
+        return now() < grant.deadline && grant.selection == selection
+            && (grant.selection.target == nil || app.canUseAccessibility) && grant.selection.valid(lookup: lookup)
     }
 
     func bind(_ id: String, to grantID: UUID) {
@@ -230,6 +231,12 @@ final class MacSession {
             }
             throw error
         }
+    }
+}
+
+extension Desktop {
+    var canUseAccessibility: Bool {
+        supportsComputer && info?.capabilities?.contains("computer_accessibility") == true
     }
 }
 
@@ -361,21 +368,29 @@ struct MacControls: View {
             }.foregroundStyle(Color.signal)
         }
         VStack(alignment: .leading, spacing: 4) {
-            if selection.empty { Text("Choose a folder, a running app or both.") }
-            Text("Agent asks before running commands, revealing files in Finder or acting in an app.")
-            if selection.target != nil {
-                Text("Agent can read app controls. The host needs macOS Accessibility permission.")
+            if selection.empty {
+                Text("Choose a folder, a running app or both.")
+            } else if selection.target != nil && !app.canUseAccessibility {
+                Label("The host needs Accessibility access.", systemImage: "hand.raised")
+                    .foregroundStyle(.primary)
+                Text("Check System Settings → Privacy & Security → Accessibility, or remove the app to work with files.")
+            } else {
+                if selection.target != nil {
+                    Text("The model can read labels in the main window.")
+                }
+                if selection.folder?.access == .edit {
+                    Text("Agent can create and edit text files without asking each time.")
+                }
+                Text("Agent asks before running commands, revealing files in Finder or acting in an app.")
+                Text("Selected content goes to the model. Paired devices with code access can see replies.")
             }
-            if selection.folder?.access == .edit {
-                Text("Agent can create and edit text files without asking each time.")
-            }
-            Text("Paired devices with code access can see replies.")
         }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         HStack {
-            Text("Ends when you leave this chat").font(.callout).foregroundStyle(.secondary)
+            Text("This chat only · Use Off to stop").font(.callout).foregroundStyle(.secondary)
             Spacer()
             Button("Start session") { app.perform { try await mac.start(chat, app) } }
-                .buttonStyle(InkButton()).disabled(selection.empty || chat.loading || chat.activeTurn != nil)
+                .buttonStyle(InkButton()).disabled(selection.empty || chat.loading || chat.activeTurn != nil
+                    || (selection.target != nil && !app.canUseAccessibility))
         }
     }
 

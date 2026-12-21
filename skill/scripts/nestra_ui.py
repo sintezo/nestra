@@ -5183,6 +5183,12 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
     def _node_info_payload(self, ctx: ng.GatewayContext) -> dict[str, Any]:
         principal = ctx.principal
+        computer_features = []
+        if principal and principal.is_loopback_owner and not ctx.is_public_host:
+            import nestra_ax
+            computer_features = ["computer_agent", "computer_control"]
+            if nestra_ax.available():
+                computer_features.append("computer_accessibility")
         transport = (
             na.TailscaleServeTransport() if self.server.public_origins else na.LoopbackTransport()
         ).describe(
@@ -5201,7 +5207,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
-            ] + (["computer_agent", "computer_control"] if principal and principal.is_loopback_owner else []) + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
+            ] + computer_features + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],

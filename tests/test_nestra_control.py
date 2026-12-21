@@ -127,6 +127,13 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(self.src.read_text(), "Old text")
             self.assertFalse(self.post(self.url,{})[1]["undo"])
 
+    def test_accessibility_advertised_only_to_local_owner_when_ready(self):
+        for ready in (False, True):
+            self.ax.available.return_value = ready
+            for actor in (self.owner, self.phone):
+                node = _http_json(self.origin, "GET", "/api/v1/node", **actor)[1]
+                self.assertEqual("computer_accessibility" in node["capabilities"], ready and actor is self.owner)
+
     def test_owner_only_bound_one_shot(self):
         self.answers = [dict(action=dict(op="press",id=2)),dict(reply="Finished")]
         scope = dict(access="control",app=self.app)

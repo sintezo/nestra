@@ -227,6 +227,12 @@ import Testing
     mac.selection = MacSelection()
     await #expect(throws: DesktopError.self) { try await mac.start(chat, app) }
     mac.selection = selection
+    let readyHost = app.info
+    app.info = try JSONDecoder().decode(NodeInfo.self, from: Data(#"{"node_id":"mac","capabilities":["computer_agent","computer_control"]}"#.utf8))
+    try await captureMacSession("permission", app, chat)
+    await #expect(throws: DesktopError.self) { try await mac.start(chat, app) }
+    #expect(owner.callCount == 0)
+    app.info = readyHost
     try await captureMacSession("selection", app, chat)
     try await mac.start(chat, app)
     let grant = try #require(mac.grant)
@@ -355,7 +361,7 @@ class Host(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/csrf": return self.reply(csrf_token="local")
         if self.path == "/api/v1/node":
-            return self.reply(node_id="mac", is_loopback_owner=True, capabilities=["computer_agent","computer_control"])
+            return self.reply(node_id="mac", is_loopback_owner=True, capabilities=["computer_agent","computer_control","computer_accessibility"])
         if self.path == base + "/messages": return self.reply(node_id="mac", thread_id="general", messages=messages)
         assert self.path == base + "/turns/" + turn["turn_id"]
         self.reply(node_id="mac", turn=turn, events=[])

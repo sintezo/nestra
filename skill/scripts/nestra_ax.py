@@ -47,6 +47,17 @@ _PRESS = {"AXButton", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpBut
 _FIELDS = {"AXTextField", "AXTextArea", "AXComboBox"}
 
 
+def available():
+    """Non-prompting preflight. Each real operation independently rechecks trust."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        framework = C.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        return _function(framework, "AXIsProcessTrusted", C.c_bool)()
+    except (AttributeError, OSError):
+        return False
+
+
 def _require(ok, error="target_changed"):
     if not ok:
         raise ValueError(error)
