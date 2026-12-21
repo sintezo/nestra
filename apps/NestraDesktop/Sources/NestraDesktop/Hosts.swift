@@ -1,6 +1,7 @@
 import SwiftUI
 import NestraCore
 
+#if !NESTRA_SANDBOX
 enum Bootstrap {
     static func launch(port: Int) throws {
         guard (1...65535).contains(port),
@@ -16,6 +17,8 @@ enum Bootstrap {
     }
 }
 
+#endif
+
 struct HostsView: View {
     @Bindable var app: Desktop
     @State var port = "8787"
@@ -28,6 +31,7 @@ struct HostsView: View {
                 HStack {
                     TextField("Loopback port", text: $port)
                     Button("Connect") { connect() }
+                    #if !NESTRA_SANDBOX
                     Button("Start local host") {
                         app.perform {
                             try Bootstrap.launch(port: Int(port) ?? 0)
@@ -35,8 +39,16 @@ struct HostsView: View {
                             connect()
                         }
                     }.disabled(app.local && app.online && Int(port) == app.port)
+                    #endif
                 }
+                #if NESTRA_SANDBOX
+                Text("This Mac connects directly to the local Nestra host. No pairing is needed.").foregroundStyle(.secondary)
+                if app.local && !app.online {
+                    Text("Start the installed host in Terminal with nestra ui, then click Connect.").textSelection(.enabled)
+                }
+                #else
                 Text("The bundled host listens on 127.0.0.1 and continues running after the window closes.").foregroundStyle(.secondary)
+                #endif
                 if let info = app.info { Text("Connected · \(info.version ?? "") · \(info.role ?? "") · \(info.scopes?.joined(separator: ", ") ?? "")") }
             }
             Section("Paired Macs") {

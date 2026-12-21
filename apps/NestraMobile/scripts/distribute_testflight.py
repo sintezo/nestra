@@ -214,6 +214,7 @@ def distribute_internal_build(
     version: str,
     build: str,
     group_name: str,
+    platform: str = "IOS",
     wait_timeout_s: float = 600.0,
     poll_interval_s: float = 15.0,
     progress_cb: Any = None,
@@ -222,6 +223,9 @@ def distribute_internal_build(
     def _log(msg: str) -> None:
         if progress_cb:
             progress_cb(msg)
+
+    if platform not in ("IOS", "MAC_OS"):
+        raise ValueError("Invalid TestFlight platform")
 
     # 1) Resolve App ID by bundleId
     st_app, body_app = client.request("GET", "/v1/apps", query={"filter[bundleId]": bundle_id, "limit": "5"})
@@ -265,6 +269,7 @@ def distribute_internal_build(
             query={
                 "filter[app]": app_id,
                 "filter[preReleaseVersion.version]": version,
+                "filter[preReleaseVersion.platform]": platform,
                 "filter[version]": build,
                 "limit": "5",
             },
@@ -321,6 +326,7 @@ def distribute_internal_build(
     while True:
         status, response = client.request("GET", "/v1/builds", query={
             "filter[app]": app_id, "filter[betaGroups]": group_id,
+            "filter[preReleaseVersion.platform]": platform,
             "filter[version]": build, "filter[preReleaseVersion.version]": version, "limit": "5",
         })
         if status != 200:
@@ -340,6 +346,7 @@ def distribute_internal_build(
         "build": build,
         "build_id": build_id,
         "processing_state": "VALID",
+        "platform": platform,
         "group_id": group_id,
         "group_name": group_name,
         "internal_only": True,
@@ -351,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Wait for an App Store Connect build to become VALID and assign it to an INTERNAL TestFlight group."
     )
+    parser.add_argument("--platform", choices=("IOS", "MAC_OS"), default="IOS")
     parser.add_argument("--bundle-id", default=os.environ.get("APPLE_BUNDLE_ID", ""))
     parser.add_argument("--version", required=True, help="Marketing version (CFBundleShortVersionString), e.g. 0.21.0")
     parser.add_argument("--build", required=True, help="Build number (CFBundleVersion), e.g. 22")
@@ -401,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             version=args.version,
             build=args.build,
             group_name=group_name,
+            platform=args.platform,
             wait_timeout_s=args.wait_timeout_seconds,
             poll_interval_s=args.poll_interval_seconds,
             progress_cb=(None if args.as_json else lambda m: print(f"==> {m}", flush=True)),

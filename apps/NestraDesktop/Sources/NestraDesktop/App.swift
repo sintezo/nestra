@@ -86,16 +86,7 @@ struct DesktopView: View {
                 if let chat, chat.thread.id == app.activeID, chat.api === app.api {
                     Transcript(app: app, chat: chat).id(app.draftKey + (app.online ? ".on" : ".off"))
                 } else {
-                    ContentUnavailableView {
-                        Label(app.online ? "Start a conversation" : app.name, systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text(app.chatError ?? (app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."))
-                    } actions: {
-                        if app.online {
-                            Button("Add project…") { app.sheet = .setup }.disabled(!app.canSetup)
-                            Button("New conversation") { app.perform { try await app.newThread(nil) } }.disabled(app.chatError != nil)
-                        } else { Button("Manage hosts…") { app.sheet = .hosts }.buttonStyle(InkButton()) }
-                    }
+                    emptyConversation
                 }
             }.frame(minWidth: 435, maxWidth: .infinity, maxHeight: .infinity).background(Color.paper)
             if app.showWork, let chat, chat.thread.id == app.activeID, app.api === chat.api, app.api != nil {
@@ -132,7 +123,7 @@ struct DesktopView: View {
                     if let origin = app.api?.approvedOrigin { Text(origin).foregroundStyle(.secondary) }
                     Spacer()
                     if app.busy { ProgressView().controlSize(.small) }
-                    if case .tools = panel { EmptyView() } else {
+                    if panel.showsDoneButton {
                         Button("Done") { app.sheet = nil }.keyboardShortcut(.cancelAction).disabled(app.busy)
                     }
                 }.padding()
@@ -143,7 +134,9 @@ struct DesktopView: View {
                     case .hosts: HostsView(app: app)
                     case .setup: SetupView(app: app)
                     case .work: AllRuns(app: app)
+                    #if !NESTRA_SANDBOX
                     case .tools(let tool): LocalTools(app: app, initial: tool)
+                    #endif
                     case .run(let key):
                         if let api = app.api { RunView(app: app, api: api, key: key) }
                     case .proposal(let job):
@@ -154,6 +147,21 @@ struct DesktopView: View {
                     }
                 }.disabled(app.busy)
             }.frame(minWidth: 600, minHeight: 460).interactiveDismissDisabled(app.busy)
+        }
+    }
+
+    private var emptyConversation: some View {
+        let title: String = app.online ? "Start a conversation" : app.name
+        let hint = app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."
+        return ContentUnavailableView {
+            Label(title, systemImage: "bubble.left.and.bubble.right")
+        } description: {
+            Text(app.chatError ?? hint)
+        } actions: {
+            if app.online {
+                Button("Add project…") { app.sheet = .setup }.disabled(!app.canSetup)
+                Button("New conversation") { app.perform { try await app.newThread(nil) } }.disabled(app.chatError != nil)
+            } else { Button("Manage hosts…") { app.sheet = .hosts }.buttonStyle(InkButton()) }
         }
     }
 }

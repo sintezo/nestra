@@ -506,7 +506,16 @@ final class Desktop {
 }
 
 enum Panel: Identifiable {
-    case hosts, setup, work, tools(Tool), run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
+    case hosts, setup, work, run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
+    #if !NESTRA_SANDBOX
+    case tools(Tool)
+    #endif
+    var showsDoneButton: Bool {
+        #if !NESTRA_SANDBOX
+        if case .tools = self { return false }
+        #endif
+        return true
+    }
     var id: String { String(describing: self).digest }
 }
 

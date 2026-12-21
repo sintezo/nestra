@@ -76,11 +76,13 @@ struct WorkInspector: View {
                         }
                     }
                     if app.local && app.project != nil {
+                        #if !NESTRA_SANDBOX
                         Divider()
                         Text("Project tools").font(.headline)
                         ForEach(Tool.allCases, id: \.self) { tool in
                             Button(tool.rawValue, systemImage: tool.symbol) { app.sheet = .tools(tool) }
                         }
+                        #endif
                         if let workspace = chat.workspace, workspace.library != nil {
                             GitLibraryPanel(app: app, chat: chat, workspace: workspace).id(workspace.threadId)
                         }

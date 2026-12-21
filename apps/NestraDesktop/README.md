@@ -1,12 +1,18 @@
 # Nestra for Mac
 
-Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. It does not need T3 Code, Xcode project generation, a web view, or a global Nestra installation.
+Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. Both builds run independently of T3 Code.
 
 ## Planning progress in 0.46.0 (50)
 
 When you choose **Compare approaches**, chat shows the current step as the host plans against a saved revision, checks changes, updates affected steps or reviews the updated plan. The reply explains what changed and what work the host kept. If **Project changed · Progress saved** appears, use **Resume negotiation** on the latest reply when available. Resuming leaves approval and Start as separate decisions.
 
-## Build and launch
+## TestFlight on macOS
+
+In TestFlight, install **Nestra Studio** for **macOS**. Open **Nestra** and use **This Mac**. The app connects directly to the running host on port 8787. If the host is stopped, start the installed service or run `nestra ui` in Terminal. For a different port, open **Manage hosts**. Pairing is only needed for a different Mac.
+
+This sandboxed client supports conversations, projects, approvals, task results, host-provided changes and selected text attachments. The host runs separately. The bundled Python host launcher, direct filesystem editor, local Git browser and terminal described below are exclusive to the local build. The two builds have separate preferences and local drafts.
+
+## Local build and launch
 
 From the checkout root with a Swift 6 toolchain and the macOS SDK, run
 
@@ -30,7 +36,7 @@ Starting the bundled host requires Python 3 and Git. Set up and authenticate the
 - Use **Tasks & tools** to inspect linked results, answer questions, link existing project work, and review Git changes or evidence. **All tasks** shows the selected host's runs. Start, stop and resume go to that host. Closing the client does not cancel a turn or run.
 - The host keeps the transcript. Unsent text and attachments stay in private files under Application Support on this Mac. They are scoped to your account, host, permissions, project registration and conversation. The app does not separately encrypt these files. Forgetting the host removes its local drafts and offline history. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
 
-## Local workspace
+## Local workspace (local build only)
 
 The local tools use the registered project ID and UID in `~/.nestra/auth/projects.json` or the process's `NESTRA_AUTH_DIR`. For a custom host auth directory start the executable with the same environment. Remote projects expose host-provided evidence and diffs only.
 
