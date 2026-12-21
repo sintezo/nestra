@@ -667,7 +667,7 @@ struct ChatView: View {
         projects.first { $0.id == id }?.name ?? id ?? "General"
     }
 
-    var body: some View {
+    private var conversation: some View {
         VStack(spacing: 0) {
             attention
             if chat.canChat {
@@ -701,6 +701,10 @@ struct ChatView: View {
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Nestra").navigationBarTitleDisplayMode(.inline)
         .toolbar { navigation }
+    }
+
+    private var workspacePresentation: some View {
+        conversation
         .sheet(isPresented: $showingThreads) { threadPicker }
         .sheet(isPresented: $showingWork) {
             LinkedWorkSheet(session: chat) { item in
@@ -718,6 +722,10 @@ struct ChatView: View {
             guard preview == nil, scenePhase == .active, path.isEmpty, chat.status?.online == true else { return }
             await chat.monitorWorkspace()
         }
+    }
+
+    private var reviewPresentation: some View {
+        workspacePresentation
         .sheet(item: $reviewing, onDismiss: refreshAfterReview) { draft in
             NavigationStack {
                 let polishReview = draft.isHillClimb
@@ -742,6 +750,10 @@ struct ChatView: View {
                 chat.folderReceipts[id] = SharedFoldersPresentation.appliedNotice(for: applied, polish: request.polish)
             }
         }
+    }
+
+    private var projectNavigation: some View {
+        reviewPresentation
         .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
                             isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
@@ -773,6 +785,10 @@ struct ChatView: View {
                 }, onHandoffToVision: onPlan)
             }
         }
+    }
+
+    var body: some View {
+        projectNavigation
         .onChange(of: coordinator.nodes) { _, nodes in
             parked = parked.filter { nodes.contains($0.key.host) }
             if let req = projectSetupRequest,
