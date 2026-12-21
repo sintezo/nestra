@@ -413,3 +413,92 @@ with http.server.HTTPServer(("127.0.0.1",0),Host) as server:
     print(server.server_port,flush=True)
     server.serve_forever()
 """#
+
+/// Exercise the production loopback contract and a real disposable file save.
+/// No live model, biometric prompt, Finder window or pre-existing host.
+@Test @MainActor func macSessionOnDisposableHost() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folderURL = home.appendingPathComponent("Notes")
+    try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+    let notes = folderURL.appendingPathComponent("summary.txt")
+    let host = Process()
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer {
+        if host.isRunning { host.terminate(); host.waitUntilExit() }
+        prefs.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: home)
+    }
+    host.currentDirectoryURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../../skill/scripts").standardizedFileURL
+    host.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    host.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "NESTRA_CHAT_LLM_DISABLED": "1"]
+    host.arguments = ["-B", "-c", """
+    import json, nestra_ui, nestra_chat, nestra_commands
+    from pathlib import Path
+    def answer(mode, prompt, timeout):
+        assert mode == "computer:astra"
+        return next(replies)
+    replies = iter(map(json.dumps, [
+        {"reply":"Created a short summary.", "edits":[{"path":"summary.txt","text":"Three open questions"}]},
+        {"action":{"op":"reveal","path":"summary.txt"}}
+    ]))
+    def no_launch(*args, **kwargs):
+        raise AssertionError("Denied action must never launch Finder")
+    nestra_commands._run = no_launch
+    server, _ = nestra_ui.start_ui_server(runs_root=Path.home()/'.nestra'/'runs', port=0)
+    server.chat_store.llm_adapter=nestra_chat.HostLLMAdapter(runner=answer)
+    print(server.server_port, flush=True)
+    server.serve_forever()
+    """]
+    let output = Pipe()
+    host.standardOutput = output
+    try host.run()
+    let port = try #require(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).trimmed))
+    let owner = MockBiometricGate()
+    let app = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: home, ownerGate: owner)
+    let api = try await NestraAPIClient.localOwner(port: port)
+    app.api = api
+    app.info = try await api.fetchNodeInfo()
+    let thread = try await api.createChatThread(title: "Notes")
+    app.threads = [thread]
+    app.activeID = thread.id
+    let chat = Conversation(api: api, thread: thread, defaults: prefs, scope: app.draftScope(for: thread))
+    await chat.reload(app)
+    var folder = try ComputerFolder(directory: folderURL)
+    folder.access = .edit
+    chat.mac.selection = MacSelection(folder: folder)
+    try await chat.mac.start(chat, app)
+    let grant = try #require(chat.mac.grant)
+    func send(_ text: String) async throws {
+        let draft = Composition(text: text)
+        app.updateDraft(draft)
+        try await chat.send(draft, app: app, grantID: grant.id)
+        for _ in 0..<80 {
+            await chat.reload(app)
+            if chat.activeTurn == nil || chat.mac.approval != nil { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("Control turn did not reach a decision or completion")
+    }
+    try await send("Create a short summary in summary.txt")
+    #expect(try String(contentsOf: notes, encoding: .utf8) == "Three open questions")
+    let undo = try #require(chat.mac.undoTurn)
+    try await captureMacSession("saved", app, chat)
+    try await chat.mac.undo(undo, chat: chat, app: app)
+    #expect(!FileManager.default.fileExists(atPath: notes.path))
+    try Data("New note".utf8).write(to: notes)
+    try await send("Show summary.txt in Finder.")
+    let decision = try #require(chat.mac.approval)
+    #expect(decision.request.detail == folder.path + "/summary.txt")
+    try await captureMacSession("finder", app, chat)
+    try await chat.mac.decide(decision, allow: false, chat: chat, app: app)
+    for _ in 0..<40 where chat.activeTurn != nil {
+        try await Task.sleep(for: .milliseconds(50))
+        await chat.reload(app)
+    }
+    #expect(chat.activeTurn == nil)
+    #expect(chat.messages.last?.content.contains("denied") == true)
+    #expect(owner.callCount == 1)
+    try await captureMacSession("denied", app, chat)
+}
