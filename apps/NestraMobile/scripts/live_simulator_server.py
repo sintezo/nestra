@@ -149,6 +149,10 @@ def journey_config(root: Path, origin: str, template: Path, destination: Path, o
     env["NESTRA_JOURNEY_ORIGIN"] = origin
     env["NESTRA_JOURNEY_OUT_DIR"] = str(output)
     env["NESTRA_JOURNEY_APPEARANCE"] = output.name
+    if (root / "workspace-mode").exists():
+        env["NESTRA_JOURNEY_CODE_workspace"] = store.create_pairing_challenge(scopes=OWNER_SCOPES, ttl_seconds=300)["code"]
+        destination.write_bytes(plistlib.dumps(config))
+        return
     for name in (
         "onboarding_pairing",
         "chat_plan_review",
@@ -291,7 +295,7 @@ def worker(root: Path) -> None:
         time.sleep(0.1)
 
 
-def serve(root: Path, journey: bool = False) -> int:
+def serve(root: Path, journey: bool = False, workspace: bool = False) -> int:
     import nestra_ui
 
     os.environ["NESTRA_AUTH_DIR"] = str(root / "auth")
@@ -377,8 +381,208 @@ def serve(root: Path, journey: bool = False) -> int:
             # QA-only disposable fixture for Journey #11 (`autonomous_delivery`, v0.29-0.31).
             pipeline_fixture = _AutonomousDeliveryJourneyFixture(root)
             pipeline_fixture.install(stack, nestra_ui._MissionControlHandler)
+            if workspace:
+                _WorkspaceJourneyFixture(root).install(stack, nestra_ui._MissionControlHandler)
+                (root / "workspace-mode").touch()
         return nestra_ui.main(["ui", "--port", "0", "--runs-root", str(root / "runs"),
                                "--auth-dir", str(root / "auth")])
+
+
+class _WorkspaceJourneyFixture:
+    """Standalone workspace-serve mode. No provider, experiment, worker or production approval runs."""
+
+    def __init__(self, root: Path) -> None:
+        import nestra_ui
+        self.root = root
+        self.lock = threading.Lock()
+        self.threads = {}
+        self.runs = {}
+        self.requests = {}
+        self.events = []
+        self.old = next(run for run in nestra_ui.discover_runs(root / "runs") if run["run_id"] == "spring")
+
+    def record(self, action, thread_id, request_id):
+        self.events.append([action, thread_id, request_id])
+        (self.root / "workspace_events.json").write_text(json.dumps(self.events))
+
+    def apply(self, value, body):
+        import uuid
+        action = body.get("action")
+        rid = body.get("request_id")
+        tid = value["thread_id"]
+        jobs = value["jobs"]
+        try:
+            uuid.UUID(str(rid))
+        except ValueError:
+            return 400
+        if rid in self.requests:
+            if self.requests[rid] != (tid, body):
+                return 409
+            self.record("replay", tid, rid)
+            return 200
+        if action == "plan":
+            if jobs or body.get("scope") != ["Sources"] or body.get("sessions") != 20:
+                return 409
+            goal = body["goal"]
+            pl = goal.startswith("Zbuduj")
+            limits = {k: body[k] for k in ("wall_s", "session_s", "sessions", "retries")}
+            details = dict(scope=body["scope"], limits=limits, experiments=[dict(argv=["swift", "test"], timeout_s=60)])
+            jobs.append(dict(id=rid, stage="draft", goal=goal, sha256="1"*64, run_key="", error="", mac_only=False,
+                             summary=("Zakres · Sources\nGotowość · Dostęp potwierdzony" if pl else
+                                      "Scope · Sources\nReadiness · Tools available"),
+                             details=json.dumps(details, indent=2)))
+        elif action == "link":
+            old = value["runs"][0]
+            if old["linked"] or old["run_key"] != body.get("run_key"):
+                return 409
+            old["linked"] = True
+        elif action in ("review", "approve", "decline") and jobs:
+            job = jobs[0]
+            if job["id"] != body.get("job_id") or job["sha256"] != body.get("expected_sha256"):
+                return 409
+            if action == "review" and job["stage"] == "draft":
+                job.update(stage="reviewing", sha256="2"*64)
+            elif action == "decline" and job["stage"] in ("draft", "reviewed"):
+                job.update(stage="declined")
+            elif action == "approve" and job["stage"] == "reviewed":
+                job.update(stage="approving")
+            else:
+                return 409
+        else:
+            return 400
+        self.record(action, tid, rid)
+        self.requests[rid] = (tid, body)
+        # Persist before losing the response. A new request ID on retry is rejected.
+        if action == "plan" and body["goal"].startswith("Build"):
+            return 503
+        return 202
+
+    def install(self, stack, cls):
+        original_node = cls._node_info_payload
+        original_chat = cls._handle_chat_threads
+        original_get, original_post = cls.do_GET, cls.do_POST
+
+        def node(handler, ctx):
+            result = original_node(handler, ctx)
+            if "conversation_workspace" not in result["capabilities"]:
+                result["capabilities"].append("conversation_workspace")
+            return result
+
+        def chat(handler, path, tail):
+            if len(tail) == 2 and tail[1] == "turns" and handler.command == "POST":
+                ctx = handler._authorize_private(path)
+                if ctx is None:
+                    return
+                body = handler._read_json_body(ctx)
+                if body is None:
+                    return
+                with self.lock:
+                    expected = {"Review my changes": "challenge", "Review my changes?": None}
+                    text = body.get("message", "")
+                    valid = text in expected and body.get("intent") == expected[text]
+                    if not valid:
+                        print("Unexpected synthetic turn", repr(text), body.get("intent"), flush=True)
+                    self.record(("question" if text.endswith("?") else "challenge") if valid else "wrong_route",
+                                tail[0], body.get("client_turn_id"))
+                return handler._send_json(409, {"error": "simulated_failure"}, ctx=ctx)
+            if len(tail) != 2 or tail[1] != "workspace":
+                return original_chat(handler, path, tail)
+            ctx = handler._authorize_private(path)
+            if ctx is None:
+                return
+            if not set(OWNER_SCOPES).issubset(ctx.principal.scopes):
+                return handler._send_json(403, {"error": "insufficient_scope"}, ctx=ctx)
+            tid = tail[0]
+            thread = handler.server.chat_store.get_thread(tid)
+            if thread.get("project_id") != "garden":
+                return handler._send_json(404, {"error": "project_missing"}, ctx=ctx)
+            body = handler._read_json_body(ctx) if handler.command == "POST" else None
+            if handler.command == "POST" and body is None:
+                return
+            with self.lock:
+                old = dict(run_key=self.old["run_key"], title="Build a garden journal", status="COMPLETED", linked=False)
+                value = self.threads.setdefault(tid, dict(node_id=handler.server.node_id, thread_id=tid,
+                    project_id="garden", project_uid=thread["project_uid"], jobs=[], runs=[old]))
+                if body is None and value["jobs"] and value["jobs"][0]["stage"] == "reviewing":
+                    job = value["jobs"][0]
+                    job.update(stage="reviewed", summary=job["summary"] + "\nNeon + Astra · swift test passed")
+                if body is None and value["jobs"] and value["jobs"][0]["stage"] == "approving":
+                    job = value["jobs"][0]
+                    key = "workspace-" + job["id"]
+                    job.update(stage="approved", run_key=key)
+                    value["runs"].append(dict(run_key=key, title=job["goal"], status="READY", linked=True))
+                    self.runs[key] = dict(node_id=value["node_id"], run_key=key, run_id=key, host_name="Garden Mac",
+                                      goal=job["goal"], status="READY", persisted_status="READY", is_running=False,
+                                      milestones_done=0, milestones_total=1, sessions_used=0, sessions_limit=20,
+                                      wall_used_s=0, approved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                status = self.apply(value, body) if body is not None else 200
+                payload = value if status < 300 else {"error": "simulated_failure"}
+                return handler._send_json(status, payload, ctx=ctx)
+
+        def get(handler):
+            path = urlsplit(handler.path).path
+            if path == "/api/v1/runs":
+                original_send = handler._send_json
+
+                def with_runs(code, payload, ctx=None):
+                    if code == 200 and isinstance(payload.get("runs"), list):
+                        with self.lock:
+                            payload = {**payload, "runs": [dict(row) for row in self.runs.values()] + payload["runs"]}
+                    return original_send(code, payload, ctx=ctx)
+
+                with patch.object(handler, "_send_json", with_runs):
+                    return original_get(handler)
+            match = re.fullmatch(r"/api/v1/runs/(workspace-[^/]+)(/events)?", path)
+            if not match or match[1] not in self.runs:
+                return original_get(handler)
+            ctx = handler._authorize(method="GET", path=path, required_scope="read")
+            if ctx is None:
+                return
+            if match[2]:
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream")
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+            with self.lock:
+                detail = dict(self.runs[match[1]], project_id="garden", branch="garden", wall_limit_s=7200,
+                              milestones=[], journal=[], pending_answers=[], answered_questions={},
+                              committed_answers_by_idem={}, evidence=dict(images=[], challenges=[], worker_logs=[],
+                                  has_final_report=False, has_digest=False))
+            return handler._send_json(200, detail, ctx=ctx)
+
+        def post(handler):
+            path = urlsplit(handler.path).path
+            match = re.fullmatch(r"/api/v1/runs/(workspace-[^/]+)/actions/start", path)
+            if not match:
+                return original_post(handler)
+            ctx = handler._authorize(method="POST", path=path, required_scope="decide")
+            if ctx is None or handler._read_json_body(ctx) is None:
+                return
+            with self.lock:
+                key = match[1]
+                row = self.runs.get(key)
+                if not row or row["status"] != "READY":
+                    return handler._send_json(409, {"error": "not_ready"}, ctx=ctx)
+                row.update(status="RUNNING", persisted_status="RUNNING", is_running=True, sessions_used=1)
+                tid = next(t for t, w in self.threads.items() if w["jobs"] and w["jobs"][0]["run_key"] == key)
+                self.record("start", tid, key)
+                return handler._send_json(200, dict(ok=True, started=True, run_key=key, status="RUNNING"), ctx=ctx)
+
+        for name, method in [("_node_info_payload", node), ("_handle_chat_threads", chat), ("do_GET", get), ("do_POST", post)]:
+            stack.enter_context(patch.object(cls, name, method))
+
+
+def check_workspace(root: Path) -> None:
+    events = json.loads((root / "workspace_events.json").read_text())
+    actions = [row[0] for row in events]
+    if actions != ["plan", "decline", "plan", "replay", "review", "approve", "start", "link", "challenge", "question"]:
+        sys.exit(f"Unexpected workspace journey actions: {actions}")
+    if (events[2][2] != events[3][2] or len({row[1] for row in events[:2]}) != 1
+            or len({row[1] for row in events[2:8]}) != 1 or any(row[1] != events[0][1] for row in events[8:]) or events[1][1] == events[2][1]):
+        sys.exit("Workspace retries or thread identity changed unexpectedly.")
+    if events[-1][2] == events[-2][2] or sum(json.loads(line)[1].endswith("/turns") for line in (root / "requests").read_text().splitlines()) != 2:
+        sys.exit("Workspace goal also sent as an ordinary turn.")
 
 
 class _HillClimbJourneyFixture:
@@ -1859,6 +2063,10 @@ if __name__ == "__main__":
     with patch("socket.gethostname", return_value="Garden Mac"):
         if sys.argv[1] == "serve":
             sys.exit(serve(directory))
+        elif sys.argv[1] == "workspace-serve":
+            sys.exit(serve(directory, journey=True, workspace=True))
+        elif sys.argv[1] == "workspace-check":
+            check_workspace(directory)
         elif sys.argv[1] == "journey-serve":
             sys.exit(serve(directory, journey=True))
         elif sys.argv[1] == "journey-reply":

@@ -6,6 +6,97 @@ enum Workspace: Hashable {
     case ideas(node: PairedNodeConfig? = nil, projectID: String? = nil, attaching: Bool = false)
 }
 
+private struct ArchitectBrief: Hashable {
+    var goal: String
+    var projectUID: String?
+    var scope = ""
+    var wallMinutes = 120
+    var sessions = 20
+    var sessionMinutes = 10
+    var retries = 2
+
+    var paths: [String] {
+        scope.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+    var valid: Bool {
+        !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && goal.unicodeScalars.count <= 4000 &&
+        !paths.isEmpty && paths.allSatisfy {
+            $0 != "worktree" && $0.rangeOfCharacter(from: CharacterSet(charactersIn: "\\\0*?[]")) == nil &&
+            Set($0.lowercased().components(separatedBy: "/")).isDisjoint(with: ["", ".", "..", ".git"])
+        }
+    }
+}
+
+private enum OwnerRequest {
+    // Match the exact wire payload. A status or presentation change must not invent a new request.
+    struct Identity: Hashable {
+        let thread: String
+        let action: String
+        let brief: ArchitectBrief?
+        let jobID: String?
+        let sha: String?
+        let runKey: String?
+    }
+
+    func identity(in thread: ChatThread) -> Identity {
+        var normalized = brief
+        normalized?.scope = brief?.paths.joined(separator: "\n") ?? ""
+        return Identity(thread: thread.id, action: action, brief: normalized,
+                        jobID: job?.id, sha: job?.sha256, runKey: run?.runKey)
+    }
+
+    case plan(ArchitectBrief)
+    case assess(WorkspaceJob)
+    case review(WorkspaceJob)
+    case approve(WorkspaceJob)
+    case decline(WorkspaceJob)
+    case link(WorkspaceRun)
+
+    var action: String {
+        switch self {
+        case .plan: "plan"
+        case .assess: "assess"
+        case .review: "review"
+        case .approve: "approve"
+        case .decline: "decline"
+        case .link: "link"
+        }
+    }
+
+    var job: WorkspaceJob? {
+        switch self {
+        case let .assess(job), let .review(job), let .approve(job), let .decline(job): job
+        default: nil
+        }
+    }
+
+    var brief: ArchitectBrief? {
+        if case .plan(let value) = self { return value }
+        return nil
+    }
+
+    var run: WorkspaceRun? {
+        if case .link(let value) = self { return value }
+        return nil
+    }
+
+    func title(_ pl: Bool) -> String {
+        switch self {
+        case .plan: pl ? "Przygotuj plan" : "Create plan"
+        case .assess: pl ? "Oceń zadania" : "Assess tasks"
+        case .review: pl ? "Uruchom recenzję i eksperymenty" : "Run review & experiments"
+        case .approve: pl ? "Zatwierdź plan" : "Approve plan"
+        case .decline: pl ? "Odrzuć plan" : "Decline plan"
+        case .link: pl ? "Powiąż zadanie" : "Link task"
+        }
+    }
+}
+
+private func usePolish(_ goal: String) -> Bool {
+    HillClimbPresentation.preferPolish(text: goal) ||
+        goal.lowercased().range(of: #"\b(zaprojektuj|zbuduj|napisz|stwórz|opracuj|zrób)\b"#, options: .regularExpression) != nil
+}
+
 // Each session owns one host and one thread. Late callbacks from another thread
 // can only update their original session, even during navigation or unpairing.
 @MainActor @Observable
@@ -31,6 +122,161 @@ private final class AgentThread {
     }
 
     @ObservationIgnored private var turnTask: Task<Void, Never>?
+    var mode: ConversationMode = .auto
+    var brief: ArchitectBrief?
+    var workspace: ConversationWorkspace?
+    var workError: String?
+    var authorizing = false
+    var checking = false
+    var refreshToken = UUID()
+    private var generation = 0
+    // Keep an ambiguous POST replayable even after looking at other work.
+    private var unconfirmed: [OwnerRequest.Identity: String] = [:]
+
+    var status: NodeRuntimeStatus? { coordinator.nodeStatuses[node.id] }
+    var supportsWorkspace: Bool { status?.supportsCapability("conversation_workspace") == true }
+    var workspaceAccess: Bool {
+        canChat && ["read", "code_read", "decide"].allSatisfy { pairing.hasScope($0) }
+    }
+    var bound: RegisteredProject? {
+        coordinator.projectsByNode[node.id]?.first { $0.id == projectID }
+    }
+    var polish: Bool {
+        HillClimbPresentation.preferPolish(threadLanguage: thread?.language, text: workspace?.jobs.first?.goal)
+    }
+    var linkedKeys: [String] {
+        if let workspace { return workspace.runs.filter(\.linked).map(\.runKey) }
+        return thread?.linkedRuns?.filter { $0.nodeId == node.id }.map(\.runKey) ?? []
+    }
+
+    func mission(_ key: String) -> FederatedRunItem? {
+        guard !key.isEmpty, let item = coordinator.federatedRun(nodeId: pairing.id, runKey: key),
+              item.node == pairing else { return nil }
+        return item
+    }
+
+    private func matches(_ value: ConversationWorkspace, _ thread: ChatThread) -> Bool {
+        guard workspaceAccess, supportsWorkspace, self.thread?.id == thread.id,
+              value.nodeId == pairing.id, value.threadId == thread.id,
+              value.projectId == projectID, value.projectId == thread.projectId,
+              !value.projectUid.isEmpty, value.projectUid == thread.projectUid,
+              value.projectUid == bound?.projectUid else { return false }
+        return true
+    }
+
+    func updateWorkspace() async {
+        guard !authorizing, supportsWorkspace, workspaceAccess, let thread, thread.projectId != nil else { return }
+        generation += 1
+        let ticket = generation
+        checking = true
+        defer { if ticket == generation { checking = false } }
+        do {
+            let value = try await coordinator.client(for: pairing).fetchWorkspace(threadId: thread.id)
+            guard ticket == generation, !Task.isCancelled else { return }
+            guard matches(value, thread) else { throw NestraError.httpError(409, "project_changed") }
+            workspace = value
+            if brief == nil { workError = nil }
+        } catch {
+            guard ticket == generation, !Task.isCancelled else { return }
+            workError = mobileMessage(error)
+            workspace = nil
+        }
+    }
+
+    func monitorWorkspace() async {
+        repeat {
+            let previous = workspace?.jobs ?? []
+            await updateWorkspace()
+            guard !Task.isCancelled, !authorizing, let current = workspace, let item = thread else { return }
+            let finished = current.jobs.contains { job in
+                !job.isBusy && previous.contains { $0.id == job.id && $0.isBusy }
+            }
+            if finished || current.jobs.contains(where: { $0.stage == "approved" && mission($0.runKey) == nil }) {
+                await coordinator.refreshNode(pairing)
+                if !busy, pending == nil, !Task.isCancelled,
+                   let history = try? await coordinator.listChatMessages(on: node, threadId: item.id),
+                   !busy, pending == nil, matches(current, item), !Task.isCancelled {
+                    messages = history
+                }
+            }
+            guard !Task.isCancelled, !authorizing, workspace?.jobs.contains(where: \.isBusy) == true else { return }
+            try? await Task.sleep(for: .seconds(2))
+        } while !Task.isCancelled
+    }
+
+    func createWorkThread() async {
+        guard thread == nil, !busy, workspaceAccess, let project = bound else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let item = try await coordinator.createChatThread(on: pairing, title: project.name, projectId: project.id)
+            guard workspaceAccess, item.projectUid == project.projectUid,
+                  project.projectUid == bound?.projectUid else { throw NestraError.httpError(409, "project_changed") }
+            thread = item
+        } catch { workError = mobileMessage(error) }
+    }
+
+    func perform(_ request: OwnerRequest) async -> Bool {
+        guard !busy, workspaceAccess, supportsWorkspace, status?.online == true,
+              let project = bound, let uid = project.projectUid, !uid.isEmpty else { return false }
+        if let plan = request.brief {
+            guard plan == brief, plan.projectUID == uid, plan.valid else {
+                workError = mobileMessage(NestraError.httpError(409, "project_changed"))
+                return false
+            }
+        }
+        authorizing = true
+        generation += 1
+        checking = false
+        workError = nil
+        defer { authorizing = false }
+        let brief = request.brief
+        let pl = (brief?.goal ?? request.job?.goal).map(usePolish) ?? polish
+        do {
+            try await mobileBiometricGate().authorize(reason: "\(request.title(pl)) · \(project.name) · \(pairing.displayName)")
+            guard workspaceAccess, supportsWorkspace, project.projectUid == bound?.projectUid,
+                  status?.online == true, !Task.isCancelled else { throw NestraError.httpError(409, "project_changed") }
+            if thread == nil, let brief, brief.valid {
+                thread = try await coordinator.createChatThread(on: pairing, title: String(brief.goal.prefix(70)), projectId: project.id)
+            }
+            guard let thread, thread.projectUid == uid, thread.projectId == project.id,
+                  workspaceAccess else { throw NestraError.httpError(409, "project_changed") }
+            let api = try coordinator.client(for: pairing)
+            let current = try await api.fetchWorkspace(threadId: thread.id)
+            guard matches(current, thread), !Task.isCancelled else { throw NestraError.httpError(409, "project_changed") }
+            workspace = current
+            if let job = request.job {
+                guard current.jobs.contains(where: job.matchesDecision), !job.isBusy else { throw NestraError.httpError(409, "changed") }
+            }
+            if let run = request.run {
+                guard current.runs.contains(run), !run.linked else { throw NestraError.httpError(409, "changed") }
+            }
+            let key = request.identity(in: thread)
+            let id = unconfirmed[key] ?? UUID().uuidString
+            unconfirmed[key] = id
+            let updated = try await api.workspaceAction(
+                threadId: thread.id, action: request.action, requestId: id, job: request.job,
+                runKey: request.run?.runKey, goal: brief?.goal, scope: brief?.paths ?? [],
+                wallSeconds: (brief?.wallMinutes ?? 120) * 60, sessions: brief?.sessions ?? 20,
+                sessionSeconds: (brief?.sessionMinutes ?? 10) * 60, retries: brief?.retries ?? 2
+            )
+            guard matches(updated, thread) else { throw NestraError.httpError(409, "project_changed") }
+            workspace = updated
+            unconfirmed.removeValue(forKey: key)
+            if brief != nil {
+                self.brief = nil
+                text = ""
+                mode = .auto
+            }
+            if request.action == "approve" { await coordinator.refreshNode(pairing) }
+            refreshToken = UUID()
+            return true
+        } catch {
+            workError = mobileMessage(error)
+            return false
+        }
+    }
+
     var projectID: String?
     var thread: ChatThread?
     var messages: [ChatMessage] = []
@@ -62,9 +308,19 @@ private final class AgentThread {
         self.projectID = projectID
     }
 
-    var busy: Bool { loading || live != nil }
+    var busy: Bool { loading || live != nil || authorizing }
     var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var canSend: Bool { !busy && canChat && !input.isEmpty && input.unicodeScalars.count <= 4000 }
+    var canSend: Bool { !busy && canChat && brief == nil && status?.online == true && !input.isEmpty && input.unicodeScalars.count <= 4000 }
+
+    func suspend() {
+        turnTask?.cancel()
+        turnTask = nil
+        live = nil
+        messages = []
+        workspace = nil
+        generation += 1
+        checking = false
+    }
 
     func invalidate() {
         invalidated = true
@@ -72,6 +328,14 @@ private final class AgentThread {
     }
 
     private func clearThread() {
+        workspace = nil
+        workError = nil
+        generation += 1
+        checking = false
+        unconfirmed.removeAll()
+        brief = nil
+        mode = .auto
+        folderReceipts = [:]
         turnTask?.cancel()
         turnTask = nil
         live = nil
@@ -114,6 +378,7 @@ private final class AgentThread {
                 pending = nil
             }
             thread = item
+            refreshToken = UUID()
             projectID = item.projectId
             messages = history
             let applyMs = AppPerformanceMonitor.milliseconds(from: applyStart.duration(to: ContinuousClock.now))
@@ -130,6 +395,7 @@ private final class AgentThread {
                     if pending.request.actionID == nil, input == pending.request.content {
                         text = ""
                         intent = nil
+                        mode = .auto
                     }
                 }
                 guard last.role == .user else { return }
@@ -145,20 +411,24 @@ private final class AgentThread {
 
     func send(action: SuggestedAction? = nil, label: String? = nil) {
         if let action {
-            guard !busy, canChat, !action.isConsumed, let last = messages.last, last.role == .assistant,
+            guard !busy, canChat, brief == nil, !action.isConsumed, let last = messages.last, last.role == .assistant,
                   last.planCard == nil, last.suggestedActions?.contains(action) == true else { return }
         } else if !canSend { return }
         let original = text
         let content = action != nil ? (label ?? action!.label) : input
         let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: content,
                                   createdAt: "", context: context)
-        let requestedIntent = action?.kind ?? intent
+        let sentMode = mode
+        let explicitIntent = intent
+        let method = mode == .auto && supportsWorkspace ? ConversationMode.suggested(for: input) : mode
+        let requestedIntent = action?.kind ?? intent ?? method.intent
         let turn = LiveTurn()
         live = turn
         messages.append(request)
         if action == nil {
             text = ""
             intent = nil
+            mode = .auto
         }
         failure = nil
         turnTask = Task {
@@ -187,7 +457,7 @@ private final class AgentThread {
                 guard !Task.isCancelled else { return }
                 live = nil
                 messages.removeAll { $0.id == request.id }
-                if action == nil, text.isEmpty { text = original; intent = requestedIntent }
+                if action == nil, text.isEmpty { text = original; mode = sentMode; intent = explicitIntent }
                 report(error)
             }
         }
@@ -216,7 +486,7 @@ private final class AgentThread {
             guard let id = turn.id, !turn.stopping else { return }
             turnTask?.cancel()
             turnTask = Task { await watch(turn, threadID: thread.id, turnID: id, refreshFirst: true) }
-        } else if messages.last?.role == .user || pending != nil {
+        } else {
             Task { await open(thread) }
         }
     }
@@ -350,6 +620,15 @@ private final class LiveTurn {
     var draftFailure: DraftFailureInfo?
 }
 
+private struct WorkspaceRefresh: Equatable {
+    let session: ObjectIdentifier
+    let token: UUID
+    let thread: ChatThread?
+    let active: Bool
+    let available: Bool
+    let uid: String?
+}
+
 struct ChatView: View {
     let coordinator: NestraCoordinator
     @Binding var path: NavigationPath
@@ -358,8 +637,9 @@ struct ChatView: View {
     @Environment(\.demoPreview) private var preview
     @State private var chat: AgentThread
     @State private var showingThreads = false
-    @State private var threads: [ChatThread] = []
-    @State private var threadFailure: String?
+    @State private var parked: [ThreadKey: AgentThread] = [:]
+    @State private var showingWork = false
+    @State private var inspecting: WorkspaceJob?
     @State private var reviewing: PlanDraft?
     @Environment(\.scenePhase) private var scenePhase
     @State private var wasBackgrounded = false
@@ -387,7 +667,7 @@ struct ChatView: View {
         projects.first { $0.id == id }?.name ?? id ?? "General"
     }
 
-    var body: some View {
+    private var conversation: some View {
         VStack(spacing: 0) {
             attention
             if chat.canChat {
@@ -400,11 +680,12 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if chat.canChat {
+            if chat.canChat, chat.brief == nil {
                 ChatComposerBar(
                     chat: chat,
                     editing: $editing,
                     isPreview: preview != nil,
+                    onSubmit: compose,
                     onAttachIdea: { path.append(Workspace.ideas(attaching: true)) },
                     onDraftPlan: {
                         if let id = chat.projectID { draftPlan(id) }
@@ -412,12 +693,39 @@ struct ChatView: View {
                     },
                     onNewChat: { newChat(chat.node, chat.projectID) }
                 )
+                .onChange(of: path.count) { _, depth in
+                    if depth > 0 { editing = false }
+                }
             }
         }
         .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle("Nestra").navigationBarTitleDisplayMode(.inline)
         .toolbar { navigation }
-        .sheet(isPresented: $showingThreads, onDismiss: { threads = [] }) { threadPicker }
+    }
+
+    private var workspacePresentation: some View {
+        conversation
+        .sheet(isPresented: $showingThreads) { threadPicker }
+        .sheet(isPresented: $showingWork) {
+            LinkedWorkSheet(session: chat) { item in
+                showingWork = false
+                if let item { path.append(item) } else { path.append(Workspace.work) }
+            }
+        }
+        .sheet(item: $inspecting) { job in
+            ArchitectReview(session: chat, job: job)
+        }
+        .task(id: WorkspaceRefresh(session: ObjectIdentifier(chat), token: chat.refreshToken,
+                                   thread: chat.thread, active: scenePhase == .active && path.isEmpty,
+                                   available: chat.supportsWorkspace && chat.workspaceAccess && chat.status?.online == true,
+                                   uid: chat.bound?.projectUid)) {
+            guard preview == nil, scenePhase == .active, path.isEmpty, chat.status?.online == true else { return }
+            await chat.monitorWorkspace()
+        }
+    }
+
+    private var reviewPresentation: some View {
+        workspacePresentation
         .sheet(item: $reviewing, onDismiss: refreshAfterReview) { draft in
             NavigationStack {
                 let polishReview = draft.isHillClimb
@@ -442,6 +750,10 @@ struct ChatView: View {
                 chat.folderReceipts[id] = SharedFoldersPresentation.appliedNotice(for: applied, polish: request.polish)
             }
         }
+    }
+
+    private var projectNavigation: some View {
+        reviewPresentation
         .confirmationDialog(chat.thread?.language == "pl" ? "Wybierz projekt" : "Draft for which project?",
                             isPresented: $choosingTarget, titleVisibility: .visible) {
             ForEach(projects) { project in
@@ -473,7 +785,12 @@ struct ChatView: View {
                 }, onHandoffToVision: onPlan)
             }
         }
+    }
+
+    var body: some View {
+        projectNavigation
         .onChange(of: coordinator.nodes) { _, nodes in
+            parked = parked.filter { nodes.contains($0.key.host) }
             if let req = projectSetupRequest,
                coordinator.currentNode(for: req.node) == nil
                 || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
@@ -506,6 +823,12 @@ struct ChatView: View {
                 chat.invalidate()
             }
         }
+        .onChange(of: coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.unauthorized == true }) { _, locked in
+            parked = parked.filter { !locked.contains($0.key.host) }
+        }
+        .onChange(of: chat.status?.online) { old, online in
+            if old == false, online == true, preview == nil { chat.reconnect() }
+        }
         .onChange(of: chat.locked) { _, locked in
             if locked { newChat(chat.node, nil) }
         }
@@ -534,55 +857,79 @@ struct ChatView: View {
         }
     }
 
+    private var threadTitle: String {
+        if let title = chat.thread?.title, !title.isEmpty { return title }
+        if let job = chat.workspace?.jobs.first { return job.goal }
+        return chat.polish ? "Nowa rozmowa" : "New chat"
+    }
+
     @ToolbarContentBuilder private var navigation: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
-            Button { showingThreads = true } label: { Label("Threads", systemImage: "sidebar.left") }
-                .disabled(chat.busy || !chat.canChat)
+        ToolbarItem(placement: .topBarLeading) {
+            Button { editing = false; showingThreads = true } label: { Label("Threads", systemImage: "sidebar.left") }
+                .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil) || !chat.canChat)
+        }
+        ToolbarItem(placement: .principal) {
             Menu {
                 ForEach(coordinator.nodes) { host in
                     Section(host.displayName) {
                         Button("General") { newChat(host, nil) }
                         ForEach(coordinator.projectsByNode[host.id] ?? []) { project in
-                            Button(project.name) { newChat(host, project.id) }
+                            Button(project.name) { chooseDestination(host, project.id) }
                         }
                         Button {
                             openProjectSetup(on: host, instruction: nil, sourceMessageID: nil)
                         } label: {
                             Label("New Project…", systemImage: "folder.badge.plus")
                         }
-                        .disabled(coordinator.nodeStatuses[host.id]?.unauthorized == true || preview != nil)
+                        .disabled(coordinator.nodeStatuses[host.id]?.unauthorized == true || preview != nil || chat.busy)
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(name(chat.projectID)).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.82)
-                    Image(systemName: "chevron.down").font(.caption2.bold())
-                }.frame(maxWidth: 126)
+                VStack(spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(threadTitle).font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.down").font(.caption2.bold())
+                    }.foregroundStyle(NestraTheme.ink)
+                    Text("\(name(chat.projectID)) · \(chat.node.displayName)")
+                        .font(.caption).foregroundStyle(NestraTheme.muted)
+                }
+                .lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth: 134)
             }
-            .accessibilityLabel("Project, \(name(chat.projectID)), \(chat.node.displayName)")
-            .disabled(chat.busy)
+            .accessibilityLabel("Project, \(name(chat.projectID)), \(chat.node.displayName), \(threadTitle)")
+            .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil))
         }
-        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("Work") { editing = false; path.append(Workspace.work) }
+            Button("Work") {
+                editing = false
+                if chat.projectID != nil && chat.supportsWorkspace && chat.canChat {
+                    showingWork = true
+                } else { path.append(Workspace.work) }
+            }.disabled(chat.authorizing)
             ClusterButton(coordinator: coordinator)
         }
     }
 
     @ViewBuilder private var attention: some View {
-        if let decision = coordinator.inboxItems.first(where: { $0.deliveryState == .open }) {
+        if let status = chat.status, !status.online, !status.unauthorized, status.errorMessage != nil {
+            Button {
+                let current = chat
+                Task {
+                    await coordinator.refreshNode(current.pairing)
+                }
+            } label: {
+                Label("\(chat.node.displayName) · \(chat.polish ? "Połącz ponownie" : "Offline · Reconnect")",
+                      systemImage: "wifi.slash")
+                    .font(.footnote.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(NestraTheme.amber)
+            }
+        } else if chat.canChat, chat.thread == nil, chat.projectID == nil,
+                  let decision = coordinator.inboxItems.first(where: { $0.node == chat.pairing && $0.deliveryState == .open }) {
             NavigationLink(value: decision) {
                 strip("Resolve decision", decision.item.openQuestion.prompt, decision.node.displayName, decision: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Resolve decision")
             .accessibilityValue(decision.item.openQuestion.prompt)
-        } else if let item = coordinator.runs.first(where: {
-            coordinator.nodeStatuses[$0.node.id]?.online == true && ($0.run.hasLiveActivity || $0.run.status == "READY")
-        }) {
-            NavigationLink(value: item) {
-                strip(item.run.hasLiveActivity ? "Active" : "Ready", item.missionTitle, item.node.displayName, decision: false)
-            }.buttonStyle(.plain)
         }
     }
 
@@ -606,6 +953,118 @@ struct ChatView: View {
         .nestraCard(padding: 12, radius: 16).padding(.horizontal, 16).padding(.vertical, 6)
     }
 
+    @ViewBuilder private var workspaceResults: some View {
+        let keys = chat.linkedKeys
+        let jobs = chat.workspace?.jobs ?? []
+        let pl = chat.polish
+        if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(pl ? "Propozycja usprawnienia" : "Suggested improvement", systemImage: "wrench.and.screwdriver")
+                    .font(.headline)
+                if !library.summary.isEmpty { Text(library.summary) }
+                if library.conflicts > 0 {
+                    Text(pl ? "Rozbieżne wersje w bibliotece Git · \(library.conflicts)" : "Git library conflicts · \(library.conflicts)")
+                }
+                Text(pl ? "Wybierz miejsce zapisu w panelu Work na Macu. Niczego jeszcze nie wysłano."
+                        : "Choose storage in Work on your Mac. Nothing has been sent.")
+                    .foregroundStyle(.secondary).font(.footnote)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let message = chat.workError {
+            MessageFailureBanner(message: message)
+            Button(pl ? "Odśwież zadania" : "Reload work") { chat.refreshToken = UUID() }
+        }
+        if let question = coordinator.inboxItems.first(where: {
+            $0.node == chat.pairing && keys.contains($0.item.runKey) && $0.deliveryState == .open
+        }) {
+            NavigationLink(value: question) {
+                strip(pl ? "Potrzebna decyzja" : "Resolve decision", question.item.openQuestion.prompt,
+                      chat.node.displayName, decision: true)
+            }.buttonStyle(.plain)
+        }
+        if !jobs.isEmpty || !keys.isEmpty {
+            Divider()
+            Button { showingWork = true } label: {
+                HStack {
+                    Label(pl ? "Zadania rozmowy" : "Conversation work", systemImage: "link")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }.font(.subheadline.weight(.semibold))
+            }
+        }
+        if jobs.count > 1 {
+            DisclosureGroup(pl ? "Poprzednie plany (\(jobs.count - 1))" : "Earlier plans (\(jobs.count - 1))") {
+                ForEach(jobs.dropFirst()) { job in jobResult(job) }
+            }
+        }
+        if let job = jobs.first { jobResult(job) }
+        ForEach(keys.filter { key in
+            !jobs.contains(where: { $0.runKey == key }) &&
+            !chat.messages.contains(where: { $0.planCard?.approvedRunKey == key })
+        }, id: \.self) { key in
+            missionResult(key, polish: pl)
+        }
+    }
+
+    private func jobResult(_ job: WorkspaceJob) -> some View {
+        let pl = usePolish(job.goal)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if job.isBusy { ProgressView().controlSize(.small) }
+                Text("ARCHITECT · \(job.stageLabel(pl))").font(.footnote.weight(.semibold))
+                    .foregroundStyle(NestraTheme.cyan)
+                Spacer()
+                Text(chat.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
+            }
+            Text(job.goal).font(.title3.weight(.semibold))
+            if !job.summary.isEmpty {
+                Text(verbatim: job.summary).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).accessibilityIdentifier("architect-summary")
+            }
+            TaskReadinessView(job: job, polish: pl) {
+                Task { _ = await chat.perform(.assess(job)) }
+            }.disabled(chat.busy || chat.status?.online != true)
+            if !job.error.isEmpty { MessageFailureBanner(message: job.error) }
+            if !job.isBusy && !job.details.isEmpty {
+                Button { editing = false; inspecting = job } label: {
+                    Label(job.reviewLabel(pl), systemImage: "doc.text.magnifyingglass")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraSecondaryButtonStyle())
+                .accessibilityIdentifier("architect-inspect")
+            }
+            if job.stage == "approved", !job.runKey.isEmpty {
+                missionResult(job.runKey, polish: pl)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private func missionResult(_ key: String, polish: Bool) -> some View {
+        if let item = chat.mission(key) {
+            NavigationLink(value: item) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text").font(.title3).foregroundStyle(NestraTheme.cyan)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.missionTitle).font(.headline).lineLimit(2)
+                        let ready = item.run.status == "READY"
+                        Text(ready ? (polish ? "Otwórz, aby uruchomić" : "Open to start")
+                             : "\(item.run.status.capitalized) · \(item.run.milestonesDone)/\(item.run.milestonesTotal)")
+                            .font(.footnote).foregroundStyle(NestraTheme.muted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.bold())
+                }.contentShape(Rectangle()).multilineTextAlignment(.leading).padding(.vertical, 8)
+            }.buttonStyle(.plain).accessibilityIdentifier("conversation-mission")
+        } else {
+            Button(polish ? "Odśwież, aby otworzyć zadanie" : "Refresh to open mission") {
+                let node = chat.pairing
+                Task { await coordinator.refreshNode(node) }
+            }
+        }
+    }
+
     private var transcript: some View {
         let window = ChatMessageWindow(totalCount: chat.messages.count, visibleLimit: visibleMessageLimit)
         let visibleMessages = window.slice(chat.messages)
@@ -614,14 +1073,20 @@ struct ChatView: View {
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    if chat.messages.isEmpty && !chat.busy {
+                    if chat.messages.isEmpty && !chat.busy && !chat.checking && chat.brief == nil &&
+                        chat.workspace?.jobs.isEmpty != false && chat.linkedKeys.isEmpty &&
+                        chat.workError == nil && chat.failure == nil && chat.status?.online == true {
                         VStack(spacing: 12) {
-                            NestraBrandMark().frame(width: 96, height: 96).accessibilityHidden(true)
-                            Text("Nestra").font(.system(.largeTitle, design: .serif, weight: .semibold))
-                            Text("Explore an idea or plan your next change. You’ll review each plan before it runs.")
+                            NestraBrandMark().frame(width: 48, height: 48).accessibilityHidden(true)
+                            Text(chat.polish ? "Od czego zaczynamy?" : "What are we working on?")
+                                .font(.title2.weight(.semibold))
+                            Text(chat.projectID == nil
+                                 ? (chat.polish ? "Wybierz projekt powyżej albo zacznij od pytania." : "Choose a project above or start with a question.")
+                                 : (chat.polish ? "Opisz cel lub otwórz wcześniejszą rozmowę." : "Describe a goal or pick up an earlier conversation."))
                                 .foregroundStyle(NestraTheme.muted).multilineTextAlignment(.center)
-                            Text(chat.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
-                        }.padding(.horizontal, 24).padding(.top, 72)
+                            Button(chat.polish ? "Otwórz rozmowy" : "Browse conversations") { showingThreads = true }
+                                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                        }.padding(.horizontal, 24).padding(.top, 56)
                     }
                     if window.hiddenCount > 0 {
                         Button {
@@ -692,7 +1157,21 @@ struct ChatView: View {
                         turnDetails(live.summary, live.draftFailure)
                         TurnProgress(live: live)
                     }
-                    if chat.loading { ProgressView() }
+                    if chat.loading || (chat.checking && chat.workspace == nil) { ProgressView() }
+                    if let brief = chat.brief {
+                        // SwiftUI can send a final field edit while removing its keyboard.
+                        // A dismissed editor must never restore its draft or update a different thread.
+                        let session = chat
+                        ArchitectEditor(session: session, brief: Binding(get: { session.brief ?? brief }, set: {
+                            guard session.brief != nil, !session.authorizing else { return }
+                            session.brief = $0
+                        }),
+                                        projects: projects, select: targetProject,
+                                        create: { openProjectSetup(on: chat.node, instruction: nil, sourceMessageID: nil) })
+                            .id("brief")
+                    } else {
+                        workspaceResults
+                    }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .frame(maxWidth: 720).frame(maxWidth: .infinity)
@@ -706,6 +1185,12 @@ struct ChatView: View {
             }
             .onChange(of: chat.thread?.id) { _, _ in
                 visibleMessageLimit = ChatMessageWindow.defaultPageSize
+            }
+            .onChange(of: chat.brief != nil) { _, open in
+                if open { reader.scrollTo("brief", anchor: .top) }
+            }
+            .onChange(of: chat.workspace?.jobs.map { $0.stage }) { _, stages in
+                if chat.brief == nil, stages?.isEmpty == false { reader.scrollTo("end", anchor: .bottom) }
             }
             .onChange(of: editing) { _, focused in
                 if focused { reader.scrollTo("end", anchor: .bottom) }
@@ -933,58 +1418,79 @@ struct ChatView: View {
     }
 
     private var threadPicker: some View {
-        NavigationStack {
-            List {
-                if let threadFailure { Text(threadFailure).foregroundStyle(NestraTheme.rose) }
-                Button("New chat", systemImage: "square.and.pencil") {
-                    showingThreads = false
-                    newChat(chat.node, chat.projectID)
-                }
-                ForEach(threads) { item in
-                    Button {
-                        showingThreads = false
-                        Task { await chat.open(item) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            NestraMarkdownText(item.title).font(.headline).lineLimit(1)
-                            NestraMarkdownText(item.lastMessagePreview).lineLimit(2).foregroundStyle(NestraTheme.muted)
-                            Text("\(name(item.projectId)) · \(item.messageCount) messages").font(.caption)
-                        }
-                    }
-                }
+        ThreadBrowser(session: chat, preview: preview != nil) { item in
+            let node = chat.pairing
+            guard let item else {
+                newChat(node, chat.projectID)
+                return
             }
-            .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle("Threads")
-            .toolbar { Button("Done") { showingThreads = false } }
-            .task {
-                guard preview == nil else { return }
-                threadFailure = nil
-                threads = []
-                let session = chat
-                do {
-                    let result = try await coordinator.listChatThreads(on: session.node)
-                    guard session === chat, session.canChat, !Task.isCancelled else { return }
-                    threads = result
-                } catch {
-                    guard session === chat else { return }
-                    if case NestraError.forbidden = error { newChat(session.node, nil) }
-                    threadFailure = mobileMessage(error)
-                }
+            showingThreads = false
+            if chat.thread?.id != item.id {
+                newChat(node, item.projectId, opening: item)
             }
+            let session = chat
+            Task { await session.open(item) }
         }
     }
 
-    private func newChat(_ node: PairedNodeConfig, _ projectID: String?) {
-        chat.invalidate()
+    private func chooseDestination(_ host: PairedNodeConfig, _ projectID: String) {
+        // A project chosen after typing a first prompt should not erase it or ship it to another Mac.
+        if chat.thread == nil, chat.pairing == host, chat.projectID == nil, chat.context == nil {
+            chat.projectID = projectID
+            chat.brief?.projectUID = chat.bound?.projectUid
+            chat.failure = nil
+        } else {
+            newChat(host, projectID)
+        }
+    }
+
+    private func newChat(_ node: PairedNodeConfig, _ projectID: String?, opening: ChatThread? = nil) {
+        if chat.canChat, let thread = chat.thread {
+            chat.suspend()
+            parked[ThreadKey(host: chat.pairing, id: thread.id)] = chat
+        } else {
+            chat.invalidate()
+        }
         visibleMessageLimit = ChatMessageWindow.defaultPageSize
         reviewing = nil
-        threads = []
+        inspecting = nil
+        showingWork = false
         showingThreads = false
         choosingTarget = false
         targetAction = nil
         projectSetupRequest = nil
         sharedFoldersRequest = nil
-        chat = AgentThread(coordinator, node: node, projectID: projectID)
+        if let opening, let saved = parked.removeValue(forKey: ThreadKey(host: node, id: opening.id)),
+           saved.canChat, opening.projectUid == saved.thread?.projectUid {
+            chat = saved
+        } else {
+            chat = AgentThread(coordinator, node: node, projectID: projectID)
+            chat.thread = opening
+        }
+    }
+
+    private func compose() {
+        editing = false
+        guard chat.canSend else { return }
+        let suggested = chat.mode == .auto && chat.intent == nil && chat.supportsWorkspace
+            ? ConversationMode.suggested(for: chat.input) : chat.mode
+        guard suggested == .architect else { chat.send(); return }
+        let pl = usePolish(chat.input)
+        guard chat.context == nil else {
+            chat.failure = pl ? "Wklej treść pomysłu do celu i usuń załącznik."
+                              : "Paste the idea into your goal and remove the attachment first."
+            return
+        }
+        chat.failure = nil
+        chat.brief = ArchitectBrief(goal: chat.input, projectUID: chat.bound?.projectUid)
+    }
+
+    private func targetProject(_ project: RegisteredProject) {
+        let brief = chat.brief
+        newChat(chat.pairing, project.id)
+        chat.brief = brief
+        chat.brief?.projectUID = project.projectUid
+        chat.text = brief?.goal ?? ""
     }
 
     private func sharedFoldersCard(_ instruction: SharedFoldersInstruction, message: ChatMessage) -> some View {
@@ -1129,7 +1635,13 @@ struct ChatView: View {
               currentHost.hasScope("chat"),
               !chat.busy else { return }
         editing = false
+        let brief = chat.brief
         newChat(currentHost, result.project.id)
+        if let brief {
+            chat.brief = brief
+            chat.brief?.projectUID = result.project.projectUid
+            chat.text = brief.goal
+        }
     }
 
     private func chooseProject(for action: SuggestedAction?) {
@@ -1172,6 +1684,351 @@ struct ChatView: View {
             chat.text = context.ideaIds?.count == 1 ? "Explore this idea." : "Explore these ideas together."
             chat.send()
         } else { editing = true }
+    }
+}
+
+private extension WorkspaceJob {
+    func stageLabel(_ pl: Bool) -> String {
+        switch stage {
+        case "planning": pl ? "Planowanie" : "Planning"
+        case "draft": pl ? "Szkic" : "Draft"
+        case "assessing": pl ? "Ocena gotowości" : "Checking readiness"
+        case "reviewing": pl ? "Recenzja i eksperymenty" : "Review & experiments"
+        case "reviewed": pl ? "Po recenzji" : "Reviewed"
+        case "approving": pl ? "Zatwierdzanie" : "Approving"
+        case "approved": pl ? "Zatwierdzono" : "Approved"
+        case "declined": pl ? "Odrzucono" : "Declined"
+        case "failed": pl ? "Niepowodzenie" : "Failed"
+        case "interrupted": pl ? "Przerwano" : "Interrupted"
+        default: stage
+        }
+    }
+
+    func reviewLabel(_ pl: Bool) -> String {
+        switch stage {
+        case "draft": pl ? "Sprawdź eksperymenty" : "Inspect experiments"
+        case "reviewed": pl ? "Sprawdź plan i zdecyduj" : "Review plan & decide"
+        default: pl ? "Pokaż szczegóły" : "Show details"
+        }
+    }
+}
+
+private struct ArchitectEditor: View {
+    let session: AgentThread
+    @Binding var brief: ArchitectBrief
+    let projects: [RegisteredProject]
+    let select: (RegisteredProject) -> Void
+    let create: () -> Void
+    private var pl: Bool { usePolish(brief.goal) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("ARCHITECT").font(.footnote.bold()).foregroundStyle(NestraTheme.cyan)
+                Spacer()
+                Button(pl ? "Wróć do czatu" : "Back to chat") {
+                    session.text = brief.goal
+                    session.brief = nil
+                    session.mode = .auto
+                }
+            }
+            Text(pl ? "Co ma powstać?" : "What should we build?").font(.title2.weight(.semibold))
+            TextField(pl ? "Cel" : "Goal", text: $brief.goal, axis: .vertical)
+                .textFieldStyle(.roundedBorder).accessibilityIdentifier("architect-goal")
+            Label("\(session.bound?.name ?? "General") · \(session.pairing.displayName)", systemImage: "desktopcomputer")
+                .font(.subheadline.weight(.medium))
+            if !session.workspaceAccess {
+                MessageFailureBanner(message: pl ? "Mac musi zezwolić na odczyt kodu i decyzje."
+                                                 : "Ask the Mac owner for code and decision access.")
+            } else if session.bound == nil || (session.thread != nil && session.thread?.projectId == nil) {
+                Text(pl ? "Otwórz nową rozmowę w projekcie." : "Choose a project for a new conversation.")
+                ForEach(projects) { project in
+                    Button(project.name) { select(project) }.frame(minHeight: 44)
+                }
+                Button(pl ? "Nowy projekt…" : "New Project…", action: create)
+            } else if brief.projectUID == nil || session.bound?.projectUid != brief.projectUID ||
+                        (session.thread != nil && session.thread?.projectUid != brief.projectUID) {
+                MessageFailureBanner(message: pl ? "Projekt się zmienił. Wybierz go ponownie."
+                                                 : "Project changed. Choose it again before planning.")
+                ForEach(projects) { project in
+                    Button(project.name) { select(project) }.frame(minHeight: 44)
+                }
+            } else {
+                Text(pl ? "Dozwolone pliki i katalogi" : "Allowed files & folders").font(.headline)
+                TextField("Sources", text: $brief.scope, axis: .vertical).lineLimit(1...6)
+                    .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("architect-scope")
+                Text(pl ? "Po jednej ścieżce względem projektu w wierszu, bez symboli wieloznacznych."
+                        : "One project-relative path per line. No wildcards.")
+                    .font(.footnote).foregroundStyle(NestraTheme.muted)
+                limits
+                Divider()
+                Text(pl ? "Planowanie wymaga do 5 wywołań modeli. Eksperymenty i wykonanie wymagają osobnych zgód."
+                        : "Planning uses up to 5 model calls. Experiments and execution need separate approval.")
+                    .font(.subheadline)
+                if !brief.valid && !brief.paths.isEmpty {
+                    MessageFailureBanner(message: pl ? "Sprawdź cel i ścieżki projektu." : "Check the goal and project paths.")
+                }
+                if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
+                Button {
+                    let request = OwnerRequest.plan(brief)
+                    Task { _ = await session.perform(request) }
+                } label: {
+                    Label(OwnerRequest.plan(brief).title(pl), systemImage: "faceid").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NestraPrimaryButtonStyle())
+                .accessibilityIdentifier("architect-plan")
+                .disabled(!brief.valid || session.busy || session.status?.online != true || !session.supportsWorkspace)
+                if session.authorizing { ProgressView() }
+            }
+        }
+        .disabled(session.authorizing).padding(.vertical, 12)
+    }
+
+    private var limits: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(pl ? "Limity wykonania" : "Execution limits").font(.headline)
+            Stepper("\(pl ? "Łącznie" : "Total") · \(brief.wallMinutes) min", value: $brief.wallMinutes, in: 15...1440, step: 15)
+            Stepper("\(pl ? "Sesje" : "Sessions") · \(brief.sessions)", value: $brief.sessions, in: 1...100)
+            Stepper("\(pl ? "Na sesję" : "Per session") · \(brief.sessionMinutes) min", value: $brief.sessionMinutes, in: 1...60)
+            Stepper("\(pl ? "Ponowienia" : "Retries") · \(brief.retries)", value: $brief.retries, in: 1...10)
+        }.monospacedDigit()
+    }
+}
+
+private struct ArchitectReview: View {
+    let session: AgentThread
+    let job: WorkspaceJob
+    @Environment(\.dismiss) private var dismiss
+    private var pl: Bool { usePolish(job.goal) }
+    private var current: Bool { session.workspace?.jobs.contains(where: job.matchesDecision) == true && session.workspaceAccess }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Label("\(session.bound?.name ?? "") · \(session.pairing.displayName)", systemImage: "desktopcomputer")
+                        .font(.subheadline.weight(.semibold))
+                    Text(job.goal).font(.title2.weight(.semibold))
+                    Text(pl ? "Zakres, limity i polecenia" : "Scope, limits & commands").font(.headline)
+                    ArchitectTermsView(job: job, polish: pl)
+                        .padding(12)
+                        .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    Text(verbatim: job.summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
+                    if !current {
+                        MessageFailureBanner(message: pl ? "Plan się zmienił. Otwórz go ponownie." : "Plan changed. Reopen to review.")
+                    } else if job.stage == "draft" || job.stage == "reviewed" {
+                        actions
+                    }
+                    if session.authorizing { ProgressView() }
+                }.padding(20)
+            }
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(job.stageLabel(pl)).navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() }.disabled(session.authorizing) }
+        }.interactiveDismissDisabled(session.authorizing)
+    }
+
+    @ViewBuilder private var actions: some View {
+        let review = job.stage == "draft"
+        if job.macOnly {
+            MessageFailureBanner(message: pl ? "Wymagane potwierdzenie na Macu." : "Continue on the Mac to authorize this plan.")
+        } else {
+            Text(review
+                 ? (pl ? "Mac uruchomi pokazane eksperymenty i wykona do 4 wywołań modeli. Plan pozostanie niezatwierdzony."
+                       : "The Mac will run the listed experiments and make up to 4 model calls. The plan stays unapproved.")
+                 : (pl ? "Zgoda dotyczy tej wersji, zakresu i limitów. Start wymaga osobnego potwierdzenia."
+                       : "Approval covers this revision, scope and budget. Starting work requires a separate confirmation."))
+            decision(review ? .review(job) : .approve(job))
+                .buttonStyle(NestraPrimaryButtonStyle())
+        }
+        decision(.decline(job)).foregroundStyle(NestraTheme.rose)
+    }
+
+    private func decision(_ request: OwnerRequest) -> some View {
+        Button {
+            Task { if await session.perform(request) { dismiss() } }
+        } label: {
+            Label(request.title(pl), systemImage: "faceid").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .disabled(session.busy || !current || session.status?.online != true || job.sha256.isEmpty || !session.supportsWorkspace)
+        .accessibilityIdentifier("architect-\(request.action)")
+    }
+}
+
+private struct LinkedWorkSheet: View {
+    let session: AgentThread
+    let open: (FederatedRunItem?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var linking: WorkspaceRun?
+    private var pl: Bool { session.polish }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("\(session.bound?.name ?? "") · \(session.node.displayName)") {
+                    if !session.workspaceAccess {
+                        Text(pl ? "Brak uprawnień do kodu lub decyzji." : "Code and decision access required to link tasks.")
+                    } else if let error = session.workError {
+                        MessageFailureBanner(message: error)
+                        Button(pl ? "Odśwież" : "Refresh") {
+                            session.workError = nil
+                            session.refreshToken = UUID()
+                        }
+                    } else if session.status?.online != true {
+                        Label(pl ? "Mac jest offline" : "Mac offline", systemImage: "wifi.slash")
+                    } else if session.thread == nil {
+                        Button(pl ? "Utwórz rozmowę, aby powiązać zadania" : "Create conversation to link tasks") {
+                            Task { await session.createWorkThread() }
+                        }.disabled(session.busy || session.bound == nil)
+                    } else if session.checking || session.authorizing {
+                        ProgressView()
+                    } else if session.linkedKeys.isEmpty {
+                        Text(pl ? "Brak powiązanych zadań." : "No tasks linked yet.")
+                    }
+                    ForEach(session.linkedKeys, id: \.self) { key in
+                        if let item = session.mission(key) {
+                            Button { open(item) } label: {
+                                Label(item.missionTitle, systemImage: "doc.text")
+                            }.accessibilityIdentifier("work-linked-item")
+                        } else {
+                            Button(pl ? "Odśwież zadanie" : "Refresh mission") {
+                                Task { await session.coordinator.refreshNode(session.pairing) }
+                            }
+                        }
+                    }
+                }
+                if let workspace = session.workspace, session.workspaceAccess {
+                    Section(pl ? "Pozostałe zadania projektu" : "Other project tasks") {
+                        let others = workspace.runs.filter { !$0.linked }
+                        if others.isEmpty {
+                            Text(pl ? "Brak innych zadań." : "No other tasks in this project.")
+                        }
+                        ForEach(others) { run in
+                            Button { linking = run } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(run.title).foregroundStyle(NestraTheme.ink)
+                                        Text(run.status.capitalized).font(.footnote).foregroundStyle(NestraTheme.muted)
+                                    }
+                                    Spacer()
+                                    Label(pl ? "Powiąż" : "Link", systemImage: "link")
+                                }
+                            }.accessibilityIdentifier("conversation-link")
+                                .disabled(session.busy || session.status?.online != true)
+                        }
+                    }
+                }
+                Button(pl ? "Wszystkie projekty i zadania" : "All projects & work") { open(nil) }
+            }
+            .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(pl ? "Zadania" : "Work")
+            .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() } }
+            .refreshable {
+                await session.coordinator.refreshNode(session.pairing)
+                session.refreshToken = UUID()
+            }
+            .confirmationDialog(linking?.title ?? "", isPresented: Binding(
+                get: { linking != nil }, set: { if !$0 { linking = nil } }
+            ), titleVisibility: .visible, presenting: linking) { run in
+                Button(pl ? "Powiąż z tą rozmową" : "Link to this conversation") {
+                    Task { _ = await session.perform(.link(run)) }
+                }
+            } message: { _ in Text(session.node.displayName) }
+        }
+        .interactiveDismissDisabled(session.authorizing)
+    }
+}
+
+private struct ThreadKey: Hashable {
+    let host: PairedNodeConfig
+    let id: String
+}
+
+private struct ThreadBrowser: View {
+    let session: AgentThread
+    let preview: Bool
+    let select: (ChatThread?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var threads: [ChatThread]?
+    @State private var failure: String?
+    @State private var search = ""
+    @State private var projectOnly = false
+
+    private var pl: Bool { session.polish }
+    private func name(_ item: ChatThread) -> String {
+        session.coordinator.projectsByNode[session.node.id]?.first { $0.id == item.projectId }?.name
+            ?? item.projectId ?? "General"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Button(pl ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil") { select(nil) }
+                if let project = session.bound {
+                    Toggle(project.name, isOn: $projectOnly).tint(NestraTheme.cyan)
+                }
+                Section(session.node.displayName) {
+                    if let failure {
+                        MessageFailureBanner(message: failure)
+                        Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
+                    } else if let threads {
+                        let results = threads.filter { item in
+                            (!projectOnly || item.projectId == session.projectID) &&
+                            (search.isEmpty || [item.title, item.lastMessagePreview, name(item)].contains {
+                                $0.localizedCaseInsensitiveContains(search)
+                            })
+                        }
+                        if threads.isEmpty {
+                            Text(pl ? "Na tym Macu nie ma jeszcze rozmów." : "No conversations on this Mac yet.")
+                        } else if results.isEmpty {
+                            Button(pl ? "Brak wyników · Wyczyść filtry" : "No matches · Clear filters") {
+                                search = ""
+                                projectOnly = false
+                            }
+                        }
+                        ForEach(results) { item in
+                            let active = item.id == session.thread?.id
+                            Button { select(item) } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Image(systemName: active ? "checkmark" : "bubble.left")
+                                        .frame(width: 20).font(.subheadline)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title.isEmpty ? (pl ? "Rozmowa" : "Conversation") : item.title)
+                                            .font(.headline).foregroundStyle(NestraTheme.ink).lineLimit(2)
+                                        if !item.lastMessagePreview.isEmpty {
+                                            Text(item.lastMessagePreview).lineLimit(2)
+                                                .font(.subheadline).foregroundStyle(NestraTheme.muted)
+                                        }
+                                        Text(name(item)).font(.caption)
+                                    }
+                                }.padding(.vertical, 4)
+                            }
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .listRowBackground(active ? NestraTheme.cyan.opacity(0.1) : NestraTheme.surface)
+                        }
+                    } else { ProgressView() }
+                }
+            }
+            .searchable(text: $search)
+            .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
+            .navigationTitle(pl ? "Rozmowy" : "Threads")
+            .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() } }
+            .task { await load() }.refreshable { await load() }
+        }
+    }
+
+    private func load() async {
+        threads = nil
+        failure = nil
+        guard !preview else { threads = [session.thread].compactMap { $0 }; return }
+        do {
+            let result = try await session.coordinator.listChatThreads(on: session.pairing)
+            guard session.canChat, !Task.isCancelled else { return }
+            threads = result
+        } catch { failure = mobileMessage(error) }
     }
 }
 
@@ -1371,6 +2228,7 @@ private struct ChatComposerBar: View {
     @Bindable var chat: AgentThread
     var editing: FocusState<Bool>.Binding
     let isPreview: Bool
+    let onSubmit: () -> Void
     let onAttachIdea: () -> Void
     let onDraftPlan: () -> Void
     let onNewChat: () -> Void
@@ -1380,6 +2238,12 @@ private struct ChatComposerBar: View {
             if let failure = chat.failure { MessageFailureBanner(message: failure) }
             if chat.input.unicodeScalars.count > 4000 {
                 Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
+            }
+            if chat.mode != .auto {
+                Button { chat.mode = .auto } label: {
+                    Label(chat.mode.rawValue.uppercased(), systemImage: "xmark.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if let title = chat.context?.title {
                 HStack {
@@ -1397,6 +2261,18 @@ private struct ChatComposerBar: View {
             }
             HStack(alignment: .bottom, spacing: 4) {
                 Menu {
+                    Menu("\(chat.polish ? "Metoda" : "Method") · \(chat.mode.rawValue.uppercased())", systemImage: "slider.horizontal.3") {
+                        ForEach(ConversationMode.allCases, id: \.self) { mode in
+                            Button {
+                                chat.intent = nil
+                                chat.mode = mode
+                            } label: {
+                                if chat.mode == mode { Label(mode.rawValue.uppercased(), systemImage: "checkmark") }
+                                else { Text(mode.rawValue.uppercased()) }
+                            }
+                            .disabled(!chat.supportsWorkspace && [.architect, .challenge, .solo].contains(mode))
+                        }
+                    }
                     Button("Attach Idea", systemImage: "paperclip", action: onAttachIdea)
                     Button("Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
                         .disabled(!chat.canChat)
@@ -1413,13 +2289,16 @@ private struct ChatComposerBar: View {
                             .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Circle())
                     }.accessibilityLabel("Stop").disabled(live.stopping)
                 } else {
-                    Button { editing.wrappedValue = false; chat.send() } label: {
+                    Button(action: onSubmit) {
                         Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 44, height: 44)
                             .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
                             .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
                     }.accessibilityLabel("Send message").disabled(!chat.canSend || isPreview)
                 }
-            }.nestraCard(padding: 6, radius: 28)
+            }
+            .padding(4)
+            .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 26))
+            .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(NestraTheme.hairline, lineWidth: 1) }
         }
         .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 6)
         .background(NestraTheme.canvas)

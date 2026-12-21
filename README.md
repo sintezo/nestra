@@ -1,18 +1,28 @@
 # Nestra
 
-**Nestra** is a lightweight, project-agnostic **dual-model collaboration protocol** — born from pairing **Gemini 4 Neon (High)** and **GPT-6.3 Astra (High)** (`Ne`on + A`stra`), and designed to stay model-agnostic (`lead / partner`) across model generations.
+**Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
-It is not a heavyweight agent framework or a noisy multi-agent chatroom. It is a single skill ([`SKILL.md`](skill/SKILL.md)), a concise routing contract ([`AGENTS.snippet.md`](agents/AGENTS.snippet.md)), two hardened zero-dependency Python CLI bridges ([`run_neon.py`](skill/scripts/run_neon.py) & [`run_astra.py`](skill/scripts/run_astra.py)), and a blind human evaluation harness ([`benchmarks/`](benchmarks/README.md)) that work across:
+## Project conversations in 0.41.0 (iOS build 45, Mac build 44)
 
-- **T3 Code** (native bidirectional delegation via `delegate_task`)
-- **ChatGPT Desktop Codex / `codex` CLI** (calling Neon via `agy` over `stdin` NDJSON)
-- **Antigravity CLI / IDE (`agy`)** (calling Astra via `codex exec` over `stdin`)
+Build and open the standalone Mac app from this checkout with Swift 6 and the macOS SDK.
 
----
+```sh
+apps/NestraDesktop/Scripts/build-app.sh
+open apps/NestraDesktop/dist/Nestra.app
+```
+
+Choose **Manage hosts** to start a local host or pair another Mac. A host running 0.37 needs an update to offer conversation-based ARCHITECT decisions. The packaged host starts on loopback. A paired iPhone needs the [private gateway](apps/NestraMobile/README.md) on the executing Mac.
+
+- **0.38** brings together the [conversation, approval cards and work inspector](docs/conversation.md).
+- **0.39** checks [task readiness](docs/readiness.md) on the executing host and groups prerequisites.
+- **0.40** offers an [optional Git library](docs/tool-library.md) with separate synchronization and activation.
+- **0.41** measures [tool changes on a second project](docs/improvements.md) and supports owner-authorized rollback.
 
 ## Project planning in 0.37.0 (40)
 
 [ARCHITECT](docs/architect.md) takes a project vision through a complete task breakdown, dependency analysis, architecture experiments and independent review before implementation. Try `python3 skill/scripts/nestra_ui.py architect analyze --blueprint examples/architect.json --task library --outline` from the checkout to see how a change affects other tasks. This example runs offline.
+
+The [0.38–0.41 roadmap (Polish)](docs/vision/nestra-038-041.md) describes the cross-device acceptance scenarios.
 
 ## Strategic exploration and command preservation in 0.36.0 (39)
 

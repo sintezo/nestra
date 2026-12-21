@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.37.0"
+VERSION = "0.41.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1494,6 +1494,7 @@ def approve_via_cockpit(
     expected_plan_sha256: str | None = None,
     expected_base_sha: str | None = None,
     reviewed_on_mac: bool = True,
+    architect_consent: bool = False,
     climb_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
@@ -1514,6 +1515,7 @@ def approve_via_cockpit(
         expected_plan_sha256=expected_plan_sha256,
         expected_base_sha=expected_base_sha,
         climb_owner=climb_owner,
+        architect_consent=architect_consent,
         run_id=run_id,
         state_dir=state_dir,
     )
@@ -5173,7 +5175,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
-                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline",
+                "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
             ],
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
@@ -6064,6 +6066,30 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
         )
         store = self.server.chat_store
         node_id = self.server.node_id
+        if len(tail) == 2 and tail[1] == "workspace":
+            import nestra_workspace as workspace
+            try:
+                _climb_owner(self.server, principal)
+                api = workspace.Workspace(self.server, principal, tail[0], discover_runs, approve_via_cockpit)
+                if mutate:
+                    body = self._read_json_body(ctx)
+                    if body is None:
+                        return
+                    if isinstance(body, dict) and body.get("action") == "library":
+                        self._send_json(200, api.library_choice(body), ctx=ctx)
+                        return
+                    api.submit(body)
+                self._send_json(202 if mutate else 200, api.view(), ctx=ctx)
+            except PermissionError as exc:
+                reason = "manual_review_required_on_mac" if str(exc) == "manual_review_required_on_mac" else "insufficient_scope"
+                self._send_json(403, {"error": reason}, ctx=ctx)
+            except workspace.Conflict as exc:
+                self._send_json(409, {"error": str(exc)}, ctx=ctx)
+            except FileNotFoundError:
+                self._send_json(404, {"error": "not_found"}, ctx=ctx)
+            except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+                self._send_json(400, {"error": "invalid_workspace_request"}, ctx=ctx)
+            return
         if not mutate:
             if not tail:
                 self._send_json(
@@ -7227,6 +7253,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_idea.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     sub.add_parser("queue", add_help=False, help="Manage approved delivery queues and evidence.")
+    sub.add_parser("library", add_help=False, help="Review, sync and activate project tools in Git.")
+    sub.add_parser("improvements", add_help=False, help="Measure proposed changes on a second project.")
+    imported = sub.add_parser("import-chat", help="Import text from an explicitly exported T3 thread JSON.")
+    imported.add_argument("--project", required=True)
+    imported.add_argument("--file", type=Path, required=True)
+    imported.add_argument("--auth-dir", type=Path)
     sub.add_parser("architect", add_help=False, help="Design, review and track a complete project before execution.")
     sub.add_parser("pipeline", add_help=False, help="Track a mission or observe a T3 thread.")
     sub.add_parser("efficiency", add_help=False, help="Compare quality and total token use across matched tasks.")
@@ -7247,6 +7279,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "library":
+        import nestra_library
+        return nestra_library.main(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "improvements":
+        import nestra_improvements
+        return nestra_improvements.main(raw_argv[1:])
     if raw_argv and raw_argv[0] == "architect":
         import nestra_architect
         return nestra_architect.main(raw_argv[1:])
@@ -7273,6 +7311,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_watch_tui(runs_root=_default_runs_root())
 
     try:
+        if args.command == "import-chat":
+            directory = args.auth_dir or na.default_auth_dir()
+            project = ng.ProjectRegistry(directory).get(args.project)
+            if not project or args.file.is_symlink() or not args.file.is_file() or args.file.stat().st_size > 512 * 1024:
+                raise ValueError("registered project and a regular export of up to 512 KiB required")
+            print(json.dumps(nc.ChatAndDraftStore(directory).import_transcript(
+                na._read_json_nofollow(args.file), project)))
+            return 0
         if args.command == "archive":
             state = Path(args.state_dir).expanduser().absolute()
             _reject_symlink_chain(state, label="state_dir")

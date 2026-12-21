@@ -22,7 +22,7 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
-            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" || journey == "hill_climb" {
+            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" || journey == "hill_climb" || journey == "workspace" {
                 app.launchArguments += ["--qa-mock-biometrics"]
             }
         }
@@ -63,6 +63,127 @@ final class NestraMobileJourneyTests: XCTestCase {
     private var resolve: XCUIElement { app.buttons["Resolve decision"] }
     private var work: XCUIElement { app.buttons["Work"] }
     private var mission: XCUIElement { button(containing: "Build a garden journal") }
+
+    // Run separately against live_simulator_server.py workspace-serve with journey-config.
+    func testConversationWorkspace() throws {
+        guard ProcessInfo.processInfo.environment["NESTRA_JOURNEY_CODE_workspace"] != nil else {
+            throw XCTSkip("Use workspace-serve and journey-config for this isolated owner journey.")
+        }
+        try launch("workspace")
+
+        func visible(_ element: XCUIElement) -> XCUIElement {
+            if !element.waitForExistence(timeout: 12) {
+                print(app.debugDescription)
+                XCTFail("Missing control: \(element)")
+            }
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            return ready(element)
+        }
+
+        let composer = app.descendants(matching: .any)["agent-composer"]
+        let scope = app.descendants(matching: .any)["architect-scope"]
+        let create = app.buttons["architect-plan"]
+        let inspect = app.buttons["architect-inspect"]
+        let summary = app.descendants(matching: .any)["architect-summary"]
+        let commands = app.descendants(matching: .any)["architect-commands"]
+        let missionLink = app.buttons["conversation-mission"].firstMatch
+
+        func enterGoal(_ goal: String) {
+            ready(composer).tap()
+            composer.typeText(goal)
+            ready(app.buttons["Send message"]).tap()
+            visible(scope).tap()
+            scope.typeText("Sources")
+            _ = visible(create)
+        }
+
+        ready(button(containing: "Project, General")).tap()
+        ready(app.buttons["Garden Journal"]).tap()
+        ready(button(containing: "Project, Garden Journal"))
+        enterGoal("Zbuduj aplikację do planowania ogrodu")
+        XCTAssertTrue(create.label.contains("Przygotuj plan"))
+        try capture("polish", "ARCHITECT", "Send a Polish app goal using AUTO",
+                    "Review the editable goal, project, scope and limits", showing: create)
+        create.tap()
+        visible(inspect).tap()
+        XCTAssertTrue(ready(commands).label.contains("swift"))
+        let decline = visible(app.buttons["architect-decline"])
+        XCTAssertTrue(decline.label.contains("Odrzuć"))
+        try capture("decline", "Szkic", "Inspect commands", "Offer refusal before running experiments", showing: decline)
+        decline.tap()
+        let refused = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Odrzucono")).firstMatch
+        try capture("refused", "Conversation", "Decline the plan", "Keep a receipt without starting", showing: refused)
+        XCTAssertFalse(missionLink.exists)
+
+        ready(button(containing: "Project, Garden Journal")).tap()
+        ready(app.buttons["Garden Journal"]).tap()
+        enterGoal("Build an app for spring planting")
+        create.tap()
+        let failure = app.descendants(matching: .any).matching(identifier: "architect-error").firstMatch
+        _ = visible(failure)
+        try capture("retry", "ARCHITECT", "Lose the reply after saving", "Keep the original brief for retry", showing: failure)
+        visible(create).tap()
+        _ = visible(inspect)
+        XCTAssertTrue(summary.label.contains("Readiness"))
+        try capture("draft", "Conversation", "Retry once", "Show one draft and readiness", showing: inspect)
+        XCTAssertEqual(app.buttons.matching(identifier: "architect-inspect").count, 1)
+        inspect.tap()
+        let detail = ready(commands).label
+        XCTAssertTrue(detail.contains("swift") && detail.contains("Sources") && detail.contains("7200"))
+        let review = visible(app.buttons["architect-review"])
+        try capture("review", "Draft", "Read the exact commands", "Separate experiment consent from execution", showing: review)
+        review.tap()
+        let reviewed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "swift test passed")).firstMatch
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 12))
+        visible(inspect).tap()
+        let approve = visible(app.buttons["architect-approve"])
+        try capture("approve", "Reviewed", "Inspect reviewed plan", "Approve only the reviewed revision", showing: approve)
+        approve.tap()
+        _ = visible(missionLink)
+        try capture("ready", "Conversation", "Approve", "Show the linked mission awaiting Start", showing: missionLink)
+        ready(composer).tap()
+        composer.typeText("Keep this draft")
+        visible(missionLink).tap()
+        ready(app.buttons["Start"]).tap()
+        try capture("started", "Mission", "Start the approved plan", "Show the live Stop control", showing: app.buttons["Stop"])
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        try capture("returned", "Conversation", "Back from work", "Keep the unsent draft", showing: work)
+        XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
+        ready(work).tap()
+        ready(app.buttons["conversation-link"]).tap()
+        ready(app.buttons["Link to this conversation"]).tap()
+        XCTAssertTrue(app.buttons["conversation-link"].waitForNonExistence(timeout: 10))
+        let linked = app.buttons.matching(identifier: "work-linked-item")
+        let archivedTask = linked.matching(NSPredicate(format: "label CONTAINS %@", "Build a garden journal")).firstMatch
+        try capture("linked", "Work", "Link an earlier project task", "Keep both tasks on this thread", showing: archivedTask)
+        XCTAssertEqual(linked.count, 2)
+        ready(app.buttons["Done"]).tap()
+        ready(app.buttons["Threads"]).tap()
+        ready(button(containing: "Zbuduj aplikację")).tap()
+        ready(refused)
+        XCTAssertFalse((ready(composer).value as? String)?.contains("Keep this draft") == true)
+        ready(app.buttons["Threads"]).tap()
+        let search = ready(app.searchFields.firstMatch)
+        search.tap()
+        search.typeText("spring planting")
+        ready(button(containing: "Build an app for spring planting")).tap()
+        XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
+        _ = visible(missionLink)
+        try capture("restored", "Conversation", "Search for the English thread and reopen it",
+                    "Restore the unsent draft and its linked work", showing: missionLink)
+        // A failed AUTO review may be rewritten as a question before resubmission.
+        ready(app.buttons["Threads"]).tap()
+        ready(button(containing: "Zbuduj aplikację")).tap()
+        ready(refused)
+        ready(composer).tap()
+        composer.typeText("Review my changes")
+        ready(app.buttons["Send message"]).tap()
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes"), evaluatedWith: composer)], timeout: 10)
+        ready(composer).coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        composer.typeText("?")
+        ready(app.buttons["Send message"]).tap()
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes?"), evaluatedWith: composer)], timeout: 10)
+    }
 
     func testOnboardingPairing() throws {
         try launch("onboarding_pairing")

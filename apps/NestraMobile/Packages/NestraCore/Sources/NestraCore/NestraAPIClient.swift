@@ -1015,7 +1015,15 @@ public final class NestraAPIClient: Sendable {
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        #if os(macOS)
+        if tokenStore is LoopbackSession {
+            req.setValue(token, forHTTPHeaderField: "X-Nestra-CSRF")
+        } else {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        #else
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        #endif
         req.setValue(approvedOrigin, forHTTPHeaderField: "Origin")
         req.setValue(accept, forHTTPHeaderField: "Accept")
         if let lastEventId, !lastEventId.isEmpty {
@@ -1166,3 +1174,109 @@ public final class NestraAPIClient: Sendable {
         }
     }
 }
+
+#if os(macOS)
+private struct LoopbackSession: SecretTokenStore {
+    let nodeId: String
+    let csrf: String
+    func loadToken(for nodeId: String) throws -> String? { self.nodeId == nodeId ? csrf : nil }
+    func saveToken(_ token: String, for nodeId: String) throws { throw NestraError.forbidden("loopback") }
+    func deleteToken(for nodeId: String) throws {}
+}
+
+extension NestraAPIClient {
+    /// Only a literal localhost address can use the native Mac owner session.
+    public static func localOwner(port: Int = 8787) async throws -> NestraAPIClient {
+        guard (1...65535).contains(port) else { throw NestraError.invalidOrigin("port") }
+        let origin = "http://127.0.0.1:\(port)"
+        let (session, delegate) = EphemeralSessionFactory.makeSession(approvedOrigin: origin)
+        defer { session.finishTasksAndInvalidate() }
+        func read(_ path: String) async throws -> Data {
+            var req = URLRequest(url: URL(string: origin + path)!)
+            req.setValue(origin, forHTTPHeaderField: "Origin")
+            let (data, response) = try await perform(req, session: session, delegate: delegate)
+            guard response.statusCode == 200 else { throw NestraError.unauthorized("local host") }
+            return data
+        }
+        struct LocalNode: Decodable { let node_id: String; let is_loopback_owner: Bool }
+        struct Token: Decodable { let csrf_token: String }
+        let node = try JSONDecoder().decode(LocalNode.self, from: await read("/api/v1/node"))
+        let csrf = try JSONDecoder().decode(Token.self, from: await read("/api/csrf")).csrf_token
+        guard node.is_loopback_owner, !node.node_id.isEmpty, !csrf.isEmpty else { throw NestraError.unauthorized("local host") }
+        return try NestraAPIClient(nodeId: node.node_id, origin: origin, tokenStore: LoopbackSession(nodeId: node.node_id, csrf: csrf))
+    }
+}
+#endif
+
+extension NestraAPIClient {
+    private func workspaceRequest(_ thread: String, _ body: Data? = nil) async throws -> ConversationWorkspace {
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(thread))/workspace"
+        let data = try await sendJSON(method: body == nil ? "GET" : "POST", path: path, body: body, expectedStatuses: [200, 202])
+        let result = try decode(ConversationWorkspace.self, from: data)
+        try assertNodeMatches(result.nodeId)
+        guard result.threadId == thread else { throw NestraError.decodingFailed("Unexpected workspace") }
+        return result
+    }
+
+    public func fetchWorkspace(threadId: String) async throws -> ConversationWorkspace {
+        try await workspaceRequest(threadId)
+    }
+
+    public func workspaceAction(threadId: String, action: String, requestId: String, job: WorkspaceJob? = nil,
+                                runKey: String? = nil, goal: String? = nil, scope: [String] = [],
+                                wallSeconds: Int = 7200, sessions: Int = 20, sessionSeconds: Int = 600,
+                                retries: Int = 2) async throws -> ConversationWorkspace {
+        var fields: [String: Any] = ["request_id": requestId, "action": action]
+        if let job {
+            fields["job_id"] = job.id
+            fields["expected_sha256"] = job.sha256
+        }
+        if let runKey { fields["run_key"] = runKey }
+        if let goal {
+            fields["goal"] = goal
+            fields["scope"] = scope
+            fields["wall_s"] = wallSeconds
+            fields["sessions"] = sessions
+            fields["session_s"] = sessionSeconds
+            fields["retries"] = retries
+        }
+        return try await workspaceRequest(threadId, JSONSerialization.data(withJSONObject: fields))
+    }
+}
+
+#if os(macOS)
+public struct GitLibrarySetup: Codable, Equatable, Sendable {
+    public var repo = "~/.nestra/tools.git"
+    public var host = ""
+    public var library = "personal"
+    public var peers: [String] = []
+    public var existing = false
+    public var folder = ""
+    public var remote = ""
+    public var visibility = "private"
+    public init() {}
+}
+
+public struct LibraryReview: Decodable, Sendable {
+    public let preview, approval: String?
+    public let decision: String?
+}
+
+extension NestraAPIClient {
+    public func libraryChoice(in workspace: ConversationWorkspace, setup: GitLibrarySetup? = nil,
+                              decision: String? = nil, approval: String? = nil) async throws -> LibraryReview {
+        guard tokenStore is LoopbackSession, workspace.nodeId == nodeId,
+              (setup == nil) != (decision == nil) else { throw NestraError.forbidden("local_owner_required") }
+        var body: [String: Any] = ["node_id": nodeId, "project_uid": workspace.projectUid, "action": "library"]
+        if let setup {
+            body["settings"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(setup))
+        } else if let decision {
+            body["settings"] = ["decision": decision]
+        }
+        if let approval { body["approval"] = approval }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(workspace.threadId))/workspace"
+        let data = try await sendJSON(method: "POST", path: path, body: JSONSerialization.data(withJSONObject: body))
+        return try decode(LibraryReview.self, from: data)
+    }
+}
+#endif

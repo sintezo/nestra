@@ -705,7 +705,7 @@ private struct FrictionInsights: View {
     private func incidentRow(_ item: InterventionPatternSummary.Incident) -> some View {
         let session = item.session?.trimmingCharacters(in: .whitespacesAndNewlines)
         let sessionLabel = session.flatMap { $0.isEmpty || $0 == "0" ? nil : "Session \($0)" }
-        let context = [item.runId, item.milestone, sessionLabel]
+        let context = [item.milestone, sessionLabel]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let state: (String, String) = switch item.status {
