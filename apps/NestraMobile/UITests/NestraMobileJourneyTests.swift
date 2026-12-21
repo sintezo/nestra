@@ -519,7 +519,8 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Review logical folder and empty initial commit plan before Face ID", showing: confirm)
 
         tapReachable(confirm)
-        let newProjectMenu = button(containing: "Project, \(newProjectName)")
+        let newProjectMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", newProjectName)).firstMatch
         try capture("created_new_chat", "Nestra", "Confirm new project with Face ID",
                     "Switch immediately to a clean new chat for the created project", showing: newProjectMenu)
 
@@ -567,7 +568,8 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 12))
         tapReachable(confirm)
 
-        let typedProjectMenu = button(containing: "Project, \(typedProjectName)")
+        let typedProjectMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", typedProjectName)).firstMatch
         try capture("typed_command_completed", "Nestra", "Reopen and confirm typed project setup",
                     "Switch immediately to a clean new chat for the newly created project", showing: typedProjectMenu)
         ready(composer).tap()
