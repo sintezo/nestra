@@ -48,3 +48,42 @@ extension ConversationTests {
         XCTAssertEqual(p.steps.last?.title, "Step 59")
     }
 }
+
+extension ConversationTests {
+    func testPlanningProgressLocalizesAndMergesRepeatedChecks() {
+        let phases = [
+            ("Planning on saved revision", "Planuję na zapisanej wersji"),
+            ("Checking impact of changes", "Sprawdzam wpływ zmian"),
+            ("Updating affected steps", "Aktualizuję część planu"),
+            ("Reviewing updated plan", "Ponownie sprawdzam plan")
+        ]
+        for polish in [true, false] {
+            var timeline = TurnTimeline()
+            for (english, polishTitle) in phases {
+                timeline.receive(english + " · abc123", polish: polish)
+                timeline.receive("Neon · Connected", polish: polish)
+                timeline.receive(polishTitle + "…", polish: polish)
+                XCTAssertEqual(timeline.steps.last?.waiting, ["Neon"])
+            }
+            XCTAssertEqual(timeline.steps.map(\.title), phases.map { polish ? $0.1 : $0.0 })
+        }
+    }
+
+    func testOnlyRetainedRevisionConflictsGetSavedProgressStatus() {
+        for reason in ["revision_conflict", "revision_moved"] {
+            let pause = NegotiateSummary(consensus: "unavailable", neonVerdict: "approve", astraVerdict: "approve",
+                                         vetoes: [reason], stage: "r2", resumable: true)
+            XCTAssertTrue(NegotiatePresentation.isRevisionPause(pause))
+            XCTAssertEqual(NegotiatePresentation.headerTitle(for: pause, polish: false), "Project changed · Progress saved")
+            XCTAssertEqual(NegotiatePresentation.headerTitle(for: pause, polish: true), "Projekt się zmienił · Postęp zapisany")
+            XCTAssertEqual(NegotiatePresentation.tone(for: pause), .attention)
+            let expired = NegotiateSummary(consensus: "unavailable", neonVerdict: "", astraVerdict: "",
+                                           vetoes: [reason], resumable: false)
+            XCTAssertFalse(NegotiatePresentation.isRevisionPause(expired))
+        }
+        let legacy = NegotiateSummary(consensus: "single_model", neonVerdict: "timeout", astraVerdict: "ok",
+                                      stage: "r1", resumable: true)
+        XCTAssertFalse(NegotiatePresentation.isRevisionPause(legacy))
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: legacy, polish: false), "Comparison paused")
+    }
+}

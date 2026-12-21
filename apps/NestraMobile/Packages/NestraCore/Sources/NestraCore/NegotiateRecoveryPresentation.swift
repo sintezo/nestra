@@ -80,7 +80,13 @@ public enum NegotiatePresentation {
         }
     }
 
+    /// The saved comparison may still carry verdicts for the previous revision.
+    public static func isRevisionPause(_ summary: NegotiateSummary) -> Bool {
+        summary.isResumable && summary.vetoes.contains { $0 == "revision_conflict" || $0 == "revision_moved" }
+    }
+
     public static func tone(for summary: NegotiateSummary) -> NegotiateTone {
+        if isRevisionPause(summary) { return .attention }
         let consensus = summary.consensus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if consensus == "approved" { return .approved }
         if summary.isResumable || consensus == "veto" || consensus == "single_model" { return .attention }
@@ -108,6 +114,9 @@ public enum NegotiatePresentation {
     }
 
     public static func headerTitle(for summary: NegotiateSummary, polish: Bool) -> String {
+        if isRevisionPause(summary) {
+            return polish ? "Projekt się zmienił · Postęp zapisany" : "Project changed · Progress saved"
+        }
         let consensus = summary.consensus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if consensus == "approved" {
             if summary.wasResumed {

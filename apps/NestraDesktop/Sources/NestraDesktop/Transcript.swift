@@ -229,7 +229,10 @@ struct MessageRow: View {
                 Button("Set up project…") { app.sheet = .setup }.disabled(!app.canSetup)
             }
             let polish = chat.thread.language == "pl"
-            if let summary = message.negotiateSummary {
+            if let summary = message.negotiateSummary, NegotiatePresentation.isRevisionPause(summary) {
+                Label(NegotiatePresentation.headerTitle(for: summary, polish: polish), systemImage: "pause.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if let summary = message.negotiateSummary {
                 DisclosureGroup(NegotiatePresentation.headerTitle(for: summary, polish: polish)) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(["Astra", "Neon"], id: \.self) { name in

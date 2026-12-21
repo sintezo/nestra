@@ -1417,7 +1417,10 @@ struct ChatView: View {
 
     @ViewBuilder private func turnDetails(_ summary: NegotiateSummary?, _ failure: DraftFailureInfo?) -> some View {
         let polish = chat.thread?.language == "pl"
-        if let summary, !summary.vetoes.contains("stale_context") {
+        if let summary, NegotiatePresentation.isRevisionPause(summary) {
+            Label(NegotiatePresentation.headerTitle(for: summary, polish: polish), systemImage: "pause.circle")
+                .font(.footnote.weight(.medium)).foregroundStyle(NestraTheme.muted)
+        } else if let summary, !summary.vetoes.contains("stale_context") {
             NegotiateSummaryCard(summary: summary, polish: polish)
         }
         if NegotiatePresentation.shouldShowDraftFailureBanner(summary: summary, draftFailed: failure), let failure {

@@ -116,3 +116,25 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(message(.assistant).availableActions == [retry])
     #expect(NegotiatePresentation.safeActionLabel(for: retry, polish: true) == "Dokończ porównanie")
 }
+
+@Test func revisionActivityStaysConciseAndKeepsTheReplyAndResumeAction() throws {
+    var reply = LiveReply()
+    for (index, value) in ["Planning on saved revision abc123", "Sprawdzam wpływ zmian · 4",
+                           "Neon · Receiving response"].enumerated() {
+        reply.receive(try decode(TurnEvent.self, """
+            {"seq":\(index + 1),"event":"activity","text":"\(value)"}
+            """))
+        #expect(reply.activity == (index == 0 ? "Planning on saved revision" : "Sprawdzam wpływ zmian"))
+    }
+    let message = try decode(ChatMessage.self, """
+        {"message_id":"m","role":"assistant","content":"Your earlier work is saved.","created_at":"1","model_status":"llm",
+         "negotiate_summary":{"consensus":"unavailable","resumable":true,"vetoes":["revision_conflict"]},
+         "draft_failed":{"error":"revision_conflict","message":"Your earlier work is saved."},
+         "suggested_actions":[{"id":"retry","kind":"resume_negotiate","label":"Approve"}]}
+        """)
+    #expect(message.availableActions.map(\.kind) == ["resume_negotiate"])
+    #expect(NegotiatePresentation.shouldShowAssistantBubble(content: message.content,
+        summary: message.negotiateSummary, draftFailed: message.draftFailed))
+    #expect(!NegotiatePresentation.shouldShowDraftFailureBanner(summary: message.negotiateSummary,
+        draftFailed: message.draftFailed))
+}

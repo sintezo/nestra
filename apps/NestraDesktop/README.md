@@ -2,6 +2,10 @@
 
 Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. It does not need T3 Code, Xcode project generation, a web view, or a global Nestra installation.
 
+## Planning progress in 0.46.0 (50)
+
+When you choose **Compare approaches**, chat shows the current step as the host plans against a saved revision, checks changes, updates affected steps or reviews the updated plan. The reply explains what changed and what work the host kept. If **Project changed · Progress saved** appears, use **Resume negotiation** on the latest reply when available. Resuming leaves approval and Start as separate decisions.
+
 ## Build and launch
 
 From the checkout root with a Swift 6 toolchain and the macOS SDK, run

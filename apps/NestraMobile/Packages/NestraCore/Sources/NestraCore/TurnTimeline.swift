@@ -14,9 +14,30 @@ public struct TurnTimeline: Equatable, Sendable {
     public private(set) var steps: [Step] = []
     public init() {}
 
+    /// Revision details belong in the final reply. Keep changing suffixes out of the live timeline.
+    public static func planningActivity(_ line: String, polish: Bool? = nil) -> String? {
+        let phases = [
+            (pl: "Planuję na zapisanej wersji", en: "Planning on saved revision"),
+            (pl: "Sprawdzam wpływ zmian", en: "Checking impact of changes"),
+            (pl: "Aktualizuję część planu", en: "Updating affected steps"),
+            (pl: "Ponownie sprawdzam plan", en: "Reviewing updated plan")
+        ]
+        for phase in phases {
+            let isPolish = line.hasPrefix(phase.pl)
+            if isPolish || line.hasPrefix(phase.en) {
+                return (polish ?? isPolish) ? phase.pl : phase.en
+            }
+        }
+        return nil
+    }
+
     public mutating func receive(_ text: String, polish: Bool) {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
+        if let title = Self.planningActivity(line, polish: polish) {
+            append(title, title)
+            return
+        }
         let parts = line.components(separatedBy: " · ")
         if parts.count == 2, ["Astra", "Neon", "Nestra"].contains(parts[0]) {
             if steps.isEmpty { append("reply", polish ? "Przygotowuję odpowiedź" : "Preparing a reply") }

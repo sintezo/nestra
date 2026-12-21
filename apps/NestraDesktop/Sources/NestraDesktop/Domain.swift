@@ -245,8 +245,8 @@ struct LiveReply {
     mutating func receive(_ event: TurnEvent) {
         guard event.seq > seq else { return }
         seq = event.seq
-        if event.event == "activity", let text = event.text.flatMap(ActivitySummary.meaningful) {
-            activity = text
+        if event.event == "activity", let text = event.text {
+            activity = TurnTimeline.planningActivity(text.trimmed) ?? ActivitySummary.meaningful(text) ?? activity
         }
         if event.event == "answer.delta" { answer += event.delta ?? "" }
     }
