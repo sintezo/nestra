@@ -118,6 +118,24 @@ class TestInstaller(unittest.TestCase):
             self.assertNotIn("<!-- nestra:start -->", final_content)
             self.assertNotIn("<!-- nestra:end -->", final_content)
 
+    def test_managed_cli_update_consent_is_local_and_survives_reinstall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cli = home / ".local/bin/nestra"
+
+            def update(action):
+                return json.loads(subprocess.check_output(
+                    [str(cli), "update", action], env={**os.environ, "HOME": tmp}))
+
+            self.assertEqual(self.run_installer(home, "--no-agents-md").returncode, 0)
+            self.assertFalse(update("status")["enabled"])
+            self.assertTrue(update("adopt")["enabled"])
+            self.assertEqual(self.run_installer(home, "--no-agents-md").returncode, 0)
+            self.assertTrue(update("status")["enabled"])
+            self.assertEqual(self.run_installer(home, "--target", "codex", "--uninstall").returncode, 0)
+            self.assertEqual(update("disable")["state"], "disabled")
+            self.assertFalse((home / "Library/LaunchAgents").exists())
+
     def test_installer_wrapper_ownership_symlink_refusal_and_partial_uninstall(self) -> None:
         """Locks P1.4 (no symlink overwrite / no unrelated binary clobber) and P2.3 (partial uninstall keeps CLI)."""
         with tempfile.TemporaryDirectory() as tmp:
