@@ -2730,7 +2730,7 @@ private struct DeliverySheet: View {
         } else if result.kind == .report {
             Text(pl ? "Brak zrzutów i zmian w plikach. Szczegóły zawierają przebieg zadania." :
                       "No snapshots or file changes. Open task details to review the recorded work.")
-        } else if result.kind == .changes {
+        } else if result.kind == .changes && !result.dirty {
             Text(pl ? "Wynikiem są zmiany w kodzie. Brak podglądu aplikacji." :
                       "Code changes are available. No app preview was recorded.")
         } else {
@@ -2743,10 +2743,7 @@ private struct DeliverySheet: View {
             } label: {
                 Text((pl ? "Zmienione pliki" : "Changed files") + " · " + String(changes.files.count)).font(.headline)
             }.nestraCard()
-            if result.dirty {
-                Text(pl ? "Pozostały też niezapisane zmiany w katalogu roboczym." : "Uncommitted changes remain on the host.")
-            }
-        } else if result.kind == .preview, result.fileCount == 0 {
+        } else if result.kind == .preview, result.fileCount == 0, !result.dirty {
             Text(pl ? "Brak zarejestrowanych zmian w plikach." : "No file changes were recorded.")
                 .font(.footnote).foregroundStyle(NestraTheme.muted)
         } else if !canRead || result.fileCount == nil {
@@ -2754,7 +2751,11 @@ private struct DeliverySheet: View {
                  (pl ? "Nie udało się pobrać zmian w plikach." : "File changes are unavailable."))
                 .font(.footnote).foregroundStyle(NestraTheme.muted)
         }
-        ForEach(Array((detail.digest?.blockers ?? []).prefix(3).enumerated()), id: \.offset) { _, issue in
+        if result.dirty {
+            Label(pl ? "Na Macu są zmiany poza ostatnim commitem." : "Uncommitted changes remain on the host.",
+                  systemImage: "exclamationmark.triangle").foregroundStyle(NestraTheme.amber)
+        }
+        ForEach(Array((detail.validMorningDigest?.blockers ?? []).prefix(3).enumerated()), id: \.offset) { _, issue in
             Label(humanizeRunReason(issue), systemImage: "exclamationmark.circle").foregroundStyle(NestraTheme.amber)
         }
         NavigationLink(value: item) {

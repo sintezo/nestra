@@ -20,7 +20,7 @@ public struct ConversationResult: Equatable, Sendable {
         dirty = visible?.dirtyFiles.isEmpty == false
         if !self.images.isEmpty { kind = .preview }
         else if let visible {
-            kind = visible.files.isEmpty && visible.diffPreview.isEmpty ? .report : .changes
+            kind = visible.files.isEmpty && visible.diffPreview.isEmpty && !dirty ? .report : .changes
         } else { kind = .unavailable }
     }
 }
