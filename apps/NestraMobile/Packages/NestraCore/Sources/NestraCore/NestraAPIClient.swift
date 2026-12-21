@@ -1203,18 +1203,60 @@ extension NestraAPIClient {
     /// Keep the local-only request separate so a project, context or action can never accompany it.
     public func submitComputerTurn(threadId: String, message: String, clientTurnId: String,
                                    folder: ComputerFolder) async throws -> TurnSubmitResponse {
-        guard tokenStore is LoopbackSession, !clientTurnId.isEmpty else { throw NestraError.actionUnavailable }
+        try await postComputer(threadId, message, clientTurnId, selection: folderPayload(folder))
+    }
+
+    public var isLocalOwner: Bool { tokenStore is LoopbackSession }
+    public var hostGeneration: Int { recoveryGeneration }
+
+    public func submitControlTurn(threadId: String, message: String, clientTurnId: String,
+                                  folder: ComputerFolder?, app: ComputerApp?) async throws -> TurnSubmitResponse {
+        guard folder != nil || app != nil else { throw NestraError.actionUnavailable }
+        var selection: [String: Any] = ["access": "control"]
+        if let folder {
+            guard folder.stillMatches else { throw NestraError.actionUnavailable }
+            selection["folder"] = folderPayload(folder)
+        }
+        if let app {
+            guard app.pid > 0, !app.bundle.isEmpty, !app.name.isEmpty else { throw NestraError.actionUnavailable }
+            selection["app"] = ["pid": app.pid, "bundle": app.bundle, "name": app.name] as [String: Any]
+        }
+        return try await postComputer(threadId, message, clientTurnId, selection: selection)
+    }
+
+    private func folderPayload(_ folder: ComputerFolder) -> [String: Any] {
+        ["path": folder.path, "access": folder.access.rawValue, "device": folder.device, "inode": folder.inode]
+    }
+
+    private func postComputer(_ threadId: String, _ message: String, _ clientTurnId: String,
+                              selection: [String: Any]) async throws -> TurnSubmitResponse {
+        guard isLocalOwner, !clientTurnId.isEmpty else { throw NestraError.actionUnavailable }
         let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns"
         let body = try JSONSerialization.data(withJSONObject: [
-            "message": message, "client_turn_id": clientTurnId, "intent": "solo",
-            "computer": ["path": folder.path, "access": folder.access.rawValue,
-                         "device": folder.device, "inode": folder.inode] as [String: Any]
+            "message": message, "client_turn_id": clientTurnId, "intent": "solo", "computer": selection
         ])
         let result = try await postTurn(path: path, body: body)
         guard result.turn.threadId == threadId, result.turn.clientTurnId == clientTurnId else {
-            throw NestraError.decodingFailed("Unexpected folder request receipt")
+            throw NestraError.decodingFailed("Unexpected computer request receipt")
         }
         return result
+    }
+
+    public func computerControl(threadId: String, turnId: String,
+                                action: ComputerControl) async throws -> ComputerStatus {
+        guard isLocalOwner else { throw NestraError.actionUnavailable }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns/\(try encodePathSegment(turnId))/control"
+        let fields: [String: Any]
+        switch action {
+        case .status: fields = [:]
+        case let .decide(id, allow):
+            guard !id.isEmpty else { throw NestraError.actionUnavailable }
+            fields = ["id": id, "allow": allow]
+        case .undo: fields = ["undo": true]
+        }
+        let body = try JSONSerialization.data(withJSONObject: fields)
+        let data = try await sendJSON(method: "POST", path: path, body: body, timeoutSeconds: 8)
+        return try decode(ComputerStatus.self, from: data)
     }
 
     /// Only a literal localhost address can use the native Mac owner session.

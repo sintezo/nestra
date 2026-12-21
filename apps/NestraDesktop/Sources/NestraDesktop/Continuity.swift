@@ -270,8 +270,9 @@ struct UnconfirmedSubmission: Codable, Equatable, Sendable {
     let createdAt: Date
     var folderDigest: String? = nil
 
-    func matches(_ draft: Composition, folder: ComputerFolder?) -> Bool {
-        draftDigest == draft.digest && folderDigest == folder?.fingerprint
+    func matches(_ draft: Composition, folder: ComputerFolder?, selection: MacSelection? = nil) -> Bool {
+        draftDigest == draft.digest && (kind == "control") == (selection != nil)
+            && folderDigest == (selection?.fingerprint ?? folder?.fingerprint)
     }
 }
 

@@ -2,7 +2,7 @@
 import Darwin
 import Foundation
 
-/// A one-request directory selection. Never part of a saved draft or bookmark.
+/// An in-memory directory selection. Never part of a saved draft or bookmark.
 public struct ComputerFolder: Equatable, Sendable {
     public enum Access: String, Sendable { case read, edit }
     public let path: String
@@ -33,5 +33,40 @@ public struct ComputerFolder: Equatable, Sendable {
         guard let current = try? Self(directory: URL(fileURLWithPath: path, isDirectory: true)) else { return false }
         return current.path.utf8.elementsEqual(path.utf8) && current.device == device && current.inode == inode
     }
+}
+
+public struct ComputerApp: Equatable, Sendable {
+    public let pid: Int32
+    public let bundle: String
+    public let name: String
+
+    public init(pid: Int32, bundle: String, name: String) {
+        self.pid = pid
+        self.bundle = bundle
+        self.name = name
+    }
+}
+
+public enum ComputerControl: Sendable {
+    case status
+    case decide(id: String, allow: Bool)
+    case undo
+}
+
+public struct ComputerStatus: Decodable, Sendable {
+    public struct Pending: Decodable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let detail: String
+        public let expiresIn: Int
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, detail
+            case expiresIn = "expires_in"
+        }
+    }
+
+    public let pending: Pending?
+    public let undo: Bool
 }
 #endif

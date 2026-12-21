@@ -580,6 +580,7 @@ final class Conversation {
     var activeTurn: String?
     var unconfirmed: UnconfirmedSubmission?
     var computer: ComputerFolder?
+    let mac: MacSession
     var visitChange: VisitChange?
     var live = LiveReply()
     var revision = 0
@@ -599,13 +600,15 @@ final class Conversation {
         scope: DraftScope? = nil,
         continuity: ContinuityStore? = nil,
         cachedMessages: [ChatMessage] = [],
-        restoredDraft: Bool = false
+        restoredDraft: Bool = false,
+        mac: MacSession = MacSession()
     ) {
         self.api = api
         self.thread = thread
         self.scope = scope
         self.continuity = continuity
         self.restoredDraft = restoredDraft
+        self.mac = mac
         if let api {
             receipts = ReceiptBook(
                 api,
@@ -660,6 +663,7 @@ final class Conversation {
             }
         } catch {
             guard revision == stamp, !Task.isCancelled else { return }
+            mac.clear()
             historyError = error.localizedDescription
             if let failure = error as? NestraError {
                 switch failure {
@@ -695,6 +699,10 @@ final class Conversation {
             }
         }
         if historyError == nil {
+            if canControl(app) {
+                await mac.poll(self, app)
+                guard revision == stamp, !Task.isCancelled else { return }
+            }
             await loadCompletedOutcomes(in: app, api: api, stamp: stamp)
             evaluateVisitDeltaIfNeeded(app: app)
         }
@@ -915,7 +923,7 @@ final class Conversation {
     }
 
     func method(for draft: Composition, app: Desktop) -> ConversationMode {
-        if computer != nil { return .solo }
+        if computer != nil || mac.selection != nil { return .solo }
         return thread.projectId != nil && app.supportsWork && app.canSetup ? draft.method : draft.mode
     }
 
@@ -929,23 +937,34 @@ final class Conversation {
         }
     }
 
-    func send(_ draft: Composition, app: Desktop, folder: ComputerFolder? = nil) async throws {
+    func send(_ draft: Composition, app: Desktop, folder: ComputerFolder? = nil,
+              grantID: UUID? = nil) async throws {
         let method = method(for: draft, app: app)
         guard let api, !sending, draft.valid(for: method), activeTurn == nil, app.online, app.api === api,
-              computer?.fingerprint == folder?.fingerprint,
+              computer?.fingerprint == folder?.fingerprint, grantID == mac.grant?.id,
+              (grantID != nil) == (mac.selection != nil), grantID == nil || folder == nil,
               app.activeID == thread.id else { throw DesktopError("Check the conversation and reconnect.") }
         if thread.projectId != nil && (thread.projectUid == nil || thread.projectUid != app.project?.projectUid) {
             throw DesktopError("This thread points to a different project. Open a new thread.")
         }
         let pending = unconfirmed
-        guard receipts.unconfirmed == pending, pending?.matches(draft, folder: folder) != false else {
+        guard receipts.unconfirmed == pending, pending?.matches(draft, folder: folder, selection: mac.selection) != false else {
             throw DesktopError("A previous message lost connection before confirmation. Check status or retry it before sending a different message.")
         }
         sending = true
         defer { sending = false }
         revision += 1
         let key = app.draftKey
-        if let folder {
+        if let grant = mac.grant {
+            guard !Task.isCancelled, !loading, receipts.active == nil, mac.valid(self, app),
+                  app.draft(for: thread).digest == draft.digest else {
+                mac.invalidate()
+                throw DesktopError("Mac Session changed or expired. Review the selection and start again.")
+            }
+            try await submit(api: api, message: draft.message, intent: nil, grant: grant,
+                             fields: ["control", grant.selection.fingerprint, draft.message],
+                             draftDigest: draft.digest, kind: "control", app: app)
+        } else if let folder {
             try checkFolder(folder, draft: draft, pending: pending, app: app)
             try await app.authorize(.sensitive, folder.authorizationReason, on: api)
             try checkFolder(folder, draft: draft, pending: pending, app: app)
@@ -1011,6 +1030,7 @@ final class Conversation {
         intent: String?,
         actionID: String? = nil,
         folder: ComputerFolder? = nil,
+        grant: MacGrant? = nil,
         fields: [String],
         draftDigest: String?,
         kind: String,
@@ -1028,13 +1048,17 @@ final class Conversation {
             priorLastMessageId: messages.last?.id,
             priorMessageCount: messages.count,
             createdAt: Date(),
-            folderDigest: folder?.fingerprint
+            folderDigest: grant?.selection.fingerprint ?? folder?.fingerprint
         )
         receipts.unconfirmed = submission
         unconfirmed = submission
         do {
             let response: TurnSubmitResponse
-            if let folder {
+            mac.resetTurn()
+            if let grant {
+                response = try await api.submitControlTurn(threadId: thread.id, message: message, clientTurnId: id,
+                                                          folder: grant.selection.folder, app: grant.selection.target?.identity)
+            } else if let folder {
                 response = try await api.submitComputerTurn(threadId: thread.id, message: message,
                                                             clientTurnId: id, folder: folder)
             } else {
@@ -1058,9 +1082,11 @@ final class Conversation {
             } else {
                 receipts.active = response.turn.id
                 activeTurn = response.turn.id
+                if let grant { mac.bind(response.turn.id, to: grant.id) }
                 live = LiveReply()
             }
         } catch {
+            if grant != nil { mac.clear() }
             if ReceiptBook.isDefinitiveRejection(error) {
                 receipts.received(id)
                 receipts.unconfirmed = nil

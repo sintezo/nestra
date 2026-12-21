@@ -112,7 +112,30 @@ struct Transcript: View {
         }
         #endif
         .onAppear { composing = app.sheet == nil }
-        .onDisappear { chat.computer = nil }
+        .onDisappear {
+            chat.computer = nil
+            chat.mac.clear()
+        }
+        .onChange(of: chat.canControl(app)) { _, available in
+            if !available { chat.mac.clear() }
+        }
+        .task(id: chat.mac.grant?.id) {
+            guard let grant = chat.mac.grant else { return }
+            while !Task.isCancelled, chat.mac.grant?.id == grant.id {
+                if !chat.mac.valid(chat, app) {
+                    let turn = chat.mac.turn
+                    chat.mac.invalidate()
+                    if let turn {
+                        Task {
+                            do { try await chat.stop(turn, app: app) }
+                            catch { app.issue = error.localizedDescription }
+                        }
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .onChange(of: app.sheet == nil) { _, closed in composing = closed }
     }
 
@@ -142,17 +165,16 @@ struct Transcript: View {
                         }
                     }
                     if let turn = chat.activeTurn {
-                        if app.online, let api = chat.api {
+                        if app.online, chat.api != nil {
                             HStack {
                                 ProgressView().controlSize(.small)
                                 if chat.live.answer.isEmpty, let activity = chat.live.activity {
                                     Text(activity).lineLimit(2).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                    app.perform {
-                                        _ = try await api.cancelTurn(threadId: chat.thread.id, turnId: turn)
-                                        chat.revision += 1
+                                if chat.mac.turn != turn {
+                                    Button("Stop", systemImage: "stop.circle", role: .destructive) {
+                                        app.perform { try await chat.stop(turn, app: app) }
                                     }
                                 }
                             }
@@ -383,12 +405,13 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if chat.canControl(app) { MacControls(chat: chat, app: app) }
             if let folder = chat.computer {
                 FolderAccessRow(chat: chat, folder: folder)
                 if !chat.canUseComputer(app) {
                     Notice("Reconnect to this Mac or remove the folder to send a regular message.")
                 }
-            } else if draft.mode == .auto && ![.auto, .architect].contains(method) {
+            } else if chat.mac.selection == nil && draft.mode == .auto && ![.auto, .architect].contains(method) {
                 Text("Auto suggests " + method.menuTitle).font(.caption).foregroundStyle(.secondary)
             }
             if method == .architect {
@@ -448,8 +471,15 @@ struct Composer: View {
                         }
                     }.labelStyle(.iconOnly).buttonStyle(.plain).help("Attach UTF-8 text files")
                         .font(.system(size: 16)).frame(width: 26, height: 28)
-                    if chat.canUseComputer(app), chat.computer == nil {
+                    if chat.canUseComputer(app), chat.computer == nil, chat.mac.selection == nil {
+                        if chat.canControl(app) {
+                            Button("Mac Session", systemImage: "desktopcomputer") { chat.mac.selection = MacSelection() }
+                                .buttonStyle(.plain).fixedSize().foregroundStyle(Color.signal)
+                                .disabled(chat.activeTurn != nil || (chat.unconfirmed != nil && chat.unconfirmed?.kind != "control"))
+                                .help("Work with a folder or running app in this chat for 10 minutes")
+                        }
                         Button("Folder…", systemImage: "folder", action: selectFolder)
+                            .labelStyle(CompactFolderLabel(compact: chat.canControl(app)))
                             .buttonStyle(.plain).fixedSize().foregroundStyle(Color.signal)
                             .help("Choose a folder on this Mac for one Agent request")
                     }
@@ -464,9 +494,9 @@ struct Composer: View {
                     Spacer(minLength: 0)
 
                     Group {
-                        if chat.computer != nil {
+                        if chat.computer != nil || chat.mac.selection != nil {
                             Label(ConversationMode.solo.menuTitle, systemImage: ConversationMode.solo.glyph)
-                                .foregroundStyle(Color.signal).help("Remove the folder to change mode")
+                                .foregroundStyle(Color.signal).help("End computer access to change mode")
                         } else {
                             Menu {
                                 Picker("Mode", selection: $draft.mode) {
@@ -507,10 +537,11 @@ struct Composer: View {
 
     @State private var expanded = true
     var blockedByUnconfirmed: Bool {
-        chat.unconfirmed?.matches(draft, folder: chat.computer) == false
+        chat.unconfirmed?.matches(draft, folder: chat.computer, selection: chat.mac.selection) == false
     }
     var ready: Bool {
         draft.valid(for: method) && app.online && (chat.computer == nil || chat.canUseComputer(app))
+            && (chat.mac.selection == nil || (chat.canControl(app) && chat.mac.grant != nil))
             && !chat.sending && chat.activeTurn == nil && !chat.loading
             && chat.historyError == nil && !blockedByUnconfirmed
             && (method != .architect || chat.workspace != nil)
@@ -537,7 +568,8 @@ struct Composer: View {
     func submit() {
         let snapshot = draft
         let folder = chat.computer
-        app.perform { try await chat.send(snapshot, app: app, folder: folder) }
+        let grant = chat.mac.grant?.id
+        app.perform { try await chat.send(snapshot, app: app, folder: folder, grantID: grant) }
     }
 
     func limit(_ title: String, _ value: Binding<Int>) -> some View {
@@ -546,6 +578,13 @@ struct Composer: View {
             TextField(title, text: Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
                                            set: { value.wrappedValue = Int($0) ?? 0 })).textFieldStyle(.roundedBorder)
         }
+    }
+}
+
+private struct CompactFolderLabel: LabelStyle {
+    let compact: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        HStack { configuration.icon; if !compact { configuration.title } }
     }
 }
 
@@ -668,8 +707,9 @@ private struct UnconfirmedSendBanner: View {
 
     var canRetrySafely: Bool {
         app.online && !chat.sending && !app.busy && chat.activeTurn == nil
-            && pending.matches(draft, folder: chat.computer) && draft.valid(for: chat.method(for: draft, app: app))
+            && pending.matches(draft, folder: chat.computer, selection: chat.mac.selection) && draft.valid(for: chat.method(for: draft, app: app))
             && (chat.computer == nil || chat.canUseComputer(app))
+            && (chat.mac.selection == nil || (chat.canControl(app) && chat.mac.grant != nil))
     }
 
     var body: some View {
@@ -678,7 +718,9 @@ private struct UnconfirmedSendBanner: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Previous send not confirmed").font(.subheadline.weight(.semibold))
-                Text(pending.folderDigest != nil
+                Text(pending.kind == "control"
+                     ? "Check status. To retry, start a Mac Session with the same selection and access."
+                     : pending.folderDigest != nil
                      ? "Check status. To retry, choose the same folder and access level, then authorize again."
                      : "Connection dropped before a reply arrived. Check status or retry safely with the same request ID so it won’t send twice.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -690,7 +732,8 @@ private struct UnconfirmedSendBanner: View {
                     Button("Retry safely") {
                         let snapshot = draft
                         let folder = chat.computer
-                        app.perform { try await chat.send(snapshot, app: app, folder: folder) }
+                        let grant = chat.mac.grant?.id
+                        app.perform { try await chat.send(snapshot, app: app, folder: folder, grantID: grant) }
                     }
                 }
             }
