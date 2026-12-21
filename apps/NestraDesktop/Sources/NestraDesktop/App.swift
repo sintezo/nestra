@@ -105,7 +105,8 @@ struct DesktopView: View {
         }
         .frame(minWidth: 925, minHeight: 610)
         .onChange(of: (app.api.map { String(describing: ObjectIdentifier($0)) } ?? "offline") + "|" + app.draftKey + "|" + String(app.restoredOffline), initial: true) { _, _ in
-            if let existing = chat, existing.api != nil, existing.visitChange == nil, !existing.loading {
+            if let existing = chat, existing.api != nil, existing.visitChange == nil, !existing.loading,
+               existing.scope == app.draftScope(for: existing.thread) {
                 existing.saveCurrentVisitMarker(app: app)
             }
             if let thread = app.active, app.api != nil || app.restoredOffline {

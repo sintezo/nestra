@@ -138,7 +138,7 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
     #expect(try FileManager.default.contentsOfDirectory(at: draftsDir, includingPropertiesForKeys: nil).isEmpty)
 }
 
-@Test @MainActor func forgetHostPurgesDraftsSnapshotsVisitsAndReceiptsWithoutCrossHostLeak() throws {
+@Test(arguments: [true, false]) @MainActor func forgetHostPurgesDraftsSnapshotsVisitsAndReceiptsWithoutCrossHostLeak(forbidden: Bool) throws {
     let dir = try tempDir()
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
@@ -185,7 +185,7 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
         scope: scopeA, lastMessageId: "m1", lastMessageCount: 1,
         threadUpdatedAt: threadA.updatedAt, runStatuses: [:], jobStages: [:], visitedAt: Date()
     ))
-    let bookA = ReceiptBook(origin: hostA.origin, nodeId: hostA.nodeId, thread: "t1", defaults: prefs, owner: scopeA.owner, projectUid: "u1")
+    let bookA = ReceiptBook(origin: hostA.origin, nodeId: hostA.nodeId, thread: "t1", defaults: prefs, owner: scopeA.ownerKey, projectUid: "u1")
     let pendingId = bookA.requestID(["chat", "auto", "Secret A"])
     bookA.active = "turn-a"
     bookA.unconfirmed = UnconfirmedSubmission(
@@ -193,17 +193,32 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
         draftDigest: Composition(text: "Secret A").digest, priorLastMessageId: nil, priorMessageCount: 0, createdAt: Date()
     )
 
-    // Forget host A.
-    try desktop.forget(hostA)
-
-    #expect(try tokens.loadToken(for: hostA.id) == nil)
+    let session = Conversation(api: nil, thread: threadA, defaults: prefs, scope: scopeA, continuity: desktop.continuity)
+    #expect(session.unconfirmed?.clientTurnId == pendingId)
+    let nextGrant = try #require(DraftScope.make(
+        origin: hostA.origin, nodeId: hostA.nodeId, owner: scopeA.owner,
+        scopes: hostA.scopes, permissionsRevision: 2, credentialGeneration: 1,
+        projectId: "p1", projectUid: "u1", threadId: "t1"
+    ))
+    let fresh = Conversation(api: nil, thread: threadA, defaults: prefs, scope: nextGrant, continuity: desktop.continuity)
+    #expect(fresh.unconfirmed == nil)
+    #expect(fresh.activeTurn == nil)
+    if forbidden {
+        desktop.selected = hostA.id
+        #expect(!desktop.clearIfAccessLost(.requestTimedOut))
+        #expect(desktop.continuity.loadDraft(for: scopeA) != nil)
+        #expect(desktop.clearIfAccessLost(.forbidden("revoked")))
+    } else {
+        try desktop.forget(hostA)
+        #expect(try tokens.loadToken(for: hostA.id) == nil)
+    }
     #expect(desktop.continuity.loadDraft(for: scopeA) == nil)
     #expect(desktop.continuity.loadSnapshot(
         origin: hostA.origin, nodeId: hostA.nodeId, owner: "device:\(hostA.deviceId)",
         scopes: hostA.scopes, permissionsRevision: 1, credentialGeneration: 1
     ) == nil)
     #expect(desktop.continuity.loadVisit(for: scopeA) == nil)
-    let bookAfter = ReceiptBook(origin: hostA.origin, nodeId: hostA.nodeId, thread: "t1", defaults: prefs, owner: scopeA.owner, projectUid: "u1")
+    let bookAfter = ReceiptBook(origin: hostA.origin, nodeId: hostA.nodeId, thread: "t1", defaults: prefs, owner: scopeA.ownerKey, projectUid: "u1")
     #expect(bookAfter.active == nil)
     #expect(bookAfter.unconfirmed == nil)
     #expect(bookAfter.requestID(["chat", "auto", "Secret A"]) != pendingId)

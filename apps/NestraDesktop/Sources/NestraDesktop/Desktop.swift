@@ -358,6 +358,7 @@ final class Desktop {
                     credentialGeneration: liveCredGen
                 )
                 if updated != existing {
+                    ReceiptBook.purgeHost(origin: existing.origin, nodeId: existing.nodeId, defaults: defaults)
                     hosts[idx] = updated
                     if let encoded = try? JSONEncoder().encode(hosts) {
                         defaults.set(encoded, forKey: "hosts")
@@ -404,35 +405,33 @@ final class Desktop {
         } catch {
             guard cycle == generation, !Task.isCancelled else { return }
             offline = error.localizedDescription
-            if let failure = error as? NestraError {
-                switch failure {
-                case .unauthorized, .forbidden, .missingToken, .permissionsChanged, .nodeMismatch:
-                    let revokedOrigin = activeOrigin
-                    let revokedNode = activeNodeId
-                    threads = []
-                    projects = []
-                    runs = []
-                    cachedMessages = [:]
-                    offlineSnapshot = nil
-                    restoredOffline = false
-                    api = nil
-                    info = nil
-                    activeID = nil
-                    sheet = nil
-                    compositions = [:]
-                    if let revokedOrigin, let revokedNode {
-                        switch failure {
-                        case .unauthorized, .missingToken, .nodeMismatch, .permissionsChanged:
-                            continuity.purgeHost(origin: revokedOrigin, nodeId: revokedNode)
-                            ReceiptBook.purgeHost(origin: revokedOrigin, nodeId: revokedNode, defaults: defaults)
-                        default: break
-                        }
-                    }
-                    return
-                default: break
-                }
-            }
+            if let failure = error as? NestraError, clearIfAccessLost(failure) { return }
             restoreOfflineSnapshotIfNeeded()
+        }
+    }
+
+    func clearIfAccessLost(_ failure: NestraError) -> Bool {
+        switch failure {
+        case .unauthorized, .forbidden, .missingToken, .permissionsChanged, .nodeMismatch:
+            let revokedOrigin = activeOrigin
+            let revokedNode = activeNodeId
+            threads = []
+            projects = []
+            runs = []
+            cachedMessages = [:]
+            offlineSnapshot = nil
+            restoredOffline = false
+            api = nil
+            info = nil
+            activeID = nil
+            sheet = nil
+            compositions = [:]
+            if let revokedOrigin, let revokedNode {
+                continuity.purgeHost(origin: revokedOrigin, nodeId: revokedNode)
+                ReceiptBook.purgeHost(origin: revokedOrigin, nodeId: revokedNode, defaults: defaults)
+            }
+            return true
+        default: return false
         }
     }
 
@@ -566,7 +565,7 @@ final class Conversation {
                 api,
                 thread: thread.id,
                 defaults: defaults,
-                owner: scope?.owner ?? "",
+                owner: scope?.ownerKey ?? "",
                 projectUid: scope?.projectUid ?? ""
             )
         } else {
@@ -575,7 +574,7 @@ final class Conversation {
                 nodeId: scope?.nodeId ?? "",
                 thread: thread.id,
                 defaults: defaults,
-                owner: scope?.owner ?? "",
+                owner: scope?.ownerKey ?? "",
                 projectUid: scope?.projectUid ?? ""
             )
         }
@@ -823,8 +822,14 @@ final class Conversation {
     }
 
     func saveCurrentVisitMarker(app: Desktop) {
-        guard let scope, let continuity, historyError == nil else { return }
-        let linkedKeySet = Set(linkedKeys(in: app))
+        guard let scope, let continuity, historyError == nil,
+              let api, api === app.api, scope == app.draftScope(for: thread) else { return }
+        // The sidebar selection can already point at the next conversation.
+        let source = app.threads.first(where: { $0.id == thread.id }) ?? thread
+        var linkedKeySet = Set((workspace?.runs ?? []).filter(\.linked).map(\.runKey))
+        for link in source.linkedRuns ?? [] where link.nodeId == api.nodeId {
+            linkedKeySet.insert(link.runKey)
+        }
         let runStatuses = Dictionary(
             uniqueKeysWithValues: app.runs
                 .filter { linkedKeySet.contains($0.runKey) }

@@ -514,4 +514,17 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
             window.contentView = nil
         }
     }
+
+    chat.acknowledgeVisit(desktop)
+    desktop.choose(nil)
+    chat.saveCurrentVisitMarker(app: desktop)
+    #expect(desktop.continuity.loadVisit(for: scope)?.runStatuses[runKey] == "COMPLETED")
+    desktop.choose(updatedThread.id)
+    let revisit = Conversation(api: api, thread: updatedThread, defaults: prefs, scope: scope, continuity: desktop.continuity)
+    await revisit.reload(desktop)
+    #expect(revisit.visitChange?.completedRuns.isEmpty != false)
+    desktop.switchHost(fakeHost.id)
+    desktop.continuity.purgeHost(origin: scope.origin, nodeId: scope.nodeId)
+    chat.saveCurrentVisitMarker(app: desktop)
+    #expect(desktop.continuity.loadVisit(for: scope) == nil)
 }
