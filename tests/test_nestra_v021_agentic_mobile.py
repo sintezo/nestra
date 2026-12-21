@@ -95,6 +95,19 @@ def _wait_turn(origin: str, token: str, tid: str, turn_id: str, timeout_s: float
 
 
 class TestV021AgenticMobileStudio(unittest.TestCase):
+    def test_quoted_action_feedback_does_not_trigger_negotiation(self):
+        for message in (
+            'OK. Ten napis „rozkmin z Nestra (Neon x Astra) jest niejasny',
+            'Ok, tekst „Rozkmiń z Nestrą” niczego nie mówi.',
+            'The label "run negotiate" is confusing',
+            'Yes, the button says `$nestra`',
+            'Opisz polecenie «rozkmin z nestra»',
+        ):
+            for pending in (True, False):
+                self.assertEqual(nat.classify_owner_confirmation(message, has_pending=pending), "none")
+        for command in ('Rozkmiń z Nestrą projekt', '$nestra compare "red" and "blue"'):
+            self.assertEqual(nat.classify_owner_confirmation(command, has_pending=False), "negotiate")
+
     def test_git_object_inspector_sandbox_and_budget(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -214,7 +227,7 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 # Verify /api/v1/node version & new capabilities
                 st_n, node_info = _http_json(origin, "GET", "/api/v1/node", token=tok)
                 self.assertEqual(st_n, 200)
-                self.assertEqual(node_info["version"], "0.41.0")
+                self.assertEqual(node_info["version"], "0.42.0")
                 for cap in ("agent_tools", "pending_actions", "mobile_negotiate"):
                     self.assertIn(cap, node_info["capabilities"])
 

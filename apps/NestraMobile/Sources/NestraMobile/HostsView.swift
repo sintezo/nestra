@@ -12,7 +12,7 @@ struct ClusterButton: View {
         Button { if preview == nil { presented = true } } label: {
             HStack(spacing: 7) {
                 Circle().fill(connected ? NestraTheme.emerald : NestraTheme.amber).frame(width: 8, height: 8)
-                Text("Macs").font(.subheadline.weight(.semibold))
+                Image(systemName: "desktopcomputer").font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(NestraTheme.ink)
         }

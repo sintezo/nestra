@@ -55,8 +55,12 @@ _NEGATIVE_RE = re.compile(
     r"(\b|[\s,!?.]|$)",
     re.IGNORECASE,
 )
+# Speech marks and inline code can be left open in dictated mobile feedback.
+_LITERAL_TEXT_RE = re.compile(
+    r'''[„“”"][^“”"]*(?:[“”"]|$)|«[^»]*(?:»|$)|`[^`]*(?:`|$)|(?<!\w)['‘][^'’]*(?:['’]|$)'''
+)
 _NEGOTIATE_INTENT_RE = re.compile(
-    r"(niech\s+nestra\s+to\s+rozkmin\w*|rozkmin\w*\s+(?:to\s+)?(?:z\s+)?nestr\w*|niech\s+agenci\s+to\s+rozkmin\w*|"
+    r"(niech\s+nestra\s+to\s+rozkmi[nń]\w*|rozkmi[nń]\w*\s+(?:to\s+)?(?:z\s+)?nestr\w*|niech\s+agenci\s+to\s+rozkmi[nń]\w*|"
     r"(?:uruchom|odpal|zrób|zrob|run|start)\s+negotiate|\$nestra\b)",
     re.IGNORECASE,
 )
@@ -543,9 +547,14 @@ def classify_owner_confirmation(message: str, *, has_pending: bool) -> str:
         return "none"
     if is_negated_request(text):
         return "decline" if has_pending else "none"
-    if _NEGOTIATE_INTENT_RE.search(text):
-        if "?" not in text or "$nestra" in text.lower():
+    # A quoted button label is feedback, even if the sentence starts with "OK".
+    # Keep separate, explicit commands outside the quotation actionable.
+    instruction = _LITERAL_TEXT_RE.sub(" … ", text)
+    if _NEGOTIATE_INTENT_RE.search(instruction):
+        if "?" not in instruction or "$nestra" in instruction.lower():
             return "negotiate"
+    if instruction != text:
+        return "none"
     if not has_pending:
         return "none"
     # Short or direct confirmation while a pending_action is active.

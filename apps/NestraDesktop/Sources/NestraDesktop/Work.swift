@@ -4,76 +4,90 @@ import NestraCore
 struct WorkInspector: View {
     let app: Desktop
     let chat: Conversation
-    var linked: [String] {
-        var keys = (chat.workspace?.runs ?? []).filter(\.linked).map(\.runKey)
-        for run in app.active?.linkedRuns ?? [] where run.nodeId == chat.api.nodeId && !keys.contains(run.runKey) {
-            keys.append(run.runKey)
-        }
-        return keys
-    }
     var body: some View {
+        let linked = chat.linkedKeys(in: app)
+        let available = chat.workspace?.runs.filter { !$0.linked && !linked.contains($0.runKey) } ?? []
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Work details").font(.system(size: 15, weight: .semibold))
+                Text("Tasks & tools").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button("Hide work", systemImage: "xmark") { app.showWork = false }.labelStyle(.iconOnly)
+                Button("Hide tasks and tools", systemImage: "xmark") { app.showWork = false }.labelStyle(.iconOnly)
             }.padding(.horizontal, 18).frame(height: 64)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
-                    if app.local, let workspace = chat.workspace, workspace.library != nil {
-                        GitLibraryPanel(app: app, chat: chat, workspace: workspace).id(workspace.threadId)
-                    }
-                    Text("Linked work").font(.headline).foregroundStyle(.secondary)
+                    Text("In this conversation").font(.headline)
                     if let error = chat.workError { Notice(error) }
-                    else if !app.supportsWork { Text("Upgrade this host to link work or use ARCHITECT.").foregroundStyle(.secondary) }
-                    else if !app.canSetup { Text("Workspace access requires read, code, chat and decision permissions.") }
-                    if linked.isEmpty { Text("No work linked yet.").foregroundStyle(.secondary) }
+                    else if chat.thread.projectId == nil {
+                        Text("Open a conversation in a project to plan a task or link an existing one.").foregroundStyle(.secondary)
+                    } else if !app.supportsWork {
+                        Text("Update Nestra on this Mac to plan and link tasks.").foregroundStyle(.secondary)
+                    } else if !app.canSetup {
+                        Text("Planning requires permission to read the project, chat and make decisions.").foregroundStyle(.secondary)
+                    } else if let workspace = chat.workspace, linked.isEmpty {
+                        if let job = workspace.jobs.first(where: { $0.isBusy || ["draft", "reviewed"].contains($0.stage) }) {
+                            Button(job.stageTitle) { app.sheet = .proposal(job) }.buttonStyle(.link)
+                            Text(job.goal).lineLimit(3).foregroundStyle(.secondary)
+                        } else {
+                            Text("A task follows a plan you approve. Start it separately and track its progress here.")
+                                .foregroundStyle(.secondary)
+                            Button("Draft a project plan", systemImage: "doc.badge.plus") {
+                                app.compositions[app.draftKey, default: Composition()].mode = .architect
+                            }.buttonStyle(.link)
+                        }
+                    }
                     ForEach(linked, id: \.self) { key in
                         let run = app.runs.first { $0.runKey == key }
                         Button {
                             app.sheet = .run(key)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(run?.goal ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "View result")
+                                Text(run?.goal ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "Open task")
                                     .font(.headline).lineLimit(4)
                                 if let run {
-                                    Text("\(run.status)  ·  \(run.milestonesDone)/\(run.milestonesTotal) milestones").foregroundStyle(.secondary)
+                                    Text(run.openQuestion == nil ? run.progressText : "Question for you").foregroundStyle(.secondary)
+                                    if run.milestonesTotal > 0 { ProgressView(value: run.progressFraction).controlSize(.small) }
                                     if let reason = run.reason?.nonempty { Text(reason).lineLimit(3) }
                                 }
-                                Label("Inspect result", systemImage: "doc.text.magnifyingglass").foregroundStyle(Color.accentColor)
+                                Label("Open task", systemImage: "arrow.up.right.square").foregroundStyle(Color.accentColor)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
                     }
-                    let available = chat.workspace?.runs.filter { !$0.linked } ?? []
                     if !available.isEmpty {
                         Divider()
-                        Text("Available in this project").font(.headline).foregroundStyle(.secondary)
-                        ForEach(available) { run in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Button(run.title) { app.sheet = .run(run.runKey) }.lineLimit(3)
-                                Button("Link to conversation", systemImage: "link") {
-                                    app.perform {
-                                        try await app.authorize("Link \(run.title) to this conversation", on: chat.api)
-                                        let id = chat.receipts.requestID(["link", run.runKey])
-                                        _ = try await chat.api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
-                                        chat.receipts.received(id)
-                                        chat.revision += 1
-                                    }
-                                }.foregroundStyle(Color.accentColor)
+                        DisclosureGroup("Other project tasks (\(available.count))") {
+                            ForEach(available) { run in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Button(run.title) { app.sheet = .run(run.runKey) }.lineLimit(3)
+                                    Button("Link to conversation", systemImage: "link") {
+                                        app.perform {
+                                            try await app.authorize("Link \(run.title) to this conversation", on: chat.api)
+                                            let id = chat.receipts.requestID(["link", run.runKey])
+                                            _ = try await chat.api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
+                                            chat.receipts.received(id)
+                                            chat.revision += 1
+                                        }
+                                    }.foregroundStyle(Color.accentColor)
+                                }
                             }
                         }
                     }
-                    Divider()
-                    Text("Workspace").font(.headline).foregroundStyle(.secondary)
                     if app.local && app.project != nil {
+                        Divider()
+                        Text("Project tools").font(.headline)
                         ForEach(Tool.allCases, id: \.self) { tool in
                             Button(tool.rawValue, systemImage: tool.symbol) { app.sheet = .tools(tool) }
                         }
-                    } else { Text("Open a project on this Mac for local files and terminal. Remote changes are in each result.").foregroundStyle(.secondary) }
+                        if let workspace = chat.workspace, workspace.library != nil {
+                            GitLibraryPanel(app: app, chat: chat, workspace: workspace).id(workspace.threadId)
+                        }
+                    } else if !app.local && !linked.isEmpty {
+                        Text("Open a task to inspect changes on the other Mac.").foregroundStyle(.secondary)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
             }
-        }.buttonStyle(.plain).disabled(app.busy || !app.online)
+            .disabled(app.busy || !app.online)
+        }.buttonStyle(.plain)
     }
 }
 
@@ -81,13 +95,13 @@ struct AllRuns: View {
     let app: Desktop
     var body: some View {
         VStack(alignment: .leading) {
-            Text("All work").font(.title2.bold())
-            if app.runs.isEmpty { Text("No work on this host yet.") }
+            Text("All tasks").font(.title2.bold())
+            if app.runs.isEmpty { Text("No tasks on \(app.name) yet.") }
             List(app.runs) { run in
                 Button { app.sheet = .run(run.runKey) } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(run.goal).font(.headline)
-                        Text(run.openQuestion?.prompt ?? run.status).foregroundStyle(.secondary)
+                        Text(run.openQuestion?.prompt ?? run.progressText).foregroundStyle(.secondary)
                     }.padding(6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
@@ -107,7 +121,7 @@ struct ProposalView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("ARCHITECT  ·  \(original.stage.capitalized)").font(.title2.bold())
+            Text(original.stageTitle).font(.title2.bold())
             Text(app.project?.label ?? "No project").font(.headline)
             if !fresh { Notice("This proposal changed or disconnected. Return to the conversation to inspect its latest revision.") }
             ScrollView {
@@ -122,7 +136,7 @@ struct ProposalView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             if original.macOnly && !app.local { Notice("Review this decision on the executing Mac.") }
-            if original.stage == "draft" { Text("Review can use up to 4 provider calls and run the experiments shown above.") }
+            if original.stage == "draft" { Text("Review can use up to 4 model calls and run the experiments shown above.") }
             if original.stage == "reviewed" { Text("Approval records this plan. Execution requires a separate Start decision.") }
             HStack {
                 Group {
@@ -138,7 +152,7 @@ struct ProposalView: View {
 
     func decide(_ action: String) {
         app.perform {
-            try await app.authorize("\(action.capitalized) the displayed ARCHITECT revision", on: chat.api)
+            try await app.authorize("\(action.capitalized) the displayed plan revision", on: chat.api)
             let current = try await chat.api.fetchWorkspace(threadId: chat.thread.id)
             defer { chat.revision += 1 }
             guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(where: original.matchesDecision)
@@ -160,7 +174,7 @@ struct DraftView: View {
             Text(card.goal).font(.title2)
             if let draft {
                 ScrollView { Text(pretty(draft)).font(.body.monospaced()).textSelection(.enabled) }
-                if let key = draft.approvedRunKey { Button("Open work") { app.sheet = .run(key) } }
+                if let key = draft.approvedRunKey { Button("Open task") { app.sheet = .run(key) } }
                 else if !draft.approved && draft.planSha256 == card.planSha256 && draft.projectId == app.project?.id {
                     Button("Approve plan without starting") {
                         app.perform {

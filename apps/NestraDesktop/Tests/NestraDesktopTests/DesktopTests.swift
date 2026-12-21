@@ -187,6 +187,37 @@ private func disposable() throws -> URL {
     let fresh = try #require(reopened.api)
     #expect(fresh !== client)
     #expect(try await fresh.listChatMessages(threadId: thread.id).map(\.role) == [.user, .assistant])
+
+    // Simulate a saved host suggestion after relaunch. The isolated host has no
+    // checkpoint, so it must consume the choice once without starting a model.
+    let path = home.appendingPathComponent(".nestra/auth/chat_threads/\(thread.id).json")
+    var stored = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+    var messages = try #require(stored["messages"] as? [[String: Any]])
+    messages[messages.count - 1]["suggested_actions"] = [
+        ["id": "act_abc123456789", "kind": "resume_negotiate", "label": "untrusted"]
+    ]
+    stored["messages"] = messages
+    try JSONSerialization.data(withJSONObject: stored).write(to: path)
+    let restored = Conversation(api: fresh, thread: thread, defaults: prefs)
+    await restored.reload(reopened)
+    let last = try #require(restored.messages.last)
+    let action = try #require(last.availableActions.first)
+    reopened.compositions[reopened.draftKey] = Composition(text: "Keep my unsent note")
+    await #expect(throws: DesktopError.self) {
+        try await restored.choose(action, from: "older", app: reopened)
+    }
+    try await restored.choose(action, from: last.id, app: reopened)
+    #expect(restored.activeTurn != nil)
+    #expect(reopened.compositions[reopened.draftKey]?.text == "Keep my unsent note")
+    for _ in 0..<40 where restored.activeTurn != nil {
+        await restored.reload(reopened)
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(restored.activeTurn == nil)
+    try #require(restored.messages.count == 4)
+    #expect(restored.messages[2].content == "Resume negotiation")
+    #expect(restored.messages[1].availableActions.isEmpty)
+
 }
 
 private func workspaceScripts() -> URL {

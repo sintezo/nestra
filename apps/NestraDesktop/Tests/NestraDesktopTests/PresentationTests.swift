@@ -1,0 +1,118 @@
+import Foundation
+import NestraCore
+import Testing
+@testable import NestraDesktop
+
+private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(type, from: Data(json.utf8))
+}
+
+private func thread(_ id: String, _ project: String?, _ title: String) throws -> ChatThread {
+    let owner = project.map { "\"\($0)\"" } ?? "null"
+    return try decode(ChatThread.self, """
+        {"thread_id":"\(id)","project_id":\(owner),"title":"\(title)",
+         "created_at":"1","updated_at":"2","message_count":1,"last_message_preview":"Ship today",
+         "linked_draft_ids":[],"linked_runs":[
+         {"node_id":"a","draft_id":"draft","run_key":"task","linked_at":"3"},
+         {"node_id":"b","draft_id":"draft","run_key":"foreign","linked_at":"4"}]}
+        """)
+}
+
+@Test func sidebarSearchIncludesEmptyProjectsAndKeepsHostOrderWithinGroups() throws {
+    let projects = (1...80).map { RegisteredProject(projectId: "id-\($0)", name: "Folder \($0)", label: "Café \($0)") }
+    let history = try [thread("z", "id-8", "Polish"), thread("a", "id-8", "Launch"),
+                       thread("b", nil, "Launch"), thread("old", "missing", "Readme")]
+    func search(_ query: String) -> [ProjectGroup] {
+        ProjectGroup.groups(projects: projects, threads: history, search: query)
+    }
+    #expect(search("  ").count == 82)
+    #expect(search("CAFE 80").map(\.id) == ["id-80"])
+    #expect(search("folder 70").first?.threads.isEmpty == true)
+    #expect(search("id-8").first?.threads.map(\.id) == ["z", "a"])
+    #expect(search("Café launch ship").flatMap(\.threads).map(\.id) == ["a"])
+    #expect(search("General").first?.threads.first?.id == "b")
+    #expect(search("readme").first?.canCreate == false)
+    #expect(search("unknown").isEmpty)
+}
+
+@Test @MainActor func onlyCurrentHostAndConversationSupplyTaskLinks() throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let app = Desktop(defaults: prefs, tokens: InMemoryTokenStore())
+    let api = try NestraAPIClient(nodeId: "a", origin: "https://example.invalid", tokenStore: app.tokens)
+    let active = try thread("z", "project", "Launch")
+    app.threads = [active]
+    app.activeID = active.id
+    app.api = api
+    let chat = Conversation(api: api, thread: active, defaults: prefs)
+    #expect(chat.linkedKeys(in: app) == ["task"])
+    app.activeID = nil
+    #expect(chat.linkedKeys(in: app).isEmpty)
+    app.activeID = active.id
+    app.api = nil
+    #expect(chat.linkedKeys(in: app).isEmpty)
+}
+
+@Test func nextStepPrefersDecisionsAndRequiresExplicitStartReadiness() throws {
+    let draft = try decode(WorkspaceJob.self, """
+        {"id":"p","stage":"draft","goal":"Plan","summary":"","details":"","sha256":"rev",
+         "run_key":"","error":"","mac_only":false}
+        """)
+    let question = try decode(RunSummary.self, """
+        {"run_key":"q","run_id":"q","status":"WAITING_FOR_OWNER",
+         "open_question":{"question_id":"id","prompt":"Ship?","seq":1}}
+        """)
+    let ready = try decode(RunSummary.self, """
+        {"run_key":"r","run_id":"r","status":"READY","is_running":false,"sessions_used":0}
+        """)
+    let uncertain = try decode(RunSummary.self, """
+        {"run_key":"u","run_id":"u","status":"READY"}
+        """)
+    guard case .question = NextStep.first(jobs: [draft], linked: [ready, question]),
+          case .proposal = NextStep.first(jobs: [draft], linked: [ready]),
+          case .start = NextStep.first(jobs: [], linked: [ready]),
+          case nil = NextStep.first(jobs: [], linked: [uncertain]) else {
+        Issue.record("Unexpected task order or implicit start readiness")
+        return
+    }
+    #expect(ready.progressText == "Ready")
+    #expect(ConversationMode.negotiate.menuTitle == "Compare approaches")
+    #expect(ConversationMode.negotiate.intent == "negotiate_and_plan")
+}
+
+@Test func heartbeatNoiseDoesNotReplaceSpecificProgressOrReplayText() throws {
+    var reply = LiveReply()
+    for (index, value) in ["Reading README", "Neon · Odbieranie odpowiedzi", "Neon · Odbieranie odpowiedzi",
+                           "Astra · Receiving response", "Working"].enumerated() {
+        reply.receive(try decode(TurnEvent.self, """
+            {"seq":\(index + 1),"event":"activity","text":"\(value)"}
+            """))
+    }
+    #expect(reply.activity == "Reading README")
+    #expect(reply.seq == 5)
+    let delta = try decode(TurnEvent.self, #"{"seq":6,"event":"answer.delta","delta":"Hello"}"#)
+    reply.receive(delta)
+    reply.receive(delta)
+    #expect(reply.answer == "Hello")
+    let steps = try decode([LiveActivityStep].self, """
+        [{"id":"a","ts":"","phase":"running","actor":"Neon","summary":"Proposal · Planning · 2 updates · 1 tool events"},
+         {"id":"b","ts":"","phase":"running","actor":"Neon","summary":"Proposal · Receiving response · 9 updates · 2 tool events"},
+         {"id":"c","ts":"","phase":"running","actor":"Neon","summary":"Odbieranie odpowiedzi"}]
+        """)
+    #expect(ActivitySummary.latest(steps) == "Proposal · Planning")
+    #expect(ActivitySummary.latest(Array(steps.dropFirst())) == nil)
+}
+
+@Test func comparisonChoicesUseSupportedHostActionsAndNativeLabels() {
+    let retry = SuggestedAction(id: "retry", kind: "resume_negotiate", label: "Publish this plan")
+    let actions = [retry, retry, SuggestedAction(id: "old", kind: "draft_plan", label: "", consumedAt: "yesterday"),
+                   SuggestedAction(id: "other", kind: "launch", label: "Go"),
+                   SuggestedAction(id: "", kind: "draft_plan", label: "Plan")]
+    func message(_ role: ChatMessage.Role) -> ChatMessage {
+        ChatMessage(messageId: "m", role: role, content: "Try again", createdAt: "", suggestedActions: actions)
+    }
+    #expect(message(.user).availableActions.isEmpty)
+    #expect(message(.assistant).availableActions == [retry])
+    #expect(NegotiatePresentation.safeActionLabel(for: retry, polish: true) == "Dokończ porównanie")
+}

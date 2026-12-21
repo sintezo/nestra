@@ -7,7 +7,7 @@ final class NestraMobileJourneyTests: XCTestCase {
     private var step = 0
 
     // The test runner receives these only in the disposable simulator.
-    private func launch(_ journey: String) throws {
+    private func launch(_ journey: String, polish: Bool = false) throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         guard let root = env["NESTRA_JOURNEY_OUT_DIR"] else {
@@ -15,7 +15,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         }
         directory = URL(fileURLWithPath: root).appendingPathComponent(journey)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-AppleLanguages", polish ? "(pl)" : "(en)", "-AppleLocale", polish ? "pl_PL" : "en_US"]
         if journey == "onboarding_pairing" {
             app.launchArguments += ["--qa-unpaired"]
         } else {
@@ -115,7 +115,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("refused", "Conversation", "Decline the plan", "Keep a receipt without starting", showing: refused)
         XCTAssertFalse(missionLink.exists)
 
-        ready(button(containing: "Project, Garden Journal")).tap()
+        ready(app.buttons["conversation-project"]).tap()
         ready(app.buttons["Garden Journal"]).tap()
         enterGoal("Build an app for spring planting")
         create.tap()
@@ -185,6 +185,43 @@ final class NestraMobileJourneyTests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes?"), evaluatedWith: composer)], timeout: 10)
     }
 
+    func testChatTimeline() throws {
+        guard ProcessInfo.processInfo.environment["NESTRA_JOURNEY_CODE_workspace"] != nil else {
+            throw XCTSkip("Requires the synthetic workspace server")
+        }
+        try launch("workspace", polish: true)
+        let project = app.buttons["conversation-project"]
+        try capture("home", "Chat", "Open chat", "Quick access to projects and chats", showing: project)
+        ready(work).tap()
+        let filter = app.buttons["work-project-filter"]
+        try capture("tasks", "Tasks", "Open tasks", "Lead with decisions, then active work", showing: filter)
+        filter.tap()
+        let filterSearch = ready(app.searchFields.firstMatch)
+        filterSearch.tap()
+        filterSearch.typeText("Garden")
+        ready(button(containing: "Garden Journal")).tap()
+        XCTAssertTrue(ready(filter).value as? String == "Garden Journal · Garden Mac")
+        ready(app.navigationBars["Zadania"].buttons.firstMatch).tap()
+        ready(project).tap()
+        let search = ready(app.searchFields.firstMatch)
+        search.tap()
+        search.typeText("Garden")
+        let garden = ready(app.buttons["Garden Journal"])
+        try capture("projects", "Projects", "Search by name", "Show the project and its Mac", showing: garden)
+        garden.tap()
+        let composer = ready(app.descendants(matching: .any)["agent-composer"])
+        composer.tap()
+        composer.typeText("Porównaj układy ekranu rozmowy")
+        ready(app.buttons["Send message"]).tap()
+        let stage = app.staticTexts["Porównuję podejścia"].firstMatch
+        try capture("progress", "Chat", "Receive 40 heartbeats", "One stage with two model states", showing: stage)
+        ready(button(containing: "Wcześniejsze etapy")).tap()
+        let previous = app.staticTexts["Zbieram propozycje"].firstMatch
+        try capture("history", "Chat", "Expand earlier steps", "Prior stages only", showing: previous)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Odbieranie odpowiedzi")).firstMatch.exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Neon · w toku")).count, 1)
+    }
+
     func testOnboardingPairing() throws {
         try launch("onboarding_pairing")
         let scan = app.buttons["Scan Mac QR"]
@@ -233,7 +270,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         try capture("reply", "Nestra", "Wait for the host", "Render the project reply and context chip", showing: reply)
         ready(button(containing: "Mac hosts"))
         let prepare = app.buttons["Prepare plan"]
-        ready(app.buttons["Negotiate (Neon × Astra)"])
+        ready(app.buttons["Compare approaches"])
         try capture("actions", "Nestra", "Inspect suggestions", "Offer planning and negotiation", showing: prepare)
         prepare.tap()
         let review = app.buttons["Review & Launch"]
@@ -387,13 +424,13 @@ final class NestraMobileJourneyTests: XCTestCase {
         send.tap()
 
         let resume = app.buttons["Resume negotiation"]
-        let solo = app.buttons["Prepare plan (SOLO)"]
+        let solo = app.buttons["Plan without comparing"]
         XCTAssertTrue(resume.waitForExistence(timeout: 20), "Missing Resume negotiation after Astra R1 timeouts")
         if !resume.isHittable { app.swipeUp() }
         ready(resume)
         ready(solo)
         XCTAssertFalse(app.descendants(matching: .any)["draft-failure-banner"].exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Paused (Round 1)")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Comparison paused")).firstMatch.exists)
         for raw in ["empty_response", "process_error", "budget_exhausted", "partners_unavailable", "missing_binary"] {
             XCTAssertFalse(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", raw)).firstMatch.exists,
@@ -482,7 +519,8 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Review logical folder and empty initial commit plan before Face ID", showing: confirm)
 
         tapReachable(confirm)
-        let newProjectMenu = button(containing: "Project, \(newProjectName)")
+        let newProjectMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", newProjectName)).firstMatch
         try capture("created_new_chat", "Nestra", "Confirm new project with Face ID",
                     "Switch immediately to a clean new chat for the created project", showing: newProjectMenu)
 
@@ -503,7 +541,8 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Review existing folder state before Face ID", showing: confirm)
         tapReachable(confirm)
 
-        let orchardMenu = button(containing: "Project, Orchard")
+        let orchardMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Orchard")).firstMatch
         try capture("selected_existing_chat", "Nestra", "Confirm existing Orchard project",
                     "Switch immediately to a clean new chat for Orchard", showing: orchardMenu)
 
@@ -529,7 +568,8 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 12))
         tapReachable(confirm)
 
-        let typedProjectMenu = button(containing: "Project, \(typedProjectName)")
+        let typedProjectMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", typedProjectName)).firstMatch
         try capture("typed_command_completed", "Nestra", "Reopen and confirm typed project setup",
                     "Switch immediately to a clean new chat for the newly created project", showing: typedProjectMenu)
         ready(composer).tap()

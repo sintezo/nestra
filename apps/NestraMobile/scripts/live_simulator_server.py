@@ -469,6 +469,21 @@ class _WorkspaceJourneyFixture:
             return result
 
         def chat(handler, path, tail):
+            if tail[1:] == ["turns", "turn_timeline", "stream"] and handler.command == "GET":
+                if handler._authorize_private(path) is None:
+                    return
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                handler.end_headers()
+                phases = ["Sprawdzam strukturę projektu", "NEGOTIATE R0: niezależne propozycje…",
+                          "Neon · Odebrano wynik", "Astra · Odebrano wynik", "NEGOTIATE R1: konfrontacja propozycji…",
+                          "Neon · Połączono", "Astra · Odebrano wynik"] + ["Neon · Odbieranie odpowiedzi"] * 40
+                for seq, text in enumerate(phases, 1):
+                    payload = dict(seq=seq, event="activity", text=text, ts="2026-01-01T00:00:00Z")
+                    handler.wfile.write(f"id: {seq}\ndata: {json.dumps(payload)}\n\n".encode())
+                handler.wfile.flush()
+                time.sleep(18)
+                return
             if len(tail) == 2 and tail[1] == "turns" and handler.command == "POST":
                 ctx = handler._authorize_private(path)
                 if ctx is None:
@@ -476,6 +491,12 @@ class _WorkspaceJourneyFixture:
                 body = handler._read_json_body(ctx)
                 if body is None:
                     return
+                if body.get("message") == "Porównaj układy ekranu rozmowy":
+                    thread = dict(handler.server.chat_store.get_thread(tail[0]), language="pl")
+                    turn = dict(turn_id="turn_timeline", thread_id=tail[0], status="running",
+                                created_at=thread["created_at"], updated_at=thread["updated_at"], code_read_enabled=False)
+                    return handler._send_json(202, dict(node_id=handler.server.node_id, turn=turn, thread=thread,
+                                                        reused=False), ctx=ctx)
                 with self.lock:
                     expected = {"Review my changes": "challenge", "Review my changes?": None}
                     text = body.get("message", "")

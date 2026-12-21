@@ -571,7 +571,7 @@ private final class AgentThread {
         turn.sequence = event.seq
         switch event.event {
         case "activity":
-            if let text = event.text, !text.isEmpty { turn.activities.append(text) }
+            if let text = event.text, !text.isEmpty { turn.progress.receive(text, polish: polish) }
         case "answer.delta": turn.answer += event.delta ?? ""
         case "negotiate.summary": turn.summary = event.negotiateSummary
         case "draft.failed": turn.draftFailure = event.draftFailed
@@ -613,7 +613,7 @@ private final class LiveTurn {
     let started = Date()
     var id: String?
     var stopping = false
-    var activities: [String] = []
+    var progress = TurnTimeline()
     var sequence = 0
     var answer = ""
     var summary: NegotiateSummary?
@@ -637,6 +637,8 @@ struct ChatView: View {
     @Environment(\.demoPreview) private var preview
     @State private var chat: AgentThread
     @State private var showingThreads = false
+    @State private var browsingProjects = false
+    @State private var setupHost: PairedNodeConfig?
     @State private var parked: [ThreadKey: AgentThread] = [:]
     @State private var showingWork = false
     @State private var inspecting: WorkspaceJob?
@@ -664,7 +666,7 @@ struct ChatView: View {
 
     private var projects: [RegisteredProject] { coordinator.projectsByNode[chat.node.id] ?? [] }
     private func name(_ id: String?) -> String {
-        projects.first { $0.id == id }?.name ?? id ?? "General"
+        projects.first { $0.id == id }?.name ?? id ?? (chat.polish ? "Bez projektu" : "General")
     }
 
     private var conversation: some View {
@@ -705,7 +707,13 @@ struct ChatView: View {
 
     private var workspacePresentation: some View {
         conversation
-        .sheet(isPresented: $showingThreads) { threadPicker }
+        .sheet(isPresented: $showingThreads, onDismiss: {
+            browsingProjects = false
+            if let host = setupHost {
+                setupHost = nil
+                openProjectSetup(on: host, instruction: nil, sourceMessageID: nil)
+            }
+        }) { threadPicker }
         .sheet(isPresented: $showingWork) {
             LinkedWorkSheet(session: chat) { item in
                 showingWork = false
@@ -858,32 +866,24 @@ struct ChatView: View {
     }
 
     private var threadTitle: String {
-        if let title = chat.thread?.title, !title.isEmpty { return title }
+        if let title = chat.thread?.title, !title.isEmpty, title != "New chat" { return title }
         if let job = chat.workspace?.jobs.first { return job.goal }
         return chat.polish ? "Nowa rozmowa" : "New chat"
     }
 
     @ToolbarContentBuilder private var navigation: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { editing = false; showingThreads = true } label: { Label("Threads", systemImage: "sidebar.left") }
+            Button { editing = false; browsingProjects = false; showingThreads = true } label: {
+                Label(chat.polish ? "Rozmowy" : "Chats", systemImage: "bubble.left.and.bubble.right")
+            }
+            .accessibilityIdentifier("Threads")
                 .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil) || !chat.canChat)
         }
         ToolbarItem(placement: .principal) {
-            Menu {
-                ForEach(coordinator.nodes) { host in
-                    Section(host.displayName) {
-                        Button("General") { newChat(host, nil) }
-                        ForEach(coordinator.projectsByNode[host.id] ?? []) { project in
-                            Button(project.name) { chooseDestination(host, project.id) }
-                        }
-                        Button {
-                            openProjectSetup(on: host, instruction: nil, sourceMessageID: nil)
-                        } label: {
-                            Label("New Project…", systemImage: "folder.badge.plus")
-                        }
-                        .disabled(coordinator.nodeStatuses[host.id]?.unauthorized == true || preview != nil || chat.busy)
-                    }
-                }
+            Button {
+                editing = false
+                browsingProjects = true
+                showingThreads = true
             } label: {
                 VStack(spacing: 1) {
                     HStack(spacing: 4) {
@@ -895,16 +895,17 @@ struct ChatView: View {
                 }
                 .lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth: 134)
             }
-            .accessibilityLabel("Project, \(name(chat.projectID)), \(chat.node.displayName), \(threadTitle)")
+            .accessibilityLabel("\(chat.polish ? "Projekt" : "Project"), \(name(chat.projectID)), \(chat.node.displayName), \(threadTitle)")
+            .accessibilityIdentifier("conversation-project")
             .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil))
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("Work") {
+            Button(chat.polish ? "Zadania" : "Tasks") {
                 editing = false
                 if chat.projectID != nil && chat.supportsWorkspace && chat.canChat {
                     showingWork = true
                 } else { path.append(Workspace.work) }
-            }.disabled(chat.authorizing)
+            }.disabled(chat.authorizing).accessibilityIdentifier("Work")
             ClusterButton(coordinator: coordinator)
         }
     }
@@ -925,7 +926,7 @@ struct ChatView: View {
         } else if chat.canChat, chat.thread == nil, chat.projectID == nil,
                   let decision = coordinator.inboxItems.first(where: { $0.node == chat.pairing && $0.deliveryState == .open }) {
             NavigationLink(value: decision) {
-                strip("Resolve decision", decision.item.openQuestion.prompt, decision.node.displayName, decision: true)
+                strip(chat.polish ? "Czeka na Ciebie" : "Resolve decision", decision.item.openQuestion.prompt, decision.node.displayName, decision: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Resolve decision")
@@ -965,8 +966,8 @@ struct ChatView: View {
                 if library.conflicts > 0 {
                     Text(pl ? "Rozbieżne wersje w bibliotece Git · \(library.conflicts)" : "Git library conflicts · \(library.conflicts)")
                 }
-                Text(pl ? "Wybierz miejsce zapisu w panelu Work na Macu. Niczego jeszcze nie wysłano."
-                        : "Choose storage in Work on your Mac. Nothing has been sent.")
+                Text(pl ? "Wybierz miejsce zapisu w panelu Tasks & tools na Macu. Niczego jeszcze nie wysłano."
+                        : "Choose storage in Tasks & tools on your Mac. Nothing has been sent.")
                     .foregroundStyle(.secondary).font(.footnote)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -981,16 +982,6 @@ struct ChatView: View {
                 strip(pl ? "Potrzebna decyzja" : "Resolve decision", question.item.openQuestion.prompt,
                       chat.node.displayName, decision: true)
             }.buttonStyle(.plain)
-        }
-        if !jobs.isEmpty || !keys.isEmpty {
-            Divider()
-            Button { showingWork = true } label: {
-                HStack {
-                    Label(pl ? "Zadania rozmowy" : "Conversation work", systemImage: "link")
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                }.font(.subheadline.weight(.semibold))
-            }
         }
         if jobs.count > 1 {
             DisclosureGroup(pl ? "Poprzednie plany (\(jobs.count - 1))" : "Earlier plans (\(jobs.count - 1))") {
@@ -1011,19 +1002,24 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if job.isBusy { ProgressView().controlSize(.small) }
-                Text("ARCHITECT · \(job.stageLabel(pl))").font(.footnote.weight(.semibold))
+                Text("Plan · \(job.stageLabel(pl))").font(.footnote.weight(.semibold))
                     .foregroundStyle(NestraTheme.cyan)
                 Spacer()
                 Text(chat.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
             }
             Text(job.goal).font(.title3.weight(.semibold))
-            if !job.summary.isEmpty {
+            if !job.summary.isEmpty && job.stage != "declined" {
                 Text(verbatim: job.summary).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled).accessibilityIdentifier("architect-summary")
             }
-            TaskReadinessView(job: job, polish: pl) {
-                Task { _ = await chat.perform(.assess(job)) }
-            }.disabled(chat.busy || chat.status?.online != true)
+            if job.stage == "declined" {
+                Text(pl ? "Plan odrzucony. Możesz opisać nowy cel w tej rozmowie." : "Plan declined. You can describe a new goal in this chat.")
+                    .font(.subheadline).foregroundStyle(NestraTheme.muted)
+            } else if job.stage != "approved" {
+                TaskReadinessView(job: job, polish: pl) {
+                    Task { _ = await chat.perform(.assess(job)) }
+                }.disabled(chat.busy || chat.status?.online != true)
+            }
             if !job.error.isEmpty { MessageFailureBanner(message: job.error) }
             if !job.isBusy && !job.details.isEmpty {
                 Button { editing = false; inspecting = job } label: {
@@ -1050,7 +1046,7 @@ struct ChatView: View {
                         Text(item.missionTitle).font(.headline).lineLimit(2)
                         let ready = item.run.status == "READY"
                         Text(ready ? (polish ? "Otwórz, aby uruchomić" : "Open to start")
-                             : "\(item.run.status.capitalized) · \(item.run.milestonesDone)/\(item.run.milestonesTotal)")
+                             : "\(taskStatus(item.run.status, polish: polish)) · \(item.run.milestonesDone)/\(item.run.milestonesTotal)")
                             .font(.footnote).foregroundStyle(NestraTheme.muted)
                     }
                     Spacer()
@@ -1062,6 +1058,19 @@ struct ChatView: View {
                 let node = chat.pairing
                 Task { await coordinator.refreshNode(node) }
             }
+        }
+    }
+
+    private func displayText(_ message: ChatMessage) -> String {
+        guard message.role == .assistant, message.negotiateSummary?.vetoes.contains("stale_context") == true else {
+            return message.content
+        }
+        switch message.content {
+        case "Projekt uległ zmianie. Rozpocznij nowe negocjacje.":
+            return "Projekt zmienił się w trakcie pracy. Odłożyłem nieaktualny plan. Aby zacząć od nowa, wybierz „Porównaj podejścia” pod ostatnią odpowiedzią lub napisz, co mam zaplanować."
+        case "The project changed. Start a new negotiation.":
+            return "The project changed while I was working. I set aside the outdated plan. Choose “Compare approaches” below the latest reply or describe what to plan next."
+        default: return message.content
         }
     }
 
@@ -1114,7 +1123,7 @@ struct ChatView: View {
                                 summary: message.negotiateSummary,
                                 draftFailed: message.draftFailed
                             ) {
-                            ChatBubble(content: message.content, user: message.role == .user, tag: message.context?.title)
+                            ChatBubble(content: displayText(message), user: message.role == .user, tag: message.context?.title)
                                 .equatable()
                         }
                         if message.role == .assistant {
@@ -1155,7 +1164,8 @@ struct ChatView: View {
                                 .equatable()
                         }
                         turnDetails(live.summary, live.draftFailure)
-                        TurnProgress(live: live)
+                        TurnProgress(live: live, polish: chat.polish)
+                            .id(ObjectIdentifier(live))
                     }
                     if chat.loading || (chat.checking && chat.workspace == nil) { ProgressView() }
                     if let brief = chat.brief {
@@ -1238,7 +1248,7 @@ struct ChatView: View {
 
     @ViewBuilder private func turnDetails(_ summary: NegotiateSummary?, _ failure: DraftFailureInfo?) -> some View {
         let polish = chat.thread?.language == "pl"
-        if let summary {
+        if let summary, !summary.vetoes.contains("stale_context") {
             NegotiateSummaryCard(summary: summary, polish: polish)
         }
         if NegotiatePresentation.shouldShowDraftFailureBanner(summary: summary, draftFailed: failure), let failure {
@@ -1418,7 +1428,15 @@ struct ChatView: View {
     }
 
     private var threadPicker: some View {
-        ThreadBrowser(session: chat, preview: preview != nil) { item in
+        ThreadBrowser(session: chat, preview: preview != nil, projects: $browsingProjects,
+                      choose: { host, project in
+            showingThreads = false
+            if let project { chooseDestination(host, project) }
+            else { newChat(host, nil) }
+        }, create: { host in
+            setupHost = host
+            showingThreads = false
+        }) { item in
             let node = chat.pairing
             guard let item else {
                 newChat(node, chat.projectID)
@@ -1858,6 +1876,19 @@ private struct ArchitectReview: View {
     }
 }
 
+private func taskStatus(_ status: String, polish: Bool) -> String {
+    switch status {
+    case "COMPLETED": polish ? "Gotowe" : "Completed"
+    case "READY": polish ? "Do uruchomienia" : "Ready to start"
+    case "RUNNING": polish ? "W toku" : "Running"
+    case "PAUSED": polish ? "Wstrzymano" : "Paused"
+    case "BLOCKED": polish ? "Wymaga uwagi" : "Needs attention"
+    case "WAITING_FOR_OWNER": polish ? "Czeka na Ciebie" : "Waiting for you"
+    case "OBSERVING": polish ? "Podgląd" : "Following"
+    default: status.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
 private struct LinkedWorkSheet: View {
     let session: AgentThread
     let open: (FederatedRunItem?) -> Void
@@ -1891,7 +1922,15 @@ private struct LinkedWorkSheet: View {
                     ForEach(session.linkedKeys, id: \.self) { key in
                         if let item = session.mission(key) {
                             Button { open(item) } label: {
-                                Label(item.missionTitle, systemImage: "doc.text")
+                                HStack(spacing: 12) {
+                                    Image(systemName: item.run.status == "COMPLETED" ? "checkmark.circle" : "doc.text")
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.missionTitle).foregroundStyle(NestraTheme.ink).lineLimit(2)
+                                        Text(taskStatus(item.run.status, polish: pl)).font(.footnote).foregroundStyle(NestraTheme.muted)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.bold())
+                                }.padding(.vertical, 4)
                             }.accessibilityIdentifier("work-linked-item")
                         } else {
                             Button(pl ? "Odśwież zadanie" : "Refresh mission") {
@@ -1901,30 +1940,29 @@ private struct LinkedWorkSheet: View {
                     }
                 }
                 if let workspace = session.workspace, session.workspaceAccess {
-                    Section(pl ? "Pozostałe zadania projektu" : "Other project tasks") {
-                        let others = workspace.runs.filter { !$0.linked }
-                        if others.isEmpty {
-                            Text(pl ? "Brak innych zadań." : "No other tasks in this project.")
-                        }
-                        ForEach(others) { run in
-                            Button { linking = run } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(run.title).foregroundStyle(NestraTheme.ink)
-                                        Text(run.status.capitalized).font(.footnote).foregroundStyle(NestraTheme.muted)
+                    let others = workspace.runs.filter { !$0.linked }
+                    if !others.isEmpty {
+                        Section(pl ? "Dodaj do rozmowy" : "Add to conversation") {
+                            ForEach(others) { run in
+                                Button { linking = run } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(run.title).foregroundStyle(NestraTheme.ink)
+                                            Text(taskStatus(run.status, polish: pl)).font(.footnote).foregroundStyle(NestraTheme.muted)
+                                        }
+                                        Spacer()
+                                        Label(pl ? "Powiąż" : "Link", systemImage: "link")
                                     }
-                                    Spacer()
-                                    Label(pl ? "Powiąż" : "Link", systemImage: "link")
-                                }
-                            }.accessibilityIdentifier("conversation-link")
-                                .disabled(session.busy || session.status?.online != true)
+                                }.accessibilityIdentifier("conversation-link")
+                                    .disabled(session.busy || session.status?.online != true)
+                            }
                         }
                     }
                 }
-                Button(pl ? "Wszystkie projekty i zadania" : "All projects & work") { open(nil) }
+                Button(pl ? "Zadania ze wszystkich projektów" : "Tasks across all projects") { open(nil) }
             }
             .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle(pl ? "Zadania" : "Work")
+            .navigationTitle(pl ? "Zadania" : "Tasks")
             .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() } }
             .refreshable {
                 await session.coordinator.refreshNode(session.pairing)
@@ -1950,6 +1988,9 @@ private struct ThreadKey: Hashable {
 private struct ThreadBrowser: View {
     let session: AgentThread
     let preview: Bool
+    @Binding var projects: Bool
+    let choose: (PairedNodeConfig, String?) -> Void
+    let create: (PairedNodeConfig) -> Void
     let select: (ChatThread?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var threads: [ChatThread]?
@@ -1957,66 +1998,123 @@ private struct ThreadBrowser: View {
     @State private var search = ""
     @State private var projectOnly = false
 
+    private func matches(_ text: String) -> Bool {
+        search.isEmpty || text.localizedStandardContains(search)
+    }
+
+    @ViewBuilder private var projectList: some View {
+        let hosts = session.coordinator.nodes
+        ForEach(hosts) { host in
+            let all = session.coordinator.projectsByNode[host.id] ?? []
+            let results = all.filter { matches($0.name) || matches($0.id) || matches(host.displayName) }
+            if search.isEmpty || !results.isEmpty {
+                Section(host.displayName) {
+                    if search.isEmpty {
+                        Button { choose(host, nil) } label: {
+                            Label(pl ? "Bez projektu" : "General", systemImage: "bubble.left")
+                        }
+                        Button { create(host) } label: {
+                            Label(pl ? "Nowy projekt…" : "New Project…", systemImage: "folder.badge.plus")
+                        }.disabled(session.coordinator.nodeStatuses[host.id]?.unauthorized == true || preview || session.busy)
+                    }
+                    ForEach(results) { project in
+                        Button { choose(host, project.id) } label: {
+                            HStack {
+                                Label(project.name, systemImage: "folder")
+                                    .foregroundStyle(NestraTheme.ink)
+                                Spacer()
+                                if host == session.pairing && project.id == session.projectID {
+                                    Image(systemName: "checkmark").foregroundStyle(NestraTheme.cyan)
+                                }
+                            }.frame(minHeight: 32)
+                        }
+                    }
+                }
+            }
+        }
+        if !search.isEmpty && !hosts.contains(where: { host in
+            (session.coordinator.projectsByNode[host.id] ?? []).contains {
+                matches($0.name) || matches($0.id) || matches(host.displayName)
+            }
+        }) {
+            ContentUnavailableView.search(text: search)
+        }
+    }
+
     private var pl: Bool { session.polish }
     private func name(_ item: ChatThread) -> String {
         session.coordinator.projectsByNode[session.node.id]?.first { $0.id == item.projectId }?.name
-            ?? item.projectId ?? "General"
+            ?? item.projectId ?? (pl ? "Bez projektu" : "General")
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Button(pl ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil") { select(nil) }
-                if let project = session.bound {
-                    Toggle(project.name, isOn: $projectOnly).tint(NestraTheme.cyan)
-                }
-                Section(session.node.displayName) {
-                    if let failure {
-                        MessageFailureBanner(message: failure)
-                        Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
-                    } else if let threads {
-                        let results = threads.filter { item in
-                            (!projectOnly || item.projectId == session.projectID) &&
-                            (search.isEmpty || [item.title, item.lastMessagePreview, name(item)].contains {
-                                $0.localizedCaseInsensitiveContains(search)
-                            })
-                        }
-                        if threads.isEmpty {
-                            Text(pl ? "Na tym Macu nie ma jeszcze rozmów." : "No conversations on this Mac yet.")
-                        } else if results.isEmpty {
-                            Button(pl ? "Brak wyników · Wyczyść filtry" : "No matches · Clear filters") {
-                                search = ""
-                                projectOnly = false
-                            }
-                        }
-                        ForEach(results) { item in
-                            let active = item.id == session.thread?.id
-                            Button { select(item) } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Image(systemName: active ? "checkmark" : "bubble.left")
-                                        .frame(width: 20).font(.subheadline)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title.isEmpty ? (pl ? "Rozmowa" : "Conversation") : item.title)
-                                            .font(.headline).foregroundStyle(NestraTheme.ink).lineLimit(2)
-                                        if !item.lastMessagePreview.isEmpty {
-                                            Text(item.lastMessagePreview).lineLimit(2)
-                                                .font(.subheadline).foregroundStyle(NestraTheme.muted)
-                                        }
-                                        Text(name(item)).font(.caption)
-                                    }
-                                }.padding(.vertical, 4)
-                            }
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                            .listRowBackground(active ? NestraTheme.cyan.opacity(0.1) : NestraTheme.surface)
-                        }
-                    } else { ProgressView() }
-                }
+                Picker(pl ? "Pokaż" : "Show", selection: $projects) {
+                    Text(pl ? "Rozmowy" : "Chats").tag(false)
+                    Text(pl ? "Projekty" : "Projects").tag(true)
+                }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                if projects { projectList } else { conversationList }
             }
-            .searchable(text: $search)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: projects ? (pl ? "Projekt lub Mac" : "Project or Mac") : (pl ? "Szukaj rozmowy" : "Search chats"))
             .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle(pl ? "Rozmowy" : "Threads")
+            .navigationTitle(projects ? (pl ? "Wybierz projekt" : "Choose project") : session.node.displayName)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() } }
-            .task { await load() }.refreshable { await load() }
+            .task(id: projects) { if !projects { await load() } }
+            .refreshable {
+                if projects && !preview { await session.coordinator.refreshAndNotify() }
+                else if !projects { await load() }
+            }
+        }
+    }
+
+    @ViewBuilder private var conversationList: some View {
+        Button(pl ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil") { select(nil) }
+        if let project = session.bound {
+            Toggle((pl ? "Tylko " : "Only ") + project.name, isOn: $projectOnly).tint(NestraTheme.cyan)
+        }
+        Section(session.node.displayName) {
+            if let failure {
+                MessageFailureBanner(message: failure)
+                Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
+            } else if let threads {
+                let results = threads.filter { item in
+                    (!projectOnly || item.projectId == session.projectID) &&
+                    (search.isEmpty || [item.title, item.lastMessagePreview, name(item)].contains {
+                        $0.localizedCaseInsensitiveContains(search)
+                    })
+                }
+                if threads.isEmpty {
+                    Text(pl ? "Na tym Macu nie ma jeszcze rozmów." : "No conversations on this Mac yet.")
+                } else if results.isEmpty {
+                    Button(pl ? "Brak wyników · Wyczyść filtry" : "No matches · Clear filters") {
+                        search = ""
+                        projectOnly = false
+                    }
+                }
+                ForEach(results) { item in
+                    let active = item.id == session.thread?.id
+                    Button { select(item) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: active ? "checkmark" : "bubble.left")
+                                .frame(width: 20).font(.subheadline)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title.isEmpty ? (pl ? "Rozmowa" : "Conversation") : item.title)
+                                    .font(.headline).foregroundStyle(NestraTheme.ink).lineLimit(2)
+                                if !item.lastMessagePreview.isEmpty {
+                                    Text(item.lastMessagePreview).lineLimit(1)
+                                        .font(.subheadline).foregroundStyle(NestraTheme.muted)
+                                }
+                                Text(name(item)).font(.caption)
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .listRowBackground(active ? NestraTheme.cyan.opacity(0.1) : NestraTheme.surface)
+                }
+            } else { ProgressView() }
         }
     }
 
@@ -2125,23 +2223,60 @@ private struct NegotiateSummaryCard: View {
 
 private struct TurnProgress: View {
     let live: LiveTurn
+    let polish: Bool
+    @State private var expanded = false
+
     var body: some View {
-        DisclosureGroup {
-            ForEach(Array(live.activities.enumerated()), id: \.offset) { _, activity in
-                Text(activity).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+        let steps = live.progress.steps
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ProgressView().tint(NestraTheme.cyan).controlSize(.small)
+                Text(steps.last?.title ?? (polish ? "Zaczynam pracę" : "Getting started"))
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(live.started, style: .timer)
+                    .monospacedDigit().font(.footnote).fixedSize().foregroundStyle(NestraTheme.muted)
             }
-        } label: {
-            HStack {
-                TimelineView(.periodic(from: live.started, by: 1)) { tick in
-                    let seconds = max(0, Int(tick.date.timeIntervalSince(live.started)))
-                    Text("\(live.activities.last ?? "Thinking…") · \(seconds) s")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(NestraTheme.ink).lineLimit(2)
+            if let step = steps.last {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { participants(step) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) { participants(step) }
                 }
-                Spacer()
-                Text("Details").font(.footnote)
+                .font(.footnote)
+            }
+            if steps.count > 1 {
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        Text(polish ? "Wcześniejsze etapy" : "Earlier steps").font(.footnote.weight(.medium))
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.bold())
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(NestraTheme.cyan)
+                .accessibilityValue(expanded ? (polish ? "Rozwinięte" : "Expanded") : (polish ? "Zwinięte" : "Collapsed"))
+                if expanded {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(steps.dropLast()) { step in
+                            Text(step.title).font(.footnote).foregroundStyle(NestraTheme.muted)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
-        .padding(.horizontal, 8)
+        .padding(16).background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+        .accessibilityElement(children: .contain).accessibilityIdentifier("turn-progress")
+    }
+
+    @ViewBuilder private func participants(_ step: TurnTimeline.Step) -> some View {
+        ForEach(step.responded, id: \.self) { name in
+            Label(name + (polish ? " · gotowe" : " · replied"), systemImage: "checkmark.circle.fill")
+                .foregroundStyle(NestraTheme.emerald)
+        }
+        ForEach(step.waiting, id: \.self) { name in
+            Label(name + (polish ? " · w toku" : " · working"), systemImage: "clock")
+                .foregroundStyle(NestraTheme.muted)
+        }
     }
 }
 
@@ -2208,15 +2343,19 @@ struct ChatBubble: View, Equatable {
             if let tag {
                 Label(tag, systemImage: "paperclip").font(.caption).lineLimit(1).foregroundStyle(NestraTheme.muted)
             }
-            NestraMarkdownText(content)
-                .equatable()
-                .lineSpacing(3).textSelection(.enabled)
-                .foregroundStyle(user ? NestraTheme.onSignal : NestraTheme.ink)
-                .padding(.horizontal, 15).padding(.vertical, 12)
-                .background(user ? NestraTheme.cyan : NestraTheme.surface, in: shape)
-                .overlay { shape.strokeBorder(user ? .clear : NestraTheme.hairline, lineWidth: 0.5) }
+            if user {
+                NestraMarkdownText(content).equatable()
+                    .lineSpacing(3).textSelection(.enabled)
+                    .foregroundStyle(NestraTheme.onSignal)
+                    .padding(.horizontal, 15).padding(.vertical, 12)
+                    .background(NestraTheme.cyan, in: shape)
+            } else {
+                NestraMarkdownText(content).equatable()
+                    .lineSpacing(5).textSelection(.enabled)
+                    .foregroundStyle(NestraTheme.ink).padding(.top, 3)
+            }
         }
-        .padding(user ? .leading : .trailing, 42)
+        .padding(user ? .leading : .trailing, user ? 42 : 4)
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
         .accessibilityElement(children: .combine)
         .accessibilityHint(user ? "Your message" : "Nestra’s reply")
@@ -2225,6 +2364,19 @@ struct ChatBubble: View, Equatable {
 
 /// Isolated composer subview so keystrokes (`chat.text`) never invalidate `ChatView.transcript`.
 private struct ChatComposerBar: View {
+    private func title(_ mode: ConversationMode) -> String {
+        let pl = chat.polish
+        switch mode {
+        case .auto: return pl ? "Dobierz automatycznie" : "Automatic"
+        case .solo: return pl ? "Zapytaj Astrę" : "Ask Astra"
+        case .challenge: return pl ? "Poproś o recenzję" : "Request a review"
+        case .negotiate: return pl ? "Porównaj podejścia" : "Compare approaches"
+        case .architect: return pl ? "Zaplanuj cały projekt" : "Plan a project"
+        case .plan: return pl ? "Przygotuj plan" : "Draft a plan"
+        case .climb: return pl ? "Popraw wynik" : "Optimize a metric"
+        }
+    }
+
     @Bindable var chat: AgentThread
     var editing: FocusState<Bool>.Binding
     let isPreview: Bool
@@ -2241,7 +2393,7 @@ private struct ChatComposerBar: View {
             }
             if chat.mode != .auto {
                 Button { chat.mode = .auto } label: {
-                    Label(chat.mode.rawValue.uppercased(), systemImage: "xmark.circle.fill")
+                    Label(title(chat.mode), systemImage: "xmark.circle.fill")
                         .font(.footnote.weight(.semibold))
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -2261,25 +2413,26 @@ private struct ChatComposerBar: View {
             }
             HStack(alignment: .bottom, spacing: 4) {
                 Menu {
-                    Menu("\(chat.polish ? "Metoda" : "Method") · \(chat.mode.rawValue.uppercased())", systemImage: "slider.horizontal.3") {
+                    Menu("\(chat.polish ? "Metoda" : "Method") · \(title(chat.mode))", systemImage: "slider.horizontal.3") {
                         ForEach(ConversationMode.allCases, id: \.self) { mode in
                             Button {
                                 chat.intent = nil
                                 chat.mode = mode
                             } label: {
-                                if chat.mode == mode { Label(mode.rawValue.uppercased(), systemImage: "checkmark") }
-                                else { Text(mode.rawValue.uppercased()) }
+                                if chat.mode == mode { Label(title(mode), systemImage: "checkmark") }
+                                else { Text(title(mode)) }
                             }
                             .disabled(!chat.supportsWorkspace && [.architect, .challenge, .solo].contains(mode))
                         }
                     }
-                    Button("Attach Idea", systemImage: "paperclip", action: onAttachIdea)
-                    Button("Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
+                    Button(chat.polish ? "Dołącz pomysł" : "Attach Idea", systemImage: "paperclip", action: onAttachIdea)
+                    Button(chat.polish ? "Przygotuj plan" : "Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
                         .disabled(!chat.canChat)
-                    Button("New chat", systemImage: "square.and.pencil", action: onNewChat)
+                    Button(chat.polish ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil", action: onNewChat)
                 } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                .accessibilityLabel("Attachments and actions").disabled(chat.busy || !chat.canChat || isPreview)
-                TextField("What should Nestra do?", text: $chat.text, axis: .vertical)
+                .accessibilityLabel(chat.polish ? "Załączniki i opcje" : "Attachments and actions")
+                .accessibilityIdentifier("Attachments and actions").disabled(chat.busy || !chat.canChat || isPreview)
+                TextField(chat.polish ? "Napisz wiadomość" : "Message Nestra", text: $chat.text, axis: .vertical)
                     .lineLimit(1...5).focused(editing).padding(.vertical, 11)
                     .accessibilityIdentifier("agent-composer")
                     .disabled(!chat.canChat || chat.loading || isPreview)
@@ -2293,7 +2446,7 @@ private struct ChatComposerBar: View {
                         Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 44, height: 44)
                             .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
                             .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
-                    }.accessibilityLabel("Send message").disabled(!chat.canSend || isPreview)
+                    }.accessibilityLabel(chat.polish ? "Wyślij" : "Send message").accessibilityIdentifier("Send message").disabled(!chat.canSend || isPreview)
                 }
             }
             .padding(4)

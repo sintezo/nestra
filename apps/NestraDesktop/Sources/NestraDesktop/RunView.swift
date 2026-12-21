@@ -18,8 +18,14 @@ struct RunView: View {
             if let error { Notice(error) }
             if let run {
                 Text(run.goal).font(.title2.bold()).lineLimit(3).textSelection(.enabled)
-                Text("\(run.status)  ·  \(run.milestonesDone)/\(run.milestonesTotal) milestones  ·  \(run.sessionsUsed)/\(run.sessionsLimit) sessions  ·  \(Int(run.wallUsedS))/\(Int(run.wallLimitS)) s")
+                Text(taskProgress(status: run.status, done: run.milestonesDone, total: run.milestonesTotal))
                     .foregroundStyle(.secondary)
+                if run.milestonesTotal > 0 {
+                    ProgressView(value: Double(run.milestonesDone), total: Double(run.milestonesTotal)).controlSize(.small)
+                }
+                if run.hasLiveActivity, let activity = ActivitySummary.latest(run.liveActivity) {
+                    Text(activity).lineLimit(2).textSelection(.enabled)
+                }
                 if !notice.isEmpty { Text(notice).foregroundStyle(Color.accentColor) }
                 Divider()
                 ScrollView {
@@ -30,17 +36,17 @@ struct RunView: View {
                             Text(digest.blockers.joined(separator: "\n"))
                             if let next = digest.nextDecision { Text(next) }
                         }
-                        ForEach(run.liveActivity.suffix(4)) { step in
-                            Text("\(step.actor)  ·  \(step.summary)").textSelection(.enabled)
-                        }
-                        Text("Milestones").font(.headline)
-                        ForEach(run.milestones) { item in
-                            DisclosureGroup("\(item.status)  ·  \(item.title)") {
-                                Text(pretty(item)).font(.body.monospaced()).textSelection(.enabled)
+                        if !run.milestones.isEmpty {
+                            DisclosureGroup("Milestones (\(run.milestones.count))") {
+                                ForEach(run.milestones) { item in
+                                    DisclosureGroup("\(item.status)  ·  \(item.title)") {
+                                        Text(pretty(item)).font(.body.monospaced()).textSelection(.enabled)
+                                    }
+                                }
                             }
                         }
                         Divider()
-                        Text("Evidence").font(.headline)
+                        Text("Results & changes").font(.headline)
                         ForEach(run.evidence.images, id: \.self) { file in
                             Button(file, systemImage: "photo") {
                                 app.perform { image = NSImage(data: try await api.fetchEvidencePNG(runKey: key, filename: file)) }
@@ -58,7 +64,8 @@ struct RunView: View {
                                 if changes.diffTruncated { Text("Preview truncated.") }
                             } else { Text("No diff available.") }
                         }
-                        DisclosureGroup("Activity log") {
+                        DisclosureGroup("Usage & activity log") {
+                            Text("\(run.sessionsUsed)/\(run.sessionsLimit) sessions  ·  \(Int(run.wallUsedS))/\(Int(run.wallLimitS)) s")
                             Text(pretty(run.journal)).font(.body.monospaced()).textSelection(.enabled)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
@@ -111,7 +118,7 @@ struct RunView: View {
         HStack {
             if detail.isRunning { Button("Stop", role: .destructive) { control("Stop", detail) } }
             else if detail.isExplicitlyReadyForInitialStart {
-                Button("Start approved work") { control("Start", detail) }.buttonStyle(InkButton())
+                Button("Start approved task") { control("Start", detail) }.buttonStyle(InkButton())
             } else if !["DONE","COMPLETED","ARCHIVED"].contains(detail.status) {
                 Button("Resume") { control("Resume", detail) }
             }
@@ -126,7 +133,7 @@ struct RunView: View {
             let current = try await api.fetchRunDetail(runKey: key)
             guard current.status == detail.status, current.isRunning == detail.isRunning,
                   current.sessionsUsed == detail.sessionsUsed, current.openQuestion == detail.openQuestion
-            else { throw DesktopError("Work changed. Review the current state.") }
+            else { throw DesktopError("Task changed. Review the current state.") }
             let result: RunActionResult
             switch action {
             case "Start": result = try await api.startRun(runKey: key)

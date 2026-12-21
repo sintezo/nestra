@@ -28,3 +28,23 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(job.matchesDecision(changed(mac: true)))
     }
 }
+
+extension ConversationTests {
+    func testProgressCollapsesHeartbeatsAndResetsBetweenRounds() throws {
+        var p = TurnTimeline()
+        for event in ["NEGOTIATE R0: niezależne propozycje…", "Astra · Połączono", "Neon · Połączono",
+                      "Astra · Odebrano wynik"] { p.receive(event, polish: true) }
+        for _ in 0..<270 { p.receive("Neon · Odbieranie odpowiedzi", polish: true) }
+        XCTAssertEqual(p.steps.count, 1)
+        XCTAssertEqual(p.steps.last?.waiting, ["Neon"])
+        XCTAssertEqual(p.steps.last?.responded, ["Astra"])
+        p.receive("NEGOTIATE R1: cross-review…", polish: true)
+        XCTAssertEqual(p.steps.last?.title, "Porównuję podejścia")
+        XCTAssertEqual(p.steps.last?.responded, [])
+        p.receive("Drafting a joint plan…", polish: false)
+        XCTAssertEqual(p.steps.last?.title, "Drafting a joint plan")
+        for i in 0..<60 { p.receive("Step \(i)", polish: false) }
+        XCTAssertEqual(p.steps.count, 6)
+        XCTAssertEqual(p.steps.last?.title, "Step 59")
+    }
+}
