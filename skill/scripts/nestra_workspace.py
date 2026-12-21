@@ -27,6 +27,18 @@ class Conflict(ValueError):
     pass
 
 
+def _target(repo):
+    # Bind the actual worktree and full ref. A branch switch (even to the
+    # same commit) or a replacement checkout is not a concurrent commit.
+    git_dir = Path(runner._git(repo, ["rev-parse", "--absolute-git-dir"], read_only=True).stdout.rstrip("\n"))
+    stat = git_dir.stat()
+    ref = runner._git(repo, ["symbolic-ref", "-q", "HEAD"], read_only=True, check=False)
+    if ref.returncode not in (0, 1):
+        raise Conflict("target_changed")
+    return dict(identity=arch.digest([str(repo), str(git_dir), stat.st_dev, stat.st_ino]),
+                branch=ref.stdout.strip())
+
+
 @contextmanager
 def _lock(path):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -61,9 +73,16 @@ def _public(job, repo, node):
                 card["assessed"] = bool(info["readiness"]["model_usage"])
             except (OSError, RuntimeError, ValueError):
                 card["readiness"] = "Readiness unavailable. Check prerequisites on the Mac."
+        if job.get("change"):
+            info["change"] = job["change"]
         card.update(sha256=info["sha256"], mac_only=_mac_only(job["data"]),
                     summary=arch.outline(info["graph"], info["blueprint"]),
                     details=json.dumps(info, ensure_ascii=False, indent=2))
+    notice = job.get("notice", "")
+    if job["stage"] == "planning" and not notice:
+        notice = f"Planning on {job['base'][:12]}. Checking for new commits after the model calls finish."
+    if notice:
+        card["summary"] = (notice + "\n" + card["summary"]).strip()
     return card
 
 
@@ -96,10 +115,19 @@ class Workspace:
         if (not project or project["project_uid"] != self.uid or self.node != self.server.node_id
                 or self.store.get_thread(self.tid).get("project_uid") != self.uid):
             raise Conflict("project_changed")
-        if base and (Path(project["repo_path"]).resolve() != self.repo
-                     or arch.project_root(self.repo) != self.repo or runner._git_head(self.repo) != base):
+        if hasattr(self, "repo") and Path(project["repo_path"]).resolve() != self.repo:
+            raise Conflict("project_changed")
+        if base and (arch.project_root(self.repo) != self.repo or runner._git_head(self.repo) != base):
             raise Conflict("base_changed")
         return project
+
+    def _head(self, job):
+        self._check()
+        if arch.project_root(self.repo) != self.repo or ("target" in job and _target(self.repo) != job["target"]):
+            raise Conflict("target_changed")
+        if runner._git(self.repo, ["ls-files", "-u", "-z"], read_only=True).stdout:
+            raise arch.AmbiguousChange("unresolved merge")
+        return runner._git_head(self.repo, read_only=True)
 
     def _runs(self):
         linked = {x["run_key"] for x in self.store.get_thread(self.tid).get("linked_runs", [])
@@ -145,7 +173,7 @@ class Workspace:
                     "linked": ("Dołączono zadanie", "Linked task"),
                 }
                 title = labels[stage][0 if pl else 1]
-                content = f"{title} · {job['goal']}"[:3800]
+                content = f"{job.get('notice') or title} · {job['goal']}"[:3800]
                 thread["messages"].append(dict(message_id=marker, role="assistant", content=content,
                                                 created_at=now, model_status="host", code_read_used=True))
                 thread.update(updated_at=now, has_code_read_turns=True, last_message_preview=content[:140],
@@ -158,6 +186,7 @@ class Workspace:
         """Under workspace.lock, reconcile an abandoned operation without executing it."""
         stage = job["stage"]
         previous = job.pop("return_stage", None)
+        job.pop("notice", None)
         if stage == "approving" and job.get("data"):
             run_id = "arch-" + job["id"][:18]
             for row in self.discover(self.server.runs_root):
@@ -279,10 +308,10 @@ class Workspace:
                 if not isinstance(goal, str) or not goal.strip() or len(goal) > 8000:
                     raise ValueError("invalid_goal")
                 goal = secrets_guard.RedactionGuard().scrub_text(goal.strip())
-                base = runner._git_head(self.repo)
-                self._check(base)
+                target = _target(self.repo)
+                base = self._head(dict(target=target))
                 job = dict(id=secrets.token_hex(16), binding=[self.node, self.uid, self.tid],
-                           created=time.time_ns(), stage="planning", goal=goal, base=base,
+                           created=time.time_ns(), stage="planning", goal=goal, base=base, target=target,
                            scope=arch.scope(body["scope"]), limits=limits, requests={})
                 path = self.root / ("job_" + job["id"] + ".json")
             else:
@@ -299,20 +328,25 @@ class Workspace:
                 if arch.digest(job["data"]) != body.get("expected_sha256"):
                     raise Conflict("plan_changed")
                 if action == "decline":
-                    job.update(stage="declined")
+                    job.pop("notice", None)
+                    job.update(stage="declined", error="")
                     job["requests"][req] = signature
                     auth._atomic_write_json_0600(path, job)
                     self._publish(job)
                     return
-                self._check(job["base"])
+                if _draft(job)["base_sha"] != job["base"]:
+                    raise Conflict("plan_changed")
                 if action == "assess":
+                    self._check(job["base"])
                     if len(job["requests"]) >= 12:
                         raise Conflict("assessment_limit")
                     job.update(return_stage=job["stage"], stage="assessing", error="")
                 elif not self.principal.is_loopback_owner and _mac_only(job["data"]):
+                    self._check(job["base"])
                     raise PermissionError("manual_review_required_on_mac")
                 else:
                     job.update(return_stage=job["stage"], stage="reviewing" if action == "review" else "approving", error="")
+                    job.pop("notice", None)
             job["requests"][req] = signature
             active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
@@ -323,49 +357,111 @@ class Workspace:
                 os.close(active)
                 raise
 
-    def _work(self, job, path, active):
-        def guard():
-            self._check(job["base"])
+    def _refresh(self, job, path):
+        """One comparison per request. A new digest always goes back to the owner."""
+        head = self._head(job)
+        if not job.get("target", {}).get("branch") or head == job["base"]:
+            raise Conflict("target_changed")
+        draft = _draft(job)
+        # Keep the operation busy while publishing progress. On a crash, the
+        # active lock is released and recovery restores the saved version.
+        checkpoint = dict(job, notice="Checking changed paths against the saved plan. No commands will run.")
+        if checkpoint["stage"] == "draft":
+            checkpoint["stage"] = "planning"
+        if len(json.dumps(checkpoint, indent=2, ensure_ascii=False).encode()) <= 990_000:
+            with _lock(self.mutex):
+                auth._atomic_write_json_0600(path, checkpoint)
+        if "architect" in job["data"]:
+            arch.authorize(job["data"], self.repo, arch.digest(job["data"]), job["base"])
+        # Keep the exact original (including completed proofs and reviews) out
+        # of the active job's size budget. Never replay it on a workspace read.
+        original = arch.digest(job["data"])
+        auth._atomic_write_json_0600(path.with_suffix("." + original + ".snapshot"), job["data"])
+        revised, change = arch.reconcile_draft(self.repo, draft, head)
+        if self._head(job) != head:
+            raise Conflict("base_moved_again")
+        change["previous_sha256"] = original
+        tasks = change["tasks"]
+        impact = ("Updated tasks " + ", ".join(tasks) if tasks else "No task changes needed")
+        notice = (f"Checked {change['paths']} changed paths from {job['base'][:12]} to {head[:12]}. "
+                  f"{impact}. Inspect the new draft and authorize a fresh review.")
+        candidate = dict(job, stage="draft", data=revised, base=head, notice=notice, change=change, error="")
+        candidate.pop("return_stage", None)
+        if len(json.dumps(candidate, indent=2, ensure_ascii=False).encode()) > 990_000:
+            raise Conflict("plan_too_large")
+        job.clear()
+        job.update(candidate)
 
+    def _operate(self, job, path):
+        def guard():
+            if self._head(job) != job["base"]:
+                raise arch.BaseMoved("base_changed")
+
+        if job["stage"] == "planning":
+            brief = "Use registered safe test profiles for all checks and experiments. Prefer python3 -m unittest, swift test or cargo test. Avoid shell and inline code."
+            draft = arch.prepare(self.repo, job["goal"], job["scope"], job["limits"], research=brief,
+                                 base_sha=job["base"], recheck=self._check)
+            if draft["base_sha"] != job["base"]:
+                raise Conflict("plan_changed")
+            job.update(stage="draft", return_stage="draft", data=draft)
+            guard()
+        elif job["stage"] == "assessing":
+            guard()
+            readiness.predict(self.repo, _draft(job), recheck=guard)
+            job.update(stage=job.pop("return_stage"))
+        elif job["stage"] == "reviewing":
+            guard()
+            plan = arch.review(self.repo, job["data"], arch.digest(job["data"]), recheck=guard)
+            guard()
+            job.update(stage="reviewed", data=plan)
+        else:
+            guard()
+            plan_file = path.with_suffix(".plan")
+            auth._atomic_write_json_0600(plan_file, job["data"])
+            guard()
+            try:
+                result = self.approve(runs_root=self.server.runs_root, repo_path=str(self.repo),
+                    plan_path=str(plan_file), run_id="arch-" + job["id"][:18],
+                    expected_plan_sha256=arch.digest(job["data"]), expected_base_sha=job["base"],
+                    reviewed_on_mac=self.principal.is_loopback_owner, architect_consent=True)
+            except ValueError as err:
+                # The approval writer also checks the SHA after the last guard.
+                if str(err).startswith("draft_base_commit_mismatch:"):
+                    raise arch.BaseMoved("base_changed") from err
+                raise
+            job.update(stage="approved", run_key=result["run_key"])
+        job.pop("return_stage", None)
+
+    def _attempt(self, job, path):
+        try:
+            self._operate(job, path)
+        except arch.BaseMoved:
+            self._refresh(job, path)
+
+    def _work(self, job, path, active):
         try:
             try:
-                guard()
-                if job["stage"] == "planning":
-                    brief = "Use registered safe test profiles for all checks and experiments. Prefer python3 -m unittest, swift test or cargo test. Avoid shell and inline code."
-                    draft = arch.prepare(self.repo, job["goal"], job["scope"], job["limits"], research=brief, recheck=guard)
-                    guard()
-                    if draft["base_sha"] != job["base"]:
-                        raise Conflict("base_changed")
-                    job.update(stage="draft", data=draft)
-                elif job["stage"] == "assessing":
-                    readiness.predict(self.repo, _draft(job), recheck=guard)
-                    job.update(stage=job.pop("return_stage"))
-                elif job["stage"] == "reviewing":
-                    plan = arch.review(self.repo, job["data"], arch.digest(job["data"]), recheck=guard)
-                    guard()
-                    job.pop("return_stage", None)
-                    job.update(stage="reviewed", data=plan)
-                else:
-                    plan_file = path.with_suffix(".plan")
-                    auth._atomic_write_json_0600(plan_file, job["data"])
-                    guard()
-                    result = self.approve(runs_root=self.server.runs_root, repo_path=str(self.repo),
-                        plan_path=str(plan_file), run_id="arch-" + job["id"][:18],
-                        expected_plan_sha256=arch.digest(job["data"]), expected_base_sha=job["base"],
-                        reviewed_on_mac=self.principal.is_loopback_owner, architect_consent=True)
-                    job.pop("return_stage", None)
-                    job.update(stage="approved", run_key=result["run_key"])
+                self._attempt(job, path)
             except (ValueError, RuntimeError, OSError, TypeError, KeyError) as err:
                 reason = "operation_failed"
                 if isinstance(err, Conflict):
                     reason = str(err)
+                elif isinstance(err, arch.AmbiguousChange):
+                    reason = "change_conflict"
                 elif isinstance(err, PermissionError):
                     reason = "permissions_changed"
                 elif isinstance(err, ValueError):
                     reason = "validation_failed"
+                if reason in ("change_conflict", "target_changed", "base_moved_again"):
+                    problem = {"change_conflict": "Git changes need manual reconciliation",
+                               "target_changed": "The original Git target is unavailable",
+                               "base_moved_again": "Another commit arrived while checking changes"}[reason]
+                    job["notice"] = problem + ". Saved the original plan. Check the branch and retry when stable."
                 job.update(stage=job.pop("return_stage", "failed"), error=reason)
             if len(json.dumps(job, indent=2, ensure_ascii=False).encode()) > 990_000:
-                job.pop("data", None)
+                data = job.pop("data", None)
+                if data:
+                    auth._atomic_write_json_0600(path.with_suffix(".oversize"), data)
                 job.update(stage="failed", error="plan_too_large")
             with _lock(self.mutex):
                 auth._atomic_write_json_0600(path, job)

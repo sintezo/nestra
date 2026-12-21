@@ -147,6 +147,185 @@ class WorkspaceTests(unittest.TestCase):
         self.api(self.action(draft, "review"), 409)
         self.assertEqual(len(self.calls), 5)
 
+    def commit(self, path, text="concurrent work"):
+        (self.repo / path).write_text(text)
+        arch.nr._git(self.repo, ["add", "--", path])
+        arch.nr._git(self.repo, ["commit", "-m", "Concurrent work"])
+        return arch.nr._git_head(self.repo)
+
+    def test_commit_before_prepare_and_during_negotiation(self):
+        self.use_registered_profiles()
+        original = arch.nr._git_head(self.repo)
+        prepare = arch.prepare
+        prompts = []
+
+        def move_then_prepare(*args, **kwargs):
+            self.commit("README.md")
+            return prepare(*args, **kwargs)
+
+        def reply(actor, mode, prompt):
+            prompts.append(prompt)
+            if actor == "neon" and "Independently propose" in prompt:
+                self.commit("cli.py", "# Private contents stay local")
+            return self.reply(actor, mode, prompt)
+
+        with patch.object(arch, "prepare", move_then_prepare), patch.object(arch, "_invoke", reply):
+            self.api(self.plan)
+            draft = self.stage("draft")
+        self.assertEqual(len(prompts), 5)
+        self.assertTrue(all(original in prompt for prompt in prompts))
+        info = json.loads(draft["details"])
+        self.assertEqual(info["change"]["previous"], original)
+        self.assertEqual(info["change"]["paths"], 2)
+        self.assertEqual(info["change"]["tasks"], ["cli"])
+        self.assertEqual(info["base_sha"], arch.nr._git_head(self.repo))
+        self.assertIn("Updated tasks cli", draft["summary"])
+        self.assertNotIn("Private contents", draft["details"])
+        before = self.blueprint["milestones"]
+        after = info["blueprint"]["milestones"]
+        self.assertEqual(before[0], after[0])
+        task = after[1]["tasks"][0]
+        self.assertIn("Preserve concurrent edits", task["work"])
+        self.assertIn("Preserve concurrent edits", task["fallback"])
+        self.assertEqual(task["check"], before[1]["tasks"][0]["check"])
+        self.assertEqual(info["scope"], self.plan["scope"])
+        self.api(self.action(draft, "review"))
+        reviewed = self.stage("reviewed")
+        self.assertEqual(json.loads(reviewed["details"])["proofs"][0]["base_sha"], info["base_sha"])
+        self.assertEqual(len(self.calls), 9)
+
+    def test_unrelated_commit_during_plan_and_late_approval(self):
+        self.use_registered_profiles()
+        def reply(actor, mode, prompt):
+            if "Synthesize" in prompt:
+                self.commit("cli.py.notes")
+            return self.reply(actor, mode, prompt)
+
+        with patch.object(arch, "_invoke", reply):
+            self.api(self.plan)
+            card = self.stage("draft")
+        self.assertEqual(len(self.calls), 5)
+        self.assertIn("No task changes", card["summary"])
+        info = json.loads(card["details"])
+        self.assertEqual(info["base_sha"], arch.nr._git_head(self.repo))
+        self.assertEqual(info["blueprint"], self.blueprint)
+        self.api(self.action(card, "review"))
+        reviewed = self.stage("reviewed")
+        latest = self.commit("names.py", "# New API")
+        approve = self.action(reviewed, "approve")
+        self.api(approve)
+        draft = self.stage("draft")
+        self.api(approve)
+        self.assertEqual(len(self.calls), 9)
+        self.assertFalse(self.api()["runs"])
+        self.assertNotEqual(reviewed["sha256"], draft["sha256"])
+        info = json.loads(draft["details"])
+        self.assertEqual(info["change"]["tasks"], ["library", "cli"])
+        self.assertEqual(info["base_sha"], latest)
+        self.assertNotIn("proofs", info)
+        self.assertNotIn("reviews", info)
+        self.api(self.action(reviewed, "approve"), 409)
+        self.api(self.action(card, "review"), 409)
+        self.api(self.action(draft, "review"))
+        fresh = self.stage("reviewed")
+        self.assertEqual(len(self.calls), 13)
+        self.api(self.action(reviewed, "approve"), 409)
+        self.api(self.action(fresh, "approve"))
+        self.stage("approved")
+        approval = json.loads(next(self.runs_root.rglob("approval.json")).read_text())
+        self.assertEqual(approval["base_sha"], latest)
+        self.assertEqual(approval["plan_sha256"], fresh["sha256"])
+
+    def test_movement_during_safety_cannot_run_stale_experiment(self):
+        self.use_registered_profiles()
+        self.api(self.plan)
+        old = self.stage("draft")
+        def reply(actor, mode, prompt):
+            if "Check experiment commands" in prompt:
+                self.commit("README.md")
+            return self.reply(actor, mode, prompt)
+        with patch.object(arch, "_invoke", reply), patch.object(arch, "_experiment") as probe:
+            self.api(self.action(old, "review"))
+            updated = self.stage("draft")
+            probe.assert_not_called()
+        self.assertEqual(len(self.calls), 6)
+        self.assertNotEqual(updated["sha256"], old["sha256"])
+        self.assertEqual(json.loads(updated["details"])["blueprint"], self.blueprint)
+        self.assertIn("fresh review", updated["summary"])
+
+    def test_one_refresh_per_request_and_branch_switch_preserve_work(self):
+        self.use_registered_profiles()
+        self.api(self.plan)
+        old = self.stage("draft")
+        self.commit("README.md")
+        reconcile = arch.reconcile_draft
+        def move_again(*args):
+            result = reconcile(*args)
+            self.commit("cli.py")
+            return result
+        with patch.object(arch, "reconcile_draft", side_effect=move_again) as refresh:
+            self.api(self.action(old, "review"))
+            stopped = self.stage("draft")
+            self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(stopped["error"], "base_moved_again")
+        self.assertEqual(stopped["sha256"], old["sha256"])
+        arch.nr._git(self.repo, ["switch", "-c", "another-target"])
+        self.api(self.action(stopped, "review"))
+        switched = self.stage("draft")
+        self.assertEqual(switched["error"], "target_changed")
+        self.assertEqual(switched["sha256"], old["sha256"])
+        arch.nr._git(self.repo, ["switch", "main"])
+        self.api(self.action(switched, "review"))
+        self.assertEqual(json.loads(self.stage("draft")["details"])["change"]["tasks"], ["cli"])
+        self.assertEqual(len(self.calls), 5)
+
+    def test_ambiguous_move_out_of_scope_preserves_draft(self):
+        self.use_registered_profiles()
+        self.commit("names.py")
+        self.api(self.plan)
+        old = self.stage("draft")
+        arch.nr._git(self.repo, ["mv", "names.py", "outside.py"])
+        arch.nr._git(self.repo, ["commit", "-m", "Move out of scope"])
+        self.api(self.action(old, "review"))
+        stopped = self.stage("draft")
+        self.assertEqual(stopped["sha256"], old["sha256"])
+        self.assertEqual(stopped["error"], "change_conflict")
+        self.assertIn("manual reconciliation", stopped["summary"])
+        self.assertEqual(len(self.calls), 5)
+
+    def test_rebind_requires_existing_local_receipt(self):
+        self.use_registered_profiles()
+        self.api(self.plan)
+        old = self.stage("draft")
+        arch.receipt(self.repo, old["sha256"]).unlink()
+        self.commit("README.md")
+        self.api(self.action(old, "review"))
+        stopped = self.stage("draft")
+        self.assertEqual(stopped["sha256"], old["sha256"])
+        self.assertEqual(stopped["error"], "validation_failed")
+        self.assertEqual(len(self.calls), 5)
+
+    def test_approval_writer_detects_commit_after_last_guard(self):
+        self.use_registered_profiles()
+        self.api(self.plan)
+        self.api(self.action(self.stage("draft"), "review"))
+        old = self.stage("reviewed")
+        approve = arch.nr.approve_plan
+
+        def race(*args, **kwargs):
+            self.commit("README.md")
+            return approve(*args, **kwargs)
+
+        with patch.object(arch.nr, "approve_plan", race):
+            self.api(self.action(old, "approve"))
+            fresh = self.stage("draft")
+        self.assertFalse(self.api()["runs"])
+        self.assertNotEqual(fresh["sha256"], old["sha256"])
+        self.assertEqual(json.loads(fresh["details"])["base_sha"], arch.nr._git_head(self.repo))
+        snapshot = next((self.auth_dir / "workspaces" / self.thread).glob("*.snapshot"))
+        self.assertEqual(arch.digest(json.loads(snapshot.read_text())), old["sha256"])
+        self.assertEqual(len(self.calls), 9)
+
     def test_explicit_roles_and_retry(self):
         import nestra_chat as chat
         store = self.srv.chat_store
