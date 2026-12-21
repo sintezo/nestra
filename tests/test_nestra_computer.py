@@ -137,3 +137,39 @@ class ComputerTests(unittest.TestCase):
         self.assertNotIn("Success", reply)
         self.assertFalse(f.changes)
         self.assertFalse((self.root/"new").exists())
+
+    def test_cancel_before_result_prevents_write(self):
+        started = threading.Event()
+        finish = threading.Event()
+        def proposal(*_):
+            started.set()
+            finish.wait(3)
+            return json.dumps({"reply": "Draft", "edits": [{"path":"cancelled.txt", "text":"x"}]})
+        store = nc.ChatAndDraftStore(self.auth, llm_adapter=nc.HostLLMAdapter(runner=proposal))
+        tid = store.create_thread()["thread_id"]
+        response = store.submit_turn(tid, "Write a note", client_turn_id="cancel", intent="solo",
+                                     computer_selection=self.selection, allow_code_read=True)
+        self.assertTrue(started.wait(3))
+        turn = response["turn"]["turn_id"]
+        control = store._turn_controls[f"{tid}::{turn}"]
+        def release():
+            control["cancel"].wait(3)
+            finish.set()
+        thread = threading.Thread(target=release)
+        thread.start()
+        self.assertEqual(store.cancel_turn(tid, turn)["status"], "cancelled")
+        thread.join()
+        self.assertFalse((self.root/"cancelled.txt").exists())
+
+    def test_folder_binding_rejects_project_and_keeps_high_effort(self):
+        store = nc.ChatAndDraftStore(self.auth)
+        tid = store.create_thread(project_id="demo", project_uid="proj_123456789abc")["thread_id"]
+        with self.assertRaises(ValueError):
+            store.submit_turn(tid, "List folder", client_turn_id="bound", intent="solo",
+                              computer_selection=self.selection, allow_code_read=True)
+        self.assertEqual(store.get_thread_messages(tid), [])
+        from unittest.mock import patch
+        with patch.dict(os.environ, NESTRA_CHAT_LLM_DISABLED=""), patch("run_astra.find_codex_binary", return_value="codex"):
+            argv = store.llm_adapter._resolve_partner_argv(partner="astra", mode="computer")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(argv[argv.index("--mode") + 1], "read-only")

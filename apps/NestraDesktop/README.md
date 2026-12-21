@@ -1,8 +1,12 @@
 # Nestra for Mac
 
-Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. All builds run independently of T3 Code.
+Native macOS 14+ conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. All builds run independently of T3 Code.
 
-## Workspace in 0.48.0 (57)
+## Workspace in 0.50.0 (59)
+
+Start in **General** to ask a question or write code without setting up a project. **Auto** uses lightweight chat for everyday questions and switches to **Agent** for more involved work. You can also pick **Agent** directly.
+
+To work with files, select **This Mac** and choose **Folder…** beside the message field. Keep **Read only** for questions or choose **Edit** to create and update text files. Check the folder and confirm when sending. Access ends with this request. The reply lists any files saved. See [folder limits and recovery](../../docs/conversation.md#work-with-files-on-this-mac) before sharing private documents.
 
 Open a linked task to see the latest layout supplied by your Mac. Session, time and progress values keep updating without moving the controls. Closing and reopening the task picks up the next layout.
 

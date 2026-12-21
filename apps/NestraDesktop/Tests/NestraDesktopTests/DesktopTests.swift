@@ -107,25 +107,38 @@ private func disposable() throws -> URL {
     }
     let port = try #require(Int(try String(contentsOf: portFile, encoding: .utf8)))
     prefs.set(port, forKey: "port")
-    let desktop = Desktop(defaults: prefs, tokens: InMemoryTokenStore())
+    let owner = MockBiometricGate(shouldApprove: false)
+    let desktop = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: home, ownerGate: owner)
     await desktop.refresh()
     #expect(desktop.offline == nil)
     let client = try #require(desktop.api)
+    if settings["NESTRA_DESKTOP_TEST_SCRIPTS"] == nil {
+        try #require(desktop.supportsComputer)
+    }
     if desktop.supportsComputer {
-        // This isolated owner host has models disabled and no registered projects.
-        let general = try await client.createChatThread(title: "Trip", projectId: nil)
+        // Use the real local API with models disabled. Cancelling leaves the
+        // text intact and sends nothing. Confirming consumes the selection once.
+        try await desktop.newThread(nil, title: "Trip")
+        let general = try #require(desktop.active)
         let notes = home.appendingPathComponent("Travel notes")
         try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
         let folder = try ComputerFolder(directory: notes)
-        let receipt = UUID().uuidString.lowercased()
-        func request() async throws -> TurnSubmitResponse {
-            try await client.submitComputerTurn(threadId: general.id, message: "List the files",
-                                                clientTurnId: receipt, folder: folder)
+        let chat = Conversation(api: client, thread: general, defaults: prefs, scope: desktop.draftScope(for: general))
+        let draft = Composition(text: "List the files")
+        desktop.updateDraft(draft)
+        chat.computer = folder
+        let receipt = chat.receipts.requestID(["computer", folder.fingerprint, draft.message])
+        await #expect(throws: NestraError.self) {
+            try await chat.send(draft, app: desktop, folder: folder)
         }
-        let accepted = try await request()
-        #expect(accepted.turn.codeReadEnabled && !accepted.reused)
-        let replay = try await request()
-        #expect(replay.reused && replay.turn.id == accepted.turn.id)
+        #expect(owner.callCount == 1 && chat.unconfirmed == nil && chat.activeTurn == nil)
+        #expect(desktop.draft().text == draft.text)
+        owner.setApproved(true)
+        try await chat.send(draft, app: desktop, folder: folder)
+        #expect(owner.callCount == 2 && chat.computer == nil)
+        let replay = try await client.submitComputerTurn(threadId: general.id, message: draft.message,
+                                                         clientTurnId: receipt, folder: folder)
+        #expect(replay.reused && replay.turn.codeReadEnabled && replay.turn.id == chat.activeTurn)
     }
     let roots = try await client.browseProjectFolders()
     let folder = try #require(roots.folders.first { $0.name == "Projects" })

@@ -140,17 +140,17 @@ final class NestraMobileJourneyTests: XCTestCase {
         let review = visible(app.buttons["architect-review"])
         try capture("review", "Draft", "Read the exact commands", "Separate experiment consent from execution", showing: review)
         review.tap()
-        ready(app.buttons["plan-consent-confirm"]).tap()
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
         let reviewed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "swift test passed")).firstMatch
         XCTAssertTrue(reviewed.waitForExistence(timeout: 12))
         visible(inspect).tap()
         let approve = visible(app.buttons["architect-approve"])
         try capture("approve", "Reviewed", "Inspect reviewed plan", "Approve only the reviewed revision", showing: approve)
         approve.tap()
-        ready(app.alerts.buttons["Cancel"]).tap()
+        ready(app.alerts.buttons["Cancel"].firstMatch).tap()
         XCTAssertFalse(missionLink.exists)
         ready(approve).tap()
-        ready(app.buttons["plan-consent-confirm"]).tap()
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
         _ = visible(missionLink)
         try capture("ready", "Conversation", "Approve", "Show the linked mission awaiting Start", showing: missionLink)
         ready(composer).tap()
@@ -1073,7 +1073,7 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Present immutable objective contract, context policy, evidence review policy, guards, and bounds", showing: agreement)
 
         tapReachable(approveLaunch)
-        ready(app.buttons["plan-consent-confirm"]).tap()
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
 
         // 4. Inspect live interactive detail Swift Chart, missing-metric band, trial inspector, and denominators.
         let chart = app.descendants(matching: .any)["climb-detail-chart"]

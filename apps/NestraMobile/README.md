@@ -1,6 +1,6 @@
 # Nestra for iPhone and iPad
 
-Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
+Open **Chat** and choose a Mac. Start without a project for ordinary questions or select a project for a build. **Auto** switches between lightweight chat, **Agent** for more demanding requests and specialist modes. Use **Work** to find results, link existing tasks and return to the same conversation. One-request folder selection is available on the executing Mac. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
 ## Task cards in 0.48.0 (57)
 

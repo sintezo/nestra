@@ -214,7 +214,7 @@ private struct DecisionReview: View {
     private var approval: some View {
         let usingSeam = pair != nil && !custom
         let text = usingSeam ? inspectedOption?.option ?? "" : answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = (usingSeam || (!writing && !options.isEmpty)) && !text.isEmpty ? "Approve \(text) · Face ID" : "Approve answer · Face ID"
+        let title = (usingSeam || (!writing && !options.isEmpty)) && !text.isEmpty ? "Approve \(text)" : "Approve answer"
         return VStack(spacing: 10) {
             if text.unicodeScalars.count > 2000 {
                 Text("Shorten your answer to 2,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
@@ -225,7 +225,7 @@ private struct DecisionReview: View {
                 Task { await submit(text) }
             } label: {
                 if submitting { ProgressView().frame(maxWidth: .infinity) }
-                else { Label(title, systemImage: "faceid").frame(maxWidth: .infinity) }
+                else { Label(title, systemImage: "checkmark.shield").frame(maxWidth: .infinity) }
             }
             .buttonStyle(NestraPrimaryButtonStyle())
             .disabled(preview != nil || text.isEmpty || text.unicodeScalars.count > 2000)
