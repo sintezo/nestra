@@ -28,7 +28,7 @@ struct RunView: View {
                 if run.hasLiveActivity, let activity = ActivitySummary.latest(run.liveActivity) {
                     Text(activity).lineLimit(2).textSelection(.enabled)
                 }
-                if !notice.isEmpty { Text(notice).foregroundStyle(Color.accentColor) }
+                if !notice.isEmpty { Text(notice).foregroundStyle(Color.signal) }
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -182,7 +182,7 @@ struct RunView: View {
             HStack {
                 Label(outcome.kind.badgeTitle, systemImage: outcome.kind.symbol)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.signal)
                 Text("·").foregroundStyle(.secondary)
                 Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
             }

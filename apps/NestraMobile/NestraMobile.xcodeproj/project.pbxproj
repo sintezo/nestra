@@ -44,6 +44,7 @@
 		AC460000000000000000006E /* Transcript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D2 /* Transcript.swift */; };
 		AC460000000000000000006F /* Work.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D3 /* Work.swift */; };
 		AC4600000000000000000009 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = AC4600000000000000000008 /* NestraCore */; };
+		AC4600000000000000000199 /* Brand in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -328,7 +329,7 @@
 			files = ();
 			inputPaths = (
 				"$(SRCROOT)/../NestraDesktop/Scripts/build-icon.sh",
-				"$(SRCROOT)/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+				"$(SRCROOT)/scripts/render_app_icon.swift",
 			);
 			name = "Package app icon";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Nestra.icns",);
@@ -379,6 +380,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC4600000000000000000199 /* Brand in Sources */,
 				AC4600000000000000000064 /* App.swift */,
 				AC4600000000000000000065 /* Continuity.swift */,
 				AC4600000000000000000066 /* Desktop.swift */,

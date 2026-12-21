@@ -13,7 +13,7 @@ cp "$bin/NestraDesktop" "$app/Contents/MacOS/"
 cp ../../skill/scripts/*.py "$resources/host/"
 cp Scripts/bootstrap.sh "$resources/"
 cp ../../LICENSE "$resources/LICENSE"
-bash Scripts/build-icon.sh ../NestraMobile/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png "$resources/Nestra.icns"
+bash Scripts/build-icon.sh ../NestraMobile/scripts/render_app_icon.swift "$resources/Nestra.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,7 +24,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>NestraDesktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.46.0</string>
-<key>CFBundleVersion</key><string>50</string>
+<key>CFBundleVersion</key><string>51</string>
 <key>CFBundleIconFile</key><string>Nestra.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

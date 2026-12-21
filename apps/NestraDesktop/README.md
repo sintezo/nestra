@@ -2,7 +2,13 @@
 
 Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. Both builds run independently of T3 Code.
 
-## Planning progress in 0.46.0 (50)
+## Workspace in 0.46.0 (51)
+
+The window header shows the current project and conversation next to the Mac window controls. Use Control-Command-S to toggle projects and Option-Command-I to toggle **Tasks & tools**. Command-F searches conversations in the sidebar. New chats open with the composer in the center. In a reply, **Copy** on a code block copies just its contents. The copy button below the reply keeps the original Markdown.
+
+The Mac icon, selected conversation and composer use violet accents in both appearances. The app follows the Mac's light or dark appearance.
+
+## Planning progress
 
 When you choose **Compare approaches**, chat shows the current step as the host plans against a saved revision, checks changes, updates affected steps or reviews the updated plan. The reply explains what changed and what work the host kept. If **Project changed · Progress saved** appears, use **Resume negotiation** on the latest reply when available. Resuming leaves approval and Start as separate decisions.
 
@@ -21,7 +27,7 @@ apps/NestraDesktop/Scripts/build-app.sh
 open apps/NestraDesktop/dist/Nestra.app
 ```
 
-The build produces a local, ad hoc signed app for the build machine's architecture. It includes the Nestra icon from NestraMobile and a copy of this checkout's Python host scripts. Rebuild after updating the host. This build is for local use and has no distribution signature or notarization.
+The build produces a local, ad hoc signed app for the build machine's architecture. It includes the violet Mac icon and a copy of this checkout's Python host scripts. Rebuild after updating the host. This build is for local use and has no distribution signature or notarization.
 
 The app initially tries the existing local owner session at `127.0.0.1:8787`. In **Manage hosts** you can change the port, start the bundled loopback host, or pair a different Mac with its single-use HTTPS pairing link. Confirm the origin and scopes before pairing. Credentials for paired hosts go to the macOS Keychain. Forget removes the local credential. Revoke the device on the host if needed.
 

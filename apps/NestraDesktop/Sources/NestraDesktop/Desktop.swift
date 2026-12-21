@@ -29,6 +29,7 @@ final class Desktop {
     var busy = false
     var refreshing = false
     var lastSync: Date?
+    var showSidebar = true
     var showWork = false
     var sheet: Panel?
     private var generation = UUID()

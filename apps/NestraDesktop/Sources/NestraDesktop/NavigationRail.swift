@@ -45,17 +45,22 @@ struct NavigationRail: View {
 
     var body: some View {
         let groups = ProjectGroup.groups(projects: app.projects, threads: app.threads, search: search)
-        VStack(spacing: 12) {
-            HStack {
-                hostMenu.fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Text(app.online ? "Online" : app.refreshing ? "Connecting" : "Offline")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize()
-            }
-            HStack(spacing: 6) {
-                Button("Find a project or conversation", systemImage: "magnifyingglass") { searching = true }
-                    .keyboardShortcut("f").labelStyle(.iconOnly).foregroundStyle(.secondary)
-                TextField("Find projects or chats", text: $search)
+        VStack(spacing: 4) {
+            HStack(spacing: 9) {
+                StudioMark().frame(width: 18, height: 18)
+                Text("Nestra").font(.system(size: 16, weight: .semibold)).tracking(-0.45)
+                Spacer()
+            }.padding(.leading, 77).frame(height: 34).padding(.bottom, 14)
+            Button {
+                app.perform { try await app.newThread(app.project?.id) }
+            } label: {
+                railAction("New chat", "square.and.pencil", shortcut: "⌘N")
+            }.disabled(!app.online || app.chatError != nil)
+                .help("New conversation in " + (app.project?.label ?? "General"))
+            HStack(spacing: 10) {
+                Button("Search", systemImage: "magnifyingglass") { searching = true }
+                    .keyboardShortcut("f").labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 18)
+                TextField("Search", text: $search, prompt: Text("Search").foregroundStyle(.secondary))
                     .textFieldStyle(.plain).focused($searching)
                     .onSubmit {
                         if !search.trimmed.isEmpty, let first = groups.lazy.compactMap({ $0.threads.first }).first {
@@ -66,14 +71,22 @@ struct NavigationRail: View {
                 if !search.isEmpty {
                     Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
                         .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                } else {
+                    Text("⌘F").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-            }.padding(7).background(.background, in: RoundedRectangle(cornerRadius: 7))
+            }.padding(.horizontal, 10).frame(height: 34)
+                .background(searching || !search.isEmpty ? Color.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle()).onTapGesture { searching = true }
+            Button { app.sheet = .work } label: {
+                railAction("All tasks", "checklist")
+            }.help("See every task on \(app.name)").disabled(!app.online)
             HStack {
-                Text("Projects").font(.headline).foregroundStyle(.secondary)
+                Text("Projects").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Button("Add project", systemImage: "folder.badge.plus") { app.sheet = .setup }
                     .labelStyle(.iconOnly).help("Create or register a project").disabled(!app.online || !app.canSetup)
-            }
+                    .foregroundStyle(.secondary)
+            }.padding(.horizontal, 10).padding(.top, 16).frame(height: 40)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
@@ -102,11 +115,26 @@ struct NavigationRail: View {
                     } else { proxy.scrollTo("searchStart", anchor: .top) }
                 }
             }
-            Divider()
-            Button("All tasks", systemImage: "tray") { app.sheet = .work }
-                .help("See every task on \(app.name)")
-                .frame(maxWidth: .infinity, alignment: .leading).disabled(!app.online)
-        }.buttonStyle(.plain).padding(13).disabled(app.busy && app.sheet == nil)
+            Divider().padding(.horizontal, 6)
+            HStack(spacing: 8) {
+                Image(systemName: "desktopcomputer").font(.system(size: 16)).foregroundStyle(.secondary)
+                hostMenu
+                Spacer(minLength: 0)
+                Circle().fill(app.online ? Color.mint : Color.orange).frame(width: 7, height: 7)
+                Text(app.online ? "Online" : app.refreshing ? "Connecting" : "Offline")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
+            }.frame(height: 52).padding(.horizontal, 9)
+        }.buttonStyle(.plain).font(.system(size: 14)).padding(.horizontal, 11)
+            .disabled(app.busy && app.sheet == nil)
+    }
+
+    private func railAction(_ label: String, _ symbol: String, shortcut: String? = nil) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            Text(label)
+            Spacer()
+            if let shortcut { Text(shortcut).font(.system(size: 12)).foregroundStyle(.secondary) }
+        }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle()).modifier(RailHover())
     }
 
     private var hostMenu: some View {
@@ -118,7 +146,7 @@ struct NavigationRail: View {
             Divider()
             Button("Manage hosts…") { app.sheet = .hosts }
         } label: {
-            Label(app.name, systemImage: "desktopcomputer").font(.headline).lineLimit(1)
+            Text(app.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
         }.menuStyle(.borderlessButton).help("Switch or manage Macs")
     }
 
@@ -127,13 +155,12 @@ struct NavigationRail: View {
         return HStack(spacing: 6) {
             let label = HStack(spacing: 6) {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.caption.bold()).frame(width: 10).opacity(collapsible ? 1 : 0)
-                Image(systemName: group.id == nil ? "bubble.left.and.bubble.right" : "folder")
-                    .foregroundStyle(.secondary)
-                Text(group.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 10).opacity(collapsible ? 1 : 0)
+                Image(systemName: group.id == nil ? "bubble.left.and.bubble.right" : open ? "folder.fill" : "folder")
+                    .foregroundStyle(open ? Color.signal : Color.secondary)
+                Text(group.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                Text("\(group.threads.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }.frame(height: 27).contentShape(Rectangle())
+            }.frame(height: 32).contentShape(Rectangle())
             if collapsible {
                 Button {
                     if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
@@ -147,7 +174,7 @@ struct NavigationRail: View {
                 }.labelStyle(.iconOnly).foregroundStyle(.secondary)
                     .help("New conversation in \(group.name)").disabled(!app.online || app.chatError != nil)
             }
-        }
+        }.padding(.leading, 3).padding(.trailing, 10)
     }
 
     private func select(_ thread: ChatThread) {
@@ -165,12 +192,13 @@ struct NavigationRail: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if hasUnread {
-                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                        Circle().fill(Color.signal).frame(width: 6, height: 6)
                             .accessibilityLabel("New results")
                     }
-                    Text(title).lineLimit(1)
+                    Text(title).font(.system(size: 13, weight: app.activeID == thread.id ? .medium : .regular)).lineLimit(1)
+                        .foregroundStyle(app.activeID == thread.id ? Color.signal : Color.primary.opacity(0.85))
                     Spacer(minLength: 0)
-                    if hasDraft {
+                    if hasDraft && thread.id != app.activeID {
                         Text("Draft")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -182,9 +210,18 @@ struct NavigationRail: View {
                 if !search.trimmed.isEmpty && !thread.lastMessagePreview.isEmpty {
                     Text(thread.lastMessagePreview).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 6)
-                .background(app.activeID == thread.id ? Color.accentColor.opacity(0.16) : .clear,
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 8)
+                .background(app.activeID == thread.id ? Color.signal.opacity(0.16) : .clear,
                             in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
-        }.padding(.leading, 14).help([title, thread.lastMessagePreview].joined(separator: "\n"))
+                .modifier(RailHover())
+        }.padding(.leading, 29).help([title, thread.lastMessagePreview].joined(separator: "\n"))
+    }
+}
+
+private struct RailHover: ViewModifier {
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content.background(Color.primary.opacity(hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .onHover { hovering = $0 }
     }
 }

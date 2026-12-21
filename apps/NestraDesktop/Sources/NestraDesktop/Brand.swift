@@ -1,0 +1,1 @@
+../../../NestraMobile/scripts/render_app_icon.swift

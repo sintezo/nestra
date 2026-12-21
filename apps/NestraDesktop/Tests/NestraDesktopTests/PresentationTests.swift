@@ -138,3 +138,12 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(!NegotiatePresentation.shouldShowDraftFailureBanner(summary: message.negotiateSummary,
         draftFailed: message.draftFailed))
 }
+
+@Test func replyFormattingKeepsCodeLiteralAndSupportsStreaming() {
+    let code = "    let tag = \"**bold**\"\n\n    # untouched"
+    let prefix = "## Result\n\n- Check the export\n- Compare\n\n```swift\n"
+    let parts: [ReplyBlock] = [.heading("Result"), .prose("•  Check the export\n•  Compare"), .code("swift", code)]
+    #expect(ReplyBlock.parse(prefix + code) == parts)
+    #expect(ReplyBlock.parse(prefix + code + "\n```\n\nDone.") == parts + [.prose("Done.")])
+    #expect(ReplyBlock.parse("Keep ```inline``` here") == [.prose("Keep ```inline``` here")])
+}

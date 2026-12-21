@@ -12,7 +12,7 @@ struct WorkInspector: View {
                 Text("Tasks & tools").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button("Hide tasks and tools", systemImage: "xmark") { app.showWork = false }.labelStyle(.iconOnly)
-            }.padding(.horizontal, 18).frame(height: 64)
+            }.padding(.horizontal, 18).frame(height: 34).padding(.bottom, 14)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
@@ -51,7 +51,7 @@ struct WorkInspector: View {
                                     if run.milestonesTotal > 0 { ProgressView(value: run.progressFraction).controlSize(.small) }
                                     if let reason = run.reason?.nonempty { Text(reason).lineLimit(3) }
                                 }
-                                Label("Open task", systemImage: "arrow.up.right.square").foregroundStyle(Color.accentColor)
+                                Label("Open task", systemImage: "arrow.up.right.square").foregroundStyle(Color.signal)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
                     }
@@ -70,7 +70,7 @@ struct WorkInspector: View {
                                             chat.receipts.received(id)
                                             chat.revision += 1
                                         }
-                                    }.foregroundStyle(Color.accentColor)
+                                    }.foregroundStyle(Color.signal)
                                 }
                             }
                         }
