@@ -3207,6 +3207,8 @@ private struct DeliverySheet: View {
         ForEach(Array((detail.validMorningDigest?.blockers ?? []).prefix(3).enumerated()), id: \.offset) { _, issue in
             Label(humanizeRunReason(issue), systemImage: "exclamationmark.circle").foregroundStyle(NestraTheme.amber)
         }
+        RunResultSections(RunCardValues(detail), polish: pl)
+            .tint(NestraTheme.cyan)
         NavigationLink(value: item) {
             Label(pl ? "Szczegóły zadania" : "Task details", systemImage: "list.bullet.rectangle")
                 .frame(maxWidth: .infinity, minHeight: 44)

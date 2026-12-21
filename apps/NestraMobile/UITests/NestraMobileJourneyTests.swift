@@ -153,8 +153,23 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(composer).tap()
         composer.typeText("Keep this draft")
         visible(missionLink).tap()
+        let duration = app.descendants(matching: .any)["run-card-duration"]
+        let sessions = app.descendants(matching: .any)["run-card-sessions"]
+        let progress = app.descendants(matching: .any)["run-card-progress"]
+        try capture("card", "Mission", "Open the approved plan", "Show duration before sessions", showing: duration)
+        XCTAssertLessThan(duration.frame.midY, ready(sessions).frame.midY)
+        XCTAssertLessThan(sessions.frame.midY, ready(progress).frame.midY)
         ready(app.buttons["Start"]).tap()
-        try capture("started", "Mission", "Start the approved plan", "Show the live Stop control", showing: app.buttons["Stop"])
+        try capture("started", "Mission", "Start the approved plan", "Keep section order while usage updates", showing: app.buttons["Stop"])
+        XCTAssertEqual(sessions.value as? String, "1 / 20")
+        XCTAssertLessThan(duration.frame.midY, sessions.frame.midY)
+        XCTAssertTrue(progress.exists)
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        visible(missionLink).tap()
+        try capture("revisited", "Mission", "Reopen the running task", "Use the updated section order", showing: sessions)
+        XCTAssertLessThan(sessions.frame.midY, ready(duration).frame.midY)
+        XCTAssertFalse(progress.exists)
+        _ = ready(button(containing: "Plan spring planting"))
         ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
         try capture("returned", "Conversation", "Back from work", "Keep the unsent draft", showing: work)
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
@@ -200,6 +215,9 @@ final class NestraMobileJourneyTests: XCTestCase {
         let task = ready(app.buttons["search-task"].firstMatch)
         try capture("search", "Chats", "Look up a task by title", "Show matching tasks on this Mac", showing: task)
         task.tap()
+        try capture("legacy", "Mission", "Open a task from an older host", "Keep the original milestone rail",
+                    showing: button(containing: "List spring flowers"))
+        XCTAssertFalse(duration.exists || sessions.exists || progress.exists)
         ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         // A failed AUTO review may be rewritten as a question before resubmission.

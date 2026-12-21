@@ -17,6 +17,7 @@ struct ProjectDetailView: View {
                 initialAuthor: initialAuthor
             )
             .id(node)
+            .id(item.id)
         } else {
             ContentUnavailableView("Mission unavailable", systemImage: "lock")
         }
@@ -38,6 +39,7 @@ private struct MissionDetail: View {
     @State private var studio: Studio = .activity
     @State private var didSelectInitialStudio = false
     @State private var detail: RunDetail?
+    @State private var card = RunCardVisit()
     @State private var pulse: LiveActivityUpdate?
     @State private var consulting = false
     @State private var resolvingDecision = false
@@ -283,10 +285,23 @@ private struct MissionDetail: View {
             if let climbSnapshot {
                 Text(HillClimbPresentation.statusLabel(climbSnapshot.normalizedStatus, polish: climbPolish))
                     .font(.footnote.weight(.medium)).foregroundStyle(NestraTheme.muted)
-            } else if let steps = detail?.milestones, !steps.isEmpty {
-                MilestoneRail(steps: steps, done: done)
-            } else {
-                MilestoneProgressBar(completed: done, total: total)
+            }
+            if let detail, !card.sections.isEmpty {
+                RunCardSections(card.sections, values: RunCardValues(detail), polish: climbPolish) {
+                    if !detail.milestones.isEmpty {
+                        MilestoneRail(steps: detail.milestones, done: done, showCount: !card.sections.contains(.progress))
+                    }
+                }
+                .tint(NestraTheme.cyan)
+            }
+            if climbSnapshot == nil {
+                if let steps = detail?.milestones, !steps.isEmpty {
+                    if !card.sections.contains(.milestones) {
+                        MilestoneRail(steps: steps, done: done, showCount: !card.sections.contains(.progress))
+                    }
+                } else if !card.sections.contains(.progress) {
+                    MilestoneProgressBar(completed: done, total: total)
+                }
             }
             if climbSnapshot == nil, !running, let reason = detail?.reason ?? run.reason, !reason.isEmpty {
                 Text(humanizeRunReason(reason)).font(.footnote).foregroundStyle(NestraTheme.amber)
@@ -453,6 +468,7 @@ private struct MissionDetail: View {
     private func reload() async {
         if let preview {
             detail = preview.details[item.run.runKey]
+            if let detail { card.receive(detail) }
             connected = item.run.isRunning
             if detail == nil { loadError = "Mission details unavailable." }
             return
@@ -468,6 +484,7 @@ private struct MissionDetail: View {
                 loadError = "This mission changed. Open it again from Work."
                 return
             }
+            card.receive(value)
             detail = value
             coordinator.recordClimbSnapshotFromDetail(value, nodeId: item.node.id)
             coordinator.recordPipelineSnapshotFromDetail(value, nodeId: item.node.id)
@@ -626,6 +643,7 @@ private struct WorkerPulseCard: View {
 private struct MilestoneRail: View {
     let steps: [MilestoneView]
     let done: Int
+    let showCount: Bool
     @State private var inspected: String?
 
     private var current: MilestoneView? {
@@ -683,8 +701,10 @@ private struct MilestoneRail: View {
                         .foregroundStyle(selected.status == "DONE" ? NestraTheme.emerald : NestraTheme.cyan)
                     Text(selected.title).font(.subheadline.weight(.medium))
                     Spacer(minLength: 0)
-                    Text("\(done)/\(steps.count)").font(NestraTheme.Typography.label)
-                        .foregroundStyle(NestraTheme.muted).accessibilityLabel("\(done) milestones complete")
+                    if showCount {
+                        Text("\(done)/\(steps.count)").font(NestraTheme.Typography.label)
+                            .foregroundStyle(NestraTheme.muted).accessibilityLabel("\(done) milestones complete")
+                    }
                 }
                 if selected.status != "DONE", !selected.lastError.isEmpty {
                     Text(humanizeRunReason(selected.lastError)).font(.footnote).foregroundStyle(NestraTheme.rose)

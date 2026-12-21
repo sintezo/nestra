@@ -654,6 +654,10 @@ struct CompletedWorkCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            RunResultSections(outcome.cardValues)
+                .id(outcome.runKey)
+                .tint(Color.signal)
+
             // Preview
             VStack(alignment: .leading, spacing: 5) {
                 Text("Preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)

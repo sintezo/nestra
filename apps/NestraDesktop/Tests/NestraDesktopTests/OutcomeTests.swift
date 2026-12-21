@@ -528,3 +528,72 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
     chat.saveCurrentVisitMarker(app: desktop)
     #expect(desktop.continuity.loadVisit(for: scope) == nil)
 }
+
+@Test @MainActor func nativeRunCardsPreserveResultAndPermissions() async throws {
+    func task(_ hint: String) throws -> RunDetail {
+        try decodeJSON(RunDetail.self, """
+            {"run_key":"garden","run_id":"spring","goal":"Build a garden journal","status":"COMPLETED",
+             "reason":"The spring collection is ready.","milestones_done":2,"milestones_total":2,
+             "milestones":[{"id":"M1","title":"List spring flowers","status":"DONE"},
+                           {"id":"M2","title":"Save the first bloom date","status":"DONE","commit_sha":"private"}],
+             "sessions_used":3,"sessions_limit":5,"wall_used_s":82,"wall_limit_s":600,
+             "evidence":{"has_final_report":true}\(hint)}
+            """)
+    }
+
+    func outcome(_ run: RunDetail) -> CompletedOutcome {
+        CompletedOutcome.build(detail: run, changes: nil, canReadCode: false, isLocalHost: true)
+    }
+
+    let legacy = try task("")
+    let invalid = try task(#","presentation":{"schema":1,"sections":["progress","approve"]}"#)
+    let current = try task(#","presentation":{"schema":1,"sections":["duration","sessions","progress","milestones"]}"#)
+    let result = outcome(current)
+    #expect(outcome(legacy) == outcome(invalid))
+    #expect(outcome(legacy).cardValues.sections.isEmpty)
+    #expect(result.cardValues.sections == [.duration, .sessions, .progress, .milestones])
+    #expect(result.filesAccessGated && result.files.isEmpty)
+    #expect(result.statusLabel == outcome(legacy).statusLabel)
+    #expect(result.nextStep == outcome(legacy).nextStep)
+    #expect(result.limitations == outcome(legacy).limitations)
+
+    guard let folder = ProcessInfo.processInfo.environment["NESTRA_CAPTURE_DIR"] else { return }
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let storage = try tempDir()
+    defer { try? FileManager.default.removeItem(at: storage) }
+    let desktop = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: storage)
+    let thread = try decodeJSON(ChatThread.self, """
+        {"thread_id":"garden","title":"Garden journal","created_at":"now","updated_at":"now",
+         "message_count":0,"last_message_preview":"","linked_draft_ids":[]}
+        """)
+    let chat = Conversation(api: nil, thread: thread, defaults: prefs)
+    for dark in [false, true] {
+        let content = VStack(alignment: .leading, spacing: 18) {
+            RunFacts(run: current, sections: result.cardValues.sections, canReadCode: false)
+                .padding(16).insetSurface()
+            CompletedWorkCard(app: desktop, chat: chat, outcome: result, previewImage: nil,
+                              previewError: nil, focusComposer: {})
+        }
+        .padding(24).frame(width: 620)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, dark ? .dark : .light)
+        let view = NSHostingView(rootView: content)
+        let frame = NSRect(origin: .zero, size: view.fittingSize)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = view
+        view.frame = frame
+        try await Task.sleep(for: .milliseconds(300))
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: frame))
+        view.cacheDisplay(in: frame, to: bitmap)
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        let file = URL(fileURLWithPath: folder).appendingPathComponent(dark ? "cards-dark.png" : "cards-light.png")
+        try data.write(to: file)
+        window.contentView = nil
+    }
+}

@@ -816,6 +816,7 @@ public struct RunDetail: Codable, Sendable {
     public let seamComparison: SeamComparison?
     public let climb: ClimbSnapshot?
     public let pipeline: PipelineSnapshot?
+    public let presentation: RunPresentation?
 
     enum CodingKeys: String, CodingKey {
         case nodeId = "node_id"
@@ -826,7 +827,7 @@ public struct RunDetail: Codable, Sendable {
         case status
         case persistedStatus = "persisted_status"
         case isRunning = "is_running"
-        case reason, goal, branch, milestones, evidence, journal, digest, climb, pipeline
+        case reason, goal, branch, milestones, evidence, journal, digest, climb, pipeline, presentation
         case liveActivity = "live_activity"
         case milestonesDone = "milestones_done"
         case milestonesTotal = "milestones_total"
@@ -884,6 +885,7 @@ public struct RunDetail: Codable, Sendable {
         seamComparison = try? c.decodeIfPresent(SeamComparison.self, forKey: .seamComparison)
         climb = try? c.decodeIfPresent(ClimbSnapshot.self, forKey: .climb)
         pipeline = try? c.decodeIfPresent(PipelineSnapshot.self, forKey: .pipeline)
+        presentation = try? c.decode(RunPresentation.self, forKey: .presentation)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -919,6 +921,7 @@ public struct RunDetail: Codable, Sendable {
         try c.encodeIfPresent(seamComparison, forKey: .seamComparison)
         try c.encodeIfPresent(climb, forKey: .climb)
         try c.encodeIfPresent(pipeline, forKey: .pipeline)
+        try c.encodeIfPresent(presentation, forKey: .presentation)
     }
 
     /// Strict fail-closed readiness predicate for initial Start / Retry Start:

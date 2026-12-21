@@ -553,6 +553,18 @@ class _WorkspaceJourneyFixture:
 
                 with patch.object(handler, "_send_json", with_runs):
                     return original_get(handler)
+            # Keep the linked result on an old payload even when the real host supports cards.
+            if path == "/api/v1/runs/" + self.old["run_key"]:
+                original_send = handler._send_json
+
+                def legacy_detail(code, payload, ctx=None):
+                    if code == 200:
+                        payload = dict(payload)
+                        payload.pop("presentation", None)
+                    return original_send(code, payload, ctx=ctx)
+
+                with patch.object(handler, "_send_json", legacy_detail):
+                    return original_get(handler)
             match = re.fullmatch(r"/api/v1/runs/(workspace-[^/]+)(/events)?", path)
             if not match or match[1] not in self.runs:
                 return original_get(handler)
@@ -567,9 +579,14 @@ class _WorkspaceJourneyFixture:
                 return
             with self.lock:
                 detail = dict(self.runs[match[1]], project_id="garden", branch="garden", wall_limit_s=7200,
-                              milestones=[], journal=[], pending_answers=[], answered_questions={},
+                              milestones=[dict(id="M1", title="Plan spring planting")],
+                              journal=[], pending_answers=[], answered_questions={},
                               committed_answers_by_idem={}, evidence=dict(images=[], challenges=[], worker_logs=[],
                                   has_final_report=False, has_digest=False))
+                # Simulate a host upgrade between the initial GET and the Start response.
+                order = (["sessions", "duration"] if detail["is_running"]
+                         else ["duration", "sessions", "progress", "milestones"])
+                detail["presentation"] = dict(schema=1, sections=order)
             return handler._send_json(200, detail, ctx=ctx)
 
         def post(handler):

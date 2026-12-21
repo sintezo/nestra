@@ -57,6 +57,7 @@ struct CompletedOutcome: Equatable, Sendable {
     let kind: CompletedOutcomeKind
     let statusLabel: String
     let summary: String
+    let cardValues: RunCardValues
     let previewImageFilename: String?
     let totalImageCount: Int
     let previewNote: String
@@ -206,6 +207,7 @@ struct CompletedOutcome: Equatable, Sendable {
             kind: kind,
             statusLabel: statusLabel,
             summary: summary,
+            cardValues: RunCardValues(detail),
             previewImageFilename: previewImage,
             totalImageCount: imageCount,
             previewNote: previewNote,
