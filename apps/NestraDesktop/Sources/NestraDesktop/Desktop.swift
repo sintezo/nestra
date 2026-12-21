@@ -528,7 +528,7 @@ final class Desktop {
         let prompt = "\(reason) on \(name)"
         if local {
             try await authorization.authorize(action, reason: prompt)
-        } else if authorization.profile.requiresAuthentication(for: action) {
+        } else if action == .boundedApproval || authorization.profile.requiresAuthentication(for: action) {
             try await pairedGate.authorize(reason: prompt)
         }
         try Task.checkCancellation()
@@ -670,6 +670,7 @@ final class Conversation {
                     live = LiveReply()
                     activeTurn = nil
                     computer = nil
+                    unconfirmed = nil
                     app.sheet = nil
                     return
                 default: break
@@ -913,9 +914,9 @@ final class Conversation {
             && app.active?.projectId == nil && app.active?.projectUid == nil
     }
 
-    func method(for draft: Composition) -> ConversationMode {
+    func method(for draft: Composition, app: Desktop) -> ConversationMode {
         if computer != nil { return .solo }
-        return thread.projectId == nil ? draft.mode : draft.method
+        return thread.projectId != nil && app.supportsWork && app.canSetup ? draft.method : draft.mode
     }
 
     func checkFolder(_ folder: ComputerFolder, draft: Composition, pending: UnconfirmedSubmission?,
@@ -929,7 +930,7 @@ final class Conversation {
     }
 
     func send(_ draft: Composition, app: Desktop, folder: ComputerFolder? = nil) async throws {
-        let method = method(for: draft)
+        let method = method(for: draft, app: app)
         guard let api, !sending, draft.valid(for: method), activeTurn == nil, app.online, app.api === api,
               computer?.fingerprint == folder?.fingerprint,
               app.activeID == thread.id else { throw DesktopError("Check the conversation and reconnect.") }

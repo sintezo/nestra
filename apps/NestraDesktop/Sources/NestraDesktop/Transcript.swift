@@ -120,7 +120,7 @@ struct Transcript: View {
         app.online && !chat.loading && chat.historyError == nil && chat.activeTurn == nil
             && chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false
             && chat.completedLinkedKeys(in: app).isEmpty && (chat.workspace?.library?.summary.isEmpty != false && (chat.workspace?.library?.conflicts ?? 0) == 0)
-            && chat.unconfirmed == nil && chat.method(for: draftBinding.wrappedValue) != .architect
+            && chat.unconfirmed == nil && chat.method(for: draftBinding.wrappedValue, app: app) != .architect
     }
 
     private var history: some View {
@@ -379,7 +379,7 @@ struct Composer: View {
     @Binding var draft: Composition
     var focus: FocusState<Bool>.Binding
 
-    private var method: ConversationMode { chat.method(for: draft) }
+    private var method: ConversationMode { chat.method(for: draft, app: app) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -530,7 +530,7 @@ struct Composer: View {
             chat.computer = try ComputerFolder(directory: url)
             focus.wrappedValue = true
         } catch {
-            app.issue = "Choose an available folder on this Mac."
+            app.issue = "Choose a regular folder on this Mac. Hidden, Library and system folders are unavailable."
         }
     }
 
@@ -668,7 +668,7 @@ private struct UnconfirmedSendBanner: View {
 
     var canRetrySafely: Bool {
         app.online && !chat.sending && !app.busy && chat.activeTurn == nil
-            && pending.matches(draft, folder: chat.computer) && draft.valid(for: chat.method(for: draft))
+            && pending.matches(draft, folder: chat.computer) && draft.valid(for: chat.method(for: draft, app: app))
             && (chat.computer == nil || chat.canUseComputer(app))
     }
 

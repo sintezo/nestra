@@ -17,7 +17,10 @@ public struct ComputerFolder: Equatable, Sendable {
         }
         defer { free(resolved) }
         var info = stat()
-        guard let path = String(validatingCString: resolved), path.hasPrefix("/"),
+        guard let path = String(validatingCString: resolved), path.hasPrefix("/"), path != "/",
+              !path.lowercased().split(separator: "/").contains(where: {
+                  $0.hasPrefix(".") || ["library", "keychains", "system", "node_modules", "deriveddata"].contains($0)
+              }),
               lstat(resolved, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
             throw CocoaError(.fileReadUnsupportedScheme)
         }

@@ -291,10 +291,8 @@ struct RunView: View {
         app.perform {
             try await app.authorize(.run(action.lowercased(), detail: detail), "\(action) \(detail.goal.prefix(80))", on: api)
             let current = try await api.fetchRunDetail(runKey: key)
-            guard current.status == detail.status, current.isRunning == detail.isRunning,
-                  current.approvedAt == detail.approvedAt, current.sessionsLimit == detail.sessionsLimit,
-                  current.wallLimitS == detail.wallLimitS, current.runId == detail.runId,
-                  current.sessionsUsed == detail.sessionsUsed, current.openQuestion == detail.openQuestion
+            guard app.api === api, app.online, current.identifies(run: key, on: api.nodeId),
+                  current.matchesAuthorization(detail, for: action.lowercased())
             else { throw DesktopError("Task changed. Review the current state.") }
             let result: RunActionResult
             switch action {

@@ -311,7 +311,7 @@ private final class AgentThread {
 
     var suggestedMode: ConversationMode {
         if retryReceipt != nil { return mode }
-        return mode == .auto && intent == nil && projectID != nil && supportsWorkspace ? .suggested(for: input) : mode
+        return mode == .auto && intent == nil && projectID != nil && supportsWorkspace && workspaceAccess ? .suggested(for: input) : mode
     }
     private var pending: Receipt?
     // Reload ordinary drafts from disk. Keep ambiguous operations in their original session.

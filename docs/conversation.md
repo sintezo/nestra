@@ -22,7 +22,7 @@ This workflow supports up to eight file changes per request, in existing directo
 In the host settings on Mac or iPhone, choose how often that device verifies your identity. A change affects only that installation. It never grants access on the host.
 
 - **Standard** verifies plan approval. Routine planning, linking, archiving, stopping and starting an already approved task with a confirmed budget do not repeat the identity check.
-- **Relaxed** keeps a separate confirmation for eligible bounded internal plans on a trusted device, without another identity prompt.
+- **Relaxed** keeps a separate confirmation for eligible bounded internal plans on a trusted device, without another identity prompt. Approving a plan from one Mac on another Mac still requires biometrics.
 - **Strict** also verifies routine controls.
 
 New access, sensitive actions, experiment review and lowering protection still require fresh verification. Missing or ambiguous evidence can also trigger a prompt. Apple may request Touch ID, Face ID or local Mac authentication depending on the device and action.

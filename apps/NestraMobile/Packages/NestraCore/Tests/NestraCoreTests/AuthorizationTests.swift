@@ -3,6 +3,34 @@ import Testing
 @testable import NestraCore
 
 struct AuthorizationTests {
+    @Test func aRunDecisionIsBoundToTheSameApprovalAndHost() throws {
+        let base: [String: Any] = [
+            "node_id": "mac", "run_key": "rk", "run_id": "r", "status": "READY", "goal": "Test",
+            "approved_at": "t1", "sessions_limit": 2, "wall_limit_s": 30, "sessions_used": 0,
+            "is_running": false, "evidence": [String: Any]()
+        ]
+        func detail(_ changes: [String: Any]) throws -> RunDetail {
+            let data = try JSONSerialization.data(withJSONObject: base.merging(changes) { _, value in value })
+            return try JSONDecoder().decode(RunDetail.self, from: data)
+        }
+        let prior = try detail([:])
+        #expect(prior.identifies(run: "rk", on: "mac"))
+        #expect(!prior.identifies(run: "rk", on: "other"))
+        #expect(AuthorizationAction.run("start", detail: prior) == .routine)
+        #expect(try detail(["wall_used_s": 3]).matchesAuthorization(prior, for: "start"))
+        let changes: [[String: Any]] = [
+            ["node_id": "other"], ["run_key": "other"], ["approved_at": "t2"], ["sessions_limit": 4],
+            ["wall_limit_s": 60], ["persisted_status": "BLOCKED"], ["is_running": NSNull()],
+            ["sessions_used": NSNull()], ["pending_answers": [["question_id": "q", "expected_state_seq": 1,
+                "idempotency_key": "k", "queued_at": "t2", "state": "queued"]]]
+        ]
+        for change in changes {
+            let current = try detail(change)
+            #expect(!current.matchesAuthorization(prior, for: "start"))
+            #expect(!current.matchesAuthorization(prior, for: "resume"))
+        }
+    }
+
     @Test func knownRoutineActionsAndUnknownActions() {
         let routine: [AuthorizationAction] = [
             .workspace("plan"), .workspace("assess"), .workspace("link"), .run("stop"), .run("archive"),

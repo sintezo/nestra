@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +32,41 @@ class ComputerTests(unittest.TestCase):
 
     def scope(self):
         return Folder(self.selection, self.auth, ns.RedactionGuard(["private-value"]))
+
+    def test_round_trip_directory_and_optional_response_fields(self):
+        area = self.root / "chapters"
+        area.mkdir()
+        (area / "draft.txt").write_text("ok")
+        f = self.scope()
+        listed = f.inspect({"op": "list", "path": "."})
+        directory = next(name for name in listed if name.endswith("/"))
+        self.assertEqual(f.inspect({"op": "list", "path": directory}), ["draft.txt"])
+        for invalid in ["/", "//", "chapters//", "../", "/chapters/"]:
+            with self.assertRaises(ValueError):
+                f.inspect({"op": "list", "path": invalid})
+        fenced = '```json\n{"reply":"OK","edits":null,"inspect":[]}\n```'
+        def result(raw):
+            return f.run("read", "", lambda *_: raw, lambda _: None, False, lambda: False)
+        self.assertEqual(result(fenced), "OK")
+        self.assertNotEqual(result("prose\n" + fenced), "OK")
+        self.assertNotEqual(result('{"reply":"OK","inspect":[{"op":"list"}]}'), "OK")
+
+    def test_normalized_aliases_require_identical_file_and_cannot_repeat(self):
+        f = self.scope()
+        name = self.src.name
+        alias = unicodedata.normalize("NFD", name)
+        f.inspect({"op":"read", "path":name})
+        if (self.root / alias).exists():
+            f.prepare([dict(path=alias, text="Cena 6 zł")])
+            self.assertTrue(f.apply(self.auth, True)[0])
+            self.assertEqual(self.src.read_text(), "Cena 6 zł")
+        else:
+            (self.root / alias).write_text("different file")
+            with self.assertRaises(ValueError):
+                f.prepare([dict(path=alias, text="Cena 6 zł")])
+        with self.assertRaises(ValueError):
+            self.scope().prepare([dict(path="new-" + item, text="new") for item in (alias, name)])
+        self.assertFalse((self.root / ("new-" + alias)).exists())
 
     def test_owner_turn(self):
         requests = []
@@ -83,6 +119,7 @@ class ComputerTests(unittest.TestCase):
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(backup.read_text())["text"], "Cena 4 zł")
         self.assertIn("new.txt", srv.chat_store.get_thread_messages(tid)[-1]["content"])
+        self.assertEqual(nc._chat_profile("Kontynuuj", srv.chat_store.get_thread_messages(tid)), "agent")
         self.assertEqual(_http_json(origin, "GET", url+"/"+turn, token=pair(["read","chat"]))[0], 403)
         self.assertTrue(_http_json(origin, "POST", url, payload=body, **local)[1]["reused"])
         self.assertEqual(_http_json(origin, "POST", url, payload=dict(body, message="changed"), **local)[0], 409)

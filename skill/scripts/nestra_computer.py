@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -41,6 +43,12 @@ def parts(path):
 
 def stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def path_key(path):
+    # APFS can return a different spelling of the same name. The exact
+    # inode and timestamps still have to match before replacing a file.
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 class Folder:
@@ -116,12 +124,15 @@ class Folder:
         require(isinstance(request, dict))
         op, path = request.get("op"), request.get("path", "")
         if op == "list":
-            return self.listing(parts(path) if path else [])
+            if path in ("", ".", None):
+                return self.listing([])
+            require(isinstance(path, str))
+            return self.listing(parts(path.removesuffix("/")))
         require(op == "read")
         *parents, name = parts(path)
         with self.directory(parents) as fd:
             info, data = self.read(fd, name)
-            self.seen[path] = stamp(info)
+            self.seen[path_key(path)] = stamp(info)
             return data
 
     def prepare(self, edits):
@@ -134,8 +145,9 @@ class Folder:
             path, data = change["path"], change["text"]
             parts(path)
             require(len(path) <= 200 and path == self.guard.scrub_text(path))
-            require(path.casefold() not in identities)
-            identities.add(path.casefold())
+            key = path_key(path)
+            require(key not in identities)
+            identities.add(key)
             require(isinstance(data, str) and data.strip() and len(data.encode()) <= MAX_FILE
                     and "\x00" not in data and data == self.guard.scrub_text(data))
             self.changes[path] = data
@@ -145,9 +157,10 @@ class Folder:
                 self.original(fd, path, name)
 
     def original(self, fd, path, name):
-        if path in self.seen:
+        key = path_key(path)
+        if key in self.seen:
             info, data = self.read(fd, name)
-            require(stamp(info) == self.seen[path] and not info.st_mode & (stat.S_ISUID | stat.S_ISGID))
+            require(stamp(info) == self.seen[key] and not info.st_mode & (stat.S_ISUID | stat.S_ISGID))
             return info, data
         try:
             os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -234,12 +247,14 @@ Parent folders must exist. No deletion. Do not claim execution or saves. The hos
 """ + json.dumps(self.guard.scrub_obj(task), ensure_ascii=False)
                 raw = invoke(prompt, remaining)
                 require(isinstance(raw, str) and len(raw) <= 200_000)
-                answer = json.loads(raw)
+                fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", raw.strip(), re.I | re.S)
+                answer = json.loads(fence.group(1) if fence else raw)
                 require(isinstance(answer, dict))
-                if "inspect" not in answer:
+                if answer.get("inspect") in (None, []):
                     reply = answer.get("reply")
                     require(isinstance(reply, str) and reply.strip())
-                    self.prepare(answer.get("edits", []))
+                    edits = answer.get("edits")
+                    self.prepare([] if edits is None else edits)
                     return reply
                 batch = answer["inspect"]
                 require(set(answer) == {"inspect"} and isinstance(batch, list) and 1 <= len(batch) <= 6)

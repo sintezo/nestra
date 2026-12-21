@@ -363,6 +363,10 @@ struct DraftView: View {
                         app.perform {
                             guard let api = app.api else { throw DesktopError("Reconnect to continue.") }
                             try await app.authorize(.approval(draft), "Approve this plan", on: api)
+                            guard draft.nodeId == api.nodeId, draft.projectId == app.project?.id,
+                                  draft.planSha256 == card.planSha256 else {
+                                throw DesktopError("Project changed. Open the plan again.")
+                            }
                             let result = try await api.approveDraft(draft, runId: draft.suggestedRunId?.nonempty ?? "desktop-" + UUID().uuidString.lowercased())
                             app.sheet = .run(result.runKey)
                         }

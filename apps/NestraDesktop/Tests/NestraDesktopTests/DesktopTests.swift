@@ -394,10 +394,15 @@ func architectLifecycleWhenHostSupportsIt() async throws {
         Issue.record("A paired operation cannot fall back to the local owner")
     } catch NestraError.biometricsFailed {}
     #expect(paired.callCount == 1)
+    do {
+        try await app.authorize(.boundedApproval, "Approve on another Mac", on: remoteAPI)
+        Issue.record("Relaxing local prompts cannot waive paired Mac approval")
+    } catch NestraError.biometricsFailed {}
+    #expect(paired.callCount == 2)
     try await app.authorization.change(to: .strict)
     do {
         try await app.authorize(.routine, "Link", on: remoteAPI)
         Issue.record("Strict must authenticate linking")
     } catch NestraError.biometricsFailed {}
-    #expect(paired.callCount == 2 && owner.callCount == 2)
+    #expect(paired.callCount == 3 && owner.callCount == 2)
 }

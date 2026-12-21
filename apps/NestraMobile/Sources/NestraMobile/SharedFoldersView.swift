@@ -1127,7 +1127,7 @@ struct SharedFoldersView: View {
                 Button {
                     applyPreview(context)
                 } label: {
-                    Label(info.confirmButtonTitle, systemImage: "faceid")
+                    Label(info.confirmButtonTitle, systemImage: "lock.shield")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NestraPrimaryButtonStyle(tint: preview.action == .remove ? NestraTheme.amber : nil))

@@ -576,7 +576,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Przerwie dalsze próby i uruchomi niezależną końcową recenzję oraz sprawdzenie na zbiorze końcowym."
                     : "Stops searching and runs independent final review plus holdout verification on the best version.",
-                confirmTitle: polish ? "Zakończ z Face ID" : "Finish with Face ID",
+                confirmTitle: polish ? "Zakończ" : "Finish",
                 isDestructive: false
             )
         case .cancel:
@@ -585,7 +585,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Zatrzyma procesy, zachowa historię prób i nie uruchomi dalszych testów."
                     : "Stops running processes, preserves trial history, and skips further tests.",
-                confirmTitle: polish ? "Anuluj z Face ID" : "Cancel with Face ID",
+                confirmTitle: polish ? "Anuluj" : "Cancel",
                 isDestructive: true
             )
         case .keep:
@@ -594,7 +594,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Zapisuje wyłącznie decyzję właściciela. Nie scala zmian z główną gałęzią ani niczego nie wdraża."
                     : "Records your decision only. Does not merge into main or deploy.",
-                confirmTitle: polish ? "Zachowaj z Face ID" : "Keep with Face ID",
+                confirmTitle: polish ? "Zachowaj" : "Keep",
                 isDestructive: false
             )
         case .discard:
@@ -603,7 +603,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Zapisuje decyzję o odrzuceniu propozycji bez usuwania repozytorium ani historii prób."
                     : "Records your decision to discard this proposal without deleting your repository or history.",
-                confirmTitle: polish ? "Odrzuć z Face ID" : "Discard with Face ID",
+                confirmTitle: polish ? "Odrzuć" : "Discard",
                 isDestructive: true
             )
         }
@@ -628,8 +628,8 @@ public enum HillClimbPresentation {
                     : "Access was revoked or expired. Pair this device with your Mac again."
             case .biometricsFailed, .biometricsUnavailable:
                 return polish
-                    ? "Potwierdzenie Face ID nie zostało ukończone. Żadna akcja nie została wykonana."
-                    : "Face ID verification did not complete. No action was taken."
+                    ? "Nie udało się potwierdzić tożsamości. Żadna akcja nie została wykonana."
+                    : "Identity verification did not complete. No action was taken."
             default:
                 break
             }

@@ -896,6 +896,9 @@ public final class NestraCoordinator {
         // so a concurrent refresh publishing RUNNING while detail was in flight blocks POST /actions/start.
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         try assertReadyForRetryStart(postAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
+        guard postAuthDetail.matchesAuthorization(preAuthDetail, for: "start") else {
+            throw NestraError.httpError(409, "run_changed")
+        }
 
         guard isCurrent(node) else { throw NestraError.permissionsChanged }
         let res = try await api.startRun(runKey: runKey)
@@ -1004,8 +1007,18 @@ public final class NestraCoordinator {
         if action == "archive" { return try await archiveRun(node: node, runKey: runKey) }
         let detail = action == "start" || action == "resume"
             ? try await client(for: node).fetchRunDetail(runKey: runKey) : nil
+        if let detail, !detail.identifies(run: runKey, on: node.nodeId) {
+            throw NestraError.httpError(409, "run_identity_mismatch")
+        }
         try await authorizeDecision(.run(action, detail: detail), on: node, reason: "Authorize Nestra \(action) action")
         let api = try client(for: node)
+        if let detail {
+            let current = try await api.fetchRunDetail(runKey: runKey)
+            guard isCurrent(node), try client(for: node) === api,
+                  current.matchesAuthorization(detail, for: action) else {
+                throw NestraError.httpError(409, "run_changed")
+            }
+        }
         let res: RunActionResult
         switch action {
         case "start": res = try await api.startRun(runKey: runKey)

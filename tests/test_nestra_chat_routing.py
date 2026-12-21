@@ -121,6 +121,15 @@ class ChatRouting(unittest.TestCase):
             self.assertEqual(argv[argv.index("--effort") + 1], "medium")
             self.assertEqual(Path(adapter._resolve_default_argv(mode=mode)[1]).name, "run_neon.py")
 
+    def test_project_agent_can_inspect_architecture_without_code_keywords(self):
+        repo = self.root / "project"
+        _init_repo(repo)
+        for message in ("Audit authentication security", "Przeanalizuj architekturę"):
+            snapshot = Mock(return_value={"scope": "project"})
+            self.turn(message, repo_path=repo, allow_code_read=True, snapshot=snapshot)
+            snapshot.assert_called_once()
+            self.assertIn("OPTIONAL READ-ONLY REPO TOOLS", self.astra("high"))
+
     def test_code_rounds_keep_effort_and_require_read_scope(self):
         repo = self.root / "project"
         _init_repo(repo)

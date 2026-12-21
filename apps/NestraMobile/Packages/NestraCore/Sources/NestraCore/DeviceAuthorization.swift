@@ -78,6 +78,24 @@ public enum AuthorizationAction: Sendable, Equatable {
     }
 }
 
+extension RunDetail {
+    public func identifies(run key: String, on node: String) -> Bool {
+        runKey == key && (nodeId == nil || nodeId == node)
+    }
+
+    /// Ignore changing progress and elapsed time, but recheck every input to the local decision.
+    public func matchesAuthorization(_ prior: RunDetail, for action: String) -> Bool {
+        runKey == prior.runKey && nodeId == prior.nodeId && runId == prior.runId &&
+        projectId == prior.projectId && status == prior.status && persistedStatus == prior.persistedStatus &&
+        isRunning == prior.isRunning && rawIsRunning == prior.rawIsRunning && approvedAt == prior.approvedAt &&
+        sessionsLimit == prior.sessionsLimit && wallLimitS == prior.wallLimitS &&
+        sessionsUsed == prior.sessionsUsed && rawSessionsUsed == prior.rawSessionsUsed &&
+        openQuestion == prior.openQuestion && pendingAnswers == prior.pendingAnswers &&
+        pipeline?.managed == prior.pipeline?.managed &&
+        AuthorizationAction.run(action, detail: self) == AuthorizationAction.run(action, detail: prior)
+    }
+}
+
 extension DraftLimits {
     func isBounded(scope: [String]) -> Bool {
         guard let wallS, wallS.isFinite, wallS > 0, let sessions, sessions > 0,

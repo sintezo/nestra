@@ -208,11 +208,11 @@ final class ProjectSetupTests: XCTestCase {
         )
         XCTAssertEqual(
             ProjectSetupPresentation.confirmButtonTitle(for: registered, mode: .existing, polish: false),
-            "Open Project with Face ID"
+            "Open Project"
         )
         XCTAssertEqual(
             ProjectSetupPresentation.confirmButtonTitle(for: registered, mode: .existing, polish: true),
-            "Otwórz projekt z Face ID"
+            "Otwórz projekt"
         )
 
         let unfinished = ProjectSetupPreview(
@@ -224,7 +224,7 @@ final class ProjectSetupTests: XCTestCase {
         XCTAssertNotNil(info.untrackedWarningBody)
         XCTAssertEqual(
             ProjectSetupPresentation.confirmButtonTitle(for: unfinished, mode: .existing, polish: false),
-            "Set Up Git with Face ID"
+            "Set Up Git"
         )
 
         // All contract error codes map to clean PL/EN messages without leaking snake_case identifiers.

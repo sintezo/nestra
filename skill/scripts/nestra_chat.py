@@ -1068,7 +1068,7 @@ class HostLLMAdapter:
                 emit_activity("Czat" if polish else "Chat")
         inspector: nat.GitReadOnlyInspector | None = None
         prefetch_ctx: dict[str, Any] | None = None
-        if allow_code_read and repo_path is not None and (profile == "code" or self._conversation_role):
+        if allow_code_read and repo_path is not None and (profile in ("code", "agent") or self._conversation_role):
             try:
                 inspector = nat.GitReadOnlyInspector(repo_path, redactor)
             except (OSError, ValueError):
@@ -2977,6 +2977,7 @@ class ChatAndDraftStore:
 
                 preserve_choice = routed_action in _READ_ACTIONS or routed_action == "shared_folders"
                 if folder:
+                    chat_profile = "agent"
                     turn_adapter.activity = None  # Folder tools emit confirmed steps directly.
                     def invoke_folder(prompt, remaining):
                         turn_adapter.wall_s = remaining
@@ -3291,7 +3292,8 @@ class ChatAndDraftStore:
                     chat_profile = "code" if turn_adapter._conversation_role else _chat_profile(content, prior_messages)
                     # The live snapshot also runs Git. Defer that work for ordinary
                     # conversation, but resolve a subsequent host read against fresh data.
-                    needs_snapshot = chat_profile == "code" or norm_ctx or _LIVE_CONTEXT.search(content)
+                    needs_snapshot = (chat_profile == "code" or (chat_profile == "agent" and repo_path is not None)
+                                      or norm_ctx or _LIVE_CONTEXT.search(content))
                     snap_obj = snapshot if isinstance(snapshot, dict) else None
                     if callable(snapshot) and needs_snapshot:
                         snap_obj = snapshot(thread_summary)

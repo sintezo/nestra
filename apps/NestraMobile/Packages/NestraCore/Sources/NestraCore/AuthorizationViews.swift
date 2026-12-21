@@ -23,9 +23,15 @@ public struct AuthorizationSettings: View {
         case .standard: pl
             ? "Domyślny. Weryfikuj zgodę na realizację planu. Bez weryfikacji przy planowaniu, porządkowaniu, starcie zatwierdzonej pracy i zatrzymaniu."
             : "Default. Verify plan approval. Skip verification for planning, organizing, starting approved work and stopping."
+        #if os(macOS)
+        case .relaxed: pl
+            ? "Na tym Macu wystarczy potwierdzenie planu z zakresem i budżetem. Na połączonych Macach nadal weryfikujemy tożsamość."
+            : "Confirm bounded plans on this Mac with one click. Approving plans on paired Macs still requires verification."
+        #else
         case .relaxed: pl
             ? "Tylko na zaufanym urządzeniu. Plany wewnętrzne z określonym zakresem i budżetem wymagają potwierdzenia bez weryfikacji."
             : "For trusted devices only. Confirm internal plans with a defined scope and budget without verifying your identity."
+        #endif
         case .strict: pl
             ? "Weryfikuj także tworzenie planów Architect, łączenie, archiwizację, wyciszanie i sterowanie zadaniami."
             : "Also verify Architect planning, linking, archiving, muting and run controls."

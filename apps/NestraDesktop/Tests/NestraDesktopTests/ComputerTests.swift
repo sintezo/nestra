@@ -36,6 +36,7 @@ import Testing
     let file = directory.appendingPathComponent("notes.txt")
     try Data("Hello".utf8).write(to: file)
     #expect(throws: CocoaError.self) { try ComputerFolder(directory: file) }
+    #expect(throws: CocoaError.self) { try ComputerFolder(directory: URL(fileURLWithPath: "/")) }
 
     let app = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: root)
     let api = try NestraAPIClient(nodeId: "mac", origin: "http://127.0.0.1:8787", tokenStore: app.tokens)
@@ -57,10 +58,10 @@ import Testing
     #expect(chat.canUseComputer(app))
     let draft = Composition(text: "Build a website")
     app.updateDraft(draft)
-    #expect(chat.method(for: draft) == .auto)
-    #expect(chat.method(for: Composition(text: "Review", mode: .challenge)) == .challenge)
+    #expect(chat.method(for: draft, app: app) == .auto)
+    #expect(chat.method(for: Composition(text: "Review", mode: .challenge), app: app) == .challenge)
     chat.computer = folder
-    #expect(chat.method(for: draft) == .solo)
+    #expect(chat.method(for: draft, app: app) == .solo)
     func check() throws { try chat.checkFolder(folder, draft: draft, pending: nil, app: app) }
     try check()
     app.selected = "remote"
@@ -77,6 +78,10 @@ import Testing
          "project_id":"p","project_uid":"bound","message_count":0,"last_message_preview":"","linked_draft_ids":[]}
         """.utf8))]
     #expect(throws: DesktopError.self) { try check() }
+    let restricted = try #require(app.threads.first)
+    let session = Conversation(api: api, thread: restricted, defaults: prefs, scope: nil)
+    #expect(draft.method == .architect)
+    #expect(session.method(for: draft, app: app) == .auto)
     app.threads = [thread]
     app.api = try NestraAPIClient(nodeId: api.nodeId, origin: api.approvedOrigin, tokenStore: app.tokens)
     #expect(throws: DesktopError.self) { try check() }
