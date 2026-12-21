@@ -1,6 +1,6 @@
-# Nestra Mobile — Repeatable Internal TestFlight Promotion Guide
+# Nestra internal TestFlight release guide
 
-This guide defines the repeatable, agent-executable release workflow for promoting any tagged release of **Nestra Mobile** (`apps/NestraMobile`) to **Apple Internal TestFlight**.
+Use this workflow to distribute a tagged build of **Nestra** to internal TestFlight testers. App Store Connect controls the TestFlight name. The installed app uses **Nestra** on iPhone, iPad and Mac. Keep the Xcode scheme and archive path as `NestraMobile` and `NestraMobile.app`.
 
 ## Release Guardrails (Non-Negotiable)
 

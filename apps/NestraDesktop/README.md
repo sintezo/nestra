@@ -1,4 +1,4 @@
-# Nestra Desktop
+# Nestra for Mac
 
 Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. It does not need T3 Code, Xcode project generation, a web view, or a global Nestra installation.
 

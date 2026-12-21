@@ -1,4 +1,4 @@
-# Nestra Mobile for iPhone and iPad
+# Nestra for iPhone and iPad
 
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
@@ -115,7 +115,7 @@ In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/W
    ```bash
    nestra pair --scopes read,code_read,chat,decide --label "iPhone" --origin https://<host>.<tailnet>.ts.net
    ```
-4. Scan the QR code from **Nestra Mobile**, verify origin / `node_id` / scopes, and confirm.
+4. Scan the QR code in **Nestra**, verify origin / `node_id` / scopes, and confirm.
 
 ## Agent journeys on the simulator
 

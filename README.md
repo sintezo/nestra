@@ -515,7 +515,7 @@ nestra interventions list --project garden --limit 20 --json
 nestra interventions analyze --project garden --json
 ```
 
-In [Nestra Mobile](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
+In [Nestra for iPhone and iPad](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
 review the history under **Work → Saved Ideas → Friction Insights**. Select
 **Save as candidate** for an individual recurring cause. This creates a draft
 idea for review, leaves the run untouched and never delegates owner decisions.
@@ -560,7 +560,7 @@ python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 
 ## v0.24 — Add a Mac project from iPhone
 
-In [Nestra Mobile](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
+In [Nestra for iPhone and iPad](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
 
 ### Choose shared folders in v0.25.0
 

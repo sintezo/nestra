@@ -1,6 +1,6 @@
 # One conversation for a project
 
-Use [Nestra Desktop](../apps/NestraDesktop/README.md) or [Nestra Mobile](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
+Use [Nestra for Mac](../apps/NestraDesktop/README.md) or [Nestra for iPhone and iPad](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
 
 ## From a message to a result
 
