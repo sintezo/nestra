@@ -311,7 +311,7 @@ private final class AgentThread {
 
     var suggestedMode: ConversationMode {
         if retryReceipt != nil { return mode }
-        return mode == .auto && intent == nil && supportsWorkspace ? .suggested(for: input) : mode
+        return mode == .auto && intent == nil && projectID != nil && supportsWorkspace ? .suggested(for: input) : mode
     }
     private var pending: Receipt?
     // Reload ordinary drafts from disk. Keep ambiguous operations in their original session.
@@ -2687,9 +2687,10 @@ private struct TurnProgress: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 ProgressView().tint(NestraTheme.cyan).controlSize(.small)
-                Text(steps.last?.title ?? (polish ? "Zaczynam pracę" : "Getting started"))
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+                if let title = steps.last?.title {
+                    Text(title).font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 4)
                 Text(live.started, style: .timer)
                     .monospacedDigit().font(.footnote).fixedSize().foregroundStyle(NestraTheme.muted)
@@ -2750,9 +2751,7 @@ struct ConversationProgress: View {
             ChatBubble(content: pendingMessage, user: true)
             HStack(spacing: 10) {
                 NestraBrandMark().frame(width: 26, height: 26).accessibilityHidden(true)
-                Text("Nestra is thinking…").font(.subheadline.weight(.medium))
-                    .foregroundStyle(NestraTheme.ink)
-                ProgressView().controlSize(.small).tint(NestraTheme.cyan).accessibilityHidden(true)
+                ProgressView().controlSize(.small).tint(NestraTheme.cyan)
             }
             .nestraCard(padding: 14, radius: 18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2898,7 +2897,7 @@ private extension ConversationMode {
         case .plan: "Plan"
         case .challenge: pl ? "Recenzja" : "Review"
         case .negotiate: pl ? "Porównaj" : "Compare"
-        case .solo: "Astra"
+        case .solo: "Agent"
         case .climb: pl ? "Optymalizacja" : "Optimize"
         case .architect: pl ? "Architekt" : "Architect"
         }
@@ -2970,7 +2969,7 @@ private struct ChatComposerBar: View {
         let pl = chat.polish
         switch mode {
         case .auto: return pl ? "Dobierz automatycznie" : "Automatic"
-        case .solo: return pl ? "Zapytaj Astrę" : "Ask Astra"
+        case .solo: return "Agent"
         case .challenge: return pl ? "Poproś o recenzję" : "Request a review"
         case .negotiate: return pl ? "Porównaj podejścia" : "Compare approaches"
         case .architect: return pl ? "Zaplanuj cały projekt" : "Plan a project"

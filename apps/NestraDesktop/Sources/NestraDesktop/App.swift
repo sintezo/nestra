@@ -179,7 +179,9 @@ struct DesktopView: View {
 
     private var emptyConversation: some View {
         let title: String = app.online ? "Start a conversation" : app.name
-        let hint = app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."
+        let hint = app.supportsComputer
+            ? "Start a conversation to work in a folder on this Mac. No project needed."
+            : app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."
         return VStack(spacing: 16) {
             WelcomeArt()
             Text(title).font(.system(size: 26, weight: .semibold)).tracking(-0.7)

@@ -111,6 +111,9 @@ final class Desktop {
     var canSetup: Bool { local || Set(info?.scopes ?? []).isSuperset(of: ["read", "chat", "code_read", "decide"]) }
     var canReadCode: Bool { local || currentScopes.contains("code_read") }
     var canDecide: Bool { local || currentScopes.contains("decide") }
+    var supportsComputer: Bool {
+        local && online && info?.nodeId == api?.nodeId && info?.capabilities?.contains("computer_agent") == true
+    }
     var supportsWork: Bool { info?.capabilities?.contains("conversation_workspace") == true }
     var selectionKey: String { "selection." + (activeOrigin ?? "") + "." + (activeNodeId ?? "") }
     var draftKey: String {
@@ -576,6 +579,7 @@ final class Conversation {
     var sending = false
     var activeTurn: String?
     var unconfirmed: UnconfirmedSubmission?
+    var computer: ComputerFolder?
     var visitChange: VisitChange?
     var live = LiveReply()
     var revision = 0
@@ -665,7 +669,7 @@ final class Conversation {
                     completedOutcomes = [:]
                     live = LiveReply()
                     activeTurn = nil
-                    unconfirmed = nil
+                    computer = nil
                     app.sheet = nil
                     return
                 default: break
@@ -817,7 +821,9 @@ final class Conversation {
             receipts.received(pending.clientTurnId)
             receipts.unconfirmed = nil
             unconfirmed = nil
-            if let draftDigest = pending.draftDigest, app.draft(for: thread).digest == draftDigest {
+            if let draftDigest = pending.draftDigest, app.draft(for: thread).digest == draftDigest,
+               computer == nil || pending.folderDigest == computer?.fingerprint {
+                computer = nil
                 app.clearDraft(for: scope)
             }
             guard activeTurn == nil, !history.contains(where: { $0.role == .assistant && $0.turnId == turnId }) else { return }
@@ -901,20 +907,53 @@ final class Conversation {
         unconfirmed = nil
     }
 
-    func send(_ draft: Composition, app: Desktop) async throws {
-        guard let api, !sending, draft.valid, activeTurn == nil, app.online, app.api === api,
+    func canUseComputer(_ app: Desktop) -> Bool {
+        app.supportsComputer && api === app.api && scope != nil && scope == app.draftScope(for: thread)
+            && thread.projectId == nil && thread.projectUid == nil && app.active?.id == thread.id
+            && app.active?.projectId == nil && app.active?.projectUid == nil
+    }
+
+    func method(for draft: Composition) -> ConversationMode {
+        if computer != nil { return .solo }
+        return thread.projectId == nil ? draft.mode : draft.method
+    }
+
+    func checkFolder(_ folder: ComputerFolder, draft: Composition, pending: UnconfirmedSubmission?,
+                     app: Desktop) throws {
+        guard canUseComputer(app), !Task.isCancelled, activeTurn == nil, historyError == nil,
+              computer?.fingerprint == folder.fingerprint, folder.stillMatches,
+              app.draft(for: thread).digest == draft.digest, unconfirmed == pending,
+              receipts.unconfirmed == pending, receipts.active == nil else {
+            throw DesktopError("The folder, conversation or request changed. Review it before sending.")
+        }
+    }
+
+    func send(_ draft: Composition, app: Desktop, folder: ComputerFolder? = nil) async throws {
+        let method = method(for: draft)
+        guard let api, !sending, draft.valid(for: method), activeTurn == nil, app.online, app.api === api,
+              computer?.fingerprint == folder?.fingerprint,
               app.activeID == thread.id else { throw DesktopError("Check the conversation and reconnect.") }
         if thread.projectId != nil && (thread.projectUid == nil || thread.projectUid != app.project?.projectUid) {
             throw DesktopError("This thread points to a different project. Open a new thread.")
         }
-        if let pending = unconfirmed, let pendingDraftDigest = pending.draftDigest, pendingDraftDigest != draft.digest {
+        let pending = unconfirmed
+        guard receipts.unconfirmed == pending, pending?.matches(draft, folder: folder) != false else {
             throw DesktopError("A previous message lost connection before confirmation. Check status or retry it before sending a different message.")
         }
         sending = true
         defer { sending = false }
         revision += 1
         let key = app.draftKey
-        if draft.method == .architect {
+        if let folder {
+            try checkFolder(folder, draft: draft, pending: pending, app: app)
+            try await app.authorize(folder.authorizationReason, on: api)
+            try checkFolder(folder, draft: draft, pending: pending, app: app)
+            // Consume before the POST. A dropped response requires a new selection and authorization.
+            computer = nil
+            try await submit(api: api, message: draft.message, intent: nil, folder: folder,
+                             fields: ["computer", folder.fingerprint, draft.message],
+                             draftDigest: draft.digest, kind: "computer", app: app)
+        } else if method == .architect {
             guard workspace?.matches(thread, project: app.project) == true else { throw DesktopError("A current project workspace is required.") }
             try await app.authorize(.workspace("plan"), "Generate a plan with up to five model calls", on: api)
             guard app.activeID == thread.id else { throw DesktopError("Conversation changed.") }
@@ -928,8 +967,8 @@ final class Conversation {
             try await submit(
                 api: api,
                 message: draft.message,
-                intent: draft.method.intent,
-                fields: ["chat", draft.method.rawValue, draft.message],
+                intent: method.intent,
+                fields: ["chat", method.rawValue, draft.message],
                 draftDigest: draft.digest,
                 kind: "chat",
                 app: app
@@ -970,12 +1009,16 @@ final class Conversation {
         message: String,
         intent: String?,
         actionID: String? = nil,
+        folder: ComputerFolder? = nil,
         fields: [String],
         draftDigest: String?,
         kind: String,
         app: Desktop
     ) async throws {
         let id = receipts.requestID(fields)
+        if let pending = unconfirmed, pending.clientTurnId != id {
+            throw DesktopError("Check the previous request before sending again.")
+        }
         let submission = UnconfirmedSubmission(
             clientTurnId: id,
             kind: kind,
@@ -983,19 +1026,20 @@ final class Conversation {
             draftDigest: draftDigest,
             priorLastMessageId: messages.last?.id,
             priorMessageCount: messages.count,
-            createdAt: Date()
+            createdAt: Date(),
+            folderDigest: folder?.fingerprint
         )
         receipts.unconfirmed = submission
         unconfirmed = submission
         do {
-            let response = try await api.submitTurn(
-                threadId: thread.id,
-                message: message,
-                clientTurnId: id,
-                intent: intent,
-                projectId: thread.projectId,
-                actionId: actionID
-            )
+            let response: TurnSubmitResponse
+            if let folder {
+                response = try await api.submitComputerTurn(threadId: thread.id, message: message,
+                                                            clientTurnId: id, folder: folder)
+            } else {
+                response = try await api.submitTurn(threadId: thread.id, message: message, clientTurnId: id,
+                                                    intent: intent, projectId: thread.projectId, actionId: actionID)
+            }
             guard response.turn.threadId == thread.id else {
                 throw DesktopError("Unexpected conversation returned by host.")
             }

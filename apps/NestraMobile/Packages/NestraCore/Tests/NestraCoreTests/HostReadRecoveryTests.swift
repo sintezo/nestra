@@ -111,10 +111,44 @@ struct HostReadRecoveryTests {
         ])
     }
 
+    @Test func computerTurnPostsOnlyTheSelectedFolderAndNeverReplaysOnDisconnect() async throws {
+        let host = Process()
+        host.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        host.arguments = ["-c", Self.simulatedHost, "mac"]
+        let output = Pipe()
+        host.standardOutput = output
+        try host.run()
+        defer { if host.isRunning { host.terminate() } }
+        let port = try #require(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        let api = try await NestraAPIClient.localOwner(port: port)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var folder = try ComputerFolder(directory: root)
+        folder.access = .edit
+        await #expect(throws: NestraError.actionUnavailable) {
+            try await api.submitComputerTurn(threadId: "t", message: "edit", clientTurnId: "", folder: folder)
+        }
+        do {
+            _ = try await api.submitComputerTurn(threadId: "t", message: "edit", clientTurnId: "same", folder: folder)
+            Issue.record("Expected a lost reply")
+        } catch NestraError.networkFailure {}
+        let url = try #require(URL(string: api.approvedOrigin + "/computer"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let expected: [String: Any] = ["message": "edit", "intent": "solo", "client_turn_id": "same",
+            "computer": ["path": folder.path, "access": "edit", "device": folder.device, "inode": folder.inode] as [String: Any]]
+        let posts = try #require(JSONSerialization.jsonObject(with: data) as? NSArray)
+        #expect(posts == [["/api/v1/chat/threads/t/turns", expected] as [Any]] as NSArray)
+        let retry = try await api.submitComputerTurn(threadId: "t", message: "edit", clientTurnId: "same", folder: folder)
+        #expect(retry.reused && retry.turn.clientTurnId == "same")
+    }
+
     private static let simulatedHost = #"""
     import http.server, json, sys
     node = sys.argv[1]
     writes = []
+    computer = []
     runs = 0
 
     class Host(http.server.BaseHTTPRequestHandler):
@@ -126,7 +160,12 @@ struct HostReadRecoveryTests {
             self.wfile.write(json.dumps(body).encode())
 
         def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("X-Nestra-CSRF") == "local":
+                computer.append([self.path, json.loads(data)])
+                if len(computer) == 1: return
+                return self.reply(dict(node_id=node, reused=True, turn=dict(thread_id="t", turn_id="accepted",
+                    client_turn_id="same", status="completed", created_at="now", updated_at="now")), 202)
             writes.append(self.path)
             if self.path.endswith("/turns"): return
             if self.path.endswith("/answer"):
@@ -138,8 +177,11 @@ struct HostReadRecoveryTests {
         def do_GET(self):
             global runs
             if self.path == "/writes": return self.reply(writes)
+            if self.path == "/computer": return self.reply(computer)
+            if self.path == "/api/csrf": return self.reply(dict(csrf_token="local"))
             body = dict(node_id=node)
             if self.path == "/api/v1/node":
+                body.update(is_loopback_owner=True)
                 if len(writes) >= 2:
                     body.update(version="0.46", host_update={"state":"rolled_back","version":"0.47","enabled":True})
                 elif runs < 2:

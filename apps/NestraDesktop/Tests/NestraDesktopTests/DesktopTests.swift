@@ -17,17 +17,17 @@ private func disposable() throws -> URL {
     try Data("Use warm paper.".utf8).write(to: file)
     var draft = Composition(text: "Build an app")
     #expect(draft.method == .architect)
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     draft.scope = "Sources\nTests"
     draft.attachments = [try Attachment(url: file)]
-    #expect(draft.valid)
+    #expect(draft.valid(for: draft.method))
     #expect(draft.message.hasSuffix("spec.md\nUse warm paper."))
     draft.scope = "Sources/../secrets"
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     draft.mode = .solo
-    #expect(draft.method == .solo && draft.valid)
+    #expect(draft.method == .solo && draft.valid(for: draft.method))
     draft.text = String(repeating: "🙂", count: 4000)
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     try Data([0,1,2]).write(to: file)
     #expect(throws: DesktopError.self) { try Attachment(url: file) }
 }
@@ -111,6 +111,22 @@ private func disposable() throws -> URL {
     await desktop.refresh()
     #expect(desktop.offline == nil)
     let client = try #require(desktop.api)
+    if desktop.supportsComputer {
+        // This isolated owner host has models disabled and no registered projects.
+        let general = try await client.createChatThread(title: "Trip", projectId: nil)
+        let notes = home.appendingPathComponent("Travel notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
+        let folder = try ComputerFolder(directory: notes)
+        let receipt = UUID().uuidString.lowercased()
+        func request() async throws -> TurnSubmitResponse {
+            try await client.submitComputerTurn(threadId: general.id, message: "List the files",
+                                                clientTurnId: receipt, folder: folder)
+        }
+        let accepted = try await request()
+        #expect(accepted.turn.codeReadEnabled && !accepted.reused)
+        let replay = try await request()
+        #expect(replay.reused && replay.turn.id == accepted.turn.id)
+    }
     let roots = try await client.browseProjectFolders()
     let folder = try #require(roots.folders.first { $0.name == "Projects" })
     let preview = try await client.previewProjectSetup(mode: .create, folder: folder.folder, name: "Desktop Probe")

@@ -268,6 +268,11 @@ struct UnconfirmedSubmission: Codable, Equatable, Sendable {
     let priorLastMessageId: String?
     let priorMessageCount: Int
     let createdAt: Date
+    var folderDigest: String? = nil
+
+    func matches(_ draft: Composition, folder: ComputerFolder?) -> Bool {
+        draftDigest == draft.digest && folderDigest == folder?.fingerprint
+    }
 }
 
 /// Private file-backed continuity store (`0o700` directories, `0o600` files, symlink-checked).

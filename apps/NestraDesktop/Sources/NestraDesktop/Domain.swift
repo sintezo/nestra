@@ -110,7 +110,7 @@ struct Composition: Codable, Equatable, Sendable {
          + attachments.flatMap { [$0.name, $0.content] })
             .map(\.digest).joined().digest
     }
-    var valid: Bool {
+    func valid(for method: ConversationMode) -> Bool {
         guard !message.isEmpty, message.unicodeScalars.count <= 4000 else { return false }
         if method != .architect { return true }
         return !text.trimmed.isEmpty && !paths.isEmpty && paths.allSatisfy {
@@ -254,7 +254,7 @@ struct ReceiptBook {
 
 struct LiveReply {
     var seq = 0
-    var activity = "Working…"
+    var activity: String?
     var answer = ""
     mutating func receive(_ event: TurnEvent) {
         guard event.seq > seq else { return }
@@ -271,5 +271,16 @@ extension ConversationWorkspace {
         guard let project, let uid = project.projectUid, !uid.isEmpty else { return false }
         return threadId == thread.id && projectId == thread.projectId && project.id == projectId
             && projectUid == uid && thread.projectUid == uid
+    }
+}
+
+extension ComputerFolder {
+    var fingerprint: String {
+        [path, access.rawValue, String(device), String(inode)].map(\.digest).joined().digest
+    }
+
+    var authorizationReason: String {
+        let operation = access == .read ? "Read files" : "Read, edit and create UTF-8 text files"
+        return "\(operation) in \(path) for this request only"
     }
 }

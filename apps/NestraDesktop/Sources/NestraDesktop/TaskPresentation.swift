@@ -5,7 +5,7 @@ extension ConversationMode {
     var menuTitle: String {
         switch self {
         case .auto: "Auto"
-        case .solo: "One model"
+        case .solo: "Agent"
         case .challenge: "Review changes"
         case .negotiate: "Compare approaches"
         case .architect: "Plan a project"
@@ -80,9 +80,7 @@ enum ActivitySummary {
     static func meaningful(_ text: String) -> String? {
         var parts = text.components(separatedBy: "·").map(\.trimmed)
         if let first = parts.first, ["Neon", "Astra", "Nestra"].contains(first) { parts.removeFirst() }
-        let noise = ["Receiving response", "Odbieranie odpowiedzi", "Connected", "Połączono",
-                     "Working", "Praca w toku", "Preparing a progress update", "Received result", "Odebrano wynik"]
-        if parts.isEmpty || parts.contains(where: noise.contains) { return nil }
+        if parts.isEmpty || parts.contains(where: TurnTimeline.isHeartbeat) { return nil }
         // Optimization updates append changing event and token totals.
         if parts.count >= 4, parts[2].hasSuffix(" updates"), parts[3].hasSuffix(" tool events") {
             parts = Array(parts.prefix(2))

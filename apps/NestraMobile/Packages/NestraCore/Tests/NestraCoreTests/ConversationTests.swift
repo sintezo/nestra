@@ -107,3 +107,22 @@ extension ConversationTests {
         XCTAssertEqual(NegotiatePresentation.headerTitle(for: legacy, polish: false), "Comparison paused")
     }
 }
+
+extension ConversationTests {
+    func testLegacyChatNoiseNeverCreatesAProgressStep() {
+        let noise = ["Analizuję…", "Thinking...", "Astra · Thinking…", "Neon · Połączono",
+                     "Nestra · Odbieranie odpowiedzi", "Nestra · Received result", "Working…",
+                     "Praca w toku", "Astra · Tool activity"]
+        var timeline = TurnTimeline()
+        for event in noise { timeline.receive(event, polish: true) }
+        XCTAssertTrue(timeline.steps.isEmpty)
+        for _ in 0..<4 {
+            timeline.receive("Astra · Reading report.md", polish: false)
+            for event in noise { timeline.receive(event, polish: false) }
+        }
+        timeline.receive("Zapisano notes.txt", polish: true)
+        XCTAssertEqual(timeline.steps.map(\.title), ["Astra · Reading report.md", "Zapisano notes.txt"])
+        XCTAssertNil(ConversationMode.auto.intent)
+        XCTAssertEqual(ConversationMode.solo.intent, "solo")
+    }
+}
