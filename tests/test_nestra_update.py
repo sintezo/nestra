@@ -128,6 +128,40 @@ class TestUpdate(unittest.TestCase):
             u.poll(self.seed, stop)
             self.assertEqual(check.call_count, 2)
 
+    def test_supervisor_disconnect_drains_accepted_work(self):
+        class Service:
+            admission = u.Admission(starting=True)
+            server_port = 1234
+            node_id = "local-node"
+            stopped = threading.Event()
+            shutdown = stopped.set
+
+        server = Service()
+        parent, child = socket.socketpair()
+        worker = threading.Thread(target=u.child_control,
+                                  args=(server, child, lambda: False, '0.47.0'), daemon=True)
+        worker.start()
+        with parent:
+            self.assertEqual(json.loads(parent.recv(1024))[1], 'local-node')
+            parent.sendall(b'Y')
+            parent.sendall(b'?')
+            self.assertEqual(parent.recv(1), b'N')
+            with server.admission.admit() as accepted:
+                self.assertTrue(accepted)
+                parent.close()
+                self.assertFalse(server.stopped.wait(0.1))
+        self.assertTrue(server.stopped.wait(3))
+        self.assertTrue(server.admission.closed)
+
+    def test_newest_pending_version_wins(self):
+        self.build()
+        u.write('enabled', True)
+        u.write('pending', '0.47.2')
+        with patch.object(u, 'download', side_effect=self.download) as get:
+            u.check(self.seed)
+            self.assertEqual(get.call_count, 1)
+        self.assertEqual(u.read('pending'), '0.47.2')
+
     def test_worker_barrier_and_503(self):
         server, url = ui.start_ui_server(runs_root=self.tmp/'runs', auth_dir=self.tmp/'auth')
         self.addCleanup(server.server_close)

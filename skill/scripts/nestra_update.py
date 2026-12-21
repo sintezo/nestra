@@ -13,9 +13,9 @@ import hashlib
 import http.client
 import io
 import json
-import plistlib
 import os
 from pathlib import Path
+import plistlib
 import random
 import re
 import shutil
@@ -226,6 +226,10 @@ def check(seed):
             if number(version) <= max(number(active), number(failed)):
                 write('state', 'rolled_back' if number(failed) > number(active) else 'current')
                 return
+            pending = read('pending')
+            if pending and number(pending) > number(version):
+                write('state', 'ready')
+                return
             slot = ROOT/version
             if not slot.exists():
                 payload = download(RELEASES+'download/v'+version+'/'+ARCHIVE, MAX_SIZE)
@@ -235,6 +239,8 @@ def check(seed):
                     unpack(payload, target, manifest)
                     target.rename(slot)
             validate_slot(slot, version)
+            require(json.loads((slot/'manifest.json').read_bytes())['sha256'] == manifest['sha256'],
+                    'conflicting release for staged version')
             if enabled():
                 write('pending', version)
                 write('state', 'ready')
@@ -307,22 +313,32 @@ class Admission:
 
 def child_control(server, channel, busy, version):
     """Private parent/child channel. There is deliberately no HTTP update action."""
-    with channel:
-        channel.sendall(json.dumps([server.server_port, server.node_id, version]).encode()+b'\n')
-        if channel.recv(1) != b'Y':
-            server.shutdown()
-            return
-        with server.admission.lock:
-            server.admission.closed = False
-        while channel.recv(1) == b'?':
-            try:
-                ready = enabled() and server.admission.drain(busy)
-            except Exception:
-                ready = False
-            channel.sendall(b'Y' if ready else b'N')
-            if ready:
-                server.shutdown()
+    def idle():
+        try:
+            return server.admission.drain(busy)
+        except Exception:
+            return False
+
+    try:
+        with channel:
+            channel.sendall(json.dumps([server.server_port, server.node_id, version]).encode()+b'\n')
+            if channel.recv(1) != b'Y':
                 return
+            with server.admission.lock:
+                server.admission.closed = False
+            while channel.recv(1) == b'?':
+                ready = enabled() and idle()
+                channel.sendall(b'Y' if ready else b'N')
+                if ready:
+                    return
+    except OSError:
+        pass
+    finally:
+        # A terminated launcher must not strand an orphan on the service port.
+        # Let any writes it already accepted finish before releasing the port.
+        while not server.admission.closed and not idle():
+            time.sleep(1)
+        server.shutdown()
 
 
 def health(channel, version, host, port, expected_node):
@@ -390,6 +406,7 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                     if stop.is_set():
                         return 0
                     parent.sendall(b'Y')
+                    parent.settimeout(None)
                     deadline = time.monotonic() + soak
                 except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
                     if child is not None and child.poll() is None:
