@@ -48,7 +48,7 @@ struct WorkInspector: View {
                                 .background(Color.signal.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
                         }
                     } else if linked.isEmpty {
-                        Text(chat.loading ? "Loading tasks…" : "Task details unavailable").foregroundStyle(.secondary)
+                        Text(app.online && chat.historyError == nil ? "Loading tasks…" : "Task details unavailable").foregroundStyle(.secondary)
                     }
                     ForEach(linked, id: \.self) { key in
                         let run = app.runs.first { $0.runKey == key }

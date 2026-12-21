@@ -76,7 +76,7 @@ struct NavigationRail: View {
                         Spacer()
                         KeyHint(keys: "⌘K").foregroundStyle(.secondary)
                     }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle()).modifier(RailHover())
-                }.help("Find conversations and tasks on this Mac")
+                }.help("Find conversations and tasks on \(app.name)")
             } else {
                 HStack(spacing: 10) {
                     Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).frame(width: 18)

@@ -67,7 +67,7 @@ struct WelcomeArt: View {
     var body: some View {
         ZStack {
             Ellipse().fill(RadialGradient(colors: [Color.signal.opacity(0.12), Color.signal.opacity(0)],
-                                          center: .center, startRadius: 2, endRadius: 104))
+                                          center: .center, startRadius: 2, endRadius: 53))
                 .frame(width: 210, height: 106)
             Canvas { context, size in
                 let w = size.width, h = size.height
