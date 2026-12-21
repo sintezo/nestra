@@ -10,8 +10,6 @@ public enum NegotiatePresentation {
     private static let allowedDraftSuggestionLabels: Set<String> = [
         "Przygotuj plan",
         "Prepare plan",
-        "Przygotuj plan (SOLO)",
-        "Prepare plan (SOLO)",
         "Spróbuj ponownie przygotować plan",
         "Retry drafting plan",
     ]
@@ -22,10 +20,13 @@ public enum NegotiatePresentation {
         guard !action.isConsumed else { return nil }
         switch action.kind {
         case "resume_negotiate":
-            return polish ? "Wznów negocjacje" : "Resume negotiation"
+            return polish ? "Dokończ porównanie" : "Resume negotiation"
         case "negotiate_and_plan":
             return polish ? "Porównaj podejścia" : "Compare approaches"
         case "draft_plan":
+            if ["Przygotuj plan (SOLO)", "Prepare plan (SOLO)"].contains(action.label) {
+                return polish ? "Przygotuj plan bez porównania" : "Plan without comparing"
+            }
             let fallback = polish ? "Przygotuj plan" : "Prepare plan"
             return allowedDraftSuggestionLabels.contains(action.label) ? action.label : fallback
         default:
@@ -116,7 +117,13 @@ public enum NegotiatePresentation {
         }
         let stageSuffix = stageLabel(summary.stage, polish: polish).map { " (\($0))" } ?? ""
         if summary.isResumable {
-            return polish ? "Neon × Astra · Wstrzymano\(stageSuffix)" : "Neon × Astra · Paused\(stageSuffix)"
+            switch summary.stage {
+            case "r0": return polish ? "Zbieranie propozycji wstrzymane" : "Proposals paused"
+            case "r1": return polish ? "Porównanie wstrzymane" : "Comparison paused"
+            case "plan": return polish ? "Planowanie wstrzymane" : "Planning paused"
+            case "r2": return polish ? "Weryfikacja planu wstrzymana" : "Plan review paused"
+            default: return polish ? "Możesz wznowić pracę" : "Ready to resume"
+            }
         }
         switch consensus {
         case "veto":

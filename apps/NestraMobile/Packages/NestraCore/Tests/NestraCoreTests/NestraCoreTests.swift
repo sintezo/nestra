@@ -3005,8 +3005,8 @@ extension NestraCoreTests {
         let actions = try XCTUnwrap(events[1].assistantMessage?.suggestedActions)
         XCTAssertEqual(actions.map(\.kind), ["resume_negotiate", "draft_plan"])
         XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[0], polish: false), "Resume negotiation")
-        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[0], polish: true), "Wznów negocjacje")
-        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[1], polish: false), "Prepare plan (SOLO)")
+        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[0], polish: true), "Dokończ porównanie")
+        XCTAssertEqual(NegotiatePresentation.safeActionLabel(for: actions[1], polish: false), "Plan without comparing")
 
         let resumedSummary = try XCTUnwrap(events[2].assistantMessage?.negotiateSummary)
         XCTAssertEqual(resumedSummary.consensus, "approved")
@@ -3161,7 +3161,7 @@ extension NestraCoreTests {
         XCTAssertEqual(NegotiatePresentation.humanizeVeto("budget_exhausted", polish: false), "Negotiation reached its time limit.")
         XCTAssertEqual(NegotiatePresentation.humanizeVeto("Astra: partner_unavailable", polish: false), "Astra: Partner was temporarily unavailable.")
         XCTAssertEqual(NegotiatePresentation.humanizeVeto("Neon: Missing rollback test", polish: false), "Neon: Missing rollback test")
-        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: false), "Neon × Astra · Paused (Round 1)")
-        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: true), "Neon × Astra · Wstrzymano (Runda 1)")
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: false), "Comparison paused")
+        XCTAssertEqual(NegotiatePresentation.headerTitle(for: summary, polish: true), "Porównanie wstrzymane")
     }
 }

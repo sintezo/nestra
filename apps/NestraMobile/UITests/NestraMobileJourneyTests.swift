@@ -424,13 +424,13 @@ final class NestraMobileJourneyTests: XCTestCase {
         send.tap()
 
         let resume = app.buttons["Resume negotiation"]
-        let solo = app.buttons["Prepare plan (SOLO)"]
+        let solo = app.buttons["Plan without comparing"]
         XCTAssertTrue(resume.waitForExistence(timeout: 20), "Missing Resume negotiation after Astra R1 timeouts")
         if !resume.isHittable { app.swipeUp() }
         ready(resume)
         ready(solo)
         XCTAssertFalse(app.descendants(matching: .any)["draft-failure-banner"].exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Paused (Round 1)")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Comparison paused")).firstMatch.exists)
         for raw in ["empty_response", "process_error", "budget_exhausted", "partners_unavailable", "missing_binary"] {
             XCTAssertFalse(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", raw)).firstMatch.exists,
