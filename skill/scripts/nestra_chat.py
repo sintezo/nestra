@@ -758,7 +758,9 @@ class HostLLMAdapter:
             options[options.index("SOLO")] = "CHALLENGE"
         if mode in ("chat", "idea_explore"):
             options.extend(["--lens", "mobile-chat"])
-        elif mode == "plan":
+        elif mode in ("plan", "plan_impact", "negotiate_impact", "negotiate_r2"):
+            # All four responses must be bare JSON. A general review preamble
+            # requests prose and can otherwise turn a valid correction into a pause.
             options.extend(["--lens", "mobile-plan"])
         if partner == "neon":
             neon = _SCRIPTS_DIR / "run_neon.py"
