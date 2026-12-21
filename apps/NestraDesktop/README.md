@@ -1,8 +1,8 @@
 # Nestra for Mac
 
-Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. Both builds run independently of T3 Code.
+Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. All builds run independently of T3 Code.
 
-## Workspace in 0.46.0 (54)
+## Workspace in 0.47.0 (56)
 
 Project setup, Mac management, plans, task details and the tool library open over the conversation. Press Escape to close an idle dialog. File selection and authentication use macOS panels.
 
@@ -18,7 +18,31 @@ When you choose **Compare approaches**, chat shows the current step as the host 
 
 In TestFlight, install **Nestra Studio** for **macOS**. Open **Nestra** and use **This Mac**. The app connects directly to the running host on port 8787. If the host is stopped, start the installed service or run `nestra ui` in Terminal. To change the port, open **Manage hosts…** and expand **Local connection settings**. Pairing is only needed for a different Mac.
 
-This sandboxed client supports conversations, projects, approvals, task results, host-provided changes and selected text attachments. The host runs separately. The bundled Python host launcher, direct filesystem editor, local Git browser and terminal described below are exclusive to the local build. The two builds have separate preferences and local drafts.
+This sandboxed client supports conversations, projects, approvals, task results, host-provided changes and selected text attachments. The host runs separately. The bundled Python host launcher, direct filesystem editor, local Git browser and terminal described below are available in the direct and local builds. The sandboxed build keeps separate preferences and local drafts.
+
+## Direct Mac updates
+
+Install the Developer ID release in a writable Applications folder. On first launch choose the two switches independently, or close the panel to leave the settings unchanged. Return through **Nestra → Software Updates…** or the Mac menu in the sidebar.
+
+- **Update Nestra for Mac** enables Sparkle checks about every six hours and automatic downloads from GitHub Releases. The app requires signed feeds and verifies updates before extraction. It stays open while you work. An update marked **Update ready** installs on quit. Turning off future checks leaves an already staged installation in place. If installation needs elevated permissions, install a fresh signed release manually.
+- **Restart and install** only appears for a staged update. Close project tools first. The client also checks active work, pending conversations, local host operations and draft storage before proceeding. A disconnected conversation with a pending receipt can delay an immediate restart until you reopen it. The next launch restores the saved selection and drafts under the same identity and permissions.
+- **Update the local host** controls the host for your current Mac account, even while viewing a paired Mac. Enabling or disabling it does not restart the host. **Check now** requests a host update check while enabled. **Start local host** is a separate action when This Mac is offline. Existing unmanaged services need the [host migration](../../docs/background-updates.md) before they can switch versions automatically.
+
+### Direct build and release checks
+
+From the checkout root, run
+
+```sh
+apps/NestraDesktop/Scripts/build-app.sh --direct-test
+apps/NestraDesktop/Scripts/build-app.sh --test-direct
+codesign --verify --deep --strict apps/NestraDesktop/dist/direct-test/Nestra.app
+```
+
+These modes fetch the pinned [Sparkle 2.11.0 distribution](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0) on first use and check its SHA-256 on every build. The ad hoc test app uses a separate bundle identifier, a disposable public-key placeholder and an unreachable app feed. Its local host controls still affect the current account. Use a disposable account for manual checks. Set `NESTRA_UPDATES_CAPTURE_DIR` to an absolute directory for light and dark native test captures. The dark fixture simulates an already staged release. The default package and the Apple project have no Sparkle dependency.
+
+For a real universal release, provide an existing Developer ID Application identity in `DEVELOPER_ID`, a configured notarytool profile name in `NOTARY_PROFILE`, the persistent Sparkle Ed25519 public key in `SPARKLE_PUBLIC_KEY` and an absolute path to the matching private key export outside the checkout in `SPARKLE_KEY_FILE`. Keep the signing identity and key stable across releases. Run `apps/NestraDesktop/Scripts/build-app.sh --direct-release` on a release Mac. This mode signs the nested helpers and app with hardened runtime, submits to Apple for notarization, staples and verifies the result, then signs and validates the archive and feed. It fails without signing inputs and never publishes to GitHub.
+
+Attach both `dist/direct-release/assets/Nestra-Mac-0.47.0.zip` and `dist/direct-release/assets/appcast.xml` from the desktop directory to the matching stable `v0.47.0` release in `sintezo/nestra`. Publish them together. The client follows the latest stable release’s appcast, and each enclosure names its specific version tag. For subsequent releases bump the version and build number in the build script. Test an actual signed upgrade on a separate Mac before rollout.
 
 ## Local build and launch
 
@@ -44,7 +68,7 @@ Starting the bundled host requires Python 3 and Git. Set up and authenticate the
 - Use **Tasks & tools** to inspect linked results, answer questions, link existing project work, and review Git changes or evidence. **All tasks** shows the selected host's runs. Combine search with **Needs attention**, **Active** or **Completed** to narrow the list. Start, stop and resume go to that host. Closing the client does not cancel a turn or run.
 - The host keeps the transcript. Unsent text and attachments stay in private files under Application Support on this Mac. They are scoped to your account, host, permissions, project registration and conversation. The app does not separately encrypt these files. Forgetting the host removes its local drafts and offline history. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
 
-## Local workspace (local build only)
+## Local workspace (direct and local builds)
 
 The local tools use the registered project ID and UID in `~/.nestra/auth/projects.json` or the process's `NESTRA_AUTH_DIR`. For a custom host auth directory start the executable with the same environment. Remote projects expose host-provided evidence and diffs only.
 

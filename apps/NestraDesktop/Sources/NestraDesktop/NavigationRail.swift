@@ -157,6 +157,12 @@ struct NavigationRail: View {
                 }
             }
             Divider().padding(.horizontal, 8)
+            #if NESTRA_DIRECT && !NESTRA_SANDBOX
+            if app.updates.staged {
+                Button("Update ready", systemImage: "arrow.triangle.2.circlepath") { app.sheet = .updates }
+                    .foregroundStyle(Color.signal).padding(.top, 10)
+            }
+            #endif
             hostMenu.padding(.vertical, 9)
         }.buttonStyle(.plain).font(.system(size: 13)).padding(.horizontal, 12)
             .background(alignment: .top) {
@@ -174,6 +180,9 @@ struct NavigationRail: View {
             }.pickerStyle(.inline)
             Divider()
             Button("Manage hosts…") { app.sheet = .hosts }
+            #if NESTRA_DIRECT && !NESTRA_SANDBOX
+            Button("Software Updates…") { app.sheet = .updates }
+            #endif
         } label: {
             HStack(spacing: 11) {
                 Image(systemName: "desktopcomputer")

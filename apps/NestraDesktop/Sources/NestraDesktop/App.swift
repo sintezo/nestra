@@ -3,6 +3,9 @@ import NestraCore
 
 @main
 struct NestraDesktopApp: App {
+    #if NESTRA_DIRECT && !NESTRA_SANDBOX
+    @NSApplicationDelegateAdaptor(DirectAppDelegate.self) private var delegate
+    #endif
     @State private var app = Desktop()
     var body: some Scene {
         Window("Nestra", id: "desktop") {
@@ -10,6 +13,10 @@ struct NestraDesktopApp: App {
                 .task {
                     NSApplication.shared.setActivationPolicy(.regular)
                     NSApplication.shared.activate(ignoringOtherApps: true)
+                    #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                    delegate.app = app
+                    app.updates.start(app)
+                    #endif
                     while !Task.isCancelled {
                         await app.refresh()
                         try? await Task.sleep(for: .seconds(7))
@@ -19,6 +26,12 @@ struct NestraDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1190, height: 790)
         .commands {
+            #if NESTRA_DIRECT && !NESTRA_SANDBOX
+            CommandGroup(after: .appInfo) {
+                Button("Software Updates…") { app.sheet = .updates }
+                    .disabled(app.busy || app.sheet != nil)
+            }
+            #endif
             CommandGroup(replacing: .newItem) {
                 Button("Quick Search…") { app.sheet = .search }
                     .keyboardShortcut("k").disabled(app.busy || app.sheet != nil)
@@ -141,6 +154,9 @@ struct DesktopView: View {
                 chat = nil
             }
         }
+        #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        .onChange(of: chat.map(ObjectIdentifier.init), initial: true) { _, _ in app.updates.chat = chat }
+        #endif
         .disabled(app.sheet != nil)
         .allowsHitTesting(app.sheet == nil)
         .accessibilityHidden(app.sheet != nil)

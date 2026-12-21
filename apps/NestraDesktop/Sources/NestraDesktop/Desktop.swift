@@ -6,6 +6,9 @@ import SwiftUI
 
 @MainActor @Observable
 final class Desktop {
+    #if NESTRA_DIRECT && !NESTRA_SANDBOX
+    var updates = DirectUpdates()
+    #endif
     let defaults: UserDefaults
     let tokens: any SecretTokenStore
     let continuity: ContinuityStore
@@ -510,6 +513,9 @@ enum Panel: Identifiable {
     case hosts, setup, search, work, library(ConversationWorkspace), run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
     #if !NESTRA_SANDBOX
     case tools(Tool)
+    #if NESTRA_DIRECT
+    case updates
+    #endif
     #endif
     var showsDoneButton: Bool {
         #if !NESTRA_SANDBOX

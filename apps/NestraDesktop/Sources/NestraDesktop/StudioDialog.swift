@@ -14,6 +14,9 @@ extension Panel {
         case .run: ("Task details", "square.stack.3d.up", 728, 646)
         case .attachment(let file): (file.name, "paperclip", 660, 510)
         #if !NESTRA_SANDBOX
+        #if NESTRA_DIRECT
+        case .updates: ("Software updates", "arrow.triangle.2.circlepath", 536, 456)
+        #endif
         case .tools: ("Project tools", "hammer", 852, 644)
         #endif
         }
@@ -44,13 +47,15 @@ struct StudioDialog: View {
                         Text(design.title).font(.system(size: 20, weight: .semibold)).tracking(-0.5)
                             .lineLimit(1).truncationMode(.middle).help(design.title).accessibilityAddTraits(.isHeader)
                         HStack(spacing: 6) {
-                            Circle().fill(app.online ? Color.studio(0x008564, 0x59D6AA) : Color.orange)
-                                .frame(width: 6, height: 6).accessibilityLabel(app.online ? "Online" : "Offline")
-                            Text(app.name).lineLimit(1)
-                            if let origin = app.api?.approvedOrigin {
-                                Text("·")
-                                Text(origin).lineLimit(1).truncationMode(.middle).help(origin).textSelection(.enabled)
+                            #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                            if case .updates = panel {
+                                Text("This Mac only")
+                            } else {
+                                hostDetails
                             }
+                            #else
+                            hostDetails
+                            #endif
                         }.font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
@@ -87,6 +92,16 @@ struct StudioDialog: View {
         }.ignoresSafeArea(.container, edges: .top)
     }
 
+    @ViewBuilder private var hostDetails: some View {
+        Circle().fill(app.online ? Color.studio(0x008564, 0x59D6AA) : Color.orange)
+            .frame(width: 6, height: 6).accessibilityLabel(app.online ? "Online" : "Offline")
+        Text(app.name).lineLimit(1)
+        if let origin = app.api?.approvedOrigin {
+            Text("·")
+            Text(origin).lineLimit(1).truncationMode(.middle).help(origin).textSelection(.enabled)
+        }
+    }
+
     @ViewBuilder private var contents: some View {
         switch panel {
         case .search: StudioSearch(app: app).id(app.selectionKey)
@@ -98,6 +113,9 @@ struct StudioDialog: View {
                 LibrarySetupView(app: app, chat: chat, workspace: workspace)
             } else { unavailable }
         #if !NESTRA_SANDBOX
+        #if NESTRA_DIRECT
+        case .updates: UpdatePreferences(app: app)
+        #endif
         case .tools(let tool): LocalTools(app: app, initial: tool)
         #endif
         case .run(let key):
