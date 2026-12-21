@@ -946,7 +946,7 @@ final class Conversation {
         let key = app.draftKey
         if let folder {
             try checkFolder(folder, draft: draft, pending: pending, app: app)
-            try await app.authorize(folder.authorizationReason, on: api)
+            try await app.authorize(.sensitive, folder.authorizationReason, on: api)
             try checkFolder(folder, draft: draft, pending: pending, app: app)
             // Consume before the POST. A dropped response requires a new selection and authorization.
             computer = nil
