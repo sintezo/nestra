@@ -540,7 +540,8 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Review existing folder state before Face ID", showing: confirm)
         tapReachable(confirm)
 
-        let orchardMenu = button(containing: "Project, Orchard")
+        let orchardMenu = app.buttons.matching(identifier: "conversation-project")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Orchard")).firstMatch
         try capture("selected_existing_chat", "Nestra", "Confirm existing Orchard project",
                     "Switch immediately to a clean new chat for Orchard", showing: orchardMenu)
 
