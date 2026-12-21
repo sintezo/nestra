@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -55,12 +54,14 @@ class ChatRouting(unittest.TestCase):
 
     def turn(self, message, **kwargs):
         tid = self.store.submit_turn(self.tid, message, **kwargs)["turn"]["turn_id"]
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            state = self.store.get_turn(self.tid, tid)
-            if state["status"] != "running":
-                break
-            time.sleep(.01)
+        # A terminal event is readable before the worker finishes replacing
+        # turn.json. Finish that write before inspecting or removing the fixture.
+        control = self.store._turn_controls.get(f"{self.tid}::{tid}")
+        if control is not None:
+            worker = control["worker"]
+            worker.join(timeout=8)
+            self.assertFalse(worker.is_alive(), "chat worker did not finish")
+        state = self.store.get_turn(self.tid, tid)
         self.assertEqual(state["status"], "completed", state)
         events = self.store.read_turn_events(self.tid, tid)
         activity = [e["text"] for e in events if e["event"] == "activity"]

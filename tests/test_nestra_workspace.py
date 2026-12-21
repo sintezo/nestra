@@ -3,14 +3,17 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 import unittest
 import uuid
+from contextlib import contextmanager
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_nestra_v090 as http
 import nestra_architect as arch
+import nestra_workspace as workspace
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -90,6 +93,32 @@ class WorkspaceTests(unittest.TestCase):
                 for item in data:
                     replace(item)
         replace(self.blueprint)
+
+    def test_published_review_allows_immediate_approval_before_worker_exit(self):
+        self.use_registered_profiles()
+        self.api(self.plan)
+        draft = self.stage("draft")
+        unlocked, finish = threading.Event(), threading.Event()
+        lock = workspace._lock
+
+        @contextmanager
+        def pause_after_publication(path):
+            with lock(path):
+                yield
+            if threading.current_thread().name == "nestra-workspace-" + draft["id"]:
+                unlocked.set()
+                finish.wait(10)
+
+        try:
+            with patch.object(workspace, "_lock", pause_after_publication):
+                self.api(self.action(draft, "review"))
+                self.assertTrue(unlocked.wait(10))
+            reviewed = self.stage("reviewed")
+            self.api(self.action(reviewed, "approve"))
+        finally:
+            finish.set()
+        self.stage("approved")
+        self.assertEqual(len(self.calls), 9)
 
     def test_mobile_approvals_and_link(self):
         self.use_registered_profiles()
