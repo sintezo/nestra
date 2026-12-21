@@ -577,6 +577,29 @@ time.sleep(8)
         self.assertEqual(self.counts["plan"], before_dec["plan"])
         self.assertEqual(self.counts["negotiate_r0:neon"], before_dec["negotiate_r0:neon"])
 
+    def test_decline_after_chat_discards_retained_goal(self):
+        self.fail_count = 0
+
+        def move_once(mode, prompt, limit):
+            if mode == "negotiate_r1:neon" and not self.counts[mode]:
+                self._commit_empty(self.repo, "New base")
+            return self.runner(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=move_once)
+        stale = self.post("Compare approaches for caching search results")
+        self.assertEqual(stale["draft_failed"]["error"], "stale_context")
+        self.assertEqual(self.post("Tell me about project history")["content"], "Current conversation")
+        path = self.auth / "chat_threads" / f"{self.tid}.json"
+        retained = json.loads(path.read_text())
+        self.assertFalse(retained.get("pending_action"))
+        self.assertTrue(retained.get("stale_negotiation"))
+        before = self.counts["negotiate_r0:astra"]
+        self.post("No, do not run it")
+        self.assertEqual(self.counts["negotiate_r0:astra"], before)
+        self.assertFalse(json.loads(path.read_text()).get("stale_negotiation"))
+        self.post("Compare approaches")
+        self.assertIn("OWNER TOPIC: Compare approaches\n", self.prompts["negotiate_r0:astra"])
+
     def test_visible_labels_and_legacy_requests_preserved(self):
         # Plain-text offer uses new visible labels in both Polish and English.
         _, pl_actions = nc._infer_plain_reply_offer("Chcesz, żebym przygotował plan?", polish=True)

@@ -2122,12 +2122,14 @@ class ChatAndDraftStore:
                     elif norm_intent in ("draft_plan", "plan", "revise_plan"):
                         routed_action = "draft_plan"
                     else:
-                        cls = nat.classify_owner_confirmation(content, has_pending=pending_active)
+                        # A conversational follow-up can retire the button before its goal expires.
+                        can_decline = pending_active or self._active_stale_negotiation(thread) is not None
+                        cls = nat.classify_owner_confirmation(content, has_pending=can_decline)
                         retry_acknowledged = (current_offer and (pending.get("retry_draft") or pending.get("retry_negotiate"))
                                               and cls == "confirm" and not _wants_plan_card(content, intent))
                         if _is_explicit_negotiate_request(content):
                             routed_action = "negotiate_and_plan"
-                        elif cls == "decline" and (pending_active or self._active_stale_negotiation(thread) is not None):
+                        elif cls == "decline":
                             thread["pending_action"] = None
                             thread["stale_negotiation"] = None
                             _consume_last_asst_actions(last_asst)
