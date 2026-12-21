@@ -315,7 +315,9 @@ private final class AgentThread {
     }
     private var pending: Receipt?
     // Reload ordinary drafts from disk. Keep ambiguous operations in their original session.
-    var pendingOnlyInMemory: Bool { pending != nil || !unconfirmed.isEmpty || place == nil || failure != nil }
+    var needsLiveSession: Bool {
+        pending != nil || !unconfirmed.isEmpty || place == nil || failure != nil || !folderReceipts.isEmpty
+    }
     private struct Bookmark: Codable {
         var text: String
         var context: TurnContext?
@@ -359,7 +361,8 @@ private final class AgentThread {
         saving?.cancel()
         guard !parked, !awaitingFirstThread, let place else { return false }
         let unsent = pending.flatMap { live != nil && $0.request.actionID == nil ? $0.request : nil }
-        let seen = messages.last(where: { $0.role == .assistant })?.id
+        let seen = messages.last(where: { $0.role == .assistant })?.id ??
+            messages.last(where: { $0.role == .user && $0.turnId != nil })?.id
         if thread == nil && text.isEmpty && brief == nil && context == nil {
             memory.remove(place)
             return true
@@ -391,7 +394,7 @@ private final class AgentThread {
     }
 
     func returnToLastChat() async {
-        guard !visited, !parked, projectID == nil, status?.online == true else { return }
+        guard !visited, !parked, projectID == nil, status?.online == true, context == nil, brief == nil else { return }
         guard canChat, thread == nil, text.isEmpty, !busy, let last = memory.last,
               last.uid == coordinator.projectsByNode[pairing.id]?.first(where: { $0.id == last.project })?.projectUid
         else { return }
@@ -1176,20 +1179,24 @@ struct ChatView: View {
 
     @ViewBuilder private func missionResult(_ key: String, polish: Bool) -> some View {
         if let item = chat.mission(key) {
-            NavigationLink(value: item) {
-                HStack(spacing: 12) {
-                    Image(systemName: "doc.text").font(.title3).foregroundStyle(NestraTheme.cyan)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.missionTitle).font(.headline).lineLimit(2)
-                        let ready = item.run.status == "READY"
-                        Text(ready ? (polish ? "Otwórz, aby uruchomić" : "Open to start")
-                             : "\(taskStatus(item.run.status, polish: polish)) · \(item.run.milestonesDone)/\(item.run.milestonesTotal)")
-                            .font(.footnote).foregroundStyle(NestraTheme.muted)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption.bold())
-                }.contentShape(Rectangle()).multilineTextAlignment(.leading).padding(.vertical, 8)
-            }.buttonStyle(.plain).accessibilityIdentifier("conversation-mission")
+            if item.run.status == "COMPLETED", !item.run.isRunning {
+                ConversationDelivery(coordinator: coordinator, item: item, pl: polish)
+            } else {
+                NavigationLink(value: item) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.text").font(.title3).foregroundStyle(NestraTheme.cyan)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.missionTitle).font(.headline).lineLimit(2)
+                            let ready = item.run.status == "READY"
+                            Text(ready ? (polish ? "Otwórz, aby uruchomić" : "Open to start")
+                                 : "\(taskStatus(item.run.status, polish: polish)) · \(item.run.milestonesDone)/\(item.run.milestonesTotal)")
+                                .font(.footnote).foregroundStyle(NestraTheme.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }.contentShape(Rectangle()).multilineTextAlignment(.leading).padding(.vertical, 8)
+                }.buttonStyle(.plain).accessibilityIdentifier("conversation-mission")
+            }
         } else {
             Button(polish ? "Odśwież, aby otworzyć zadanie" : "Refresh to open mission") {
                 let node = chat.pairing
@@ -1418,6 +1425,8 @@ struct ChatView: View {
                         highlightAuthor: nil,
                         disabled: chat.busy || !chat.canChat || preview != nil
                     )
+                } else if item.node == chat.pairing, item.run.status == "COMPLETED", !item.run.isRunning {
+                    ConversationDelivery(coordinator: coordinator, item: item, pl: polish)
                 } else {
                     missionCard(item, draft: draft, phase: phase)
                 }
@@ -1603,7 +1612,9 @@ struct ChatView: View {
         chat.save()
         if chat.canChat, let thread = chat.thread {
             chat.suspend()
-            parked[ThreadKey(host: chat.pairing, id: thread.id)] = chat
+            if chat.needsLiveSession {
+                parked[ThreadKey(host: chat.pairing, id: thread.id)] = chat
+            }
         } else {
             chat.invalidate()
         }
@@ -1617,7 +1628,7 @@ struct ChatView: View {
         projectSetupRequest = nil
         sharedFoldersRequest = nil
         if let opening, let saved = parked.removeValue(forKey: ThreadKey(host: node, id: opening.id)),
-           saved.canChat, opening.projectUid == saved.thread?.projectUid, saved.pendingOnlyInMemory {
+           saved.canChat, opening.projectUid == saved.thread?.projectUid {
             chat = saved
         } else {
             chat = AgentThread(coordinator, node: node, projectID: projectID)
@@ -2604,5 +2615,140 @@ private struct ChatComposerBar: View {
         }
         .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 6)
         .background(NestraTheme.canvas)
+    }
+}
+
+/// Read-only handoff. No result action starts a job, deploys or publishes files.
+private struct ConversationDelivery: View {
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let pl: Bool
+    @State private var showing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(pl ? "Praca zakończona" : "Work complete", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(NestraTheme.emerald)
+            Text(item.missionTitle).font(.headline).lineLimit(3)
+            Button { showing = true } label: {
+                Label(pl ? "Zobacz wynik" : "View result", systemImage: "doc.text.magnifyingglass")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(NestraSecondaryButtonStyle())
+            .accessibilityIdentifier("conversation-result")
+            .disabled(coordinator.nodeStatuses[item.node.id]?.online != true)
+        }
+        .nestraCard()
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                DeliverySheet(coordinator: coordinator, item: item, pl: pl)
+                    .navigationDestination(for: FederatedRunItem.self) { target in
+                        ProjectDetailView(coordinator: coordinator, item: target)
+                    }
+            }
+        }
+    }
+}
+
+private struct DeliverySheet: View {
+    let coordinator: NestraCoordinator
+    let item: FederatedRunItem
+    let pl: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var detail: RunDetail?
+    @State private var changes: RunChanges?
+    @State private var failed = false
+    @State private var retry = UUID()
+    private var allowed: Bool {
+        coordinator.currentNode(for: item.node) == item.node &&
+        coordinator.nodeStatuses[item.node.id]?.online == true &&
+        coordinator.nodeStatuses[item.node.id]?.unauthorized != true &&
+        item.node.hasScope("read") && item.node.hasScope("chat")
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !allowed {
+                    Text(pl ? "Połącz się z właściwym Makiem, żeby zobaczyć wynik." : "Reconnect to the project Mac to view the result.")
+                } else if let detail {
+                    content(detail)
+                } else if failed {
+                    Text(pl ? "Nie udało się potwierdzić wyniku na Macu." : "Couldn’t confirm the result on your Mac.")
+                    Button(pl ? "Spróbuj ponownie" : "Try again") { retry = UUID() }
+                } else { ProgressView().frame(maxWidth: .infinity) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle(pl ? "Wynik" : "Result").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) {
+            Button(pl ? "Gotowe" : "Done") { dismiss() }.accessibilityIdentifier("result-done")
+        } }
+        .onChange(of: allowed) { _, ok in if !ok { dismiss() } }
+        .task(id: retry) {
+            guard allowed else { return }
+            failed = false
+            do {
+                let api = try coordinator.client(for: item.node)
+                let key = item.run.runKey
+                let value = try await api.fetchRunDetail(runKey: key)
+                guard value.runId == item.run.runId, value.status == "COMPLETED", !value.isRunning else {
+                    failed = true
+                    return
+                }
+                if item.node.hasScope("code_read"), allowed {
+                    changes = try? await api.fetchRunChanges(runKey: key)
+                }
+                guard allowed, !Task.isCancelled else { return }
+                detail = value
+            } catch { failed = true }
+        }
+    }
+
+    @ViewBuilder private func content(_ detail: RunDetail) -> some View {
+        let canRead = item.node.hasScope("code_read")
+        let result = ConversationResult(images: detail.evidence.images, changes: changes, canReadCode: canRead)
+        Text(detail.goal).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+        Label(item.node.displayName, systemImage: "desktopcomputer").font(.subheadline).foregroundStyle(NestraTheme.muted)
+        if result.kind == .preview {
+            Text(pl ? "Podgląd z weryfikacji" : "Verification preview").font(.headline)
+            LazyVGrid(columns: [result.images.count == 1 ? GridItem(.flexible()) : GridItem(.adaptive(minimum: 150))]) {
+                ForEach(result.images, id: \.self) { name in
+                    EvidenceTile(coordinator: coordinator, item: item, name: name, fitImage: result.images.count == 1)
+                }
+            }.accessibilityIdentifier("result-images")
+        } else if result.kind == .report {
+            Text(pl ? "Brak zrzutów i zmian w plikach. Szczegóły zawierają przebieg zadania." :
+                      "No snapshots or file changes. Open task details to review the recorded work.")
+        } else if result.kind == .changes {
+            Text(pl ? "Wynikiem są zmiany w kodzie. Brak podglądu aplikacji." :
+                      "Code changes are available. No app preview was recorded.")
+        } else {
+            Text(pl ? "Host nie udostępnił podglądu." : "No preview is available.")
+        }
+        if let changes, canRead, changes.available, !changes.files.isEmpty || !changes.diffPreview.isEmpty {
+            DisclosureGroup {
+                MissionDiff(coordinator: coordinator, item: item, lastEvent: detail.journal.last,
+                            refreshID: retry, supplied: changes)
+            } label: {
+                Text((pl ? "Zmienione pliki" : "Changed files") + " · " + String(changes.files.count)).font(.headline)
+            }.nestraCard()
+            if result.dirty {
+                Text(pl ? "Pozostały też niezapisane zmiany w katalogu roboczym." : "Uncommitted changes remain on the host.")
+            }
+        } else if result.kind == .preview, result.fileCount == 0 {
+            Text(pl ? "Brak zarejestrowanych zmian w plikach." : "No file changes were recorded.")
+                .font(.footnote).foregroundStyle(NestraTheme.muted)
+        } else if !canRead || result.fileCount == nil {
+            Text(!canRead ? (pl ? "Do plików potrzebny jest odczyt kodu." : "Viewing files requires code access.") :
+                 (pl ? "Nie udało się pobrać zmian w plikach." : "File changes are unavailable."))
+                .font(.footnote).foregroundStyle(NestraTheme.muted)
+        }
+        ForEach(Array((detail.digest?.blockers ?? []).prefix(3).enumerated()), id: \.offset) { _, issue in
+            Label(humanizeRunReason(issue), systemImage: "exclamationmark.circle").foregroundStyle(NestraTheme.amber)
+        }
+        NavigationLink(value: item) {
+            Label(pl ? "Szczegóły zadania" : "Task details", systemImage: "list.bullet.rectangle")
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }.accessibilityIdentifier("result-task")
     }
 }
