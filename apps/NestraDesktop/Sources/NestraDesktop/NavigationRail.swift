@@ -158,8 +158,8 @@ struct NavigationRail: View {
             }
             Divider().padding(.horizontal, 8)
             #if NESTRA_DIRECT && !NESTRA_SANDBOX
-            if app.updates.staged {
-                Button("Update ready", systemImage: "arrow.triangle.2.circlepath") { app.sheet = .updates }
+            if app.updates.staged || (app.updates.enabled && app.updates.needsManualInstall) {
+                Button(app.updates.staged ? "Update ready" : "Update available", systemImage: "arrow.triangle.2.circlepath") { app.sheet = .updates }
                     .foregroundStyle(Color.signal).padding(.top, 10)
             }
             #endif

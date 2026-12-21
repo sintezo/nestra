@@ -77,9 +77,6 @@ import Testing
     desktop.busy = true
     updates.restart()
     desktop.busy = false
-    desktop.refreshing = true
-    updates.restart()
-    desktop.refreshing = false
     let origin = "http://127.0.0.1:8787"
     let thread = try JSONDecoder().decode(ChatThread.self, from: Data("""
         {"thread_id":"second","title":"Draft","created_at":"now","updated_at":"now",
@@ -100,6 +97,8 @@ import Testing
     let receipt = ReceiptBook(origin: origin, nodeId: "local", thread: "other", defaults: prefs)
     receipt.active = "background"
     updates.restart()
+    #expect(updates.restartNotice?.contains("other Macs") == true)
+    #expect(updates.message.contains("0.48.0"))
     receipt.active = nil
     let draft = Composition(text: "Unsent", attachments: [.init(name: "plan", content: "private")])
     desktop.updateDraft(draft)
@@ -107,6 +106,7 @@ import Testing
     updates.restart()
     #expect(installs == 0)
     desktop.updateDraft(draft)
+    desktop.refreshing = true
     updates.restart()
     updates.restart()
     #expect(installs == 1)
@@ -118,6 +118,14 @@ import Testing
     #expect(reopened.draft() == draft)
     desktop.sheet = .tools(.terminal)
     #expect(!updates.canFinishRestart())
+    let delegate = DirectAppDelegate()
+    delegate.app = desktop
+    #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+    #expect(!updates.restarting && updates.staged)
+    desktop.sheet = .updates
+    updates.restart()
+    #expect(installs == 2)
+    #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
 }
 
 @Test @MainActor func bundledHostPreferencesAndCapture() async throws {

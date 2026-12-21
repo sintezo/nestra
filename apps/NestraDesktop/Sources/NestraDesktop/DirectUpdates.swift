@@ -57,24 +57,32 @@ struct HostUpdateStatus: Decodable, Sendable {
 extension Desktop {
     // All local editors and PTYs are owned by the tools sheet. Only accept
     // relaunch from Updates, never from a timer, another panel or an OS prompt.
-    func readyToRestart(chat: Conversation?) -> Bool {
-        guard case .updates = sheet, !busy, !refreshing, !updates.hostBusy,
-              !runs.contains(where: \.isRunning), chat?.sending != true,
-              chat?.activeTurn == nil, chat?.unconfirmed == nil,
-              chat?.workspace?.jobs.contains(where: \.isBusy) != true else { return false }
-        if activeID != nil && chat?.thread.id != activeID { return false }
-        return true
-    }
-
-    func checkpointForRestart(chat: Conversation?) -> Bool {
-        guard readyToRestart(chat: chat) else { return false }
+    func restartBlocker(chat: Conversation?) -> String? {
+        guard case .updates = sheet else { return "Open Software Updates first." }
+        if busy || updates.hostBusy { return "Waiting for the local operation to finish." }
+        if chat?.sending == true || chat?.activeTurn != nil || chat?.unconfirmed != nil {
+            return "Finish or confirm the current message before restarting."
+        }
+        if chat?.workspace?.jobs.contains(where: \.isBusy) == true {
+            return "Waiting for the current plan to finish."
+        }
+        if activeID != nil && chat?.thread.id != activeID { return "Waiting for this conversation to load." }
+        // Detached runs stay on the independent host. Passive reads can finish
+        // during the handoff. Validate the saved state again before termination.
         // Check the receipts of background conversations too. No submission is replayed.
         let preferences = defaults.dictionaryRepresentation()
         for (key, value) in preferences where key.hasPrefix("receipts.host.") {
             for prefix in value as? [String] ?? [] {
-                if preferences[prefix] != nil || preferences[prefix + ".unconfirmed"] != nil { return false }
+                if preferences[prefix] != nil || preferences[prefix + ".unconfirmed"] != nil {
+                    return "Reopen the conversation with a pending message, including on other Macs."
+                }
             }
         }
+        return nil
+    }
+
+    func checkpointForRestart(chat: Conversation?) -> Bool {
+        guard restartBlocker(chat: chat) == nil else { return false }
         // Draft writes are best effort during typing. Require a successful round trip
         // through the existing scoped store before handing control to Sparkle.
         var unchecked = compositions
@@ -95,12 +103,12 @@ final class DirectAppDelegate: NSObject, NSApplicationDelegate {
     weak var app: Desktop?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let app else { return .terminateNow }
-        if case .tools = app.sheet {
-            app.issue = "Close the workspace before quitting to protect your edits and shell."
-            return .terminateCancel
-        }
         if app.updates.restarting && !app.updates.canFinishRestart() {
             app.updates.deferRestart()
+            return .terminateCancel
+        }
+        if case .tools = app.sheet {
+            app.issue = "Close the workspace before quitting to protect your edits and shell."
             return .terminateCancel
         }
         return .terminateNow
@@ -128,6 +136,8 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
     private(set) var hostBusy = false
     private(set) var hostError = false
     private(set) var message = "Off"
+    private(set) var restartNotice: String?
+    private(set) var needsManualInstall = false
     var staged: Bool { install != nil }
 
     func start(_ app: Desktop) {
@@ -155,6 +165,12 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         if !staged { message = value ? "Checks every six hours" : "Off" }
     }
 
+    func checkApp() {
+        guard enabled, !staged, let updater, updater.canCheckForUpdates else { return }
+        needsManualInstall = false
+        updater.checkForUpdatesInBackground()
+    }
+
     func runHost(_ action: HostUpdateStatus.Action) async {
         guard !hostBusy else { return }
         hostBusy = true
@@ -175,6 +191,7 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         guard enabled else { throw DesktopError("Automatic updates are off.") }
+        needsManualInstall = false
         message = "Checking for updates…"
     }
 
@@ -192,11 +209,14 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
 
     func stage(version: String, install: @escaping () -> Void) {
         self.install = install
+        needsManualInstall = false
+        restartNotice = nil
         message = "\(version) downloaded · Installs on quit"
     }
 
     func restart() {
         guard let install, !restarting else { return }
+        restartNotice = nil
         restarting = true
         guard canFinishRestart() else { deferRestart(); return }
         install()
@@ -209,18 +229,21 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
 
     func deferRestart() {
         restarting = false
-        message = "Finish active work and save drafts first. You can also update on quit."
+        restartNotice = app?.restartBlocker(chat: chat) ?? "Close any open dialogs and check that drafts are saved."
     }
 
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
-        guard canFinishRestart() else { deferRestart(); return false }
-        return true
+        // This hook only controls relaunch after installation. Termination
+        // is vetoed exclusively by applicationShouldTerminate.
+        true
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         restarting = false
         install = nil
+        restartNotice = nil
         guard enabled else { message = "Off"; return }
+        if needsManualInstall { return }
         if let error = error as NSError? {
             message = error.domain == SUSparkleErrorDomain && error.code == SUError.noUpdateError.rawValue
                 ? "Up to date" : "Check failed. We’ll retry automatically."
@@ -233,7 +256,10 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         reply(SUUpdatePermissionResponse(automaticUpdateChecks: enabled, sendSystemProfile: false))
     }
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        message = state.stage == .installing ? "Will install when you quit." : "Manual installation required."
+        needsManualInstall = state.stage != .installing
+        message = needsManualInstall
+            ? "Install \(item.displayVersionString) in a writable Applications folder."
+            : "Will install when you quit."
         reply(.dismiss)
     }
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
@@ -274,8 +300,17 @@ struct UpdatePreferences: View {
                             Spacer()
                             if updates.staged {
                                 Button("Restart and install") { updates.restart() }
-                                    .disabled(!app.readyToRestart(chat: updates.chat))
+                                    .disabled(app.restartBlocker(chat: updates.chat) != nil)
+                            } else if updates.enabled {
+                                Button("Check now") { updates.checkApp() }
+                                    .accessibilityLabel("Check for Mac app updates")
                             }
+                        }
+                        if updates.staged, let reason = app.restartBlocker(chat: updates.chat) ?? updates.restartNotice {
+                            Text(reason).foregroundStyle(.secondary)
+                        }
+                        if updates.enabled && updates.needsManualInstall {
+                            Link("Download from GitHub Releases", destination: URL(string: "https://github.com/sintezo/nestra/releases/latest")!)
                         }
                     }.padding(16).insetSurface()
                     VStack(alignment: .leading, spacing: 8) {
@@ -311,8 +346,10 @@ struct UpdatePreferences: View {
                     Button("Start local host") {
                         app.perform {
                             try Bootstrap.launch(port: app.port)
-                            try await Task.sleep(for: .seconds(1))
-                            await app.refresh()
+                            for _ in 0..<10 where !app.online {
+                                try await Task.sleep(for: .milliseconds(500))
+                                await app.refresh()
+                            }
                             if !app.online { throw DesktopError("Couldn’t connect. Check Local connection settings in Manage hosts.") }
                         }
                     }.disabled(app.refreshing || updates.hostBusy)

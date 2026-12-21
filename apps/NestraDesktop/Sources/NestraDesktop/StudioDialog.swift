@@ -62,6 +62,9 @@ struct StudioDialog: View {
                     if app.busy { ProgressView().controlSize(.small) }
                     if panel.showsDoneButton {
                         DialogClose { app.sheet = nil }.disabled(app.busy)
+                            #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                            .disabled(app.updates.restarting)
+                            #endif
                     }
                 }.padding(.horizontal, 26).frame(height: 86)
                 if let error = app.issue {

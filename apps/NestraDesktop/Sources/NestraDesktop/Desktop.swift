@@ -312,6 +312,9 @@ final class Desktop {
     }
 
     func refresh() async {
+        #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        guard !updates.restarting else { return }
+        #endif
         guard !refreshing else { return }
         refreshing = true
         let cycle = generation
