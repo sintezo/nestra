@@ -391,7 +391,8 @@ time.sleep(8)
         self.assertEqual(self.counts["plan"], before["plan"])
 
         # Turn 3: question mentioning $nestra or casual acknowledgement never re-triggers negotiation.
-        for msg in ("Dlaczego $nestra mówi że projekt się zmienił?", "OK, rozumiem"):
+        for msg in ("Dlaczego $nestra mówi że projekt się zmienił?", "OK, rozumiem",
+                    "Ok. Napis „rozkmin z Nestra (Neon x Astra) nic mi nie mówi"):
             with self.subTest(msg=msg):
                 before_q = self.counts.copy()
                 reply = self.post(msg)

@@ -1866,42 +1866,24 @@ class ChatAndDraftStore:
         rev = f" ({old_short} → {new_short})" if (old_short and new_short and old_short != new_short) else ""
         if head_changed:
             if polish:
-                cause = (
-                    f"Repozytorium projektu przeszło na nowszy commit{rev} od czasu wstrzymania porównania, "
-                    "więc poprzednie rundy nie mogą zostać wznowione na nowym kodzie."
-                    if from_resume
-                    else f"Repozytorium projektu przeszło na nowszy commit{rev} w trakcie porównywania podejść, "
-                    "więc nie utworzono ani nie zatwierdzono planu z poprzedniego stanu kodu."
-                )
+                when = "po wstrzymaniu pracy" if from_resume else "w trakcie porównania"
                 return (
-                    f"{cause}\n"
-                    "Rozmowa i Twój pierwotny cel są zachowane w tym wątku.\n"
-                    f"Wybierz „{_NEGOTIATE_LABEL_PL}”, aby uruchomić świeże porównanie na aktualnym stanie projektu "
-                    "z tym samym celem, albo przygotuj plan SOLO."
+                    f"Kod zmienił się {when}{rev}. Nie użyję wyników ze starej wersji.\n"
+                    f"Rozmowa i cel są zachowane. Wybierz „{_NEGOTIATE_LABEL_PL}”, żeby zacząć od nowa na aktualnym kodzie."
                 )
-            cause = (
-                f"The project repository moved to a newer commit{rev} since this comparison paused, "
-                "so earlier rounds cannot be resumed against the new code."
-                if from_resume
-                else f"The project repository moved to a newer commit{rev} while comparing approaches, "
-                "so no plan was created or approved from the previous code state."
-            )
+            when = "while work was paused" if from_resume else "during the comparison"
             return (
-                f"{cause}\n"
-                "Your conversation and original goal are still preserved in this thread.\n"
-                f"Choose “{_NEGOTIATE_LABEL_EN}” to run a fresh comparison on the current HEAD "
-                "with the same goal, or prepare a SOLO plan."
+                f"The code changed {when}{rev}. The previous work no longer matches it.\n"
+                f"Your chat and goal are preserved. Choose “{_NEGOTIATE_LABEL_EN}” to start again with the current code."
             )
         if polish:
             return (
-                "Zapis porównania wygasł albo zmieniło się powiązanie projektu, więc nie można użyć poprzedniego stanu.\n"
-                "Historia rozmowy w tym wątku pozostała zachowana i nie utworzono żadnego planu.\n"
-                f"Jeśli chcesz porównać podejścia od nowa dla właściwego projektu, wybierz „{_NEGOTIATE_LABEL_PL}”."
+                "Porównanie wygasło lub zmienił się projekt. Rozmowa została zapisana.\n"
+                f"Sprawdź wybrany projekt i wybierz „{_NEGOTIATE_LABEL_PL}”, żeby zacząć od nowa."
             )
         return (
-            "Saved comparison progress expired or the project binding changed, so the earlier state cannot be reused.\n"
-            "Your chat history is preserved and no plan was created.\n"
-            f"To start fresh for the right project, choose “{_NEGOTIATE_LABEL_EN}”."
+            "The comparison expired or the project changed. Your chat is saved.\n"
+            f"Check the selected project and choose “{_NEGOTIATE_LABEL_EN}” to start again."
         )
 
     def submit_turn(
