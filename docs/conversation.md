@@ -33,6 +33,10 @@ File edits cover up to eight UTF-8 files of at most 512 KiB each. Searches are b
 
 **Undo changes** covers the saved file edits for that turn. It restores overwritten text and removes unchanged new files. It cannot reverse app or Finder actions. The host checks all file identities before starting and refuses to overwrite a later edit. The latest eight restore records on a host last up to ten minutes in memory and disappear at restart. A batch can stop partway through if a file changes during the operation. Previous contents are also kept in private turn backups as described below.
 
+### Native Mac verification for contributors
+
+Run `python3 -B tests/mac_session_smoke.py` from a checkout on an interactive Mac with Swift. This optional probe builds a temporary counter app, verifies its process and bundle, then targets only its own **Increment** button. It verifies the changed button label after dispatch. If the calling process lacks Accessibility permission, the probe checks the denial and reports the button test as skipped. It never requests or changes permission. The calling process and an installed host can have different permissions.
+
 ## Chat and Agent in 0.50
 
 Start a general conversation without adding a repository. **Auto** uses Astra at low reasoning effort for ordinary questions. Asking for code, a review of a design or substantial writing usually switches to **Agent** at high effort. Short follow-ups can keep the last mode. The choice uses language cues in English and Polish. Select **Agent** yourself for a difficult question that looks simple. An existing custom chat provider can override the default. Review, comparison, optimization and project planning remain available.
