@@ -84,7 +84,7 @@ struct DesktopView: View {
                         Button("Reconnect") { Task { await app.refresh() } }.disabled(app.refreshing) }.padding()
                 }
                 if let chat, chat.thread.id == app.activeID, chat.api === app.api {
-                    Transcript(app: app, chat: chat).id(app.draftKey)
+                    Transcript(app: app, chat: chat).id(app.draftKey + (app.online ? ".on" : ".off"))
                 } else {
                     ContentUnavailableView {
                         Label(app.online ? "Start a conversation" : app.name, systemImage: "bubble.left.and.bubble.right")
@@ -98,15 +98,31 @@ struct DesktopView: View {
                     }
                 }
             }.frame(minWidth: 435, maxWidth: .infinity, maxHeight: .infinity).background(Color.paper)
-            if app.showWork, let chat, chat.thread.id == app.activeID, app.api === chat.api {
+            if app.showWork, let chat, chat.thread.id == app.activeID, app.api === chat.api, app.api != nil {
                 WorkInspector(app: app, chat: chat).id(app.draftKey)
                     .frame(minWidth: 242, idealWidth: 295, maxWidth: 430).background(Color.rail)
             }
         }
         .frame(minWidth: 925, minHeight: 610)
-        .onChange(of: app.api.map { String(describing: ObjectIdentifier($0)) + app.draftKey }, initial: true) { _, _ in
-            if let api = app.api, let thread = app.active { chat = Conversation(api: api, thread: thread, defaults: app.defaults) }
-            else { chat = nil }
+        .onChange(of: (app.api.map { String(describing: ObjectIdentifier($0)) } ?? "offline") + "|" + app.draftKey + "|" + String(app.restoredOffline), initial: true) { _, _ in
+            if let existing = chat, existing.api != nil, existing.visitChange == nil, !existing.loading {
+                existing.saveCurrentVisitMarker(app: app)
+            }
+            if let thread = app.active, app.api != nil || app.restoredOffline {
+                let scope = app.draftScope(for: thread)
+                let hadDraft = app.preloadActiveDraft()
+                chat = Conversation(
+                    api: app.api,
+                    thread: thread,
+                    defaults: app.defaults,
+                    scope: scope,
+                    continuity: app.continuity,
+                    cachedMessages: app.cachedMessages[thread.id] ?? [],
+                    restoredDraft: hadDraft
+                )
+            } else {
+                chat = nil
+            }
         }
         .sheet(item: $app.sheet, onDismiss: { app.issue = nil }) { panel in
             VStack(spacing: 0) {

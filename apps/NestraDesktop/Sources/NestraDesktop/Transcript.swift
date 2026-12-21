@@ -6,8 +6,8 @@ struct Transcript: View {
     let chat: Conversation
     @FocusState var composing: Bool
     var draftBinding: Binding<Composition> {
-        let key = app.draftKey
-        return Binding(get: { app.compositions[key] ?? Composition() }, set: { app.compositions[key] = $0 })
+        let thread = chat.thread
+        return Binding(get: { app.draft(for: thread) }, set: { app.updateDraft($0, for: thread) })
     }
 
     func marker(_ job: WorkspaceJob) -> String { "workspace_\(job.id)_\(job.stage)" }
@@ -31,10 +31,10 @@ struct Transcript: View {
                     Button("Open task") { app.sheet = .run(job.runKey) }.buttonStyle(.link)
                 } else {
                     Button("Revise in chat") {
-                        var draft = app.compositions[app.draftKey] ?? Composition()
+                        var draft = app.draft(for: chat.thread)
                         if draft.text.isEmpty { draft.text = job.goal }
                         draft.mode = .architect
-                        app.compositions[app.draftKey] = draft
+                        app.updateDraft(draft, for: chat.thread)
                         composing = true
                     }.buttonStyle(.link)
                 }
@@ -53,17 +53,28 @@ struct Transcript: View {
                 Toggle("Tasks & tools", systemImage: "sidebar.right", isOn: $app.showWork)
                     .toggleStyle(.button).fixedSize()
                     .buttonStyle(.borderless).keyboardShortcut("i", modifiers: [.command, .option])
+                    .disabled(!app.online)
             }.padding(.horizontal, 22).frame(height: 64)
             Divider()
             if let error = chat.historyError { Notice(error).padding() }
+            if let change = chat.visitChange {
+                SinceLastVisitBanner(app: app, chat: chat, change: change)
+            }
+            if let pending = chat.unconfirmed {
+                UnconfirmedSendBanner(app: app, chat: chat, pending: pending, draft: draftBinding.wrappedValue)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         if chat.loading && chat.messages.isEmpty { ProgressView().controlSize(.small) }
                         else if chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false && chat.historyError == nil {
-                            Text("What would you like to work on?").font(.title2.weight(.semibold))
+                            Text(app.online ? "What would you like to work on?" : "No saved replies for this conversation yet.")
+                                .font(.title2.weight(.semibold))
                         }
                         ForEach(chat.messages) { message in
+                            if message.id == chat.visitChange?.firstNewMessageId {
+                                NewSinceDivider()
+                            }
                             if let job = chat.workspace?.jobs.first(where: { marker($0) == message.id }) {
                                 proposal(job)
                             } else {
@@ -71,18 +82,23 @@ struct Transcript: View {
                             }
                         }
                         if let turn = chat.activeTurn {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                    app.perform {
-                                        _ = try await chat.api.cancelTurn(threadId: chat.thread.id, turnId: turn)
-                                        chat.revision += 1
+                            if app.online, let api = chat.api {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Stop", systemImage: "stop.circle", role: .destructive) {
+                                        app.perform {
+                                            _ = try await api.cancelTurn(threadId: chat.thread.id, turnId: turn)
+                                            chat.revision += 1
+                                        }
                                     }
                                 }
+                                if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
+                            } else {
+                                Label("Reply in progress on \(app.name). Reconnect to resume.", systemImage: "clock.arrow.circlepath")
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
-                            if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
                         }
                         if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
                             VStack(alignment: .leading, spacing: 7) {
@@ -107,6 +123,7 @@ struct Transcript: View {
             Composer(app: app, chat: chat, draft: draftBinding, focus: $composing)
         }
         .task(id: chat.revision) {
+            guard chat.api != nil else { chat.loading = false; return }
             while !Task.isCancelled {
                 await chat.reload(app)
                 let busy = chat.activeTurn != nil || chat.workspace?.jobs.contains(where: \.isBusy) == true
@@ -114,9 +131,9 @@ struct Transcript: View {
             }
         }
         .task(id: chat.activeTurn) {
-            guard let id = chat.activeTurn else { return }
+            guard let id = chat.activeTurn, let api = chat.api else { return }
             do {
-                for try await event in chat.api.streamTurnEvents(threadId: chat.thread.id, turnId: id, afterSeq: chat.live.seq) {
+                for try await event in api.streamTurnEvents(threadId: chat.thread.id, turnId: id, afterSeq: chat.live.seq) {
                     guard !Task.isCancelled, chat.activeTurn == id else { return }
                     chat.live.receive(event)
                 }
@@ -230,6 +247,16 @@ struct Composer: View {
             if count > 3200 || !draft.attachments.isEmpty {
                 Text("\(count) / 4,000 characters").foregroundStyle(count > 4000 ? Color.red : Color.secondary)
             }
+            if !draft.isEmpty && app.draftScope(for: chat.thread) != nil {
+                Label(
+                    app.online
+                        ? "Draft saved locally for this conversation"
+                        : "Draft saved offline — send unlocks when reconnected",
+                    systemImage: app.online ? "doc.badge.clock" : "icloud.slash"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
             HStack(alignment: .center, spacing: 12) {
                 Button("Attach text", systemImage: "plus") {
                     let panel = NSOpenPanel()
@@ -259,9 +286,14 @@ struct Composer: View {
     }
 
     @State private var expanded = true
+    var blockedByUnconfirmed: Bool {
+        guard let pending = chat.unconfirmed, let digest = pending.draftDigest else { return false }
+        return digest != draft.digest
+    }
     var ready: Bool {
         draft.valid && app.online && !chat.sending && chat.activeTurn == nil && !chat.loading
-            && chat.historyError == nil && (draft.method != .architect || chat.workspace != nil)
+            && chat.historyError == nil && !blockedByUnconfirmed
+            && (draft.method != .architect || chat.workspace != nil)
     }
 
     func submit() {
@@ -307,5 +339,97 @@ private struct NextStepBar: View {
             Spacer(minLength: 0)
             Button(action) { app.sheet = panel }.fixedSize()
         }.padding(12).background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct SinceLastVisitBanner: View {
+    let app: Desktop
+    let chat: Conversation
+    let change: VisitChange
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Since your last visit").font(.subheadline.weight(.semibold))
+                Text(change.summaryItems.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if let run = change.attentionRuns.first ?? change.completedRuns.first, app.online {
+                Button("Open task") { app.sheet = .run(run.runKey) }
+                    .buttonStyle(.link).fixedSize()
+            }
+            Button("Mark seen", systemImage: "xmark") {
+                chat.acknowledgeVisit(app)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Dismiss new-results summary")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.rail, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 22)
+        .padding(.top, 10)
+    }
+}
+
+private struct NewSinceDivider: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack { Divider() }
+            Text("New since your last visit")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+            VStack { Divider() }
+        }
+    }
+}
+
+private struct UnconfirmedSendBanner: View {
+    let app: Desktop
+    let chat: Conversation
+    let pending: UnconfirmedSubmission
+    let draft: Composition
+
+    var canRetrySafely: Bool {
+        app.online && !chat.sending && !app.busy && chat.activeTurn == nil
+            && pending.draftDigest == draft.digest && draft.valid
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Previous send not confirmed").font(.subheadline.weight(.semibold))
+                Text("Connection dropped before a reply arrived. Check status or retry safely with the same request ID so it won’t send twice.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if app.online {
+                Button("Check status") { chat.revision += 1 }.disabled(chat.sending || app.busy)
+                if canRetrySafely {
+                    Button("Retry safely") {
+                        let snapshot = draft
+                        app.perform { try await chat.send(snapshot, app: app) }
+                    }
+                }
+            }
+            Button("Dismiss", systemImage: "xmark") { chat.dismissUnconfirmed() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Clear unconfirmed send guard")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 22)
+        .padding(.top, 10)
     }
 }

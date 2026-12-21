@@ -32,7 +32,9 @@ struct WorkInspector: View {
                             Text("A task follows a plan you approve. Start it separately and track its progress here.")
                                 .foregroundStyle(.secondary)
                             Button("Draft a project plan", systemImage: "doc.badge.plus") {
-                                app.compositions[app.draftKey, default: Composition()].mode = .architect
+                                var draft = app.draft(for: chat.thread)
+                                draft.mode = .architect
+                                app.updateDraft(draft, for: chat.thread)
                             }.buttonStyle(.link)
                         }
                     }
@@ -61,9 +63,10 @@ struct WorkInspector: View {
                                     Button(run.title) { app.sheet = .run(run.runKey) }.lineLimit(3)
                                     Button("Link to conversation", systemImage: "link") {
                                         app.perform {
-                                            try await app.authorize("Link \(run.title) to this conversation", on: chat.api)
+                                            guard let api = chat.api else { throw DesktopError("Reconnect to link tasks.") }
+                                            try await app.authorize("Link \(run.title) to this conversation", on: api)
                                             let id = chat.receipts.requestID(["link", run.runKey])
-                                            _ = try await chat.api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
+                                            _ = try await api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
                                             chat.receipts.received(id)
                                             chat.revision += 1
                                         }
@@ -152,13 +155,14 @@ struct ProposalView: View {
 
     func decide(_ action: String) {
         app.perform {
-            try await app.authorize("\(action.capitalized) the displayed plan revision", on: chat.api)
-            let current = try await chat.api.fetchWorkspace(threadId: chat.thread.id)
+            guard let api = chat.api else { throw DesktopError("Reconnect to review this plan.") }
+            try await app.authorize("\(action.capitalized) the displayed plan revision", on: api)
+            let current = try await api.fetchWorkspace(threadId: chat.thread.id)
             defer { chat.revision += 1 }
             guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(where: original.matchesDecision)
             else { throw DesktopError("Revision changed. Reopen the current plan in the conversation.") }
             let id = chat.receipts.requestID([action, original.id, original.sha256])
-            _ = try await chat.api.workspaceAction(threadId: chat.thread.id, action: action, requestId: id, job: original)
+            _ = try await api.workspaceAction(threadId: chat.thread.id, action: action, requestId: id, job: original)
             chat.receipts.received(id)
             app.sheet = nil
         }
