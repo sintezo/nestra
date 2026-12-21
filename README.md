@@ -2,6 +2,10 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
+## Planning across commits in 0.46.0 (build 50)
+
+Keep working while Nestra compares approaches. Both models plan on the same saved Git revision. The host checks new commits before approval, identifies affected steps and saves unfinished review work. [How revision checks and resuming work](docs/conversation.md#planning-while-the-project-changes-in-046)
+
 ## Project conversations in 0.44.0 (build 48)
 
 Use the chat bubbles to find conversations or tap the title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)

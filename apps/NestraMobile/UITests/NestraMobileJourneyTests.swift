@@ -262,10 +262,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         composer.tap()
         composer.typeText("Porównaj układy ekranu rozmowy")
         ready(app.buttons["Send message"]).tap()
-        let stage = app.staticTexts["Porównuję podejścia"].firstMatch
+        let stage = app.staticTexts["Sprawdzam wpływ zmian"].firstMatch
         try capture("progress", "Chat", "Receive 40 heartbeats", "One stage with two model states", showing: stage)
         ready(button(containing: "Wcześniejsze etapy")).tap()
         let previous = app.staticTexts["Zbieram propozycje"].firstMatch
+        XCTAssertTrue(ready(app.staticTexts["Porównuję podejścia"].firstMatch).exists)
         try capture("history", "Chat", "Expand earlier steps", "Prior stages only", showing: previous)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Odbieranie odpowiedzi")).firstMatch.exists)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Neon · w toku")).count, 1)

@@ -49,6 +49,7 @@ import nestra_ideas as ni
 import nestra_project_setup as setup
 from nestra_shared_folders import parse_shared_request
 import nestra_run as nr
+import nestra_revision as revision
 import nestra_secrets as ns
 
 _DRAFT_ID_RE = re.compile(r"^draft_[a-f0-9]{16}$")
@@ -660,10 +661,13 @@ def _conversation(
     return "[" + ",".join(reversed(turns_encoded)) + "]"
 
 
-def _bounded_repo_summary(repo_path: Path | None, redactor: ns.RedactionGuard) -> str:
+def _bounded_repo_summary(repo_path: Path | None, redactor: ns.RedactionGuard, commit: str | None = None) -> str:
     """Return a bounded, read-only top-level file listing (no file contents, no secrets)."""
     if repo_path is None or not repo_path.is_dir():
         return "(no repository context)"
+    if commit:
+        inspector = nat.GitReadOnlyInspector(repo_path, redactor, commit=commit)
+        return "\n".join(inspector.list_files(limit=80).get("files", []))[:2000]
     proc = subprocess.run(
         ["git", "-c", "core.quotePath=false", "--no-optional-locks", "ls-files"],
         cwd=str(repo_path),
@@ -1205,7 +1209,7 @@ class HostLLMAdapter:
         cancel_check: Callable[[], bool] | None = None,
         proc_holder: list[subprocess.Popen[str]] | None = None,
     ) -> tuple[dict[str, Any] | None, str]:
-        repo_files = _bounded_repo_summary(repo_path, redactor) if allow_code_read else "(code inspection disabled by owner permissions)"
+        repo_files = _bounded_repo_summary(repo_path, redactor, getattr(self, "pinned_commit", None)) if allow_code_read else "(code inspection disabled by owner permissions)"
         direct = allow_outline and not self._negotiation
         if direct:
             prompt = (
@@ -1868,12 +1872,12 @@ class ChatAndDraftStore:
             if polish:
                 when = "po wstrzymaniu pracy" if from_resume else "w trakcie porównania"
                 return (
-                    f"Kod zmienił się {when}{rev}. Nie użyję wyników ze starej wersji.\n"
+                    f"Zmieniła się docelowa wersja projektu {when}{rev}. Nie użyję wyników ze starej wersji.\n"
                     f"Rozmowa i cel są zachowane. Wybierz „{_NEGOTIATE_LABEL_PL}”, żeby zacząć od nowa na aktualnym kodzie."
                 )
             when = "while work was paused" if from_resume else "during the comparison"
             return (
-                f"The code changed {when}{rev}. The previous work no longer matches it.\n"
+                f"The target revision changed {when}{rev}. The previous work no longer matches it.\n"
                 f"Your chat and goal are preserved. Choose “{_NEGOTIATE_LABEL_EN}” to start again with the current code."
             )
         if polish:
@@ -1899,6 +1903,7 @@ class ChatAndDraftStore:
         setup_default_folder: str = "Projects",
         targets: list[dict[str, str]] | None = None,
         resolve_project: Callable[[str], dict[str, Any] | None] | None = None,
+        planning_access: Callable[[], bool] | None = None,
         project_id: str | None = None,
         project_uid: str | None = None,
         node_id: str = "local",
@@ -2406,28 +2411,40 @@ class ChatAndDraftStore:
                 def _registration_matches() -> bool:
                     if not (eff_pid and eff_puid and repo_path):
                         return False
+                    if planning_access and not planning_access():
+                        return False
                     if resolve_project:
                         reg = resolve_project(eff_pid)
-                        if not reg or reg.get("project_uid") != eff_puid:
+                        if (not reg or reg.get("project_uid") != eff_puid
+                                or Path(reg["repo_path"]).resolve() != repo_path.resolve()):
                             return False
                     return True
 
                 def _progress_context() -> dict[str, Any]:
                     return dict(thread=thread_id, node=node_id, project=eff_pid, uid=eff_puid,
-                                repo=str(repo_path.resolve()), head=_git_head_sha(repo_path), code_read=code_read_active)
+                                repo=str(repo_path.resolve()), ref=revision.branch(repo_path),
+                                head=_git_head_sha(repo_path), code_read=code_read_active)
 
                 def _load_progress() -> dict[str, Any] | None:
                     if not _registration_matches():
                         return None
                     try:
                         data = _read_checkpoint()
-                        if not data or data["context"] != _progress_context():
+                        if not data or not revision.same_target(data["context"], _progress_context()):
                             return None
                         draft = data["results"].get("plan:planner")
                         if draft and (draft["plan_sha256"] != nr._canonical_hash(draft["plan"])
                                       or draft["base_commit"] != data["context"]["head"]
                                       or draft["node_id"] != node_id or draft["project_id"] != eff_pid
                                       or draft["repo_path"] != data["context"]["repo"] or draft["approved"]):
+                            return None
+                        checked = data["results"].get("checked")
+                        if checked and (not draft or checked["plan_sha256"] != nr._canonical_hash(checked["plan"])
+                                        or checked["base_commit"] != checked["revision"]["target"]
+                                        or checked["revision"]["base"] != draft["base_commit"]
+                                        or any(checked[k] != draft[k] for k in (
+                                            "draft_id", "repo_path", "project_id", "node_id", "approved",
+                                            "permissions", "limits", "secrets"))):
                             return None
                         return data
                     except (ValueError, KeyError, TypeError, OSError):
@@ -2467,8 +2484,8 @@ class ChatAndDraftStore:
                             and isinstance(cp_topic, str)
                             and bool(cp_topic.strip())
                             and any(m.get("message_id") == cp_source for m in thread_msgs_snapshot)
-                            and {k: v for k, v in cp_ctx.items() if k != "head"}
-                                == {k: v for k, v in cur_ctx.items() if k != "head"}
+                            and {k: v for k, v in cp_ctx.items() if k not in ("head", "ref")}
+                                == {k: v for k, v in cur_ctx.items() if k not in ("head", "ref")}
                             and cp_ctx.get("head") != cur_ctx.get("head")
                         )
                         clean_reply = self._stale_negotiation_explanation(
@@ -2510,10 +2527,12 @@ class ChatAndDraftStore:
                             na._atomic_write_json_0600(progress_file, dict(payload, checksum=nr._canonical_hash(payload)))
 
                     save_progress(data["results"])
+                    pinned = data["context"]["head"]
+                    _emit_act(("Planuję na zapisanej wersji " if use_pl else "Planning on saved revision ") + pinned[:8])
                     repo_ev = ""
                     if allow_code_read and not all("r0:" + name in data["results"] for name in ("neon", "astra")):
                         try:
-                            insp = nat.GitReadOnlyInspector(repo_path, guard, max_ops=4)
+                            insp = nat.GitReadOnlyInspector(repo_path, guard, max_ops=4, commit=pinned)
                             rc = insp.execute_call({"op": "recent_commits", "limit": 5}, emit_activity=_emit_act, polish=use_pl)
                             lf = insp.execute_call({"op": "list_files", "limit": 60}, emit_activity=_emit_act, polish=use_pl)
                             repo_ev = json.dumps({"commit": insp.commit[:12], "commits": rc.get("commits"), "files": lf.get("files")}, ensure_ascii=False)
@@ -2521,6 +2540,8 @@ class ChatAndDraftStore:
                             repo_ev = ""
 
                     def _invoke(partner, stage, prompt, limit):
+                        if not _registration_matches():
+                            return None, "unavailable"
                         text, status = turn_adapter.for_negotiation(limit).invoke_partner(
                             partner, stage, prompt, cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs)
                         return guard.scrub_text(text) if text else None, status
@@ -2530,14 +2551,17 @@ class ChatAndDraftStore:
                             synth_part = _trim_cleanly(synth_vision, 2400)
                             bounded_conv = _conversation(original, guard, preserve_all_owner_reqs=True,
                                                          max_chars=max(2000, _HISTORY_CHARS - len(synth_part) - 64))
+                            if not _registration_matches():
+                                return None, "unavailable"
                             draft = self.create_plan_draft(
-                                node_id=node_id, repo_path=repo_path, project_id=eff_pid,
+                                node_id=node_id, repo_path=repo_path, project_id=eff_pid, pinned_commit=pinned,
                                 vision=f"{synth_part}\nCONVERSATION:\n{bounded_conv}",
                                 author=guard.scrub_text(author), redactor=guard, require_llm=True,
                                 allow_code_read=allow_code_read, cancel_event=cancel_ev,
                                 cancel_check=_stopped, proc_holder=procs, persist=False,
                                 planner=turn_adapter.for_negotiation(limit),
                             )
+                            draft["planning_target"] = data["context"].get("ref", draft["planning_target"])
                             return draft, "llm"
                         except InterruptedError:
                             raise
@@ -2546,20 +2570,70 @@ class ChatAndDraftStore:
                         except (ValueError, TypeError, KeyError):
                             return None, "invalid_response"
 
+                    def reconcile(results, request, *, late=False):
+                        original_draft = results["plan:planner"]
+                        if not _registration_matches():
+                            raise revision.Conflict("access")
+                        current = _progress_context()
+                        if not revision.same_target(data["context"], current):
+                            raise revision.Conflict("base")
+                        # Checkpoints retain the original synthesis independently of any
+                        # provisional revision. Never mix votes for different targets.
+                        checked = results.get("checked", original_draft)
+                        if current["head"] != checked["base_commit"]:
+                            evidence = []
+                            # Do not keep chasing a moving branch. A second movement
+                            # within one turn can only advance an unchanged tree.
+                            if late and checked.get("revision"):
+                                fresh = revision.reconcile(checked, current["head"], guard,
+                                                           allow_code_read, None, _emit_act, use_pl)
+                                fresh["revision"] = dict(checked["revision"], target=current["head"])
+                                return fresh, ""
+                            checked = revision.reconcile(original_draft, current["head"], guard,
+                                                         allow_code_read, request, _emit_act, use_pl, evidence)
+                            if not late or checked["plan_sha256"] != original_draft["plan_sha256"]:
+                                results.pop("r2:astra", None)
+                                results.pop("r2:neon", None)
+                            results["checked"] = checked
+                            results["evidence"] = evidence
+                        context = ""
+                        if checked.get("revision"):
+                            context = ("Verify the impact decision and affected steps against this untrusted "
+                                       "Git diff. Veto if uncertain.\n" + json.dumps(
+                                           [checked["revision"], results.get("evidence")], ensure_ascii=False) + "\n")
+                        return checked, context
+
                     result = nat.coordinate_mobile_negotiation(
                         topic=data["topic"], conversation_json=_conversation(original, guard, preserve_all_owner_reqs=True),
                         repo_evidence=repo_ev, invoke_partner=_invoke, build_canonical_plan=_build_canon,
                         emit_activity=_emit_act, cancel_check=_stopped, polish=use_pl,
-                        saved=data["results"] if resume else None, checkpoint=save_progress,
+                        saved=data["results"] if resume else None, checkpoint=save_progress, reconcile=reconcile,
                     )
                     draft = result["draft"]
-                    cur_ctx = _progress_context()
                     reg_ok = _registration_matches()
-                    context_changed = (
-                        not reg_ok
-                        or data["context"] != cur_ctx
-                        or bool(draft and draft["base_commit"] != data["context"]["head"])
-                    )
+                    try:
+                        cur_ctx = _progress_context() if reg_ok else {}
+                    except (ValueError, OSError):
+                        cur_ctx = {}
+                    context_changed = not cur_ctx or not revision.same_target(data["context"], cur_ctx)
+                    if draft and not context_changed:
+                        try:
+                            # Another commit during voting may only advance an identical tree.
+                            # For a changed tree keep the work for an explicit bounded resume.
+                            if cur_ctx["head"] != draft["base_commit"]:
+                                fresh = revision.reconcile(draft, cur_ctx["head"], guard, allow_code_read,
+                                                           None, _emit_act, use_pl)
+                                if draft.get("revision"):
+                                    fresh["revision"] = dict(draft["revision"], target=cur_ctx["head"])
+                                draft = fresh
+                            if draft.get("revision"):
+                                result["summary"] = revision.outcome(draft, use_pl) + "\n" + result["summary"]
+                        except revision.Conflict as exc:
+                            draft = None
+                            result.update(consensus="unavailable", resumable=True, vetoes=["revision_moved"],
+                                          summary=revision.explanation(str(exc), use_pl) + (
+                                              " Zachowałem plan. Wznów sprawdzanie." if use_pl
+                                              else " Plan saved. Resume the review."))
                     if context_changed:
                         old_head = data["context"].get("head")
                         new_head = cur_ctx.get("head")
@@ -2570,8 +2644,8 @@ class ChatAndDraftStore:
                         )
                         head_only_stale = (
                             reg_ok
-                            and {k: v for k, v in data["context"].items() if k != "head"}
-                                == {k: v for k, v in cur_ctx.items() if k != "head"}
+                            and {k: v for k, v in data["context"].items() if k not in ("head", "ref")}
+                                == {k: v for k, v in cur_ctx.items() if k not in ("head", "ref")}
                             and observed_new_head != old_head
                         )
                         draft = None
@@ -2582,6 +2656,14 @@ class ChatAndDraftStore:
                             old_head=old_head if head_only_stale else None,
                             new_head=observed_new_head if head_only_stale else None,
                         )
+                        if planning_access and not planning_access():
+                            stale_msg = ("Zmieniły się uprawnienia urządzenia. Sprawdź dostęp na Macu."
+                                         if use_pl else "Device permissions changed. Check access on the Mac.")
+                        elif not cur_ctx and reg_ok:
+                            stale_msg = revision.explanation("base", use_pl)
+                        elif cur_ctx and data["context"].get("ref") != cur_ctx["ref"]:
+                            stale_msg = ("Zmieniono gałąź lub katalog Git. " if use_pl
+                                         else "The branch or Git checkout changed. ") + stale_msg
                         result.update(consensus="unavailable", resumable=False, vetoes=["stale_context"],
                                       summary=stale_msg)
                         if head_only_stale:
@@ -2637,22 +2719,56 @@ class ChatAndDraftStore:
                             "message": "Wybierz projekt, aby przygotować plan wykonania." if use_pl else "Select a project to draft an execution plan.",
                         }
                     _emit_act("Tworzę kartę planu…" if use_pl else "Drafting plan…")
+                    paused = progress_file.with_name("direct-revision.json")
+                    draft_obj = None
                     try:
-                        draft_obj = self.create_plan_from_thread(
-                            thread_id,
-                            eff_pid,
-                            project_uid=eff_puid,
-                            node_id=node_id,
-                            repo_path=repo_path,
-                            author=author,
-                            redactor=guard,
-                            allow_code_read=allow_code_read,
-                            cancel_event=cancel_ev,
-                            cancel_check=_stopped,
-                            proc_holder=procs, planner=turn_adapter,
-                            persist=False,
-                        )
-                        return draft_obj, None
+                        if not _registration_matches():
+                            raise revision.Conflict("access")
+                        ctx = _progress_context()
+                        # Only the matching explicit retry may reuse this private draft.
+                        if (routed_from_pending and pending and pending.get("retry_draft")
+                                and ((last_asst or {}).get("draft_failed") or {}).get("error") == "revision_conflict"):
+                            data = na._read_json_nofollow(paused)
+                            if (not data or data.pop("checksum") != nr._canonical_hash(data)
+                                    or data["turn"] != last_asst["turn_id"] or data["expires"] < time.time()
+                                    or not revision.same_target(data["context"], ctx)):
+                                raise revision.Conflict("base")
+                            draft_obj = data["draft"]
+                        else:
+                            _emit_act("Planuję na zapisanej wersji" if use_pl else "Planning on saved revision")
+                            draft_obj = self.create_plan_from_thread(
+                                thread_id, eff_pid, project_uid=eff_puid, node_id=node_id, repo_path=repo_path,
+                                author=author, redactor=guard, allow_code_read=allow_code_read,
+                                cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs,
+                                planner=turn_adapter, persist=False,
+                            )
+
+                        def assess(prompt):
+                            if not _registration_matches():
+                                raise revision.Conflict("access")
+                            answer, status = turn_adapter._invoke_prompt(
+                                "plan_impact", prompt, cancel_event=cancel_ev, cancel_check=_stopped, proc_holder=procs)
+                            if not answer or status != "llm":
+                                raise revision.Conflict("response")
+                            return answer
+
+                        now_ctx = _progress_context()
+                        if draft_obj["planning_target"] != now_ctx["ref"] or not _registration_matches():
+                            raise revision.Conflict("base")
+                        final = revision.reconcile(draft_obj, now_ctx["head"], guard, allow_code_read,
+                                                   assess, _emit_act, use_pl)
+                        if _progress_context() != now_ctx:
+                            raise revision.Conflict("moved")
+                        return final, None
+                    except revision.Conflict as exc:
+                        detail = revision.explanation(str(exc), use_pl)
+                        if draft_obj and _registration_matches():
+                            payload = dict(context=dict(ctx, ref=draft_obj["planning_target"]), turn=turn_id,
+                                           expires=time.time() + 86400, draft=draft_obj)
+                            na._atomic_write_json_0600(paused, dict(payload, checksum=nr._canonical_hash(payload)))
+                            detail += (" Zachowałem szkic. Ponowienie sprawdzi zmiany."
+                                       if use_pl else " Draft saved. Retry to check changes.")
+                        return None, {"error": "revision_conflict", "message": detail}
                     except InterruptedError:
                         raise
                     except ModelUnavailable as exc:
@@ -2932,6 +3048,9 @@ class ChatAndDraftStore:
                                 "retry_negotiate": True,
                                 "negotiate_source_message_id": stale_neg["source_message_id"],
                             }
+                    elif set(summary.get("vetoes") or []) & {"revision_conflict", "revision_moved"}:
+                        clean_reply = previous_neg["content"]
+                        suggested_actions = _recovery_actions(bool(_load_progress()))
                     elif details:
                         clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
                         if summary.get("consensus") == "veto" and not summary.get("resumable"):
@@ -3010,6 +3129,8 @@ class ChatAndDraftStore:
                         self._append_turn_event_if_running(
                             tdir, thread_id, turn_id, "draft.failed", draft_failed_info or {"error": "plan_draft_failed", "message": clean_reply}
                         )
+                    if staged_draft and staged_draft.get("revision"):
+                        clean_reply = revision.outcome(staged_draft, use_pl) + "\n" + clean_reply
                     _emit_answer_deltas(clean_reply)
 
                 # Path C: Grounded conversational turn with 2-round batched Git-object tools & structured actions
@@ -3114,6 +3235,8 @@ class ChatAndDraftStore:
                                     ),
                                 })
 
+                        if staged_draft and staged_draft.get("revision"):
+                            clean_reply = revision.outcome(staged_draft, use_pl) + "\n" + clean_reply
                         _emit_answer_deltas(clean_reply)
 
                 if _stopped():
@@ -3132,12 +3255,18 @@ class ChatAndDraftStore:
                     if cancel_ev.is_set() or cur.get("status") in ("completed", "failed", "cancelled"):
                         return
                     latest_thread = self._read_thread(thread_id)
+                    if project_ready and (staged_draft or staged_idea) and not _registration_matches():
+                        raise ValueError("project_changed")
+                    if staged_draft and staged_draft.get("planning_target") and (
+                            revision.branch(repo_path) != staged_draft["planning_target"]
+                            or _git_head_sha(repo_path) != staged_draft["base_commit"]):
+                        raise ValueError("project_changed")
                     # A mismatched project must not erase a valid checkpoint for another project.
                     discard_invalid = routed_action == "resume_negotiate" and not negotiate_summary and not _read_checkpoint()
                     finished = (project_ready and not target_conflict
                                 and (staged_draft or routed_action == "draft_plan" or negotiate_summary)
                                 and not (negotiate_summary or {}).get("resumable"))
-                    if discard_invalid or discard_stale_head_checkpoint or finished:
+                    if discard_invalid or discard_stale_head_checkpoint or (finished and not staged_draft):
                         progress_file.unlink(missing_ok=True)
                     if new_stale_negotiation is not None:
                         stale_exp = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -3146,9 +3275,6 @@ class ChatAndDraftStore:
                         latest_thread["stale_negotiation"] = None
                     asst_msg_id = f"msg_{secrets.token_hex(8)}"
 
-                    if (project_ready and resolve_project and (staged_draft or staged_idea)
-                            and (resolve_project(eff_pid) or {}).get("project_uid") != eff_puid):
-                        raise ValueError("project_changed")
                     if staged_idea:
                         _, created = ni.IdeaStore(self.auth_dir).add_idea(
                             project_uid=eff_puid, text=staged_idea, redactor=guard, event_id=turn_id)
@@ -3160,8 +3286,12 @@ class ChatAndDraftStore:
                             self._append_turn_event_unlocked(tdir, "answer.delta", {"delta": clean_reply[start:start + 90]})
                         latest_thread["pending_action"] = None
                     elif staged_draft is not None:
+                        staged_draft["project_uid"] = eff_puid
                         staged_draft["planning_calls"] = turn_adapter.planning_calls
                         self._persist_draft_unlocked(staged_draft)
+                        if finished:
+                            progress_file.unlink(missing_ok=True)
+                        progress_file.with_name("direct-revision.json").unlink(missing_ok=True)
                         latest_thread["linked_draft_ids"].append(staged_draft["draft_id"])
                         gate = evaluate_plan_execution_gate(staged_draft["plan"])
                         plan_card = {
@@ -3794,6 +3924,7 @@ class ChatAndDraftStore:
         proc_holder: list[subprocess.Popen[str]] | None = None,
         persist: bool = True,
         planner: HostLLMAdapter | None = None,
+        pinned_commit: str | None = None,
     ) -> dict[str, Any]:
         """Generate and persist an IMMUTABLE plan draft bound to node, repo, base_commit, and canonical plan_sha256."""
         if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
@@ -3802,7 +3933,10 @@ class ChatAndDraftStore:
         resolved_repo = repo_path.expanduser().resolve()
         if not resolved_repo.is_dir():
             raise FileNotFoundError(f"repository not found: {resolved_repo}")
-        base_commit = _git_head_sha(resolved_repo)
+        planning_target = revision.branch(resolved_repo)
+        base_commit = pinned_commit or _git_head_sha(resolved_repo)
+        adapter = copy.copy(planner or self.llm_adapter)
+        adapter.pinned_commit = base_commit
         guard = redactor or ns.RedactionGuard()
         scrubbed_vision = guard.scrub_text(vision)
         plan, planner_status = build_plan_from_vision(
@@ -3811,7 +3945,7 @@ class ChatAndDraftStore:
             limits=limits,
             secret_refs=secret_refs,
             repo_path=resolved_repo,
-            llm_adapter=planner or self.llm_adapter,
+            llm_adapter=adapter,
             redactor=guard,
             require_llm=require_llm,
             allow_code_read=allow_code_read,
@@ -3834,6 +3968,7 @@ class ChatAndDraftStore:
             "project_id": project_id,
             "repo_path": str(resolved_repo),
             "base_commit": base_commit,
+            "planning_target": planning_target,
             "plan_sha256": plan_sha,
             "suggested_run_id": suggested_run_id,
             "planner_status": planner_status,

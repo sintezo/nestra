@@ -475,9 +475,9 @@ class _WorkspaceJourneyFixture:
                 handler.send_response(200)
                 handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 handler.end_headers()
-                phases = ["Sprawdzam strukturę projektu", "NEGOTIATE R0: niezależne propozycje…",
+                phases = ["Planuję na zapisanej wersji abcd1234", "NEGOTIATE R0: niezależne propozycje…",
                           "Neon · Odebrano wynik", "Astra · Odebrano wynik", "NEGOTIATE R1: konfrontacja propozycji…",
-                          "Neon · Połączono", "Astra · Odebrano wynik"] + ["Neon · Odbieranie odpowiedzi"] * 40
+                          "Sprawdzam wpływ zmian", "Neon · Połączono", "Astra · Odebrano wynik"] + ["Neon · Odbieranie odpowiedzi"] * 40
                 for seq, text in enumerate(phases, 1):
                     payload = dict(seq=seq, event="activity", text=text, ts="2026-01-01T00:00:00Z")
                     handler.wfile.write(f"id: {seq}\ndata: {json.dumps(payload)}\n\n".encode())
