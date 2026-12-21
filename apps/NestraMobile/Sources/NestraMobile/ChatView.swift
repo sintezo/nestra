@@ -932,45 +932,55 @@ struct ChatView: View {
         }
     }
 
-    var body: some View {
-        projectNavigation
-        .onChange(of: coordinator.nodes) { _, nodes in
-            parked = parked.filter { nodes.contains($0.key.host) }
-            if let req = projectSetupRequest,
-               coordinator.currentNode(for: req.node) == nil
-                || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
-                projectSetupRequest = nil
-            }
-            if let req = sharedFoldersRequest,
-               coordinator.currentNode(for: req.node) == nil
-                || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
-                sharedFoldersRequest = nil
-            }
-            guard !nodes.contains(chat.pairing) else { return }
-            let current = coordinator.currentNode(for: chat.pairing)
-            if current == nil { path = NavigationPath() }
-            if let current, current.hasScope("chat"), !chat.locked,
-               current.credentialGeneration == chat.pairing.credentialGeneration,
-               Set(chat.pairing.scopes).isSubset(of: current.scopes) {
-                // Keep unsent text across an upgrade. Reopen saved history under the new grant.
-                let previous = chat.thread
-                let text = chat.text
-                newChat(current, chat.projectID)
-                let session = chat
-                session.text = text
-                if let previous {
-                    session.thread = previous
-                    Task { await session.open(previous) }
-                }
-            } else if let node = current ?? nodes.first {
-                newChat(node, nil)
-            } else {
-                chat.invalidate()
-            }
+    private func updatePairings(_ nodes: [PairedNodeConfig]) {
+        parked = parked.filter { nodes.contains($0.key.host) }
+        if let req = projectSetupRequest,
+           coordinator.currentNode(for: req.node) == nil
+            || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
+            projectSetupRequest = nil
         }
-        .onChange(of: coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.unauthorized == true }) { _, locked in
+        if let req = sharedFoldersRequest,
+           coordinator.currentNode(for: req.node) == nil
+            || coordinator.nodeStatuses[req.node.id]?.unauthorized == true {
+            sharedFoldersRequest = nil
+        }
+        guard !nodes.contains(chat.pairing) else { return }
+        let current = coordinator.currentNode(for: chat.pairing)
+        if current == nil { path = NavigationPath() }
+        if let current, current.hasScope("chat"), !chat.locked,
+           current.credentialGeneration == chat.pairing.credentialGeneration,
+           Set(chat.pairing.scopes).isSubset(of: current.scopes) {
+            // Keep unsent text across an upgrade. Reopen saved history under the new grant.
+            let previous = chat.thread
+            let text = chat.text
+            newChat(current, chat.projectID)
+            let session = chat
+            session.text = text
+            if let previous {
+                session.thread = previous
+                Task { await session.open(previous) }
+            }
+        } else if let node = current ?? nodes.first {
+            newChat(node, nil)
+        } else {
+            chat.invalidate()
+        }
+    }
+
+    private var lockedNodes: [PairedNodeConfig] {
+        coordinator.nodes.filter { coordinator.nodeStatuses[$0.id]?.unauthorized == true }
+    }
+
+    private var pairingNavigation: some View {
+        projectNavigation
+        .onChange(of: coordinator.nodes) { _, nodes in updatePairings(nodes) }
+        .onChange(of: lockedNodes) { _, locked in
             parked = parked.filter { !locked.contains($0.key.host) }
         }
+    }
+
+    private var connectedNavigation: some View {
+        pairingNavigation
         .onChange(of: chat.status?.online) { old, online in
             if online == true, preview == nil {
                 if chat.thread == nil, !openFixtureThread {
@@ -988,6 +998,10 @@ struct ChatView: View {
         .onChange(of: chat.locked) { _, locked in
             if locked { newChat(chat.node, nil) }
         }
+    }
+
+    var body: some View {
+        connectedNavigation
         .onChange(of: chat.incomingProjectSetup) { _, _ in
             presentIncomingProjectSetupIfReady()
         }
