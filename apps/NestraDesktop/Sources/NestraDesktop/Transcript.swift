@@ -10,10 +10,9 @@ struct Transcript: View {
         return Binding(get: { app.draft(for: thread) }, set: { app.updateDraft($0, for: thread) })
     }
 
-    func marker(_ job: WorkspaceJob) -> String { "workspace_\(job.id)_\(job.stage)" }
     var unplacedJobs: [WorkspaceJob] {
         let messages = Set(chat.messages.map(\.id))
-        return (chat.workspace?.jobs ?? []).reversed().filter { !messages.contains(marker($0)) }
+        return (chat.workspace?.jobs ?? []).reversed().filter { !messages.contains($0.transcriptMarker) }
     }
 
     func proposal(_ job: WorkspaceJob) -> some View {
@@ -75,7 +74,7 @@ struct Transcript: View {
                             if message.id == chat.visitChange?.firstNewMessageId {
                                 NewSinceDivider()
                             }
-                            if let job = chat.workspace?.jobs.first(where: { marker($0) == message.id }) {
+                            if let job = chat.workspace?.jobs.first(where: { $0.transcriptMarker == message.id }) {
                                 proposal(job)
                             } else {
                                 MessageRow(app: app, chat: chat, message: message)

@@ -15,6 +15,17 @@ final class ConversationTests: XCTestCase {
         XCTAssertNil(ConversationMode.architect.intent)
         XCTAssertEqual(ConversationMode.challenge.intent, "challenge")
     }
+    func testUpdatedDraftAnchorsAtItsOwnMessage() throws {
+        let job = WorkspaceJob(id: "A", stage: "draft", goal: "Build", summary: "", details: "{}",
+                               sha256: "abc", runKey: "", error: "", macOnly: false)
+        XCTAssertEqual(job.transcriptMarker, "workspace_A_draft")
+        var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+        data["message_id"] = "workspace_A_draft_1234"
+        let revised = try JSONDecoder().decode(WorkspaceJob.self, from: JSONSerialization.data(withJSONObject: data))
+        XCTAssertEqual(revised.transcriptMarker, "workspace_A_draft_1234")
+        XCTAssertTrue(job.matchesDecision(revised))
+    }
+
     func testDecisionIdentityIgnoresOnlyAdvisoryChanges() {
         let job = WorkspaceJob(id: "A", stage: "draft", goal: "Build", summary: "", details: "{}",
                                sha256: "abc", runKey: "", error: "", macOnly: false)

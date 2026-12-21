@@ -179,7 +179,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(info["change"]["paths"], 2)
         self.assertEqual(info["change"]["tasks"], ["cli"])
         self.assertEqual(info["base_sha"], arch.nr._git_head(self.repo))
-        self.assertIn("Updated tasks cli", draft["summary"])
+        self.assertIn("Zaktualizowano zadania cli", draft["summary"])
         self.assertNotIn("Private contents", draft["details"])
         before = self.blueprint["milestones"]
         after = info["blueprint"]["milestones"]
@@ -205,7 +205,7 @@ class WorkspaceTests(unittest.TestCase):
             self.api(self.plan)
             card = self.stage("draft")
         self.assertEqual(len(self.calls), 5)
-        self.assertIn("No task changes", card["summary"])
+        self.assertIn("Zadania pozostają bez zmian", card["summary"])
         info = json.loads(card["details"])
         self.assertEqual(info["base_sha"], arch.nr._git_head(self.repo))
         self.assertEqual(info["blueprint"], self.blueprint)
@@ -221,6 +221,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotEqual(reviewed["sha256"], draft["sha256"])
         info = json.loads(draft["details"])
         self.assertEqual(info["change"]["tasks"], ["library", "cli"])
+        messages = self.srv.chat_store.get_thread_messages(self.thread)
+        self.assertEqual(sum("Zaktualizowano zadania library, cli" in m["content"] for m in messages), 1)
+        self.assertIn("Zaktualizowano zadania", messages[-1]["content"])
+        self.assertEqual(draft["message_id"], messages[-1]["message_id"])
+        self.assertNotEqual(card["message_id"], draft["message_id"])
         self.assertEqual(info["base_sha"], latest)
         self.assertNotIn("proofs", info)
         self.assertNotIn("reviews", info)
@@ -237,6 +242,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(approval["plan_sha256"], fresh["sha256"])
 
     def test_movement_during_safety_cannot_run_stale_experiment(self):
+        self.plan["goal"] = "Build the app"
         self.use_registered_profiles()
         self.api(self.plan)
         old = self.stage("draft")
@@ -290,7 +296,7 @@ class WorkspaceTests(unittest.TestCase):
         stopped = self.stage("draft")
         self.assertEqual(stopped["sha256"], old["sha256"])
         self.assertEqual(stopped["error"], "change_conflict")
-        self.assertIn("manual reconciliation", stopped["summary"])
+        self.assertIn("Nie da się jednoznacznie przypisać", stopped["summary"])
         self.assertEqual(len(self.calls), 5)
 
     def test_rebind_requires_existing_local_receipt(self):

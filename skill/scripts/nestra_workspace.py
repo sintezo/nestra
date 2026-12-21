@@ -60,8 +60,21 @@ def _draft(job):
     return job["data"].get("architect", {}).get("draft", job["data"])
 
 
+def _polish(job):
+    return bool(re.search(r"[ąćęłńóśźż]|\b(zbuduj|stwórz|napisz|projekt|zrób)\b", job["goal"], re.I))
+
+
+def _marker(job):
+    # A corrected draft can return to an earlier stage. Publish once per
+    # revision and anchor its actionable card at the corresponding message.
+    marker = f"workspace_{job['id']}_{job['stage']}"
+    if job.get("notice") or job.get("change"):
+        marker += "_" + arch.digest([job.get("base"), job.get("notice")])[:16]
+    return marker
+
+
 def _public(job, repo, node):
-    card = dict(id=job["id"], stage=job["stage"], goal=job["goal"], summary="",
+    card = dict(id=job["id"], message_id=_marker(job), stage=job["stage"], goal=job["goal"], summary="",
                 details="", sha256="", run_key=job.get("run_key", ""), mac_only=False,
                 error=job.get("error", ""))
     if job.get("data"):
@@ -80,7 +93,8 @@ def _public(job, repo, node):
                     details=json.dumps(info, ensure_ascii=False, indent=2))
     notice = job.get("notice", "")
     if job["stage"] == "planning" and not notice:
-        notice = f"Planning on {job['base'][:12]}. Checking for new commits after the model calls finish."
+        notice = ("Planuję na zapisanej wersji. Na końcu sprawdzę zmiany."
+                  if _polish(job) else "Planning on the saved revision. I’ll check for changes at the end.")
     if notice:
         card["summary"] = (notice + "\n" + card["summary"]).strip()
     return card
@@ -151,7 +165,7 @@ class Workspace:
     def _publish(self, job):
         """Reflect terminal stage changes in ordinary chat history, including on legacy clients."""
         stage = job["stage"]
-        marker = f"workspace_{job['id']}_{stage}"
+        marker = _marker(job)
         with self.store._thread_flock(self.tid), self.store._locked():
             thread = self.store._read_thread(self.tid)
             if thread["project_uid"] != self.uid:
@@ -162,7 +176,7 @@ class Workspace:
                 if not any(x["run_key"] == key and x["node_id"] == self.node for x in links):
                     links.append(dict(node_id=self.node, run_key=key, linked_at=now, draft_id=job["id"]))
             if not any(m.get("message_id") == marker for m in thread["messages"]):
-                pl = bool(re.search(r"[ąćęłńóśźż]|\b(zbuduj|stwórz|napisz|projekt|zrób)\b", job["goal"], re.I))
+                pl = _polish(job)
                 labels = {
                     "draft": ("Plan do sprawdzenia", "Review the proposed plan"),
                     "reviewed": ("Recenzja zakończona. Zatwierdź plan", "Review complete. Approve the plan"),
@@ -365,7 +379,8 @@ class Workspace:
         draft = _draft(job)
         # Keep the operation busy while publishing progress. On a crash, the
         # active lock is released and recovery restores the saved version.
-        checkpoint = dict(job, notice="Checking changed paths against the saved plan. No commands will run.")
+        checkpoint = dict(job, notice=("Sprawdzam wpływ zmian. Żadne polecenia nie zostaną uruchomione."
+                                       if _polish(job) else "Checking changes. No commands will run."))
         if checkpoint["stage"] == "draft":
             checkpoint["stage"] = "planning"
         if len(json.dumps(checkpoint, indent=2, ensure_ascii=False).encode()) <= 990_000:
@@ -382,9 +397,12 @@ class Workspace:
             raise Conflict("base_moved_again")
         change["previous_sha256"] = original
         tasks = change["tasks"]
-        impact = ("Updated tasks " + ", ".join(tasks) if tasks else "No task changes needed")
-        notice = (f"Checked {change['paths']} changed paths from {job['base'][:12]} to {head[:12]}. "
-                  f"{impact}. Inspect the new draft and authorize a fresh review.")
+        if _polish(job):
+            impact = ("Zaktualizowano zadania " + ", ".join(tasks) if tasks else "Zadania pozostają bez zmian")
+            notice = impact + ". Sprawdź nową wersję i zleć ponowną recenzję."
+        else:
+            impact = ("Updated tasks " + ", ".join(tasks) if tasks else "No task changes needed")
+            notice = impact + ". Inspect the new draft and authorize a fresh review."
         candidate = dict(job, stage="draft", data=revised, base=head, notice=notice, change=change, error="")
         candidate.pop("return_stage", None)
         if len(json.dumps(candidate, indent=2, ensure_ascii=False).encode()) > 990_000:
@@ -453,10 +471,15 @@ class Workspace:
                 elif isinstance(err, ValueError):
                     reason = "validation_failed"
                 if reason in ("change_conflict", "target_changed", "base_moved_again"):
-                    problem = {"change_conflict": "Git changes need manual reconciliation",
-                               "target_changed": "The original Git target is unavailable",
-                               "base_moved_again": "Another commit arrived while checking changes"}[reason]
-                    job["notice"] = problem + ". Saved the original plan. Check the branch and retry when stable."
+                    problems = {
+                        "change_conflict": ("Nie da się jednoznacznie przypisać zmian do zadań",
+                                            "Git changes need manual reconciliation"),
+                        "target_changed": ("Zmieniono gałąź lub katalog Git", "The original Git target is unavailable"),
+                        "base_moved_again": ("Podczas sprawdzania pojawił się kolejny commit",
+                                             "Another commit arrived while checking changes"),
+                    }
+                    job["notice"] = (problems[reason][0] + ". Plan jest zapisany. Sprawdź zmiany na Macu."
+                                     if _polish(job) else problems[reason][1] + ". Plan saved. Check changes on the Mac.")
                 job.update(stage=job.pop("return_stage", "failed"), error=reason)
             if len(json.dumps(job, indent=2, ensure_ascii=False).encode()) > 990_000:
                 data = job.pop("data", None)
