@@ -866,7 +866,7 @@ struct ChatView: View {
     }
 
     private var threadTitle: String {
-        if let title = chat.thread?.title, !title.isEmpty { return title }
+        if let title = chat.thread?.title, !title.isEmpty, title != "New chat" { return title }
         if let job = chat.workspace?.jobs.first { return job.goal }
         return chat.polish ? "Nowa rozmowa" : "New chat"
     }
@@ -2246,15 +2246,22 @@ private struct TurnProgress: View {
                 .font(.footnote)
             }
             if steps.count > 1 {
-                DisclosureGroup(isExpanded: $expanded) {
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        Text(polish ? "Wcześniejsze etapy" : "Earlier steps").font(.footnote.weight(.medium))
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.bold())
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(NestraTheme.cyan)
+                .accessibilityValue(expanded ? (polish ? "Rozwinięte" : "Expanded") : (polish ? "Zwinięte" : "Collapsed"))
+                if expanded {
                     VStack(alignment: .leading, spacing: 9) {
                         ForEach(steps.dropLast()) { step in
                             Text(step.title).font(.footnote).foregroundStyle(NestraTheme.muted)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                } label: {
-                    Text(polish ? "Wcześniejsze etapy" : "Earlier steps").font(.footnote.weight(.medium))
-                }.tint(NestraTheme.cyan)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(16).background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 18))
