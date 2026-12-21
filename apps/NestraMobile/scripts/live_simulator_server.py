@@ -1126,7 +1126,7 @@ class _HillClimbJourneyFixture:
                         asst_msg = {
                             "message_id": f"climb-a-{idx}",
                             "role": "assistant",
-                            "content": "Przygotowałem kartę optymalizacji dla projektu Garden Journal (cel ≤ 200 ms, limit 30 min, 8 prób). Sprawdź granice i zatwierdź przez Face ID.",
+                            "content": "Przygotowałem kartę optymalizacji dla projektu Garden Journal (cel ≤ 200 ms, limit 30 min, 8 prób). Sprawdź granice i zatwierdź plan.",
                             "created_at": now,
                             "model_status": "host",
                             "turn_id": turn_id,

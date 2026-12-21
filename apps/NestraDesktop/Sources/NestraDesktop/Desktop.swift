@@ -4,11 +4,21 @@ import LocalAuthentication
 import NestraCore
 import SwiftUI
 
+private struct MacOwnerGate: BiometricAuthorizer {
+    func authorize(reason: String) async throws {
+        // Local interactive Mac owner, including Macs without Touch ID.
+        guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+        else { throw DesktopError("Authorization cancelled.") }
+    }
+}
+
 @MainActor @Observable
 final class Desktop {
     #if NESTRA_DIRECT && !NESTRA_SANDBOX
     var updates = DirectUpdates()
     #endif
+    let authorization: DeviceAuthorization
+    private let pairedGate: any BiometricAuthorizer
     let defaults: UserDefaults
     let tokens: any SecretTokenStore
     let continuity: ContinuityStore
@@ -41,8 +51,12 @@ final class Desktop {
         defaults: UserDefaults = .standard,
         tokens: any SecretTokenStore = KeychainTokenStore(service: "dev.nestra.desktop.tokens"),
         storageDirectory: URL? = nil,
-        localUserID: String? = nil
+        localUserID: String? = nil,
+        ownerGate: any BiometricAuthorizer = MacOwnerGate(),
+        pairedGate: any BiometricAuthorizer = LocalAuthBiometricGate()
     ) {
+        self.authorization = DeviceAuthorization(gate: ownerGate, defaults: defaults)
+        self.pairedGate = pairedGate
         self.defaults = defaults
         self.tokens = tokens
         self.continuity = ContinuityStore(directory: storageDirectory ?? ContinuityStore.defaultDirectory(for: defaults))
@@ -282,7 +296,9 @@ final class Desktop {
         Task { await refresh() }
     }
 
-    func forget(_ host: PairedNodeConfig) throws {
+    func forget(_ host: PairedNodeConfig) async throws {
+        try await authorization.authorize(.sensitive, reason: "Forget \(host.displayName) and delete its local data")
+        guard hosts.contains(host) else { throw DesktopError("Pairing changed. Check the host again.") }
         try tokens.deleteToken(for: host.id)
         hosts.removeAll { $0.id == host.id }
         defaults.set(try JSONEncoder().encode(hosts), forKey: "hosts")
@@ -304,6 +320,7 @@ final class Desktop {
         if hosts.contains(where: { $0.nodeId == payload.nodeId && $0.origin != payload.origin }) {
             throw DesktopError("Forget this Mac before changing its approved origin.")
         }
+        try await authorization.authorize(.sensitive, reason: "Pair this Mac with \(payload.origin)")
         let config = try await NestraAPIClient.completePairing(payload: payload, deviceLabel: "Nestra Desktop", tokenStore: tokens, allowHTTPLoopback: false)
         hosts.removeAll { $0.id == config.id }
         hosts.append(config)
@@ -499,16 +516,22 @@ final class Desktop {
         }
     }
 
-    func authorize(_ reason: String, on client: NestraAPIClient) async throws {
+    func authorize(_ action: AuthorizationAction, _ reason: String, on client: NestraAPIClient) async throws {
+        let host = selected
+        let owner = currentOwnerIdentity
+        let permissions = currentPermissionsRevision
+        let credentials = currentCredentialGeneration
+        guard api === client, online, owner != nil else { throw DesktopError("Reconnect before continuing.") }
         let prompt = "\(reason) on \(name)"
         if local {
-            // Local interactive Mac owner, including Macs without Touch ID.
-            guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: prompt)
-            else { throw DesktopError("Authorization cancelled.") }
-        } else {
-            try await LocalAuthBiometricGate().authorize(reason: prompt)
+            try await authorization.authorize(action, reason: prompt)
+        } else if authorization.profile.requiresAuthentication(for: action) {
+            try await pairedGate.authorize(reason: prompt)
         }
-        guard api === client, online else { throw DesktopError("Host changed. Review the action again.") }
+        try Task.checkCancellation()
+        guard api === client, online, selected == host, currentOwnerIdentity == owner,
+              currentPermissionsRevision == permissions, currentCredentialGeneration == credentials
+        else { throw DesktopError("Host changed. Review the action again.") }
     }
 }
 
@@ -893,7 +916,7 @@ final class Conversation {
         let key = app.draftKey
         if draft.method == .architect {
             guard workspace?.matches(thread, project: app.project) == true else { throw DesktopError("A current project workspace is required.") }
-            try await app.authorize("Generate a plan with up to five model calls", on: api)
+            try await app.authorize(.workspace("plan"), "Generate a plan with up to five model calls", on: api)
             guard app.activeID == thread.id else { throw DesktopError("Conversation changed.") }
             let result = try await receipts.submit(["plan", draft.message, draft.scope, String(draft.wall), String(draft.sessions), String(draft.seconds), String(draft.retries)]) { id in
                 try await api.workspaceAction(threadId: thread.id, action: "plan", requestId: id,

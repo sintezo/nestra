@@ -558,7 +558,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Bieżąca praca zatrzyma się na bezpiecznej granicy. Zegar limitu czasu nadal biegnie."
                     : "Current work stops at a safe boundary. The wall-clock time limit continues running.",
-                confirmTitle: polish ? "Wstrzymaj z Face ID" : "Pause with Face ID",
+                confirmTitle: polish ? "Potwierdź wstrzymanie" : "Confirm pause",
                 isDestructive: false
             )
         case .resume:
@@ -567,7 +567,7 @@ public enum HillClimbPresentation {
                 message: polish
                     ? "Nestra wznowi pętlę od ostatniej zatwierdzonej wersji w tych samych granicach."
                     : "Nestra will resume from the latest kept version within the approved boundaries.",
-                confirmTitle: polish ? "Wznów z Face ID" : "Resume with Face ID",
+                confirmTitle: polish ? "Potwierdź wznowienie" : "Confirm resume",
                 isDestructive: false
             )
         case .finish:

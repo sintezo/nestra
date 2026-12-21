@@ -37,7 +37,7 @@ struct HostsView: View {
                 HStack {
                     Button("Cancel") { removing = nil }
                     Button("Forget Mac", role: .destructive) {
-                        app.perform { try app.forget(host); removing = nil }
+                        app.perform { try await app.forget(host); removing = nil }
                     }
                 }
             } else if adding {
@@ -117,6 +117,8 @@ struct HostsView: View {
                                 Button("Forget…", role: .destructive) { removing = host }
                             }
                         }
+                        AuthorizationSettings(app.authorization, polish: SharedFoldersPresentation.preferPolish(threadLanguage: nil))
+                            .padding(16).insetSurface().disabled(app.busy)
                         if let info = app.info {
                             DisclosureGroup("Version and permissions · " + app.name) {
                                 Text([info.version, info.role, info.scopes?.joined(separator: ", ")].compactMap { $0 }.joined(separator: " · "))
@@ -265,7 +267,7 @@ struct SetupView: View {
             Button("Register & open conversation") {
                 app.perform {
                     guard let api = app.api else { throw DesktopError("Reconnect to your host.") }
-                    try await app.authorize("Register \(preview.folder)", on: api)
+                    try await app.authorize(.sensitive, "Register \(preview.folder)", on: api)
                     let result = try await api.applyProjectSetup(ticket: preview.ticket)
                     applied = result.project
                     await app.refresh()

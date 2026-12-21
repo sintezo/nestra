@@ -109,7 +109,7 @@ capture() {
     code=$(python3 "$helper" code "$work")
     echo "Syncing $screen"
     simulator launch --terminate-running-process "$udid" "$bundle" --qa-live-origin "$origin" --qa-live-code "$code" \
-        --qa-screen "$screen" -AppleLanguages '(en)' -AppleLocale en_US >/dev/null
+        --qa-mock-biometrics --qa-screen "$screen" -AppleLanguages '(en)' -AppleLocale en_US >/dev/null
     python3 "$helper" check "$work" "$index"
     verify_screen "live_0${index}_${screen}"
     if [[ $screen == detail ]]; then

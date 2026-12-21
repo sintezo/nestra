@@ -67,7 +67,7 @@ struct WorkInspector: View {
                                     Button("Link to conversation", systemImage: "link") {
                                         app.perform {
                                             guard let api = chat.api else { throw DesktopError("Reconnect to link tasks.") }
-                                            try await app.authorize("Link \(run.title) to this conversation", on: api)
+                                            try await app.authorize(.workspace("link"), "Link \(run.title) to this conversation", on: api)
                                             _ = try await chat.receipts.submit(["link", run.runKey]) { id in
                                                 try await api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
                                             }
@@ -280,9 +280,11 @@ struct ProposalView: View {
                     Text(original.stage == "draft" ? "Up to 4 model calls and the experiments listed above." :
                         "Execution requires a separate Start decision.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Group {
-                        if original.stage == "draft" { Button("Authorize review & experiments") { decide("review") } }
-                        if original.stage == "reviewed" { Button("Approve this revision") { decide("approve") } }
+                    let review = original.stage == "draft"
+                    PlanConsentButton(target: "\(app.name) · \(original.goal.prefix(120)) · \(original.sha256.prefix(10))",
+                                      polish: chat.thread.language == "pl", review: review,
+                                      perform: { decide(review ? "review" : "approve") }) {
+                        Text(review ? "Authorize review & experiments" : "Approve this revision")
                     }.buttonStyle(DialogButton(primary: true)).fixedSize()
                         .disabled(original.details.isEmpty || (original.macOnly && !app.local))
                 }.disabled(!fresh || original.sha256.isEmpty)
@@ -293,7 +295,7 @@ struct ProposalView: View {
     func decide(_ action: String) {
         app.perform {
             guard let api = chat.api else { throw DesktopError("Reconnect to review this plan.") }
-            try await app.authorize("\(action.capitalized) the displayed plan revision", on: api)
+            try await app.authorize(.workspace(action, job: original), "\(action.capitalized) the displayed plan revision", on: api)
             let current = try await api.fetchWorkspace(threadId: chat.thread.id)
             defer { chat.revision += 1 }
             guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(where: original.matchesDecision)
@@ -356,14 +358,15 @@ struct DraftView: View {
                 }
                 if let key = draft.approvedRunKey { Button("Open task") { app.sheet = .run(key) } }
                 else if !draft.approved && draft.planSha256 == card.planSha256 && draft.projectId == app.project?.id {
-                    Button("Approve plan without starting") {
+                    PlanConsentButton(target: "\(app.name) · \(draft.goal.prefix(120)) · \(draft.planSha256.prefix(10))",
+                                      polish: app.active?.language == "pl", perform: {
                         app.perform {
                             guard let api = app.api else { throw DesktopError("Reconnect to continue.") }
-                            try await app.authorize("Approve this plan", on: api)
+                            try await app.authorize(.approval(draft), "Approve this plan", on: api)
                             let result = try await api.approveDraft(draft, runId: draft.suggestedRunId?.nonempty ?? "desktop-" + UUID().uuidString.lowercased())
                             app.sheet = .run(result.runKey)
                         }
-                    }.buttonStyle(DialogButton(primary: true))
+                    }) { Text("Approve plan without starting") }.buttonStyle(DialogButton(primary: true))
                 } else { Notice("This revision is no longer available for approval.") }
             } else if app.issue == nil { ProgressView() }
         }.dialogInsets()

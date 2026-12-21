@@ -236,7 +236,8 @@ private final class AgentThread {
         let brief = request.brief
         let pl = (brief?.goal ?? request.job?.goal).map(usePolish) ?? polish
         do {
-            try await mobileBiometricGate().authorize(reason: "\(request.title(pl)) · \(project.name) · \(pairing.displayName)")
+            try await coordinator.authorization.authorize(
+                .workspace(request.action, job: request.job), reason: "\(request.title(pl)) · \(project.name) · \(pairing.displayName)")
             guard workspaceAccess, supportsWorkspace, project.projectUid == bound?.projectUid,
                   status?.online == true, !Task.isCancelled else { throw NestraError.httpError(409, "project_changed") }
             let previousPlace = place
@@ -1531,7 +1532,7 @@ struct ChatView: View {
                     MessageFailureBanner(message: "Review and approve custom verification checks on your Mac first.")
                 }
                 Button { retryStart(draft, item: item) } label: {
-                    Label("Retry Start with Face ID", systemImage: "faceid").frame(maxWidth: .infinity)
+                    Label("Retry Start", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
                 .disabled(!online || !item.node.hasScope("decide") || retryBlocked)
@@ -1993,7 +1994,7 @@ private struct ArchitectEditor: View {
                     let request = OwnerRequest.plan(brief)
                     Task { _ = await session.perform(request) }
                 } label: {
-                    Label(OwnerRequest.plan(brief).title(pl), systemImage: "faceid").frame(maxWidth: .infinity)
+                    Label(OwnerRequest.plan(brief).title(pl), systemImage: "list.bullet.rectangle").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(NestraPrimaryButtonStyle())
                 .accessibilityIdentifier("architect-plan")
@@ -2069,10 +2070,20 @@ private struct ArchitectReview: View {
     }
 
     private func decision(_ request: OwnerRequest) -> some View {
-        Button {
+        let perform = { () -> Void in
             Task { if await session.perform(request) { dismiss() } }
-        } label: {
-            Label(request.title(pl), systemImage: "faceid").frame(maxWidth: .infinity, minHeight: 44)
+        }
+        return Group {
+            if case .decline = request {
+                Button(action: perform) {
+                    Label(request.title(pl), systemImage: "xmark").frame(maxWidth: .infinity, minHeight: 44)
+                }
+            } else {
+                PlanConsentButton(target: "\(session.pairing.displayName) · \(job.goal.prefix(120)) · \(job.sha256.prefix(10))",
+                                  polish: pl, review: job.stage == "draft", perform: perform) {
+                    Label(request.title(pl), systemImage: "checkmark.shield").frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
         }
         .disabled(session.busy || !current || session.status?.online != true || job.sha256.isEmpty || !session.supportsWorkspace)
         .accessibilityIdentifier("architect-\(request.action)")

@@ -126,7 +126,7 @@ struct LocalTools: View {
                     switch tool {
                     case .files: browser(repo)
                     case .git: GitView(repo: repo)
-                    case .terminal: TerminalView(shell: terminal, root: repo.root)
+                    case .terminal: TerminalView(app: app, shell: terminal, root: repo.root)
                     }
                 }
             }

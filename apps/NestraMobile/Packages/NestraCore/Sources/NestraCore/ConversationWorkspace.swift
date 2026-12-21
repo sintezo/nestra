@@ -27,6 +27,23 @@ public struct WorkspaceRun: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+struct ArchitectTerms: Decodable {
+    let sha256: String?
+    let reviewed: Bool?
+    struct Budget: Decodable {
+        let wall_s, sessions, session_s, retries: Int
+        var draftLimits: DraftLimits {
+            DraftLimits(wallS: Double(wall_s), sessions: sessions, retries: retries, sessionS: Double(session_s))
+        }
+    }
+    struct Experiment: Decodable { let argv: [String]; let timeout_s: Int }
+    struct Graph: Decodable { let experiments: [Experiment] }
+    let scope: [String]
+    let limits: Budget
+    let graph: Graph?
+    let experiments: [Experiment]?
+}
+
 public struct WorkspaceJob: Codable, Hashable, Sendable, Identifiable {
     public let id, stage, goal, summary, details, sha256, runKey, error: String
     public let macOnly: Bool

@@ -76,6 +76,7 @@ final class Shell {
 }
 
 struct TerminalView: View {
+    let app: Desktop
     let shell: Shell
     let root: URL
     @State private var command = ""
@@ -91,7 +92,17 @@ struct TerminalView: View {
                     Button("End session") { shell.stop() }
                 } else {
                     Button("Start shell") {
-                        do { try shell.launch(root); error = "" } catch { self.error = error.localizedDescription }
+                        app.perform {
+                            guard app.local else { throw CancellationError() }
+                            try await app.authorization.authorize(.sensitive, reason: "Start a shell in \(root.lastPathComponent)")
+                            #if !NESTRA_SANDBOX
+                            guard case .tools = app.sheet else { throw CancellationError() }
+                            #endif
+                            guard app.local, let project = app.project,
+                                  try Repository.local(project).root == root else { throw CancellationError() }
+                            try shell.launch(root)
+                            error = ""
+                        }
                     }
                 }
             }

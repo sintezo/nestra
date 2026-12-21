@@ -10,17 +10,7 @@ public struct ArchitectTermsView: View {
         self.pl = polish
     }
 
-    private struct Terms: Decodable {
-        struct Budget: Decodable { let wall_s, sessions, session_s, retries: Int }
-        struct Experiment: Decodable { let argv: [String]; let timeout_s: Int }
-        struct Graph: Decodable { let experiments: [Experiment] }
-        let scope: [String]
-        let limits: Budget
-        let graph: Graph?
-        let experiments: [Experiment]?
-    }
-
-    private func commands(_ terms: Terms) -> String {
+    private func commands(_ terms: ArchitectTerms) -> String {
         let limits = terms.limits
         let experiments = terms.graph?.experiments ?? terms.experiments ?? []
         let scope = terms.scope.joined(separator: ", ")
@@ -52,7 +42,7 @@ public struct ArchitectTermsView: View {
         }
     }
 
-    private func compactTerms(_ terms: Terms) -> some View {
+    private func compactTerms(_ terms: ArchitectTerms) -> some View {
         let limits = terms.limits
         let experiments = terms.graph?.experiments ?? terms.experiments ?? []
         return VStack(alignment: .leading, spacing: 10) {
@@ -90,7 +80,7 @@ public struct ArchitectTermsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let terms = try? JSONDecoder().decode(Terms.self, from: Data(job.details.utf8)),
+            if let terms = try? JSONDecoder().decode(ArchitectTerms.self, from: Data(job.details.utf8)),
                terms.graph != nil || terms.experiments != nil {
                 #if os(iOS)
                 compactTerms(terms)

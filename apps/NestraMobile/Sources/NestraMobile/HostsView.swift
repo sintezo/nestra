@@ -72,7 +72,9 @@ private struct HostsView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("hosts-perf-export-button")
-                    Label("Pairing stays in Keychain. Approvals require Face ID or Touch ID. Notifications hide project details.",
+                    AuthorizationSettings(coordinator.authorization, polish: SharedFoldersPresentation.preferPolish(threadLanguage: nil))
+                        .nestraCard()
+                    Label("Pairing stays in Keychain. Notifications hide project details.",
                           systemImage: "lock.shield")
                         .font(.footnote)
                         .foregroundStyle(NestraTheme.muted)

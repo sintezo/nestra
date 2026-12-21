@@ -42,7 +42,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Nestra uses the camera solely to scan single-use pairing QR codes from your Mac.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Nestra requires Face ID before approving plans, submitting blocking decisions, or controlling runs.</string>
+	<string>Nestra uses Face ID to verify new access, sensitive decisions and actions protected by your authorization profile.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

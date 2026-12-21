@@ -621,7 +621,7 @@ public final class NestraAPIClient: Sendable {
         return res
     }
 
-    // MARK: - Explicit Mutations (`decide` scope — callers MUST gate with BiometricAuthorizer first!)
+    // MARK: - Explicit Mutations (`decide` scope — apply the device authorization policy first)
 
     public func approveDraft(_ draft: PlanDraft, runId: String) async throws -> DraftApprovalResult {
         try assertNodeMatches(draft.nodeId)
@@ -713,7 +713,7 @@ public final class NestraAPIClient: Sendable {
         return result
     }
 
-    /// Explicit hill-climbing owner control (`decide` scope). Callers MUST gate with `BiometricAuthorizer` first!
+    /// Explicit hill-climbing owner control (`decide` scope). Apply the device authorization policy first.
     @discardableResult
     public func performClimbAction(
         runKey: String,

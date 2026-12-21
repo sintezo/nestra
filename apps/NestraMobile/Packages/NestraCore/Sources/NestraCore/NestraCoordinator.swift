@@ -156,7 +156,10 @@ public final class NestraCoordinator {
     private var submittedDecisions: [String: SubmittedDecisionInfo] = [:]
     private let tokenStore: any SecretTokenStore
     private let metadataStore: any PairedNodeMetadataStore
-    private let biometricGate: any BiometricAuthorizer
+    public let authorization: DeviceAuthorization
+    #if DEBUG && targetEnvironment(simulator)
+    private let authorizationUsesMock: Bool
+    #endif
     private let cache: OfflineSummaryCache
     private let deduplicator: NotificationDeduplicator
     private let allowHTTPLoopback: Bool
@@ -166,13 +169,17 @@ public final class NestraCoordinator {
         tokenStore: any SecretTokenStore = KeychainTokenStore(),
         metadataStore: any PairedNodeMetadataStore = UserDefaultsNodeMetadataStore(),
         biometricGate: any BiometricAuthorizer = LocalAuthBiometricGate(),
+        authorizationDefaults: UserDefaults? = nil,
         cache: OfflineSummaryCache = OfflineSummaryCache(),
         deduplicator: NotificationDeduplicator = NotificationDeduplicator(),
         allowHTTPLoopback: Bool = true
     ) {
         self.tokenStore = tokenStore
         self.metadataStore = metadataStore
-        self.biometricGate = biometricGate
+        #if DEBUG && targetEnvironment(simulator)
+        self.authorizationUsesMock = biometricGate is MockBiometricGate
+        #endif
+        self.authorization = DeviceAuthorization(gate: biometricGate, defaults: authorizationDefaults)
         self.cache = cache
         self.deduplicator = deduplicator
         self.allowHTTPLoopback = allowHTTPLoopback
@@ -283,6 +290,12 @@ public final class NestraCoordinator {
         #if targetEnvironment(simulator)
         guard !(metadataStore is PreviewStore) else { throw NestraError.forbidden("Read-only preview") }
         #endif
+        #if DEBUG && targetEnvironment(simulator)
+        if authorizationUsesMock, URLComponents(string: payload.origin)?.host != "127.0.0.1" {
+            throw NestraError.forbidden("Simulator QA requires a loopback host")
+        }
+        #endif
+        try await authorization.authorize(.sensitive, reason: "Pair this device with \(payload.origin)")
         let paired = try await NestraAPIClient.completePairing(
             payload: payload,
             deviceLabel: deviceLabel,
@@ -307,6 +320,13 @@ public final class NestraCoordinator {
     public func removeNode(_ node: PairedNodeConfig) async {
         guard currentNode(for: node) != nil, removingNodes.insert(node.id).inserted else { return }
         defer { removingNodes.remove(node.id) }
+        do {
+            try await authorization.authorize(.sensitive, reason: "Remove the pairing with \(node.displayName)")
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        guard currentNode(for: node) != nil else { return }
         // Keep the pairing credential until the host has had a chance to unregister this device.
         _ = try? await unregisterPushToken(on: node)
         guard currentNode(for: node) != nil else { return }
@@ -712,14 +732,23 @@ public final class NestraCoordinator {
         }
     }
 
-    // MARK: - Biometric-Gated Mutations (`decide` scope)
+    // MARK: - Owner Mutations (`decide` scope)
+
+    private func authorizeDecision(_ action: AuthorizationAction, on node: PairedNodeConfig,
+                                   reason: String, allowAdmin: Bool = false) async throws {
+        guard isCurrent(node), node.hasScope("decide") || (allowAdmin && node.hasScope("admin")) else {
+            throw NestraError.forbidden("Current decision access is required")
+        }
+        try await authorization.authorize(action, reason: reason)
+        guard isCurrent(node) else { throw NestraError.permissionsChanged }
+    }
 
     public func submitDecision(
         item: FederatedInboxItem,
         answer: String,
         resume: Bool = true
     ) async throws -> DecisionAnswerResponse {
-        try await biometricGate.authorize(reason: "Confirm your answer on \(item.node.displayName)")
+        try await authorizeDecision(.sensitive, on: item.node, reason: "Confirm your answer on \(item.node.displayName)")
         let api = try client(for: item.node)
         let idemKey = UUID().uuidString.lowercased()
         let res = try await api.submitDecisionAnswer(
@@ -773,7 +802,7 @@ public final class NestraCoordinator {
         guard draft.nodeId == node.nodeId else {
             throw NestraError.httpError(409, "draft_node_mismatch")
         }
-        try await biometricGate.authorize(reason: "Approve this plan on \(node.displayName)")
+        try await authorizeDecision(.approval(draft), on: node, reason: "Approve this plan on \(node.displayName)")
         let api = try client(for: node)
         let approval = try await api.approveDraft(draft, runId: runId)
         guard isCurrent(node) else { throw CancellationError() }
@@ -834,7 +863,7 @@ public final class NestraCoordinator {
 
     /// Retry starting an ALREADY-APPROVED draft ONLY after confirming explicit host truth
     /// (`is_running == false`, `sessions_used == 0`, live `status == READY`, matching identity),
-    /// obtaining a fresh biometric authorization, AND revalidating host truth post-biometrics!
+    /// applying the device policy, AND revalidating host truth before the POST.
     /// Never re-approves or auto-retries.
     public func retryStartApprovedDraft(
         node: PairedNodeConfig,
@@ -857,9 +886,9 @@ public final class NestraCoordinator {
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         try assertReadyForRetryStart(preAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
 
-        try await biometricGate.authorize(reason: "Start the approved mission on \(node.displayName)")
+        try await authorizeDecision(.run("start", detail: preAuthDetail), on: node, reason: "Start the approved mission on \(node.displayName)")
 
-        // Revalidate BOTH fresh run summary AND live detail AFTER biometric authorization to close mid-prompt transitions.
+        // Revalidate BOTH fresh run summary AND live detail after the local policy check to close mid-prompt transitions.
         await refreshNode(node)
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         let postAuthDetail = try await api.fetchRunDetail(runKey: runKey)
@@ -868,6 +897,7 @@ public final class NestraCoordinator {
         try assertSummaryReadyForRetryStart(nodeId: node.nodeId, runKey: runKey)
         try assertReadyForRetryStart(postAuthDetail, expectedRunKey: runKey, expectedNodeId: node.nodeId)
 
+        guard isCurrent(node) else { throw NestraError.permissionsChanged }
         let res = try await api.startRun(runKey: runKey)
         await refreshNode(node)
         guard res.ok && res.noop != true && (res.started == true || res.status == "RUNNING") else {
@@ -950,10 +980,7 @@ public final class NestraCoordinator {
 
     @discardableResult
     public func archiveRun(node: PairedNodeConfig, runKey: String) async throws -> RunActionResult {
-        guard node.hasScope("decide") || node.hasScope("admin") else {
-            throw NestraError.forbidden("Archiving requires decide or admin permission")
-        }
-        try await biometricGate.authorize(reason: "Archive this Nestra run")
+        try await authorizeDecision(.run("archive"), on: node, reason: "Archive this Nestra run", allowAdmin: true)
         let result = try await client(for: node).archiveRun(runKey: runKey)
         guard isCurrent(node) else { return result }
 
@@ -975,7 +1002,9 @@ public final class NestraCoordinator {
 
     public func triggerRunAction(node: PairedNodeConfig, runKey: String, action: String) async throws -> RunActionResult {
         if action == "archive" { return try await archiveRun(node: node, runKey: runKey) }
-        try await biometricGate.authorize(reason: "Authorize Nestra \(action) action")
+        let detail = action == "start" || action == "resume"
+            ? try await client(for: node).fetchRunDetail(runKey: runKey) : nil
+        try await authorizeDecision(.run(action, detail: detail), on: node, reason: "Authorize Nestra \(action) action")
         let api = try client(for: node)
         let res: RunActionResult
         switch action {
@@ -1138,7 +1167,7 @@ public final class NestraCoordinator {
         }
     }
 
-    /// Biometric-gated explicit owner control for a hill-climbing mission (`decide` scope).
+    /// Explicit owner control for a hill-climbing mission (`decide` scope).
     /// On `409 stale_climb`, refreshes the read-only snapshot and rethrows without ever auto-retrying the mutation.
     @discardableResult
     public func performClimbAction(
@@ -1155,7 +1184,7 @@ public final class NestraCoordinator {
             throw NestraError.forbidden("insufficient_scope")
         }
         let reason = HillClimbPresentation.biometricReason(for: action, hostName: live.displayName, polish: polish)
-        try await biometricGate.authorize(reason: reason)
+        try await authorization.authorize(.climb(action), reason: reason)
 
         guard let postAuth = currentNode(for: live), isCurrent(postAuth), postAuth.hasScope("decide") else {
             throw NestraError.permissionsChanged
@@ -1245,7 +1274,7 @@ public final class NestraCoordinator {
         let reason = polish
             ? "Zatwierdź projekt \(preview.label) na \(live.displayName)"
             : "Confirm project \(preview.label) on \(live.displayName)"
-        try await biometricGate.authorize(reason: reason)
+        try await authorization.authorize(.sensitive, reason: reason)
 
         guard let postAuth = currentNode(for: live), isCurrent(postAuth), postAuth.canSetupProjects else {
             throw NestraError.permissionsChanged
@@ -1357,7 +1386,7 @@ public final class NestraCoordinator {
                 ? "Przestań udostępniać folder \(preview.name) na \(live.displayName)"
                 : "Stop sharing folder \(preview.name) on \(live.displayName)"
         }
-        try await biometricGate.authorize(reason: reason)
+        try await authorization.authorize(.sensitive, reason: reason)
 
         guard currentNode(for: live) == live, isCurrent(live) else {
             throw NestraError.permissionsChanged
@@ -1737,7 +1766,7 @@ public final class NestraCoordinator {
         return res.exchange
     }
 
-    /// Mark Candidate / Restore / Archive (`decide` scope — biometric-gated!).
+    /// Mark Candidate / Restore / Archive (`decide` scope).
     public func setIdeaState(
         on node: PairedNodeConfig,
         projectId: String,
@@ -1746,7 +1775,7 @@ public final class NestraCoordinator {
         candidateVersion: String? = nil,
         candidateNote: String? = nil
     ) async throws -> ProjectIdea {
-        try await biometricGate.authorize(reason: "Update Nestra Idea Hive state (\(state))")
+        try await authorizeDecision(.idea(state), on: node, reason: "Update Nestra Idea Hive state (\(state))")
         let preKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
         bumpIdeaGeneration(for: preKey)
         let api = try client(for: node)
@@ -1777,13 +1806,13 @@ public final class NestraCoordinator {
         return updated
     }
 
-    /// Per-project mute switch for agent observations (`decide` scope — biometric-gated!).
+    /// Per-project mute switch for agent observations (`decide` scope).
     public func setIdeaCaptureMuted(
         on node: PairedNodeConfig,
         projectId: String,
         muted: Bool
     ) async throws -> IdeaSettingsResponse {
-        try await biometricGate.authorize(reason: muted ? "Mute agent observations for \(projectId)" : "Enable agent observations for \(projectId)")
+        try await authorizeDecision(.routine, on: node, reason: muted ? "Mute agent observations for \(projectId)" : "Enable agent observations for \(projectId)")
         let preKey = ideaProjectKey(nodeId: node.nodeId, projectId: projectId)
         bumpIdeaGeneration(for: preKey)
         let api = try client(for: node)

@@ -704,7 +704,8 @@ final class HillClimbTests: XCTestCase {
         XCTAssertEqual(mergeResults, [.ignoredDuplicate, .applied, .appliedWithGap])
         XCTAssertEqual(coordinator.climbSnapshot(nodeId: ownerNode.id, runKey: "run-climb-1")?.seq, 8)
 
-        // 4. Biometric denial blocks owner control completely
+        try await coordinator.authorization.change(to: .strict)
+        // 4. Strict also authenticates pause.
         gate.setApproved(false)
         do {
             _ = try await coordinator.performClimbAction(on: ownerNode, runKey: "run-climb-1", action: .pause, seq: 8, polish: true)

@@ -806,6 +806,7 @@ public struct RunDetail: Codable, Sendable {
     public let sessionsUsed: Int
     public let sessionsLimit: Int
     public let wallUsedS: Double
+    public let approvedAt: String?
     public let wallLimitS: Double
     public let evidence: EvidenceSummary
     public let journal: [JournalEntryView]
@@ -840,6 +841,7 @@ public struct RunDetail: Codable, Sendable {
         case sessionsUsed = "sessions_used"
         case sessionsLimit = "sessions_limit"
         case wallUsedS = "wall_used_s"
+        case approvedAt = "approved_at"
         case wallLimitS = "wall_limit_s"
         case openQuestion = "open_question"
         case pendingAnswers = "pending_answers"
@@ -873,6 +875,7 @@ public struct RunDetail: Codable, Sendable {
         sessionsUsed = decodedSessions ?? 0
         sessionsLimit = try c.decodeIfPresent(Int.self, forKey: .sessionsLimit) ?? 0
         wallUsedS = try c.decodeIfPresent(Double.self, forKey: .wallUsedS) ?? 0
+        approvedAt = try c.decodeIfPresent(String.self, forKey: .approvedAt)
         wallLimitS = try c.decodeIfPresent(Double.self, forKey: .wallLimitS) ?? 0
         evidence = try c.decode(EvidenceSummary.self, forKey: .evidence)
         journal = try c.decodeIfPresent([JournalEntryView].self, forKey: .journal) ?? []
@@ -913,6 +916,7 @@ public struct RunDetail: Codable, Sendable {
         try c.encodeIfPresent(rawSessionsUsed, forKey: .sessionsUsed)
         try c.encode(sessionsLimit, forKey: .sessionsLimit)
         try c.encode(wallUsedS, forKey: .wallUsedS)
+        try c.encodeIfPresent(approvedAt, forKey: .approvedAt)
         try c.encode(wallLimitS, forKey: .wallLimitS)
         try c.encode(evidence, forKey: .evidence)
         try c.encode(journal, forKey: .journal)

@@ -71,7 +71,7 @@ Ask **Przyspiesz otwieranie czatu do 25 ms przez 30 minut** in a selected Nestra
 
 ## Experimental optimization in 0.26.0 (29)
 
-Use an updated Mac with a registered profile. From the selected project ask **Optymalizuj routing czatu do 98% przez 30 minut**. Check the metric, budget and protected behavior in the plan before Face ID. The live chart in mission details distinguishes measured attempts from the best version retained. The final owner decision leaves integration under your control. See the [owner guide](../../docs/hill-climbing.md).
+Use an updated Mac with a registered profile. From the selected project ask **Optymalizuj routing czatu do 98% przez 30 minut**. Check the metric, budget and protected behavior in the plan before approval. The live chart in mission details distinguishes measured attempts from the best version retained. The final owner decision leaves integration under your control. See the [owner guide](../../docs/hill-climbing.md).
 
 
 Native SwiftUI companion app (Swift 6, iOS 17+, zero third-party dependencies) powered by the local `NestraCore` SwiftPM package.
@@ -114,16 +114,26 @@ For suggestions or manual entry with v0.24.1 and later, open **Macs → your Mac
 
 In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/Work”** or **“Przestań udostępniać folder Work”**. You can cancel before confirmation. Changes apply to all owner devices on the Mac. Stopping sharing keeps your files and existing project access intact.
 
+## Authorization on this device
+
+Choose a profile in **Hosts & Pairing**. It applies to this device across paired Macs. Host permissions, revision checks and the explicit confirmation of scope and budget still apply.
+
+- **Standard** is the default. Approving implementation requires verification. Planning, negotiation, linking, archiving, muting, stopping and starting approved work within its limits skip the system prompt.
+- **Relaxed** is for trusted devices. You still confirm implementation. A bounded internal plan with a ready execution gate and no requested secrets can skip biometric verification.
+- **Strict** also verifies Architect planning, task controls, linking and organization changes. Ordinary conversation stays prompt-free.
+
+Pairing, unpairing, project and shared-folder access, experiments, blocking answers, destructive actions and lowering protection always require fresh verification. Unknown actions and incomplete approval details also require verification.
+
 ## Features
 - **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
 - **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
 - **Live replies** arrive over server-sent events. Expand **Earlier steps** for host activity or tap **Stop** to cancel. A dropped stream resumes from the last event after checking the saved turn. Pull down to reconnect after going offline.
-- **Plans** appear inline. Ask for a plan or reply “Tak” or “Yes” to a plan offer. In General, the host uses the sole registered project or asks which one to use. Reply with the project name or ID in the same conversation. You can also type “Revise the plan”, “Resume negotiation” or “Plan status”. **Review & Launch** checks the draft fingerprint and opens Plan Review. Launch requires a separate biometric confirmation.
+- **Plans** appear inline. Ask for a plan or reply “Tak” or “Yes” to a plan offer. In General, the host uses the sole registered project or asks which one to use. Reply with the project name or ID in the same conversation. You can also type “Revise the plan”, “Resume negotiation” or “Plan status”. **Review & Launch** checks the draft fingerprint and opens Plan Review. Confirm the reviewed revision before launch.
 - **Chat actions** include “Show projects”, “Show ideas” and “Project status”. “Save idea – remind me to water the garden” adds an entry to Saved Ideas. If the agent proposes an idea, it shows the text and waits for confirmation. These actions also work in Polish.
-- **Work** groups runs by attention, activity, morning digests and recent wins. Browse plan drafts, capture ideas or open a mission to see evidence. Long-press a stopped run to archive it with biometric confirmation and `decide` or `admin` access. Restore it on the Mac with `nestra archive --state-dir <dir> --undo`.
+- **Work** groups runs by attention, activity, morning digests and recent wins. Browse plan drafts, capture ideas or open a mission to see evidence. Long-press a stopped run to archive it with `decide` or `admin` access. Restore it on the Mac with `nestra archive --state-dir <dir> --undo`.
 - **Macs** manages paired hosts. Scan a QR, review a `nestra://pair` link or enter a code. Tokens stay in Keychain. Optional `code_read` access lets the host inspect project code for chat. It does not grant editing or approval access.
 - **Resolve** lets you drag the seam or tap either reviewer to compare evidence. Only the separate approval button requests biometric confirmation. Text questions support suggested and custom answers.
-- **Mission** shows live worker activity, milestones, the Living Eyes gallery and a diff of the changes. Starting, resuming and stopping a run require biometric confirmation.
+- **Mission** shows live worker activity, milestones, the Living Eyes gallery and a diff of the changes. Strict verifies each start, resume and stop.
 - **Saved Ideas** includes owner notes, agent observations and recurring friction patterns.
 - **Notifications** use APNs when configured on the Mac and local alerts during foreground polling. Alerts omit project details.
 
@@ -161,8 +171,8 @@ Journey 7 (`--journeys project_setup`) creates a folder, connects an existing on
 cancels and reopens a Polish chat request, then drafts a plan in the new chat.
 Journey 8 (`--journeys shared_folders`) manages workspaces from the Mac settings and chat.
 Journey 9 (`--journeys folder_browser`) covers browsing, confirmation and project selection without entering a path.
-Only the debug simulator uses a simulated biometric confirmation for setup.
-The tests leave mission approvals untouched. Inspect the eighteen storyboard PNGs,
+Only the debug simulator uses simulated biometrics for loopback QA.
+The workspace and optimization journeys exercise explicit approvals against synthetic fixtures. Inspect the storyboard PNGs,
 individual frames and `manifest.json` in the output directory.
 
 ## Live-server Simulator QA

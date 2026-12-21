@@ -148,7 +148,7 @@ final class NestraAppDelegate: NSObject, UIApplicationDelegate, ObservableObject
 func mobileBiometricGate() -> any BiometricAuthorizer {
     #if DEBUG && targetEnvironment(simulator)
     let args = CommandLine.arguments
-    if LiveQA(arguments: args) != nil && args.contains("--qa-journey") && args.contains("--qa-mock-biometrics") {
+    if (LiveQA(arguments: args) != nil || args.contains("--qa-unpaired")) && args.contains("--qa-mock-biometrics") {
         return MockBiometricGate(shouldApprove: true)
     }
     #endif
@@ -187,7 +187,7 @@ struct NestraMobileApp: App {
         let demo = DemoPreviewState(process: .processInfo)
         AppPerformanceMonitor.shared.configureRuntimeEnvironment(.current(isSyntheticSession: demo != nil))
         preview = demo
-        _coordinator = State(initialValue: demo?.coordinator ?? NestraCoordinator())
+        _coordinator = State(initialValue: demo?.coordinator ?? NestraCoordinator(authorizationDefaults: .standard))
         guard demo == nil else { return }
 
         BackgroundRefreshManager.registerIfNeeded()

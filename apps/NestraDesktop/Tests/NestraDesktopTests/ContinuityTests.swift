@@ -138,7 +138,7 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
     #expect(try FileManager.default.contentsOfDirectory(at: draftsDir, includingPropertiesForKeys: nil).isEmpty)
 }
 
-@Test(arguments: [true, false]) @MainActor func forgetHostPurgesDraftsSnapshotsVisitsAndReceiptsWithoutCrossHostLeak(forbidden: Bool) throws {
+@Test(arguments: [true, false]) @MainActor func forgetHostPurgesDraftsSnapshotsVisitsAndReceiptsWithoutCrossHostLeak(forbidden: Bool) async throws {
     let dir = try tempDir()
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
@@ -160,7 +160,8 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
     try tokens.saveToken("tok-b", for: hostB.id)
     prefs.set(try JSONEncoder().encode([hostA, hostB]), forKey: "hosts")
 
-    let desktop = Desktop(defaults: prefs, tokens: tokens, storageDirectory: dir)
+    let gate = MockBiometricGate()
+    let desktop = Desktop(defaults: prefs, tokens: tokens, storageDirectory: dir, ownerGate: gate)
     let scopeA = try #require(DraftScope.make(
         origin: hostA.origin, nodeId: hostA.nodeId, owner: "device:\(hostA.deviceId)",
         scopes: hostA.scopes, permissionsRevision: 1, credentialGeneration: 1,
@@ -209,7 +210,8 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
         #expect(desktop.continuity.loadDraft(for: scopeA) != nil)
         #expect(desktop.clearIfAccessLost(.forbidden("revoked")))
     } else {
-        try desktop.forget(hostA)
+        try await desktop.forget(hostA)
+        #expect(gate.callCount == 1)
         #expect(try tokens.loadToken(for: hostA.id) == nil)
     }
     #expect(desktop.continuity.loadDraft(for: scopeA) == nil)

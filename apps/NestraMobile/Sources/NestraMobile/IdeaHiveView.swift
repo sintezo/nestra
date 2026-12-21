@@ -459,7 +459,7 @@ struct IdeaHiveView: View {
                     Button("Cancel") { candidateTarget = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save with Face ID") {
+                    Button("Save candidate") {
                         let target = idea
                         let ver = candidateVersion.trimmingCharacters(in: .whitespacesAndNewlines)
                         let note = candidateNote.trimmingCharacters(in: .whitespacesAndNewlines)

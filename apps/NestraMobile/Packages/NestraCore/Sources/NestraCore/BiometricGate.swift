@@ -5,7 +5,7 @@ public protocol BiometricAuthorizer: Sendable {
     func authorize(reason: String) async throws
 }
 
-/// Mandatory biometric gate (`deviceOwnerAuthenticationWithBiometrics`) before `decide` / `admin` actions.
+/// Every required verification uses a fresh biometric context.
 /// Never silently downgrades to device passcode.
 public final class LocalAuthBiometricGate: BiometricAuthorizer, @unchecked Sendable {
     public init() {}
