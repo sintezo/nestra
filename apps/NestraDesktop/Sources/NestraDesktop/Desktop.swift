@@ -511,6 +511,14 @@ enum Panel: Identifiable {
     var id: String { String(describing: self).digest }
 }
 
+struct LoadedLinkedOutcome {
+    var detail: RunDetail
+    var changes: RunChanges?
+    var previewImage: NSImage?
+    var previewFilename: String?
+    var previewError: String?
+}
+
 @MainActor @Observable
 final class Conversation {
     let api: NestraAPIClient?
@@ -520,6 +528,7 @@ final class Conversation {
     let receipts: ReceiptBook
     var messages: [ChatMessage] = []
     var workspace: ConversationWorkspace?
+    var completedOutcomes: [String: LoadedLinkedOutcome] = [:]
     var workError: String?
     var historyError: String?
     var loading = true
@@ -608,6 +617,7 @@ final class Conversation {
                 case .unauthorized, .forbidden, .missingToken, .permissionsChanged, .nodeMismatch:
                     messages = []
                     workspace = nil
+                    completedOutcomes = [:]
                     live = LiveReply()
                     activeTurn = nil
                     unconfirmed = nil
@@ -635,7 +645,100 @@ final class Conversation {
             }
         }
         if historyError == nil {
+            await loadCompletedOutcomes(in: app, api: api, stamp: stamp)
             evaluateVisitDeltaIfNeeded(app: app)
+        }
+    }
+
+    func completedLinkedKeys(in app: Desktop) -> [String] {
+        let linked = linkedKeys(in: app)
+        let runsByKey = Dictionary(app.runs.map { ($0.runKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let wsByKey = Dictionary((workspace?.runs ?? []).map { ($0.runKey, $0) }, uniquingKeysWith: { first, _ in first })
+        return linked.filter { key in
+            if let summary = runsByKey[key] {
+                return !summary.isRunning && CompletedOutcome.isCompletedStatus(summary.status)
+            }
+            if let wsRun = wsByKey[key] {
+                return CompletedOutcome.isCompletedStatus(wsRun.status)
+            }
+            return false
+        }
+    }
+
+    func loadCompletedOutcomes(in app: Desktop, api: NestraAPIClient? = nil, stamp: Int? = nil) async {
+        guard let client = api ?? self.api, client === app.api, app.online else { return }
+        let checkStamp = stamp ?? revision
+        let keys = Array(completedLinkedKeys(in: app).prefix(5))
+        let keySet = Set(keys)
+        completedOutcomes = completedOutcomes.filter { keySet.contains($0.key) }
+        if !app.canReadCode {
+            for key in completedOutcomes.keys {
+                completedOutcomes[key]?.changes = nil
+            }
+        }
+        for key in keys {
+            guard revision == checkStamp, !Task.isCancelled else { return }
+            let summary = app.runs.first { $0.runKey == key }
+            let existing = completedOutcomes[key]
+            let needsDetail = existing == nil
+                || (summary != nil && (existing?.detail.status != summary?.status
+                                       || existing?.detail.milestonesDone != summary?.milestonesDone
+                                       || existing?.detail.sessionsUsed != summary?.sessionsUsed))
+            let detail: RunDetail
+            if needsDetail {
+                guard let fetched = try? await client.fetchRunDetail(runKey: key),
+                      revision == checkStamp, !Task.isCancelled else { continue }
+                detail = fetched
+            } else if let existing {
+                detail = existing.detail
+            } else {
+                continue
+            }
+
+            var loaded = existing ?? LoadedLinkedOutcome(detail: detail)
+            loaded.detail = detail
+
+            // Strictly gate code-diff API calls on `canReadCode`.
+            if app.canReadCode {
+                if needsDetail || loaded.changes == nil {
+                    if let fetchedChanges = try? await client.fetchRunChanges(runKey: key),
+                       revision == checkStamp, !Task.isCancelled {
+                        loaded.changes = fetchedChanges
+                    }
+                }
+            } else {
+                loaded.changes = nil
+            }
+
+            let targetImage = CompletedOutcome.primaryPreviewImage(for: detail)
+            if let filename = targetImage {
+                if loaded.previewFilename != filename || loaded.previewImage == nil {
+                    do {
+                        let pngData = try await client.fetchEvidencePNG(runKey: key, filename: filename)
+                        guard revision == checkStamp, !Task.isCancelled else { return }
+                        if let image = NSImage(data: pngData) {
+                            loaded.previewImage = image
+                            loaded.previewFilename = filename
+                            loaded.previewError = nil
+                        } else {
+                            loaded.previewImage = nil
+                            loaded.previewFilename = filename
+                            loaded.previewError = "Preview image could not be rendered."
+                        }
+                    } catch {
+                        guard revision == checkStamp, !Task.isCancelled else { return }
+                        loaded.previewImage = nil
+                        loaded.previewFilename = filename
+                        loaded.previewError = "Preview image unavailable right now."
+                    }
+                }
+            } else {
+                loaded.previewImage = nil
+                loaded.previewFilename = nil
+                loaded.previewError = nil
+            }
+
+            completedOutcomes[key] = loaded
         }
     }
 

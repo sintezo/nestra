@@ -110,11 +110,69 @@ struct Transcript: View {
                             }
                         }
                         ForEach(unplacedJobs) { job in proposal(job) }
+                        let completedKeys = chat.completedLinkedKeys(in: app)
+                        if !completedKeys.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(Array(completedKeys.enumerated()), id: \.element) { index, runKey in
+                                    if let loaded = chat.completedOutcomes[runKey] {
+                                        let outcome = CompletedOutcome.build(
+                                            detail: loaded.detail,
+                                            changes: loaded.changes,
+                                            canReadCode: app.canReadCode,
+                                            isLocalHost: app.local,
+                                            hasLocalProject: app.project != nil
+                                        )
+                                        if index == 0 {
+                                            CompletedWorkCard(
+                                                app: app,
+                                                chat: chat,
+                                                outcome: outcome,
+                                                previewImage: loaded.previewImage,
+                                                previewError: loaded.previewError,
+                                                focusComposer: { composing = true }
+                                            )
+                                        } else {
+                                            DisclosureGroup {
+                                                CompletedWorkCard(
+                                                    app: app,
+                                                    chat: chat,
+                                                    outcome: outcome,
+                                                    previewImage: loaded.previewImage,
+                                                    previewError: loaded.previewError,
+                                                    focusComposer: { composing = true }
+                                                )
+                                                .padding(.top, 6)
+                                            } label: {
+                                                HStack(spacing: 8) {
+                                                    Image(systemName: outcome.kind.symbol).foregroundStyle(Color.accentColor)
+                                                    Text(outcome.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                    Spacer()
+                                                    Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                    } else if let summary = app.runs.first(where: { $0.runKey == runKey }) {
+                                        HStack(spacing: 10) {
+                                            ProgressView().controlSize(.small)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(summary.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                Text("Loading completed result…").font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Button("Open task") { app.sheet = .run(runKey) }.buttonStyle(.link)
+                                        }
+                                        .padding(12)
+                                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+                                    }
+                                }
+                            }
+                        }
                         Color.clear.frame(height: 1).id("tail")
                     }.font(.system(size: 15)).lineSpacing(3).padding(24)
                 }
                 .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
+                .onChange(of: chat.completedOutcomes.count) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.live.answer) { _, _ in proxy.scrollTo("tail") }
             }
             if let step = chat.nextStep(in: app) {
@@ -431,5 +489,195 @@ private struct UnconfirmedSendBanner: View {
         .background(.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
         .padding(.horizontal, 22)
         .padding(.top, 10)
+    }
+}
+
+struct CompletedWorkCard: View {
+    let app: Desktop
+    let chat: Conversation
+    let outcome: CompletedOutcome
+    let previewImage: NSImage?
+    let previewError: String?
+    let focusComposer: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(outcome.kind.badgeTitle, systemImage: outcome.kind.symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("·").foregroundStyle(.secondary)
+                Text(outcome.statusLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Open task") { app.sheet = .run(outcome.runKey) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(!app.online || app.busy)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(outcome.goal)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(2)
+                Text(outcome.summary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Preview
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if outcome.kind == .app {
+                    if let previewImage {
+                        Button {
+                            app.sheet = .run(outcome.runKey)
+                        } label: {
+                            Image(nsImage: previewImage)
+                                .resizable()
+                                .scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                                .frame(maxWidth: 340, maxHeight: 120, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!app.online || app.busy)
+                    } else if let previewError {
+                        Text(previewError).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text(outcome.previewNote)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Files (code-access gated)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(outcome.files.isEmpty ? "Files" : "Files (\(outcome.files.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if outcome.files.first?.isPlannedScopeOnly == true {
+                        Text("Planned scope").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                if outcome.filesAccessGated {
+                    Label(outcome.filesEmptyMessage, systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if outcome.files.isEmpty {
+                    Text(outcome.filesEmptyMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(outcome.files.prefix(5)) { file in
+                            HStack(spacing: 8) {
+                                Text(file.path)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if let ins = file.insertions, let del = file.deletions {
+                                    Text("+\(ins) −\(del)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else if file.isDirty {
+                                    Text("Modified").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if outcome.files.count > 5 {
+                            Button("View all \(outcome.files.count) files in task") {
+                                app.sheet = .run(outcome.runKey)
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .disabled(!app.online || app.busy)
+                        }
+                    }
+                }
+            }
+
+            // Limitations
+            if !outcome.limitations.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Limitations").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(outcome.limitations.prefix(4), id: \.self) { note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if !outcome.deliveryLines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Delivery").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(outcome.deliveryLines) { line in
+                        HStack(spacing: 8) {
+                            Text(line.title).font(.caption)
+                            Text(line.status).font(.caption).foregroundStyle(.secondary)
+                            if let url = line.safeURL {
+                                Link(PipelinePresentation.safeURLDisplayHost(url), destination: url)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            // Single sensible next step (never auto-deploys)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Next step").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(outcome.nextStep.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Button(outcome.nextStep.title, systemImage: outcome.nextStep.symbol) {
+                    performNextStep(outcome.nextStep.action)
+                }
+                .fixedSize()
+                .disabled(!app.online || app.busy)
+            }
+
+            if let deploymentNote = outcome.deploymentNote {
+                Label(deploymentNote, systemImage: "hand.raised")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
+    }
+
+    private func performNextStep(_ action: OutcomeNextAction) {
+        switch action {
+        case .openTask(let key):
+            app.sheet = .run(key)
+        case .openLocalFiles:
+            app.sheet = .tools(.files)
+        case .openLocalGit:
+            app.sheet = .tools(.git)
+        case .draftFollowUp(let prompt):
+            var draft = app.draft(for: chat.thread)
+            if draft.text.trimmed.isEmpty {
+                draft.text = prompt
+                app.updateDraft(draft, for: chat.thread)
+            }
+            focusComposer()
+        }
     }
 }
