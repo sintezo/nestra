@@ -413,6 +413,111 @@ time.sleep(8)
         self.assertEqual(self.counts["plan"], 1)
         self.assertEqual(self.counts["negotiate_r0:astra"], 1)
 
+    def _pause_direct(self, *, switch=False):
+        def run(mode, prompt, limit):
+            if mode == "plan":
+                answer = json.loads(self.runner(mode, prompt, limit))
+                if self.counts["plan"] == 1:
+                    if switch:
+                        self._switch_branch(self.repo)
+                    else:
+                        self._advance("notes.md", "unrelated")
+                answer["goal"] = "Feature B" if "Feature B" in prompt else "Feature A"
+                return json.dumps(answer)
+            if mode == "plan_impact":
+                return json.dumps(dict(impact="uncertain", reason="Needs review", updates=[]))
+            return self.runner(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+        return self.post("Prepare a plan for Feature A", intent="draft_plan")
+
+    def test_new_direct_goal_never_reuses_previous_correction(self):
+        paused = self._pause_direct()
+        self.assertEqual(paused["draft_failed"]["error"], "revision_conflict")
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(self.counts["plan"], 2)
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+
+    def test_direct_target_switch_does_not_offer_invalid_checkpoint(self):
+        paused = self._pause_direct(switch=True)
+        self.assertNotIn("plan_card", paused)
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+        self.assertNotIn("Draft saved", paused["content"])
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+
+    def test_retry_after_switch_is_retired_without_paid_replay(self):
+        paused = self._pause_direct()
+        self._switch_branch(self.repo)
+        retry = paused["suggested_actions"][0]
+        changed = self.post(retry["label"], intent=retry["kind"], action_id=retry["id"])
+        self.assertNotIn("plan_card", changed)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+        self.assertNotEqual(changed["draft_failed"]["error"], "revision_conflict")
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+
+    def test_back_to_base_then_paused_vote_can_resume_again(self):
+        self._snapshot_runner(relevant=True, late=True)
+        first = self.post()
+        self.assertIn("checked", json.loads(self.file.read_text())["results"])
+        # Move only the disposable fixture's ref. Staged files must not become evidence.
+        subprocess.run(["git", "update-ref", "HEAD", self.original, self.latest], cwd=self.repo, check=True)
+        self.failing_mode = "negotiate_r2:neon"
+        self.fail_count = 3
+        second = self.post(**self.resume_payload(first))
+        saved = json.loads(self.file.read_text())["results"]
+        self.assertNotIn("checked", saved)
+        self.assertNotIn("evidence", saved)
+        self.assertIn("r2:astra", saved)
+        third = self.post(**dict(self.resume_payload(second), client_turn_id="resume-2"))
+        draft = self.server.chat_store.get_draft(third["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.original)
+        self.assertNotIn("revision", draft)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["negotiate_r2:astra"], 2)
+
+    def test_impact_fence_requires_one_complete_json_object(self):
+        payload = json.dumps(dict(impact="unrelated", updates=[], reason="Docs only"))
+        def parse(text):
+            return nc.revision._amend({}, text, [], nc.ns.RedactionGuard())
+        for tag in ("json", "", "JSON"):
+            self.assertEqual(parse(f"```{tag}\n{payload}\n```"), parse(payload))
+        for bad in ("Notes: " + payload, payload + " more", payload + payload, "```json\n" + payload):
+            with self.assertRaises(nc.revision.Conflict):
+                parse(bad)
+
+    def test_status_does_not_offer_resume_after_target_changes(self):
+        self._snapshot_runner(ambiguous=True)
+        self.post()
+        self._switch_branch(self.repo)
+        before = self.counts.copy()
+        status = self.post("Dlaczego?")
+        self.assertNotIn("Wznów sprawdzanie", status["content"])
+        self.assertNotIn("resume_negotiate", [a["kind"] for a in status["suggested_actions"]])
+        self.assertEqual(self.counts, before)
+
+    def test_missing_checkout_during_resume_preserves_work(self):
+        paused = self.post()
+        before = self.counts.copy()
+        saved = self.file.read_bytes()
+        with patch.object(nc.revision, "branch", side_effect=nc.revision.Conflict("base")):
+            failed = self.post(**self.resume_payload(paused))
+        self.assertEqual(failed["draft_failed"]["error"], "stale_context")
+        self.assertNotIn("plan_card", failed)
+        self.assertEqual(self.counts, before)
+        self.assertEqual(self.file.read_bytes(), saved)
+
+    def test_non_utf8_diff_reports_unreadable_content_not_lost_history(self):
+        base = nc._git_head_sha(self.repo)
+        (self.repo / "latin.txt").write_bytes(b"caf\xe9")
+        subprocess.run(["git", "add", "latin.txt"], cwd=self.repo, check=True)
+        with self.assertRaisesRegex(nc.revision.Conflict, "encoding"):
+            nc.revision.reconcile(dict(base_commit=base, repo_path=str(self.repo)), self._commit(self.repo),
+                                  nc.ns.RedactionGuard(), True, None, lambda _: None, False)
+
     def test_direct_draft_preserves_generation_across_uncertain_impact(self):
         def run(mode, prompt, limit):
             if mode == "plan":

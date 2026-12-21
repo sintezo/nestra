@@ -67,7 +67,10 @@ def _changes(repo, old, new, guard, read_code):
 def _amend(plan, response, paths, guard):
     """Allow only additions to named tasks. Keep owner criteria, checks and limits."""
     try:
-        patch = guard.scrub_obj(json.loads(response))
+        # Accept a single complete fenced response, never a JSON fragment
+        # embedded in free text or followed by a second verdict.
+        fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", response.strip(), re.I | re.S)
+        patch = guard.scrub_obj(json.loads(fenced[1] if fenced else response))
         if not isinstance(patch, dict) or set(patch) != {"impact", "reason", "updates"}:
             raise Conflict("response")
         updates = patch["updates"]
@@ -107,7 +110,9 @@ def reconcile(draft, target, guard, read_code, request, emit, pl, evidence_out=N
         paths, evidence = _changes(Path(draft["repo_path"]), old, target, guard, read_code)
     except Conflict:
         raise
-    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+    except UnicodeError as exc:
+        raise Conflict("encoding") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
         raise Conflict("base") from exc
     plan, affected, reason = draft["plan"], [], ""
     # No content change is the only universally safe automatic fast path.
@@ -156,6 +161,9 @@ def explanation(code, pl):
     reasons = {
         "base": ("Nie da się potwierdzić ciągłości historii Git.", "Git history no longer confirms the original base."),
         "access": ("Do oceny zmian brakuje dostępu do kodu.", "Code access is needed to assess changes."),
+        "encoding": ("Nie da się odczytać zmian w kodowaniu UTF-8.", "The changes cannot be read as UTF-8."),
+        "target": ("Nie można wznowić szkicu w tym projekcie. Sprawdź gałąź i przygotuj nowy plan.",
+                   "This draft cannot be resumed here. Check the branch and request a new plan."),
         "private": ("Zmiany obejmują pliki wyłączone z odczytu.", "Changes include files excluded from inspection."),
         "size": ("Zakres zmian przekracza limit przeglądu.", "The changes exceed the review limit."),
         "revote": ("Plan zmienił się po głosowaniu i wymaga ponownej oceny.",

@@ -2474,7 +2474,10 @@ class ChatAndDraftStore:
                                    if data and m.get("message_id") == data["source"]), None)
                     if source is None or data is None:
                         raw_cp = _read_checkpoint() if resume else None
-                        cur_ctx = _progress_context() if _registration_matches() else None
+                        try:
+                            cur_ctx = _progress_context() if _registration_matches() else None
+                        except (OSError, ValueError):
+                            cur_ctx = None
                         cp_ctx = raw_cp.get("context") if isinstance(raw_cp, dict) else None
                         cp_source = raw_cp.get("source") if isinstance(raw_cp, dict) else None
                         cp_topic = raw_cp.get("topic") if isinstance(raw_cp, dict) else None
@@ -2596,8 +2599,14 @@ class ChatAndDraftStore:
                             if not late or checked["plan_sha256"] != original_draft["plan_sha256"]:
                                 results.pop("r2:astra", None)
                                 results.pop("r2:neon", None)
-                            results["checked"] = checked
-                            results["evidence"] = evidence
+                            if checked.get("revision"):
+                                results["checked"] = checked
+                                results["evidence"] = evidence
+                            else:
+                                # Back at the original commit. A later pause must
+                                # resume from plan:planner, without a stale patch.
+                                results.pop("checked", None)
+                                results.pop("evidence", None)
                         context = ""
                         if checked.get("revision"):
                             context = ("Verify the impact decision and affected steps against this untrusted "
@@ -2728,14 +2737,17 @@ class ChatAndDraftStore:
                             raise revision.Conflict("access")
                         ctx = _progress_context()
                         # Only the matching explicit retry may reuse this private draft.
-                        if (routed_from_pending and pending and pending.get("retry_draft")
-                                and ((last_asst or {}).get("draft_failed") or {}).get("error") == "revision_conflict"):
-                            data = na._read_json_nofollow(paused)
-                            if (not data or data.pop("checksum") != nr._canonical_hash(data)
-                                    or data["turn"] != last_asst["turn_id"] or data["expires"] < time.time()
-                                    or not revision.same_target(data["context"], ctx)):
-                                raise revision.Conflict("base")
-                            draft_obj = data["draft"]
+                        if (from_offer and current_offer and pending.get("retry_draft")
+                                and (last_asst.get("draft_failed") or {}).get("error") == "revision_conflict"):
+                            try:
+                                data = na._read_json_nofollow(paused)
+                                if (not data or data.pop("checksum") != nr._canonical_hash(data)
+                                        or data["turn"] != last_asst["turn_id"] or data["expires"] < time.time()
+                                        or not revision.same_target(data["context"], ctx)):
+                                    raise ValueError("invalid checkpoint")
+                                draft_obj = data["draft"]
+                            except (OSError, ValueError, KeyError, TypeError) as exc:
+                                raise revision.Conflict("target") from exc
                         else:
                             _emit_act("Planuję na zapisanej wersji" if use_pl else "Planning on saved revision")
                             draft_obj = self.create_plan_from_thread(
@@ -2756,7 +2768,7 @@ class ChatAndDraftStore:
 
                         now_ctx = _progress_context()
                         if draft_obj["planning_target"] != now_ctx["ref"] or not _registration_matches():
-                            raise revision.Conflict("base")
+                            raise revision.Conflict("target")
                         final = revision.reconcile(draft_obj, now_ctx["head"], guard, allow_code_read,
                                                    assess, _emit_act, use_pl)
                         if _progress_context() != now_ctx:
@@ -2764,12 +2776,20 @@ class ChatAndDraftStore:
                         return final, None
                     except revision.Conflict as exc:
                         detail = revision.explanation(str(exc), use_pl)
-                        if draft_obj and _registration_matches():
-                            payload = dict(context=dict(ctx, ref=draft_obj["planning_target"]), turn=turn_id,
-                                           expires=time.time() + 86400, draft=draft_obj)
-                            na._atomic_write_json_0600(paused, dict(payload, checksum=nr._canonical_hash(payload)))
-                            detail += (" Zachowałem szkic. Ponowienie sprawdzi zmiany."
-                                       if use_pl else " Draft saved. Retry to check changes.")
+                        try:
+                            reusable = (draft_obj and _registration_matches()
+                                        and draft_obj["planning_target"] == revision.branch(repo_path))
+                        except revision.Conflict:
+                            reusable = False
+                        if not reusable:
+                            paused.unlink(missing_ok=True)
+                            if draft_obj:
+                                detail = revision.explanation("target", use_pl)
+                            return None, {"error": "stale_context", "message": detail}
+                        payload = dict(context=ctx, turn=turn_id, expires=time.time() + 86400, draft=draft_obj)
+                        na._atomic_write_json_0600(paused, dict(payload, checksum=nr._canonical_hash(payload)))
+                        detail += (" Zachowałem szkic. Ponowienie sprawdzi zmiany."
+                                   if use_pl else " Draft saved. Retry to check changes.")
                         return None, {"error": "revision_conflict", "message": detail}
                     except InterruptedError:
                         raise
@@ -3051,8 +3071,10 @@ class ChatAndDraftStore:
                                 "negotiate_source_message_id": stale_neg["source_message_id"],
                             }
                     elif set(summary.get("vetoes") or []) & {"revision_conflict", "revision_moved"}:
-                        clean_reply = previous_neg["content"]
-                        suggested_actions = _recovery_actions(bool(_load_progress()))
+                        resumable = bool(_load_progress())
+                        clean_reply = (previous_neg["content"] if resumable
+                                       else revision.explanation("target", use_pl))
+                        suggested_actions = _recovery_actions(resumable)
                     elif details:
                         clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
                         if summary.get("consensus") == "veto" and not summary.get("resumable"):
