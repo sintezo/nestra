@@ -676,7 +676,7 @@ def format_climb_draft_reply(
             f"Profil: {profile or 'domyślny'} · Metryka: {metric} ({target_txt}, min. poprawa {_fmt_num(min_delta, gain_unit)})",
             f"Limit: maks. {max_trials} prób · {_fmt_duration(wall_s, polish=True)}" + (roles or (f" · Autorzy: {authors}" if authors else "")),
             (
-                "Zatwierdź kartę poniżej przez Face ID, aby uruchomić misję."
+                "Zatwierdź kartę poniżej, aby uruchomić misję."
                 if gate_ready
                 else "Ten plan wymaga lokalnego przeglądu na Macu przed uruchomieniem z telefonu."
             ),
@@ -688,7 +688,7 @@ def format_climb_draft_reply(
             f"Profile: {profile or 'default'} · Metric: {metric} ({target_txt}, min delta {_fmt_num(min_delta, gain_unit)})",
             f"Budget: max {max_trials} trials · {_fmt_duration(wall_s, polish=False)}" + (roles or (f" · Authors: {authors}" if authors else "")),
             (
-                "Review the card below and confirm with Face ID to start."
+                "Review the card below and confirm to start."
                 if gate_ready
                 else "This plan requires Mac review before launching from mobile."
             ),
@@ -993,9 +993,9 @@ def format_climb_control_reply(
     if polish:
         return (
             f"Przygotowano akcję **{label}**{seq_txt}. {note}\n"
-            f"Czat sam nie zmienia stanu misji — potwierdź akcję poniżej (np. przez Face ID).{ts_note}"
+            f"Czat sam nie zmienia stanu misji — potwierdź akcję poniżej.{ts_note}"
         )
     return (
         f"Prepared action **{label}**{seq_txt}. {note}\n"
-        f"Chat does not mutate run state automatically — confirm the action below (e.g. with Face ID).{ts_note}"
+        f"Chat does not mutate run state automatically — confirm the action below.{ts_note}"
     )
