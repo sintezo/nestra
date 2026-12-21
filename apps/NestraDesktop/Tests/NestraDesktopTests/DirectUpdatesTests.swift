@@ -217,3 +217,33 @@ import Testing
     #expect(FileManager.default.isExecutableFile(atPath: path.appendingPathComponent("Contents/Helpers/HiddenLaunch").path))
 }
 #endif
+
+#if NESTRA_DIRECT && !NESTRA_SANDBOX
+@Test @MainActor func onlyUncertainDecisionAndWorkspaceReceiptsBlockRestart() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let app = Desktop(defaults: prefs, tokens: InMemoryTokenStore())
+    app.sheet = .updates
+    for target in ["question-42", "workspace"] {
+        let receipts = ReceiptBook(origin: "https://example.invalid", nodeId: "mac", thread: target, defaults: prefs)
+        let fields = [target, "answer", "17"]
+        for error in [NestraError.forbidden("revoked"), .httpError(409, "stale"), .requestTimedOut] {
+            let id = receipts.requestID(fields)
+            do {
+                try await receipts.submit(fields) { current -> Void in
+                    #expect(current == id)
+                    throw error
+                }
+                Issue.record("Expected request failure")
+            } catch let actual as NestraError {
+                #expect(actual == error)
+            }
+            #expect((app.restartBlocker(chat: nil) != nil) == (error == .requestTimedOut))
+            let next = await receipts.submit(fields) { $0 }
+            #expect((next == id) == (error == .requestTimedOut))
+            #expect(app.restartBlocker(chat: nil) == nil)
+        }
+    }
+}
+#endif

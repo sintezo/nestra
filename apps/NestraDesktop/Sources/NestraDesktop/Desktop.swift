@@ -895,11 +895,11 @@ final class Conversation {
             guard workspace?.matches(thread, project: app.project) == true else { throw DesktopError("A current project workspace is required.") }
             try await app.authorize("Generate a plan with up to five model calls", on: api)
             guard app.activeID == thread.id else { throw DesktopError("Conversation changed.") }
-            let id = receipts.requestID(["plan", draft.message, draft.scope, String(draft.wall), String(draft.sessions), String(draft.seconds), String(draft.retries)])
-            let result = try await api.workspaceAction(threadId: thread.id, action: "plan", requestId: id,
-                goal: draft.message, scope: draft.paths, wallSeconds: draft.wall, sessions: draft.sessions,
-                sessionSeconds: draft.seconds, retries: draft.retries)
-            receipts.received(id)
+            let result = try await receipts.submit(["plan", draft.message, draft.scope, String(draft.wall), String(draft.sessions), String(draft.seconds), String(draft.retries)]) { id in
+                try await api.workspaceAction(threadId: thread.id, action: "plan", requestId: id,
+                    goal: draft.message, scope: draft.paths, wallSeconds: draft.wall, sessions: draft.sessions,
+                    sessionSeconds: draft.seconds, retries: draft.retries)
+            }
             if result.matches(thread, project: app.project) { workspace = result }
         } else {
             try await submit(

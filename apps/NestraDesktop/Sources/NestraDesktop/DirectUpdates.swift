@@ -72,6 +72,9 @@ extension Desktop {
         } else {
             guard case .updates = sheet else { return "Open Software Updates first." }
         }
+        if let editor = updates.window?.firstResponder as? NSTextView, editor.hasMarkedText() {
+            return "Finish composing text before restarting."
+        }
         if !updates.sessions.isEmpty { return "End the shell session first." }
         if busy || updates.hostBusy { return "Waiting for the local operation to finish." }
         if chat?.sending == true || chat?.activeTurn != nil || chat?.unconfirmed != nil {
@@ -187,6 +190,10 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resetInterval),
                                                          name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(revisit),
+            name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(revisit),
+            name: NSApplication.didBecomeActiveNotification, object: nil)
         restore = RestartViewState.take(app.defaults, build: system.build)
         if let restore {
             app.showSidebar = restore.sidebar
@@ -362,8 +369,27 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         window.setFrame(window.constrainFrameRect(restore.frame, to: screen), display: false)
     }
 
+    @objc private func revisit(_ notification: Notification) {
+        guard restore != nil else { return }
+        Task { [weak self] in
+            // AppKit attaches the field editor after the hidden window becomes key.
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard let self, self.restore != nil else { return }
+                self.restorePosition()
+            }
+        }
+    }
+
     func restorePosition() {
-        guard let app, let window, let restore, let chat, !chat.loading, chat.thread.id == app.activeID else { return }
+        guard let app, let window, let restore, let chat, !chat.loading, chat.thread.id == app.activeID,
+              system.canRestore(window), app.sheet == nil else { return }
+        guard restore.scope == app.draftKey.digest else { self.restore = nil; return }
+        if restore.scrollY != nil && history?.enclosingScrollView?.documentView == nil { return }
+        if restore.selection != nil && restore.draftDigest == app.draft().digest {
+            guard let editor = window.firstResponder as? NSTextView, editor.string == app.draft().text,
+                  !editor.hasMarkedText() else { return }
+        }
         self.restore = nil
         restore.restorePosition(app: app, window: window, scroll: history?.enclosingScrollView)
     }
@@ -448,6 +474,7 @@ struct UpdatePreferences: View {
                         Divider().padding(.vertical, 2)
                         HStack {
                             Text("Restart when hidden or minimized").fontWeight(.semibold)
+                                .foregroundStyle(updates.enabled ? Color.primary : Color.secondary)
                             Spacer()
                             Toggle("Restart when hidden or minimized", isOn: Binding(
                                 get: { updates.whenHidden }, set: { updates.setWhenHidden($0) }

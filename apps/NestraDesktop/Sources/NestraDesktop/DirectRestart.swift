@@ -7,6 +7,9 @@ struct RestartSystem {
     var now = { Date() }
     var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     var invisible: @MainActor (NSWindow?) -> Bool = RestartSystem.invisible
+    var canRestore: @MainActor (NSWindow) -> Bool = { window in
+        window.isKeyWindow && !NSApp.isHidden && NSApp.isActive
+    }
     var terminate: @MainActor () -> Void = { NSApp.terminate(nil) }
     var prepare: @MainActor (String) -> Bool = HiddenLaunch.prepare
 
@@ -60,8 +63,8 @@ struct RestartViewState: Codable {
         let draft = app.draft()
         draftDigest = draft.digest
         if let editor = window.firstResponder as? NSTextView {
-            guard !editor.hasMarkedText(), editor.string == draft.text, editor.selectedRanges.count == 1 else { return nil }
-            selection = editor.selectedRange()
+            guard !editor.hasMarkedText() else { return nil }
+            selection = editor.string == draft.text && editor.selectedRanges.count == 1 ? editor.selectedRange() : nil
         } else {
             selection = nil
         }

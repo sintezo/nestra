@@ -53,6 +53,18 @@ import Testing
     updates.attach(window)
     app.sheet = nil
     updates.configureDownloads(true)
+    let other = NSTextView(frame: window.contentView!.bounds)
+    other.string = "Allowed paths"
+    window.contentView?.addSubview(other)
+    #expect(window.makeFirstResponder(other))
+    let state = try #require(RestartViewState(app: app, build: "test", window: window, scroll: nil))
+    #expect(state.selection == nil)
+    other.setMarkedText("input", selectedRange: NSRange(location: 1, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(app.restartBlocker(chat: nil, automatic: true)?.contains("composing") == true)
+    other.unmarkText()
+    window.makeFirstResponder(nil)
+    other.removeFromSuperview()
     updates.stage(version: "fixture", build: "test") { Issue.record("Foreground relaunch requested") }
     func tick(_ time: Double) { uptime = time; updates.checkVisibility() }
     tick(0); tick(300)
@@ -138,6 +150,7 @@ import Testing
         let app = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: home)
         let updates = app.updates
         updates.system.build = pass
+        updates.system.canRestore = { _ in false }
         let snapshot = OfflineHostSnapshot(origin: "http://127.0.0.1:8787", nodeId: "local", displayName: "This Mac",
             owner: "local-owner:" + app.localUserID, scopes: [], permissionsRevision: 0,
             credentialGeneration: 0, savedAt: Date(), projects: [], threads: [thread],
@@ -168,8 +181,15 @@ import Testing
         window.appearance = NSAppearance(named: .aqua)
         let view = NSHostingView(rootView: DesktopView(app: app))
         window.contentView = view
-        try await Task.sleep(for: .milliseconds(500))
-        view.layoutSubtreeIfNeeded()
+        // An offscreen SwiftUI window need not attach its field editor in
+        // the first layout pass, particularly during other AppKit tests.
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(100))
+            view.layoutSubtreeIfNeeded()
+            if let editor = window.firstResponder as? NSTextView, editor.string == draft.text,
+               updates.history?.enclosingScrollView?.documentView != nil, updates.chat?.loading == false { break }
+        }
+        try await Task.sleep(for: .milliseconds(200))
         let editor = try #require(window.firstResponder as? NSTextView)
         #expect(editor.string == draft.text)
         if pass == "before" { editor.setSelectedRange(selection) }
@@ -186,7 +206,7 @@ import Testing
             #expect(!app.checkpointForRestart(chat: chat, automatic: true))
             chat.sending = false
             #expect(!app.checkpointForRestart(chat: chat, automatic: true))
-            app.continuity.saveSnapshot(try #require(app.offlineSnapshot))
+            app.continuity.saveSnapshot(cached)
             #expect(app.checkpointForRestart(chat: chat, automatic: true))
             let snapshot = try #require(RestartViewState(app: app, build: "after", window: window, scroll: scroll))
             #expect(snapshot.selection == selection && snapshot.scrollY == previousY)
@@ -194,6 +214,12 @@ import Testing
         } else {
             #expect(prefs.object(forKey: RestartViewState.key) == nil)
             #expect(window.frame.width == 1020)
+            // The first restoration request happened before the window became key.
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            updates.restorePosition()
+            #expect(editor.selectedRange().length == 0)
+            updates.system.canRestore = { _ in true }
+            updates.restorePosition()
             #expect(editor.selectedRange() == selection)
             #expect(scroll.documentVisibleRect.minY == previousY)
         }

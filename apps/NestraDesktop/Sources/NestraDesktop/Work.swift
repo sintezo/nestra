@@ -68,9 +68,9 @@ struct WorkInspector: View {
                                         app.perform {
                                             guard let api = chat.api else { throw DesktopError("Reconnect to link tasks.") }
                                             try await app.authorize("Link \(run.title) to this conversation", on: api)
-                                            let id = chat.receipts.requestID(["link", run.runKey])
-                                            _ = try await api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
-                                            chat.receipts.received(id)
+                                            _ = try await chat.receipts.submit(["link", run.runKey]) { id in
+                                                try await api.workspaceAction(threadId: chat.thread.id, action: "link", requestId: id, runKey: run.runKey)
+                                            }
                                             chat.revision += 1
                                         }
                                     }.foregroundStyle(Color.signal)
@@ -298,9 +298,9 @@ struct ProposalView: View {
             defer { chat.revision += 1 }
             guard fresh, current.matches(chat.thread, project: app.project), current.jobs.contains(where: original.matchesDecision)
             else { throw DesktopError("Revision changed. Reopen the current plan in the conversation.") }
-            let id = chat.receipts.requestID([action, original.id, original.sha256])
-            _ = try await api.workspaceAction(threadId: chat.thread.id, action: action, requestId: id, job: original)
-            chat.receipts.received(id)
+            _ = try await chat.receipts.submit([action, original.id, original.sha256]) { id in
+                try await api.workspaceAction(threadId: chat.thread.id, action: action, requestId: id, job: original)
+            }
             app.sheet = nil
         }
     }

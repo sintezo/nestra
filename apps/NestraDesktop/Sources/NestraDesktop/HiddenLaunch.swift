@@ -55,7 +55,8 @@ enum HiddenLaunch {
               let requirement = requirement() else { return false }
         let helper = Process()
         helper.executableURL = bundle.bundleURL.appendingPathComponent("Contents/Helpers/HiddenLaunch")
-        helper.arguments = [bundle.bundlePath, identifier, build, requirement.base64EncodedString()]
+        helper.arguments = [bundle.bundlePath, identifier, build, requirement.base64EncodedString(),
+                            String(ProcessInfo.processInfo.processIdentifier)]
         helper.standardInput = FileHandle.nullDevice
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
@@ -69,14 +70,16 @@ enum HiddenLaunch {
 struct RelaunchHelper {
     @MainActor static func main() async {
         let args = CommandLine.arguments
-        guard args.count == 5, let requirement = Data(base64Encoded: args[4]) else { return }
+        guard args.count == 6, let oldPID = Int32(args[5]), let requirement = Data(base64Encoded: args[4]) else { return }
         let url = URL(fileURLWithPath: args[1], isDirectory: true)
         let deadline = ContinuousClock.now.advanced(by: .seconds(90))
         while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(500))
             guard HiddenLaunch.matches(url, identifier: args[2], build: args[3], requirement: requirement) else { continue }
             // Never send an open event to an instance the user already started.
-            guard NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).isEmpty else { return }
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).filter { !$0.isTerminated }
+            guard running.allSatisfy({ $0.processIdentifier == oldPID }) else { return }
+            if !running.isEmpty { continue }
             _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: HiddenLaunch.configuration())
             return
         }

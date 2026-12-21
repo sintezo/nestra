@@ -259,10 +259,10 @@ struct RunView: View {
                 app.perform {
                     try await app.authorize("Answer the displayed question without resuming", on: api)
                     let receipts = ReceiptBook(api, thread: "question-" + key, defaults: app.defaults)
-                    let id = receipts.requestID([question.questionId, String(question.seq), value])
-                    let result = try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
-                        answer: value, expectedStateSeq: question.seq, idempotencyKey: id, resume: false)
-                    receipts.received(id)
+                    let result = try await receipts.submit([question.questionId, String(question.seq), value]) { id in
+                        try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
+                            answer: value, expectedStateSeq: question.seq, idempotencyKey: id, resume: false)
+                    }
                     notice = result.alreadyCommitted == true ? "Decision recorded." : "Decision queued."
                     answer = ""
                     refresh += 1
