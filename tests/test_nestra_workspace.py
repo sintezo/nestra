@@ -72,6 +72,13 @@ class WorkspaceTests(unittest.TestCase):
                     expected_sha256=card["sha256"])
 
     def use_registered_profiles(self):
+        # Experiments run from a clean checkout of the negotiated base. Python
+        # 3.12+ correctly rejects unittest discovery when no tests are present.
+        probe = Path(__file__).parent / "fixtures" / "architect_order.py"
+        (self.repo / "test_order.py").write_bytes(probe.read_bytes())
+        arch.nr._git(self.repo, ["add", "test_order.py"])
+        arch.nr._git(self.repo, ["commit", "-m", "Check the runtime assumption before planning"])
+
         def replace(data):
             if isinstance(data, dict):
                 for key, value in data.items():

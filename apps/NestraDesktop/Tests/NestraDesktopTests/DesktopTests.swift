@@ -243,6 +243,15 @@ func architectLifecycleWhenHostSupportsIt() async throws {
     let api = try await NestraAPIClient.localOwner(port: port)
     let preview = try await api.previewProjectSetup(mode: .create, folder: "Projects", name: "Trial")
     let project = try await api.applyProjectSetup(ticket: preview.ticket).project
+    // Keep the experiment in the same committed base that the Mac will review.
+    let repo = try Repository.local(project, auth: home.appendingPathComponent(".nestra/auth"))
+    let probe = fixture.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/architect_order.py")
+    try FileManager.default.copyItem(at: probe, to: repo.root.appendingPathComponent("test_order.py"))
+    _ = try await repo.git(["add", "test_order.py"])
+    _ = try await repo.git(["-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-m", "Check the runtime assumption before planning"])
+    #expect(try await repo.git(["status", "--short"]).isEmpty)
     let thread = try await api.createChatThread(projectId: project.id)
     func stage(_ expected: String) async throws -> WorkspaceJob {
         for _ in 0..<120 {
