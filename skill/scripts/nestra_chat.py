@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator
 
 import nestra_agent_tools as nat
 import nestra_auth as na
+import nestra_live as live
 import nestra_climb_chat as ncc
 import nestra_ideas as ni
 import nestra_project_setup as setup
@@ -722,6 +723,7 @@ class HostLLMAdapter:
         self.activity = None
         self.polish = False
 
+    generation: live.Generation | None = None
     _conversation_role: str | None = None
     _negotiation = False
     _detailed_errors = False
@@ -763,14 +765,14 @@ class HostLLMAdapter:
             # requests prose and can otherwise turn a valid correction into a pause.
             options.extend(["--lens", "mobile-plan"])
         if partner == "neon":
-            neon = _SCRIPTS_DIR / "run_neon.py"
+            neon = (self.generation.scripts if self.generation else _SCRIPTS_DIR) / "run_neon.py"
             if neon.is_file():
                 from run_neon import find_agy_binary
                 if find_agy_binary():
                     return [sys.executable, str(neon), *options]
             return None
         if partner == "astra":
-            astra = _SCRIPTS_DIR / "run_astra.py"
+            astra = (self.generation.scripts if self.generation else _SCRIPTS_DIR) / "run_astra.py"
             if astra.is_file():
                 from run_astra import find_codex_binary
                 if find_codex_binary():
@@ -803,6 +805,8 @@ class HostLLMAdapter:
     ) -> tuple[str | None, str]:
         if (cancel_event is not None and cancel_event.is_set()) or (cancel_check is not None and cancel_check()):
             return None, "cancelled"
+        if self.generation:
+            prompt = self.generation.prompt(mode, prompt)
         if self._runner is not None:
             try:
                 runner_mode = f"{mode}:{partner}" if partner else mode
@@ -2286,6 +2290,15 @@ class ChatAndDraftStore:
                     and calibration_req is None
                 )
 
+                # Freeze admission before publishing the turn, including explicit
+                # resumes. Independent follow-ups use the newest ready generation.
+                pin = None
+                if routed_action == "resume_negotiate":
+                    pin = (_read_checkpoint() or {}).get("worker_version")
+                elif from_offer and current_offer and pending.get("retry_draft"):
+                    pin = pending.get("worker_version")
+                generation = live.resolve(pin)
+                worker_version = generation.version if generation else None
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
                     "role": "user",
@@ -2317,6 +2330,7 @@ class ChatAndDraftStore:
                 self._ensure_dir_0700(tdir)
                 active_fd = self._acquire_turn_active_lock(tdir)
                 turn_meta: dict[str, Any] = {
+                    "worker_version": worker_version,
                     "turn_id": turn_id,
                     "thread_id": thread_id,
                     "client_turn_id": ctid,
@@ -2381,6 +2395,7 @@ class ChatAndDraftStore:
             try:
                 use_pl = thread_lang == "pl"
                 turn_adapter = copy.copy(self.llm_adapter)
+                turn_adapter.generation = generation
                 turn_adapter.planning_calls = []
                 turn_adapter._conversation_role = {"solo": "astra", "challenge": "neon"}.get(routed_action)
                 turn_adapter.activity = _emit_act
@@ -2467,7 +2482,7 @@ class ChatAndDraftStore:
                             if (negotiate_source_id and any(m.get("message_id") == negotiate_source_id for m in thread_msgs_snapshot))
                             else user_msg["message_id"]
                         )
-                        data = dict(context=_progress_context(), expires=time.time() + 86400,
+                        data = dict(context=_progress_context(), worker_version=worker_version, expires=time.time() + 86400,
                                     source=src_id, topic=topic_text, results={})
                     # Reconstruct the frozen owner request, excluding retry labels and diagnostic questions.
                     source = next((i for i, m in enumerate(thread_msgs_snapshot)
@@ -3310,6 +3325,7 @@ class ChatAndDraftStore:
                             self._append_turn_event_unlocked(tdir, "answer.delta", {"delta": clean_reply[start:start + 90]})
                         latest_thread["pending_action"] = None
                     elif staged_draft is not None:
+                        staged_draft["worker_version"] = worker_version
                         staged_draft["project_uid"] = eff_puid
                         staged_draft["planning_calls"] = turn_adapter.planning_calls
                         self._persist_draft_unlocked(staged_draft)
@@ -3343,6 +3359,7 @@ class ChatAndDraftStore:
                             or f"act_{secrets.token_hex(6)}"
                         )
                         pending_obj: dict[str, Any] = {
+                            "worker_version": worker_version,
                             "action_id": primary_act_id,
                             "kind": str(new_pending["kind"]),
                             "summary": guard.scrub_text(str(new_pending["summary"]))[:ni.MAX_TEXT_CHARS],

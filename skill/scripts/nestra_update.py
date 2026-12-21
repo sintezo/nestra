@@ -239,7 +239,7 @@ def status(version):
     try:
         state = read('state', 'idle') if on else 'disabled'
         require(state in ('disabled', 'idle', 'checking', 'ready', 'restarting', 'rolled_back',
-                          'offline', 'current', 'rejected'), 'invalid state')
+                          'offline', 'current', 'rejected', 'deferred'), 'invalid state')
     except (OSError, ValueError):
         state = 'offline'
     return dict(enabled=on, state=state, version=version)
@@ -272,6 +272,11 @@ def check(seed):
                     require(version != read('current'), 'active release')
                     slot.rename(ROOT/f'damaged-{version}-{time.time_ns()}')
             if not slot.exists():
+                # Pinned releases may still be needed by a paused operation.
+                # Never remove a slot to make room for a different version.
+                if shutil.disk_usage(ROOT).free < 4 * MAX_SIZE:
+                    write('state', 'deferred')
+                    return
                 payload = download(RELEASES+'download/v'+version+'/'+ARCHIVE, MAX_SIZE)
                 with tempfile.TemporaryDirectory(dir=ROOT) as temp:
                     target = Path(temp)/'release'
@@ -333,7 +338,7 @@ def poll(seed, stop):
             try:
                 (ROOT/'requested').unlink(missing_ok=True)
                 check(seed)
-                due = now + random.uniform(3.5, 4.5)*3600
+                due = now + random.uniform(14, 16)*60
             except Exception:
                 due = now + random.uniform(600, 900)
         stop.wait(10)
@@ -383,6 +388,16 @@ def child_control(server, channel, busy, version):
             with server.admission.lock:
                 server.admission.closed = False
             while channel.recv(1) == b'?':
+                if enabled() and getattr(server, 'live_seed', None):
+                    import nestra_live as live
+                    try:
+                        candidate_script = staged(server.live_seed)
+                        result = live.prepare(candidate_script) if candidate_script else b'N'
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        result = b'N'
+                    if result != b'C':
+                        channel.sendall(result)
+                        continue
                 ready = enabled() and idle()
                 channel.sendall(b'Y' if ready else b'N')
                 if ready:
@@ -417,8 +432,8 @@ def health(channel, version, host, port, expected_node):
 
 
 def supervise(seed, args, host, port, *, soak=60, interval=2):
-    """Run one serving process. A trial never replaces the CLI's known good slot
-    until it has stayed up for a full minute. No user state is swapped."""
+    """One gateway. Cold replacements must survive a full minute. Compatible
+    workers switch after an isolated readiness check in the running gateway."""
     stop = threading.Event()
     child = None
     node = None
@@ -447,7 +462,8 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                     child = subprocess.Popen(
                         [sys.executable, '-I', '-B', str(launch), *args],
                         pass_fds=(remote.fileno(),),
-                        env={**os.environ, 'NESTRA_CONTROL_FD': str(remote.fileno())})
+                        env={**os.environ, 'NESTRA_CONTROL_FD': str(remote.fileno()),
+                             'NESTRA_SUPERVISOR_SEED': str(seed.resolve())})
                     remote.close()
                     node = health(parent, version, host, port, node)
                     if stop.is_set():
@@ -488,7 +504,16 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                         if not next_script:
                             continue
                         parent.sendall(b'?')
-                        if parent.recv(1) == b'Y':
+                        response = parent.recv(1)
+                        if response == b'L':
+                            # A compatible worker is already serving. Do not
+                            # close admission, sever streams or rebind the port.
+                            with lock('download.lock'):
+                                if candidate(seed) == next_script:
+                                    write('previous', read('current'))
+                                    write('current', version_of(next_script))
+                                    write('state', 'current')
+                        if response == b'Y':
                             write('state', 'restarting')
                             child.wait()
                             break

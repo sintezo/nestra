@@ -1,0 +1,43 @@
+"""Release-specific worker policy. Only data crosses the readiness boundary."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+
+def policy():
+    return {
+        "api": 1,
+        "instructions": {
+            "chat": "Answer the immediate question first. Keep progress updates concise.",
+            "plan": "Make each proposed milestone independently verifiable.",
+            "build": "Verify this milestone against the owner criteria and preserve prior completed work.",
+            "repair": "Reproduce the previous failure first. Keep successful checks passing as you fix it.",
+            "architect": "Preserve the exact response format and make dependencies explicit.",
+        },
+        "layouts": {
+            "active": ["progress", "milestones", "sessions", "duration"],
+            "completed": ["progress", "duration", "sessions", "milestones"],
+        },
+    }
+
+
+def ready():
+    # Exercise imports and the real CLI parsers without starting any provider,
+    # acquiring a run lock, opening a listener or reading the owner's home.
+    import subprocess
+    import nestra_ui as ui
+    import nestra_workspace
+    import nestra_architect
+    import nestra_climb
+    ui.parse_args(["ui"])
+    for bridge in ("run_astra.py", "run_neon.py", "nestra_run.py"):
+        subprocess.run([sys.executable, "-E", "-s", "-B", str(Path(__file__).with_name(bridge)), "--help"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=5)
+    print(json.dumps([ui.VERSION, policy()]))
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    ready()

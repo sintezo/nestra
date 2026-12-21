@@ -225,6 +225,8 @@ install_target() {
     cp "$SKILL_SRC/scripts/nestra_climb_eval.py" "$skill_dir/scripts/nestra_climb_eval.py"
     cp "$SKILL_SRC/scripts/nestra_run.py" "$skill_dir/scripts/nestra_run.py"
     cp "$SKILL_SRC/scripts/nestra_update.py" "$skill_dir/scripts/nestra_update.py"
+    cp "$SKILL_SRC/scripts/nestra_live.py" "$skill_dir/scripts/nestra_live.py"
+    cp "$SKILL_SRC/scripts/nestra_worker.py" "$skill_dir/scripts/nestra_worker.py"
     cp "$SKILL_SRC/scripts/nestra_ui.py" "$skill_dir/scripts/nestra_ui.py"
     chmod +x \
       "$skill_dir/scripts/run_neon.py" \

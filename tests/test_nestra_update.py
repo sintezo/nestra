@@ -53,12 +53,12 @@ class TestUpdate(unittest.TestCase):
         self.addCleanup(keys.stop)
         self.seed = SCRIPTS/'nestra_ui.py'
         self.feed = self.tmp/'feed'
-        self.version = '0.47.1'
+        self.version = '0.48.1'
 
     def build(self, change=b'', version=None):
         files = self.files.copy()
         script = files['scripts/nestra_ui.py'].replace(
-            b'VERSION = "0.47.0"', b'VERSION = "'+(version or self.version).encode()+b'"')
+            b'VERSION = "0.48.0"', b'VERSION = "'+(version or self.version).encode()+b'"')
         files['scripts/nestra_ui.py'] = change + script if change else script
         return host_release.package(files, version or self.version, self.key, self.feed)
 
@@ -99,7 +99,7 @@ class TestUpdate(unittest.TestCase):
             script.write_bytes(script.read_bytes()+b'\n')
             with self.assertRaisesRegex(u.UpdateError, 'modified release'):
                 u.candidate(self.seed)
-        for key, value in [('version', '2.0.1'), ('version', '../0.47.1'), ('sha256', '0'*64),
+        for key, value in [('version', '2.0.1'), ('version', '../0.48.1'), ('sha256', '0'*64),
                            ('signature', base64.b64encode(b'wrong').decode())]:
             with self.assertRaises(ValueError):
                 u.verify(dict(manifest, **{key:value}))
@@ -113,7 +113,7 @@ class TestUpdate(unittest.TestCase):
             self.build()
             u.write('quarantine', self.version)
             u.check(self.seed)
-            self.assertEqual(u.status('0.47.0')['state'], 'rolled_back')
+            self.assertEqual(u.status('0.48.0')['state'], 'rolled_back')
             self.assertEqual(get.call_count, 2)
 
     def test_recover_damaged_slots_and_pointers(self):
@@ -123,15 +123,15 @@ class TestUpdate(unittest.TestCase):
             u.check(self.seed)
         old = u.candidate(self.seed)
         u.write('previous', self.version)
-        u.write('current', '0.47.2')
+        u.write('current', '0.48.2')
         self.assertEqual(u.recover(self.seed), old)
         self.assertEqual(u.read('current'), self.version)
         self.assertIsNone(u.read('previous'))
         old.unlink()
         self.assertEqual(u.recover(self.seed), self.seed)
         self.assertIsNone(u.read('current'))
-        self.assertEqual(u.read('quarantine'), '0.47.2')
-        for damaged in ('"0.47.2"', '"invalid"', '{', '[]'):
+        self.assertEqual(u.read('quarantine'), '0.48.2')
+        for damaged in ('"0.48.2"', '"invalid"', '{', '[]'):
             (self.root/'current').write_text(damaged)
             u.write('previous', self.version)
             self.assertEqual(u.recover(self.seed), self.seed)
@@ -153,7 +153,7 @@ class TestUpdate(unittest.TestCase):
             self.assertEqual(u.version_of(u.staged(self.seed)), self.version)
 
     def test_release_checks_remote_tag_commit(self):
-        tag = 'v0.47.0'
+        tag = 'v0.48.0'
         ref = 'refs/tags/'+tag
         for output in (f'commit\t{ref}', f'object\t{ref}\ncommit\t{ref}^{{}}'):
             with patch.object(host_release, 'git', return_value=output) as git:
@@ -187,7 +187,7 @@ class TestUpdate(unittest.TestCase):
         server = Service()
         parent, child = socket.socketpair()
         worker = threading.Thread(target=u.child_control,
-                                  args=(server, child, lambda: False, '0.47.0'), daemon=True)
+                                  args=(server, child, lambda: False, '0.48.0'), daemon=True)
         worker.start()
         with parent:
             self.assertEqual(json.loads(parent.recv(1024))[1], 'local-node')
@@ -204,11 +204,11 @@ class TestUpdate(unittest.TestCase):
     def test_newest_pending_version_wins(self):
         self.build()
         u.write('enabled', True)
-        u.write('pending', '0.47.2')
+        u.write('pending', '0.48.2')
         with patch.object(u, 'download', side_effect=self.download) as get:
             u.check(self.seed)
             self.assertEqual(get.call_count, 1)
-        self.assertEqual(u.read('pending'), '0.47.2')
+        self.assertEqual(u.read('pending'), '0.48.2')
 
     def test_worker_barrier_and_503(self):
         server, url = ui.start_ui_server(runs_root=self.tmp/'runs', auth_dir=self.tmp/'auth')
@@ -263,7 +263,7 @@ class TestUpdate(unittest.TestCase):
         snap = u.seed_bundle(resources)
         self.assertEqual(u.seed_bundle(resources), snap)
         (resources/'host'/'nestra_ui.py').unlink()
-        self.assertEqual(u.version_of(snap), '0.47.0')
+        self.assertEqual(u.version_of(snap), '0.48.0')
         self.assertTrue((snap.parent.parent/'benchmarks'/'climb_routing_manifest.json').exists())
 
     def test_slot_restrictions(self):
@@ -274,7 +274,7 @@ class TestUpdate(unittest.TestCase):
         with self.assertRaises(u.UpdateError):
             u.ReleaseRedirect().redirect_request(None,None,302,'',{},'https://unknown.example/x')
 
-    def run_upgrade(self, failure=''):
+    def run_upgrade(self, failure='', hot=False):
         self.build()
         # Simulate the old host keeping a workspace task alive during staging.
         seed = self.tmp/'installed'/'scripts'
@@ -287,10 +287,15 @@ class TestUpdate(unittest.TestCase):
             if name.endswith('/nestra_ui.py'):
                 contents = contents.replace(b'        if _HANDOFF_WATCHERS or any', b'        if (Path.home()/"busy").exists(): return True\n        if _HANDOFF_WATCHERS or any')
             (seed/Path(name).name).write_bytes(contents)
+        if hot:
+            files = self.files.copy()
+            files['scripts/nestra_ui.py'] = (seed/'nestra_ui.py').read_bytes().replace(b'0.48.0', b'0.48.1')
+            files['scripts/nestra_worker.py'] += b'\n# Updated worker policy\n'
+            host_release.package(files, self.version, self.key, self.feed)
         if failure:
             # A correctly signed release can still fail initial health or crash after readiness.
             files = self.files.copy()
-            script = files['scripts/nestra_ui.py'].replace(b'VERSION = "0.47.0"', b'VERSION = "0.47.1"')
+            script = files['scripts/nestra_ui.py'].replace(b'VERSION = "0.48.0"', b'VERSION = "0.48.1"')
             fault = (b'raise SystemExit(4)' if failure == 'early' else b'threading.Timer(0.35, lambda: os._exit(5)).start()')
             files['scripts/nestra_ui.py'] = script.replace(b'if __name__ == "__main__":', fault+b'\nif __name__ == "__main__":')
             host_release.package(files, self.version, self.key, self.feed)
@@ -324,17 +329,27 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
         try:
             before = expect('ready')
             self.assertIn('managed_host_updates', before['capabilities'])
-            self.assertEqual(before['version'], '0.47.0')
+            self.assertEqual(before['version'], '0.48.0')
             self.assertIsNone(u.read('current'))
+            if hot:
+                after = expect('current')
+                self.assertEqual(after['node_id'], before['node_id'])
+                self.assertEqual(after['version'], before['version'])
+                self.assertEqual(after['host_update']['worker_version'], self.version)
+                self.assertEqual(u.read('current'), self.version)
+                return
             marker.unlink()
             after = expect('rolled_back' if failure else 'current')
             self.assertEqual(after['node_id'], before['node_id'])
-            self.assertEqual(after['version'], '0.47.0' if failure else self.version)
+            self.assertEqual(after['version'], '0.48.0' if failure else self.version)
             self.assertEqual(u.read('current'), None if failure else self.version)
             self.assertEqual(u.read('quarantine'), self.version if failure else None)
         finally:
             proc.terminate()
             proc.wait(timeout=6)
+
+    def test_busy_supervisor_promotes_worker_without_restart(self):
+        self.run_upgrade(hot=True)
 
     def test_background_stage_drain_and_live_activation(self):
         self.run_upgrade()
@@ -344,3 +359,123 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
 
     def test_rollback_after_ready_crash(self):
         self.run_upgrade('late')
+
+    def stage_worker(self, bad=False):
+        import nestra_live as live
+        seed = self.tmp/'installed'/'scripts'
+        seed.mkdir(parents=True)
+        for k, contents in self.files.items():
+            if k.startswith('scripts/'):
+                (seed/Path(k).name).write_bytes(contents)
+        ui_path = seed/'nestra_ui.py'
+        original = (live._active, live._gateway, live._seed)
+        def restore():
+            live._active, live._gateway, live._seed = original
+        self.addCleanup(restore)
+        live.start(ui_path, ui_path)
+        files = self.files.copy()
+        files['scripts/nestra_worker.py'] = files['scripts/nestra_worker.py'].replace(
+            b'Answer the immediate question first.', b'NEW WORKER.').replace(
+            b'"active": ["progress", "milestones", "sessions", "duration"]',
+            b'"active": ["duration", "progress"]' if not bad else b'"active": ["unknown"]')
+        files['scripts/nestra_ui.py'] = files['scripts/nestra_ui.py'].replace(b'0.48.0', b'0.48.1')
+        host_release.package(files, self.version, self.key, self.feed)
+        u.write('enabled', True)
+        with patch.object(u, 'download', side_effect=self.download):
+            u.check(ui_path)
+        return live, u.staged(ui_path)
+
+    def test_overlap_real_turns_and_checkpoint(self):
+        # Use the same HTTP handlers, idempotency records, negotiations and
+        # review receipts as a phone. Only the model answers are substituted.
+        sys.path.insert(0, str(REPO/'tests'))
+        self.addCleanup(sys.path.remove, str(REPO/'tests'))
+        from test_nestra_v0211_recovery import TestNegotiationRecovery, _http_json, _wait_turn
+        case = TestNegotiationRecovery()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        live, candidate = self.stage_worker()
+        started, release = threading.Event(), threading.Event()
+        replies = []
+        def provider(mode, prompt, limit):
+            if mode == 'chat':
+                replies.append(prompt.splitlines()[0])
+                if len(replies) == 1:
+                    started.set()
+                    release.wait(25)
+            return case.runner(mode, prompt, limit)
+        case.server.chat_store.llm_adapter = ui.nc.HostLLMAdapter(runner=provider)
+        paused = case.post()
+        self.assertTrue(paused['negotiate_summary']['resumable'])
+        status, response = _http_json(case.origin, 'POST', '/api/v1/chat/threads', token=case.token,
+                                      payload={'project_id': 'nestra'})
+        other = response['thread']['thread_id']
+        url = f'/api/v1/chat/threads/{other}/turns'
+        request = {'message': 'How does the chat work?', 'client_turn_id': 'keep-running'}
+        try:
+            status, response = _http_json(case.origin, 'POST', url, token=case.token, payload=request)
+            self.assertEqual(status, 202)
+            turn = response['turn']['turn_id']
+            self.assertTrue(started.wait(5))
+            self.assertTrue(case.server.busy_for_update())
+            self.assertEqual(live.prepare(candidate), b'L')
+            self.assertEqual(live.presentation({})['sections'], ['duration', 'progress'])
+            case.post('How does the project picker work?')
+            self.assertTrue(replies[0].startswith('Answer the immediate'))
+            self.assertTrue(replies[1].startswith('NEW WORKER'))
+            duplicate = _http_json(case.origin, 'POST', url, token=case.token, payload=request)[1]
+            self.assertEqual(duplicate['turn']['turn_id'], turn)
+        finally:
+            release.set()
+        result = _wait_turn(case.origin, case.token, other, turn)
+        self.assertEqual(result['turn']['status'], 'completed')
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(live.resolve('0.48.0').version, '0.48.0')
+        self.assertEqual(live.resolve().version, self.version)
+        self.assertEqual(json.loads(case.file.read_bytes())['worker_version'], '0.48.0')
+        answer = case.post('Czemu astra unavailable?')
+        completed = case.post(**case.resume_payload(answer))
+        self.assertTrue(completed['negotiate_summary']['resumed'])
+        self.assertEqual(completed['negotiate_summary']['consensus'], 'approved')
+        self.assertEqual(case.counts['negotiate_r0:astra'], 1)
+        draft = next((case.auth/'drafts').glob('*.json'))
+        self.assertEqual(json.loads(draft.read_bytes())['worker_version'], '0.48.0')
+
+    def test_bad_worker_quarantined_before_admission(self):
+        live, candidate = self.stage_worker(bad=True)
+        self.assertEqual(live.prepare(candidate), b'N')
+        self.assertEqual(live.version(), '0.48.0')
+        self.assertEqual(u.read('quarantine'), self.version)
+        self.assertIsNone(u.staged(self.seed))
+        with self.assertRaises(u.UpdateError):
+            live.resolve('../0.48.0')
+
+    def test_worker_movement_and_slot_damage(self):
+        live, candidate = self.stage_worker()
+        generation = live.warm(candidate)
+        def cancel(_):
+            (self.root/'enabled').unlink()
+            return generation
+        with patch.object(live, 'warm', side_effect=cancel):
+            self.assertEqual(live.prepare(candidate), b'N')
+        self.assertEqual(live.version(), '0.48.0')
+        u.write('enabled', True)
+        self.assertEqual(live.prepare(candidate), b'L')
+        with live.bind(self.version):
+            with patch('nestra_architect.ask', side_effect=lambda *a, **k: live.bound().version):
+                import nestra_architect as arch
+                self.assertEqual(arch.pair('opening', 'question', {}), [self.version]*2)
+        candidate.with_name('run_neon.py').write_text('changed')
+        with self.assertRaises(u.UpdateError):
+            live.resolve(self.version)
+        self.assertEqual(live.resolve().version, '0.48.0')
+
+    def test_low_disk_defers_archive(self):
+        self.build()
+        u.write('enabled', True)
+        with patch.object(u, 'download', side_effect=self.download) as get, patch.object(u.shutil, 'disk_usage') as disk:
+            disk.return_value.free = 1024
+            u.check(self.seed)
+            self.assertEqual(get.call_count, 1)
+            self.assertEqual(u.status('0.48.0')['state'], 'deferred')
+            self.assertIsNone(u.read('pending'))

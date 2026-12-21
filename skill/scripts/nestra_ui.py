@@ -75,8 +75,9 @@ import nestra_secrets as ns  # noqa: E402
 import nestra_pipeline as pipeline
 
 import nestra_update as updates
+import nestra_live as live
 
-VERSION = "0.47.0"
+VERSION = "0.48.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -1497,6 +1498,7 @@ def approve_via_cockpit(
     expected_base_sha: str | None = None,
     reviewed_on_mac: bool = True,
     architect_consent: bool = False,
+    worker_version: str | None = None,
     climb_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Approve an existing `.nestra/plan.json` storing state cleanly inside `runs_root` (no symlink escapes)."""
@@ -1511,7 +1513,9 @@ def approve_via_cockpit(
     if not nr._is_relative_to(state_dir.resolve(), resolved_root):
         raise ValueError("state_dir escapes runs_root")
 
+    generation = live.resolve(worker_version)
     approval = nr.approve_plan(
+        worker_version=generation.version if generation else None,
         repo_path=resolved_repo,
         plan_path=resolved_plan,
         expected_plan_sha256=expected_plan_sha256,
@@ -1591,14 +1595,22 @@ def launch_detached_run(
                 }
 
             subcmd = "resume" if (force_resume or st["sessions_used"] > 0) else "run"
-            cmd = [sys.executable, str(NESTRA_RUN_SCRIPT), subcmd, "--state-dir", str(st_dir), "--json"]
+            _, approval = nr._load_and_verify_approval(st_dir)
+            try:
+                generation = live.resolve(approval.get("worker_version") or (
+                    VERSION if live.version() else None))
+            except updates.UpdateError:
+                return 409, {"error": "worker_unavailable", "run_key": run_key}
+            scripts = generation.scripts if generation else SCRIPT_DIR
+            runner = scripts / "nestra_run.py" if generation else NESTRA_RUN_SCRIPT
+            cmd = [sys.executable, str(runner), subcmd, "--state-dir", str(st_dir), "--json"]
             if worker_argv is not None:
                 cmd.extend(["--worker-argv", json.dumps(worker_argv)])
             if challenge_argv is not None:
                 cmd.extend(["--challenge-argv", json.dumps(challenge_argv)])
 
             if managed:
-                cmd = [sys.executable, str(SCRIPT_DIR / "nestra_pipeline.py"), "run",
+                cmd = [sys.executable, str(scripts / "nestra_pipeline.py"), "run",
                        "--state-dir", str(st_dir), "--follow"]
 
             # Validate ALL output paths BEFORE spawning so PID publication cannot fail after launch!
@@ -5182,7 +5194,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "node_id": self.server.node_id,
             "hostname": socket.gethostname().split(".")[0],
             "version": VERSION,
-            "host_update": updates.status(VERSION),
+            "host_update": dict(updates.status(VERSION), worker_version=live.version() or VERSION),
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
@@ -5742,6 +5754,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 if len(run_parts) == 2:
                     detail = get_run_detail(self.server.runs_root, run_parts[1])
                     detail["node_id"] = self.server.node_id
+                    detail["presentation"] = live.presentation(detail)
                     try:
                         st_d = resolve_run_dir(self.server.runs_root, run_parts[1])
                         app_rec = na._read_json_nofollow(st_d / "approval.json")
@@ -6677,6 +6690,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                             run_id=run_id,
                             expected_plan_sha256=draft["plan_sha256"],
                             expected_base_sha=draft["base_commit"],
+                            worker_version=draft.get("worker_version"),
                             reviewed_on_mac=is_loopback,
                             climb_owner=_climb_owner(self.server, ctx.principal) if "climb" in draft["plan"] else None,
                         )
@@ -7765,6 +7779,10 @@ def main(argv: list[str] | None = None) -> int:
             control = os.environ.pop("NESTRA_CONTROL_FD", None)
             if control is not None:
                 srv.supervised = True
+                seed = os.environ.pop("NESTRA_SUPERVISOR_SEED", None)
+                if seed:
+                    srv.live_seed = Path(seed)
+                    live.start(srv.live_seed, SCRIPT_DIR / "nestra_ui.py")
                 srv.admission.closed = True
                 channel = socket.socket(fileno=int(control))
                 threading.Thread(target=updates.child_control,
