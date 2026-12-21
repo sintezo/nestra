@@ -48,7 +48,7 @@ text, and `NestraTheme.Typography` for Dynamic Type. Use `.nestraCard()` and
 identify Neon and Astra. Emerald signals agreement, amber calls for attention and rose marks errors.
 Use `.studioThumbCapsule()` for floating controls over the solid canvas.
 
-`NestraBrandMark` and the app icon share the twin-orbit artwork in
+`NestraBrandMark` and the app icon share the folded N artwork in
 `scripts/render_app_icon.swift`. Run the following from the repository root on macOS
 to regenerate the opaque 1024 × 1024 RGB source in the AppIcon asset catalog.
 

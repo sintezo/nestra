@@ -41,8 +41,8 @@ struct NestraBrandMark: View {
 
     var body: some View {
         Canvas { canvas, size in
-            // Leave room for the halo around the two outer nodes.
-            let scale = min(size.width, size.height) / 912
+            // Keep the folded mark legible beside the author name.
+            let scale = min(size.width, size.height) / 736
             canvas.withCGContext { context in
                 context.translateBy(x: size.width / 2, y: size.height / 2)
                 context.scaleBy(x: scale, y: scale)

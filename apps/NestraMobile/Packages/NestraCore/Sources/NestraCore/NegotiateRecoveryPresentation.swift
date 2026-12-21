@@ -16,11 +16,6 @@ public enum NegotiatePresentation {
         "Retry drafting plan",
     ]
 
-    private static let allowedNegotiateSuggestionLabels: Set<String> = [
-        "Rozkmiń z Nestrą (Neon × Astra)",
-        "Negotiate (Neon × Astra)",
-    ]
-
     /// Returns a safe, localized button label for a host-suggested action, or `nil` for unsupported kinds.
     /// `resume_negotiate` always uses the native localized label regardless of server text.
     public static func safeActionLabel(for action: SuggestedAction, polish: Bool) -> String? {
@@ -29,8 +24,7 @@ public enum NegotiatePresentation {
         case "resume_negotiate":
             return polish ? "Wznów negocjacje" : "Resume negotiation"
         case "negotiate_and_plan":
-            let fallback = polish ? "Rozkmiń z Nestrą (Neon × Astra)" : "Negotiate (Neon × Astra)"
-            return allowedNegotiateSuggestionLabels.contains(action.label) ? action.label : fallback
+            return polish ? "Porównaj podejścia" : "Compare approaches"
         case "draft_plan":
             let fallback = polish ? "Przygotuj plan" : "Prepare plan"
             return allowedDraftSuggestionLabels.contains(action.label) ? action.label : fallback
