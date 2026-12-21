@@ -29,6 +29,7 @@ final class Desktop {
     var busy = false
     var refreshing = false
     var lastSync: Date?
+    var showSidebar = true
     var showWork = false
     var sheet: Panel?
     private var generation = UUID()
@@ -506,7 +507,16 @@ final class Desktop {
 }
 
 enum Panel: Identifiable {
-    case hosts, setup, work, tools(Tool), run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
+    case hosts, setup, search, work, library(ConversationWorkspace), run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
+    #if !NESTRA_SANDBOX
+    case tools(Tool)
+    #endif
+    var showsDoneButton: Bool {
+        #if !NESTRA_SANDBOX
+        if case .tools = self { return false }
+        #endif
+        return true
+    }
     var id: String { String(describing: self).digest }
 }
 

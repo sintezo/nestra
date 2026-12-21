@@ -12,11 +12,16 @@ struct WorkInspector: View {
                 Text("Tasks & tools").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button("Hide tasks and tools", systemImage: "xmark") { app.showWork = false }.labelStyle(.iconOnly)
-            }.padding(.horizontal, 18).frame(height: 64)
+            }.padding(.horizontal, 18).frame(height: 34).padding(.bottom, 14)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
-                    Text("In this conversation").font(.headline)
+                    HStack(spacing: 9) {
+                        Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(Color.signal)
+                        Text("In this conversation").font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        if !linked.isEmpty { Text(linked.count.formatted()).foregroundStyle(.secondary) }
+                    }
                     if let error = chat.workError { Notice(error) }
                     else if chat.thread.projectId == nil {
                         Text("Open a conversation in a project to plan a task or link an existing one.").foregroundStyle(.secondary)
@@ -29,30 +34,28 @@ struct WorkInspector: View {
                             Button(job.stageTitle) { app.sheet = .proposal(job) }.buttonStyle(.link)
                             Text(job.goal).lineLimit(3).foregroundStyle(.secondary)
                         } else {
-                            Text("A task follows a plan you approve. Start it separately and track its progress here.")
-                                .foregroundStyle(.secondary)
-                            Button("Draft a project plan", systemImage: "doc.badge.plus") {
-                                var draft = app.draft(for: chat.thread)
-                                draft.mode = .architect
-                                app.updateDraft(draft, for: chat.thread)
-                            }.buttonStyle(.link)
+                            VStack(alignment: .leading, spacing: 12) {
+                                Image(systemName: "square.3.layers.3d").font(.title2).foregroundStyle(Color.signal)
+                                Text("No linked tasks").fontWeight(.semibold)
+                                Text("Draft a plan, then review it here. You choose when to start.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Button("Draft a project plan", systemImage: "plus") {
+                                    var draft = app.draft(for: chat.thread)
+                                    draft.mode = .architect
+                                    app.updateDraft(draft, for: chat.thread)
+                                }.buttonStyle(DialogButton())
+                            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.signal.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
                         }
+                    } else if linked.isEmpty {
+                        Text(app.online && chat.historyError == nil ? "Loading tasks…" : "Task details unavailable").foregroundStyle(.secondary)
                     }
                     ForEach(linked, id: \.self) { key in
                         let run = app.runs.first { $0.runKey == key }
                         Button {
                             app.sheet = .run(key)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(run?.goal ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "Open task")
-                                    .font(.headline).lineLimit(4)
-                                if let run {
-                                    Text(run.openQuestion == nil ? run.progressText : "Question for you").foregroundStyle(.secondary)
-                                    if run.milestonesTotal > 0 { ProgressView(value: run.progressFraction).controlSize(.small) }
-                                    if let reason = run.reason?.nonempty { Text(reason).lineLimit(3) }
-                                }
-                                Label("Open task", systemImage: "arrow.up.right.square").foregroundStyle(Color.accentColor)
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            LinkedTaskRow(title: run?.goal.nonempty ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "Open task", run: run)
                         }
                     }
                     if !available.isEmpty {
@@ -70,17 +73,19 @@ struct WorkInspector: View {
                                             chat.receipts.received(id)
                                             chat.revision += 1
                                         }
-                                    }.foregroundStyle(Color.accentColor)
+                                    }.foregroundStyle(Color.signal)
                                 }
                             }
                         }
                     }
                     if app.local && app.project != nil {
+                        #if !NESTRA_SANDBOX
                         Divider()
                         Text("Project tools").font(.headline)
                         ForEach(Tool.allCases, id: \.self) { tool in
                             Button(tool.rawValue, systemImage: tool.symbol) { app.sheet = .tools(tool) }
                         }
+                        #endif
                         if let workspace = chat.workspace, workspace.library != nil {
                             GitLibraryPanel(app: app, chat: chat, workspace: workspace).id(workspace.threadId)
                         }
@@ -94,21 +99,148 @@ struct WorkInspector: View {
     }
 }
 
+private struct LinkedTaskRow: View {
+    let title: String
+    let run: RunSummary?
+
+    var body: some View {
+        let attention = (run?.ownerPriority ?? 2) < 2
+        let color = attention ? Color.studio(0x994805, 0xFFBD74) : Color.signal
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if let run {
+                    Label(run.openQuestion != nil ? "Question for you" : taskProgress(status: run.status, done: 0, total: 0),
+                          systemImage: attention ? "exclamationmark.circle" : run.isRunning ? "waveform.path.ecg" : "checklist")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+                }
+                Spacer(minLength: 0)
+                if let run, run.milestonesTotal > 0 {
+                    Text("\(run.milestonesDone)/\(run.milestonesTotal)").font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).fixedSize()
+                        .accessibilityLabel("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                }
+                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+            }
+            Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+            if let run, run.milestonesTotal > 0 {
+                ProgressView(value: run.progressFraction).controlSize(.small).tint(color)
+            }
+            if let detail = run?.openQuestion?.prompt ?? run?.reason?.nonempty {
+                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.raised, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(color.opacity(0.18)))
+            .modifier(DialogRow()).accessibilityHint("Open task details")
+    }
+}
+
 struct AllRuns: View {
     let app: Desktop
+    @State private var query = ""
+    @State private var selected: String?
+    @State private var filter = TaskFilter.all
+
     var body: some View {
-        VStack(alignment: .leading) {
-            Text("All tasks").font(.title2.bold())
-            if app.runs.isEmpty { Text("No tasks on \(app.name) yet.") }
-            List(app.runs) { run in
-                Button { app.sheet = .run(run.runKey) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(run.goal).font(.headline)
-                        Text(run.openQuestion?.prompt ?? run.progressText).foregroundStyle(.secondary)
-                    }.padding(6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+        if let key = selected, let api = app.api {
+            VStack(alignment: .leading, spacing: 12) {
+                Button("Back to tasks", systemImage: "chevron.left") { selected = nil }
+                    .buttonStyle(.plain).foregroundStyle(Color.signal).padding(.leading, 26)
+                RunView(app: app, api: api, key: key).id(key)
             }
-        }.padding().frame(width: 620, height: 460)
+        } else {
+            let tasks = filter.results(app.runs, matching: query)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search tasks", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                            .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    }
+                }.padding(.horizontal, 12).frame(height: 37).insetSurface()
+                HStack(spacing: 3) {
+                    ForEach(TaskFilter.allCases, id: \.self) { item in
+                        DialogTab(title: item.rawValue, icon: item.icon, selected: filter == item) { filter = item }
+                    }
+                    Spacer()
+                    Text(tasks.count.formatted()).monospacedDigit().foregroundStyle(.secondary).padding(.trailing, 8)
+                }
+                if tasks.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: app.runs.isEmpty ? "tray" : "magnifyingglass")
+                            .font(.system(size: 26)).foregroundStyle(Color.signal)
+                        Text(app.runs.isEmpty ? "No tasks on this Mac yet" : "No matching tasks").font(.headline)
+                        if app.runs.isEmpty {
+                            Text("Once you approve a plan, its task will appear here.").foregroundStyle(.secondary)
+                        } else { Button("Show all tasks") { query = ""; filter = .all } }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(tasks) { run in
+                                Button { selected = run.runKey } label: { TaskRow(run: run) }
+                                    .buttonStyle(.plain).disabled(!app.online)
+                                if run.id != tasks.last?.id { Divider().padding(.leading, 47).opacity(0.55) }
+                            }
+                        }
+                    }.id([query, filter.rawValue])
+                }
+            }.dialogInsets()
+        }
+    }
+}
+
+enum TaskFilter: String, CaseIterable {
+    case all = "All", attention = "Needs attention", active = "Active", completed = "Completed"
+    var icon: String {
+        switch self {
+        case .all: "square.grid.2x2"
+        case .attention: "bell"
+        case .active: "waveform.path.ecg"
+        case .completed: "checkmark.circle"
+        }
+    }
+
+    func results(_ runs: [RunSummary], matching query: String) -> [RunSummary] {
+        let term = query.trimmed
+        return runs.filter { run in
+            guard term.isEmpty || [run.goal, run.progressText, run.openQuestion?.prompt ?? ""]
+                .contains(where: { $0.localizedStandardContains(term) }) else { return false }
+            switch self {
+            case .all: return true
+            case .attention: return run.ownerPriority < 2
+            case .active: return run.isRunning
+            case .completed: return CompletedOutcome.isCompletedStatus(run.status) && !run.isRunning
+            }
+        }
+    }
+}
+
+private struct TaskRow: View {
+    let run: RunSummary
+    var body: some View {
+        let attention = run.ownerPriority < 2
+        let complete = CompletedOutcome.isCompletedStatus(run.status) && !run.isRunning
+        let accent = attention ? Color.studio(0xA04B10, 0xFFBB73) :
+            complete ? Color.studio(0x08745F, 0x67D6B0) : .signal
+        return HStack(spacing: 13) {
+            Image(systemName: attention ? "exclamationmark.circle" : complete ? "checkmark.circle" :
+                    run.isRunning ? "waveform.path.ecg" : "circle.dashed")
+                .font(.system(size: 17, weight: .medium)).foregroundStyle(accent)
+                .frame(width: 30, height: 30).background(accent.opacity(0.095), in: Circle())
+            VStack(alignment: .leading, spacing: 5) {
+                Text(run.goal).font(.system(size: 14, weight: .medium)).lineLimit(2)
+                Text(run.openQuestion?.prompt ?? run.progressText).font(.system(size: 12))
+                    .foregroundStyle(attention ? accent : .secondary).lineLimit(2)
+            }
+            Spacer(minLength: 10)
+            if run.milestonesTotal > 0 && run.isRunning {
+                ProgressView(value: run.progressFraction).controlSize(.small).frame(width: 64)
+            }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+        }.padding(.vertical, 14).padding(.horizontal, 9).modifier(DialogRow()).help(run.goal)
     }
 }
 
@@ -123,34 +255,39 @@ struct ProposalView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(original.stageTitle).font(.title2.bold())
-            Text(app.project?.label ?? "No project").font(.headline)
-            if !fresh { Notice("This proposal changed or disconnected. Return to the conversation to inspect its latest revision.") }
+        VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(original.goal).font(.headline)
-                    Text(original.summary)
+                VStack(alignment: .leading, spacing: 16) {
+                    if !fresh { Notice("This proposal changed or disconnected. Return to the conversation to inspect its latest revision.") }
+                    Label(app.project?.label ?? "No project", systemImage: "folder").foregroundStyle(Color.signal)
+                    Text(original.goal).font(.system(size: 17, weight: .semibold))
+                    Text(original.summary).lineSpacing(3)
                     TaskReadinessView(job: original) { decide("assess") }
                         .disabled(!fresh || original.sha256.isEmpty)
-                    Text("Commands, permissions and costs").font(.headline)
-                    ArchitectTermsView(job: original, polish: false)
-                    Text("Revision  " + original.sha256).font(.caption.monospaced())
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Commands, permissions and costs", systemImage: "lock")
+                            .fontWeight(.semibold)
+                        ArchitectTermsView(job: original, polish: false)
+                        Text("Revision  " + original.sha256).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }.padding(16).insetSurface()
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }
-            if original.macOnly && !app.local { Notice("Review this decision on the executing Mac.") }
-            if original.stage == "draft" { Text("Review can use up to 4 model calls and run the experiments shown above.") }
-            if original.stage == "reviewed" { Text("Approval records this plan. Execution requires a separate Start decision.") }
-            HStack {
-                Group {
-                    if original.stage == "draft" { Button("Authorize review & experiments") { decide("review") }.buttonStyle(InkButton()) }
-                    if original.stage == "reviewed" { Button("Approve this revision") { decide("approve") }.buttonStyle(InkButton()) }
-                }.disabled(original.details.isEmpty || (original.macOnly && !app.local))
-                if ["draft", "reviewed"].contains(original.stage) {
+            }.dialogInsets()
+            if original.macOnly && !app.local { Notice("Review this decision on the executing Mac.").padding(.horizontal, 26) }
+            if ["draft", "reviewed"].contains(original.stage) {
+                DialogFooter {
                     Button("Decline", role: .destructive) { decide("decline") }
-                }
-            }.disabled(!fresh || original.sha256.isEmpty)
-        }.padding(22).frame(width: 720, height: 560)
+                    Spacer()
+                    Text(original.stage == "draft" ? "Up to 4 model calls and the experiments listed above." :
+                        "Execution requires a separate Start decision.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Group {
+                        if original.stage == "draft" { Button("Authorize review & experiments") { decide("review") } }
+                        if original.stage == "reviewed" { Button("Approve this revision") { decide("approve") } }
+                    }.buttonStyle(DialogButton(primary: true)).fixedSize()
+                        .disabled(original.details.isEmpty || (original.macOnly && !app.local))
+                }.disabled(!fresh || original.sha256.isEmpty)
+            }
+        }
     }
 
     func decide(_ action: String) {
@@ -175,15 +312,16 @@ struct DraftView: View {
     @State var draft: PlanDraft?
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(card.goal).font(.title2)
             if let draft {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        Text(card.goal).font(.system(size: 17, weight: .semibold))
                         Label(draft.projectId ?? "Project unavailable", systemImage: "folder")
-                        GroupBox("Allowed files") {
+                        VStack(alignment: .leading, spacing: 9) {
+                            Label("Allowed files", systemImage: "folder.badge.gearshape").fontWeight(.medium)
                             Text(draft.permissions?.allowedScope?.joined(separator: "\n").nonempty ?? "Scope unavailable")
                                 .font(.body.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        }.padding(14).insetSurface()
                         if let limits = draft.limits {
                             HStack {
                                 if let seconds = limits.wallS { Text("\(seconds.formatted()) s total") }
@@ -225,10 +363,10 @@ struct DraftView: View {
                             let result = try await api.approveDraft(draft, runId: draft.suggestedRunId?.nonempty ?? "desktop-" + UUID().uuidString.lowercased())
                             app.sheet = .run(result.runKey)
                         }
-                    }.buttonStyle(InkButton())
+                    }.buttonStyle(DialogButton(primary: true))
                 } else { Notice("This revision is no longer available for approval.") }
             } else if app.issue == nil { ProgressView() }
-        }.padding(22).frame(width: 680, height: 530)
+        }.dialogInsets()
             .task {
                 do {
                     draft = try await app.api?.listDrafts().first { $0.id == card.draftId && $0.nodeId == app.api?.nodeId }

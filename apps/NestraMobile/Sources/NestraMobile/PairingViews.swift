@@ -47,6 +47,7 @@ struct PairingFlowSheet: View {
                     }
                 }
             }
+            .tint(NestraTheme.neon)
             .interactiveDismissDisabled(isRedeeming)
         }
     }

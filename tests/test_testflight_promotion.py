@@ -177,7 +177,8 @@ with open({str(trace_log)!r}, "a", encoding="utf-8") as fh:
 
 if args and args[0] == "archive":
     ap = Path(args[args.index("-archivePath") + 1])
-    app = ap / "Products" / "Applications" / "NestraMobile.app"
+    mac = args[args.index("-scheme") + 1] == "NestraDesktop"
+    app = ap / "Products" / "Applications" / ("Nestra.app/Contents" if mac else "NestraMobile.app")
     app.mkdir(parents=True, exist_ok=True)
     bid = os.environ.get("FAKE_BUNDLE_ID", "dev.example.nestra")
     ver = os.environ.get("FAKE_VERSION", "0.11.0")
@@ -262,6 +263,16 @@ raise SystemExit(0)
         self.assertEqual(exported["destination"], "export")
         self.assertIs(exported["testFlightInternalTestingOnly"], True)
         self.assertIs(exported["manageAppVersionAndBuildNumber"], False)
+
+        self.assertIn("-scheme NestraMobile", lines[0])
+        self.assertIn("generic/platform=iOS", lines[0])
+        trace_log.unlink()
+        mac = subprocess.run([*proc.args, "--platform", "macos"], env=env, capture_output=True, text=True)
+        self.assertEqual(mac.returncode, 0, mac.stdout + mac.stderr)
+        archive = trace_log.read_text().splitlines()[0]
+        self.assertIn("-scheme NestraDesktop", archive)
+        self.assertIn("generic/platform=macOS", archive)
+        self.assertTrue(plistlib.loads(captured_plist.read_bytes())["testFlightInternalTestingOnly"])
 
         # 2) Explicit --upload sets destination = upload
         trace_log.unlink()
@@ -390,7 +401,9 @@ raise SystemExit(0)
             ]
             kwargs = dict(client=client, bundle_id="example", version="1", build="2", group_name="team")
             if verified:
-                self.assertTrue(dt.distribute_internal_build(**kwargs)["already_assigned"])
+                self.assertTrue(dt.distribute_internal_build(platform="MAC_OS", **kwargs)["already_assigned"])
+                for idx in (2, 4):
+                    self.assertEqual(client.request.call_args_list[idx].kwargs["query"]["filter[preReleaseVersion.platform]"], "MAC_OS")
             else:
                 with self.assertRaisesRegex(RuntimeError, str(code)):
                     dt.distribute_internal_build(**kwargs)

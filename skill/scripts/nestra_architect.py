@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import unicodedata
 
 import nestra_run as nr
 import nestra_secrets as ns
@@ -357,10 +358,12 @@ def pair(stage, instruction, material, *, retry_timeout=False):
         return list(pool.map(lambda a: ask(stage, a, instruction, material, retry_timeout=retry_timeout), MODELS))
 
 
-def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_timeout=False, recheck=None):
+def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_timeout=False, recheck=None,
+            base_sha=None):
     require_builtin_models()
     repo = project_root(repo)
-    base = nr._git_head(repo)
+    base = nr._git_head(repo) if base_sha is None else base_sha
+    require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base), "invalid planning commit")
     require(len(research) <= 32000 and 0 < len(goal) <= 8000, "invalid brief length")
     listing = nr._git(repo, ["ls-tree", "-r", "--name-only", base], read_only=True).stdout[:16000]
     brief = dict(goal=goal, base_sha=base, limits=limits, scope=scope(paths),
@@ -386,11 +389,91 @@ def prepare(repo, goal, paths, limits, research="", blueprint=None, *, retry_tim
         calls.append({**synthesis, "reply": digest(blueprint)})
     draft = dict(schema="0.9", base_sha=base, goal=goal, scope=paths, limits=limits,
                  research=research, blueprint=blueprint, negotiations=calls)
+    return _record_draft(repo, draft)
+
+
+def _record_draft(repo, draft, *, previous=None):
     analyze(draft)
     path = receipt(repo, digest(draft))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    nr._atomic_write_json(path, dict(negotiated_sha256=digest(draft)))
+    record = dict(negotiated_sha256=digest(draft))
+    if previous:
+        record["reconciled_from_sha256"] = previous
+    nr._atomic_write_json(path, record)
     return draft
+
+
+def _negotiated(repo, draft, expected):
+    require(expected == digest(draft), "draft changed")
+    pending = receipt(repo, expected)
+    require(pending.is_file() and not pending.is_symlink()
+            and json.loads(pending.read_text()).get("negotiated_sha256") == expected,
+            "draft changed after negotiation, plan again")
+
+
+class AmbiguousChange(ValueError):
+    """The host cannot safely map a Git change to the existing plan."""
+
+
+def reconcile_draft(repo, draft, head):
+    """Recompile a negotiated draft, never carry review, proofs or consent forward.
+
+    Planning authorizes five calls and a tracked path listing only. Apply local
+    task corrections from Git metadata, then require explicit review of this
+    exact revision before any experiment or additional model call.
+    """
+    graph, _ = analyze(draft)
+    _negotiated(repo, draft, digest(draft))
+    old = draft["base_sha"]
+    require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", head), "invalid commit")
+    if nr._git(repo, ["merge-base", "--is-ancestor", old, head], check=False, read_only=True).returncode:
+        raise AmbiguousChange("divergent history")
+    # No rename detection: both sides of moves must participate in scope checks.
+    raw = nr._git(repo, ["diff", "--raw", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
+                         "-z", old, head, "--"], read_only=True).stdout
+    parts = raw.split("\0")
+    if parts.pop() or len(parts) % 2 or len(parts) > 4096:
+        raise AmbiguousChange("incomplete or large change")
+    revised = deepcopy(draft)
+    revised["base_sha"] = head
+    tasks = {t["id"]: t for g in revised["blueprint"]["milestones"] for t in g["tasks"]}
+    affected = {}
+
+    def overlaps(path, root):
+        a, b = (unicodedata.normalize("NFC", p).casefold() for p in (path, root))
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+    for metadata, path in zip(parts[::2], parts[1::2]):
+        if not path or not path.isprintable():
+            raise AmbiguousChange("ambiguous path")
+        if not any(overlaps(path, root) for root in draft["scope"]):
+            continue
+        _, mode, _, _, status = metadata.split()
+        owners = [k for k, task in tasks.items() if any(overlaps(path, p) for p in task["scope"])]
+        if (not owners or status not in ("A", "M") or mode not in ("100644", "100755")
+                or not all(any(path == p or path.startswith(p + "/") for p in tasks[k]["scope"]) for k in owners)
+                or ns.RedactionGuard().scrub_text(path) != path):
+            raise AmbiguousChange("unmapped, removed or replaced task input")
+        for key in owners:
+            affected.setdefault(key, []).append(("added" if status == "A" else "modified", path))
+    for key in graph["order"]:
+        parents = [p for p in graph["dependencies"][key] if p in affected]
+        if key not in affected and not parents:
+            continue
+        changes = affected.setdefault(key, [])
+        steps = []
+        if changes:
+            steps.append("Integrate with the existing files at " + head[:12] + " (Git data only): "
+                         + json.dumps(changes, ensure_ascii=False) + ". Preserve concurrent edits and implement "
+                         "only missing behavior. Stop for owner review if the changes conflict or no edit remains.")
+        if parents:
+            steps.append("Verify compatibility with the updated output of " + ", ".join(parents)
+                         + " before integrating. Stop if its contract has changed.")
+        for field in ("work", "fallback"):
+            tasks[key][field] = " ".join(steps) + "\n" + tasks[key][field]
+    change = dict(previous=old, current=head, paths=len(parts) // 2,
+                  tasks=[k for k in graph["order"] if k in affected])
+    return _record_draft(repo, revised, previous=digest(draft)), change
 
 
 def verdict(stage, actor, bundle):
@@ -413,8 +496,20 @@ def verdict(stage, actor, bundle):
     return dict(call, bundle_sha256=digest(bundle))
 
 
-def _experiment(repo, base, spec):
+class BaseMoved(ValueError):
+    """Retry only after the owner has inspected the new draft."""
+
+
+def _check_base(repo, base):
+    if nr._git_head(repo, read_only=True) != base:
+        raise BaseMoved("architect: base changed")
+
+
+def _experiment(repo, base, spec, *, recheck=None):
     with nr._clean_commit_checkout(repo, base) as wt:
+        if recheck:
+            recheck()
+        _check_base(repo, base)
         result = nr._run_bounded_argv(spec["argv"], cwd=wt, timeout_seconds=spec["timeout_s"],
             env=ns.build_minimal_subprocess_env(overrides={"NESTRA_DEPTH": "1", "PYTHONDONTWRITEBYTECODE": "1"}))
         require(result.rc == 0 and not result.launch_error and not result.interrupted
@@ -436,12 +531,10 @@ def review(repo, draft, expected, *, recheck=None):
     require_builtin_models()
     repo = project_root(repo)
     graph, base = analyze(draft)
-    require(expected == digest(draft), "draft changed")
-    require(nr._git_head(repo) == draft["base_sha"], "base changed")
-    pending = receipt(repo, expected)
-    require(pending.is_file() and not pending.is_symlink()
-            and json.loads(pending.read_text()).get("negotiated_sha256") == expected,
-            "draft changed after negotiation, plan again")
+    _negotiated(repo, draft, expected)
+    if recheck:
+        recheck()
+    _check_base(repo, draft["base_sha"])
     calls = []
     if graph["experiments"]:
         if recheck:
@@ -451,7 +544,7 @@ def review(repo, draft, expected, *, recheck=None):
     for probe in graph["experiments"]:
         if recheck:
             recheck()
-        proofs.append(_experiment(repo, draft["base_sha"], probe))
+        proofs.append(_experiment(repo, draft["base_sha"], probe, recheck=recheck))
     bundle = dict(draft=draft, graph=graph, proofs=proofs)
     with ThreadPoolExecutor(max_workers=2) as pool:
         if recheck:
@@ -460,9 +553,9 @@ def review(repo, draft, expected, *, recheck=None):
     if recheck:
         recheck()
     calls.append(verdict("challenge", "neon", bundle))
-    require(nr._git_head(repo) == draft["base_sha"], "base changed")
     if recheck:
         recheck()
+    _check_base(repo, draft["base_sha"])
     plan = dict(base, plan_kind="architect", architect=dict(bundle, reviews=calls))
     plan = nr.normalize_and_validate_plan(plan)
     f = receipt(repo, digest(plan))

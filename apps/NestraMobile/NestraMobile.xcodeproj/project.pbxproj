@@ -31,6 +31,22 @@
 		AA0000010000000000000010 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE0000010000000000000001 /* NestraCore */; };
 		AA0000010000000000000009 /* render_app_icon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
 		AA0000010000000000000021 /* NestraMobileJourneyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000021 /* NestraMobileJourneyTests.swift */; };
+		AC4600000000000000000064 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000C8 /* App.swift */; };
+		AC4600000000000000000065 /* Continuity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000C9 /* Continuity.swift */; };
+		AC4600000000000000000066 /* Desktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CA /* Desktop.swift */; };
+		AC4600000000000000000067 /* Domain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CB /* Domain.swift */; };
+		AC4600000000000000000068 /* GitLibraryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CC /* GitLibraryPanel.swift */; };
+		AC4600000000000000000069 /* Hosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CD /* Hosts.swift */; };
+		AC460000000000000000006A /* NavigationRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CE /* NavigationRail.swift */; };
+		AC46000000000000000001A1 /* StudioDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000001A2 /* StudioDialog.swift */; };
+		AC46000000000000000001B1 /* StudioSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000001B2 /* StudioSearch.swift */; };
+		AC460000000000000000006B /* OutcomePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CF /* OutcomePresentation.swift */; };
+		AC460000000000000000006C /* RunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D0 /* RunView.swift */; };
+		AC460000000000000000006D /* TaskPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D1 /* TaskPresentation.swift */; };
+		AC460000000000000000006E /* Transcript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D2 /* Transcript.swift */; };
+		AC460000000000000000006F /* Work.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D3 /* Work.swift */; };
+		AC4600000000000000000009 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = AC4600000000000000000008 /* NestraCore */; };
+		AC4600000000000000000199 /* Brand in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -73,6 +89,21 @@
 		BB0000010000000000000014 /* render_app_icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = render_app_icon.swift; path = scripts/render_app_icon.swift; sourceTree = SOURCE_ROOT; };
 		BB0000010000000000000021 /* NestraMobileJourneyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestraMobileJourneyTests.swift; sourceTree = "<group>"; };
 		BB0000010000000000000022 /* NestraMobileUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NestraMobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC46000000000000000000C8 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		AC46000000000000000000C9 /* Continuity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Continuity.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CA /* Desktop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Desktop.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CB /* Domain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Domain.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CC /* GitLibraryPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitLibraryPanel.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CD /* Hosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hosts.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CE /* NavigationRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationRail.swift; sourceTree = "<group>"; };
+		AC46000000000000000001A2 /* StudioDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioDialog.swift; sourceTree = "<group>"; };
+		AC46000000000000000001B2 /* StudioSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSearch.swift; sourceTree = "<group>"; };
+		AC46000000000000000000CF /* OutcomePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutcomePresentation.swift; sourceTree = "<group>"; };
+		AC46000000000000000000D0 /* RunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunView.swift; sourceTree = "<group>"; };
+		AC46000000000000000000D1 /* TaskPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskPresentation.swift; sourceTree = "<group>"; };
+		AC46000000000000000000D2 /* Transcript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transcript.swift; sourceTree = "<group>"; };
+		AC46000000000000000000D3 /* Work.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Work.swift; sourceTree = "<group>"; };
+		AC4600000000000000000003 /* Nestra.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Nestra.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -84,12 +115,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AC4600000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (AC4600000000000000000009 /* NestraCore in Frameworks */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		DD0000010000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				AC4600000000000000000002 /* NestraDesktop */,
 				DD0000010000000000000007 /* UITests */,
 				DD0000010000000000000002 /* Sources */,
 				DD0000010000000000000006 /* Resources */,
@@ -148,6 +186,7 @@
 		DD0000010000000000000005 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				AC4600000000000000000003 /* Nestra.app */,
 				BB0000010000000000000022 /* NestraMobileUITests.xctest */,
 				BB0000010000000000000020 /* NestraMobile.app */,
 			);
@@ -168,6 +207,28 @@
 				BB0000010000000000000021 /* NestraMobileJourneyTests.swift */,
 			);
 			path = UITests;
+			sourceTree = "<group>";
+		};
+		AC4600000000000000000002 /* NestraDesktop */ = {
+			isa = PBXGroup;
+			children = (
+				AC46000000000000000000C8 /* App.swift */,
+				AC46000000000000000000C9 /* Continuity.swift */,
+				AC46000000000000000000CA /* Desktop.swift */,
+				AC46000000000000000000CB /* Domain.swift */,
+				AC46000000000000000000CC /* GitLibraryPanel.swift */,
+				AC46000000000000000000CD /* Hosts.swift */,
+				AC46000000000000000000CE /* NavigationRail.swift */,
+				AC46000000000000000001A2 /* StudioDialog.swift */,
+				AC46000000000000000001B2 /* StudioSearch.swift */,
+				AC46000000000000000000CF /* OutcomePresentation.swift */,
+				AC46000000000000000000D0 /* RunView.swift */,
+				AC46000000000000000000D1 /* TaskPresentation.swift */,
+				AC46000000000000000000D2 /* Transcript.swift */,
+				AC46000000000000000000D3 /* Work.swift */,
+			);
+			name = NestraDesktop;
+			path = ../NestraDesktop/Sources/NestraDesktop;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -207,6 +268,22 @@
 			productReference = BB0000010000000000000022 /* NestraMobileUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		AC4600000000000000000001 /* NestraDesktop */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC4600000000000000000004;
+			buildPhases = (
+				AC4600000000000000000005 /* Sources */,
+				AC4600000000000000000006 /* Frameworks */,
+				AC4600000000000000000007 /* Package app icon */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = NestraDesktop;
+			packageProductDependencies = (AC4600000000000000000008 /* NestraCore */,);
+			productName = Nestra;
+			productReference = AC4600000000000000000003 /* Nestra.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -233,6 +310,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				AC4600000000000000000001 /* NestraDesktop */,
 				FF0000010000000000000002 /* NestraMobileUITests */,
 				FF0000010000000000000001 /* NestraMobile */,
 			);
@@ -249,6 +327,23 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AC4600000000000000000007 /* Package app icon */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/../NestraDesktop/Scripts/build-icon.sh",
+				"$(SRCROOT)/scripts/render_app_icon.swift",
+			);
+			name = "Package app icon";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Nestra.icns",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "bash \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_OUTPUT_FILE_0\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		CC0000010000000000000002 /* Sources */ = {
@@ -284,6 +379,28 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000010000000000000021 /* NestraMobileJourneyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC4600000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC4600000000000000000199 /* Brand in Sources */,
+				AC4600000000000000000064 /* App.swift */,
+				AC4600000000000000000065 /* Continuity.swift */,
+				AC4600000000000000000066 /* Desktop.swift */,
+				AC4600000000000000000067 /* Domain.swift */,
+				AC4600000000000000000068 /* GitLibraryPanel.swift */,
+				AC4600000000000000000069 /* Hosts.swift */,
+				AC460000000000000000006A /* NavigationRail.swift */,
+				AC46000000000000000001A1 /* StudioDialog.swift */,
+				AC46000000000000000001B1 /* StudioSearch.swift */,
+				AC460000000000000000006B /* OutcomePresentation.swift */,
+				AC460000000000000000006C /* RunView.swift */,
+				AC460000000000000000006D /* TaskPresentation.swift */,
+				AC460000000000000000006E /* Transcript.swift */,
+				AC460000000000000000006F /* Work.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -387,6 +504,42 @@
 			};
 			name = Release;
 		};
+		AC460000000000000000000A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ../NestraDesktop/Config/NestraDesktop.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				INFOPLIST_FILE = ../NestraDesktop/Config/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_NAME = Nestra;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) NESTRA_SANDBOX";
+				TARGETED_DEVICE_FAMILY = "";
+			};
+			name = Debug;
+		};
+		AC460000000000000000000B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ../NestraDesktop/Config/NestraDesktop.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				INFOPLIST_FILE = ../NestraDesktop/Config/Info.plist;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_NAME = Nestra;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) NESTRA_SANDBOX";
+				TARGETED_DEVICE_FAMILY = "";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -417,6 +570,12 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		AC4600000000000000000004 /* NestraDesktop */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC460000000000000000000A /* Debug */, AC460000000000000000000B /* Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -430,6 +589,11 @@
 		EE0000010000000000000001 /* NestraCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = EE0000010000000000000002 /* XCLocalSwiftPackageReference "Packages/NestraCore" */;
+			productName = NestraCore;
+		};
+		AC4600000000000000000008 /* NestraCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EE0000010000000000000002;
 			productName = NestraCore;
 		};
 /* End XCSwiftPackageProductDependency section */

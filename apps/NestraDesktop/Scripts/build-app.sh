@@ -8,27 +8,23 @@ stage="$(mktemp -d "$PWD/.build/package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Nestra.app"
 resources="$app/Contents/Resources"
-mkdir -p "$resources/host" "$app/Contents/MacOS" "$stage/Nestra.iconset"
+mkdir -p "$resources/host" "$app/Contents/MacOS"
 cp "$bin/NestraDesktop" "$app/Contents/MacOS/"
 cp ../../skill/scripts/*.py "$resources/host/"
 cp Scripts/bootstrap.sh "$resources/"
 cp ../../LICENSE "$resources/LICENSE"
-icon="../NestraMobile/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$icon" --out "$stage/Nestra.iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z "$((size*2))" "$((size*2))" "$icon" --out "$stage/Nestra.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$stage/Nestra.iconset" -o "$resources/Nestra.icns"
+bash Scripts/build-icon.sh ../NestraMobile/scripts/render_app_icon.swift "$resources/Nestra.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Nestra</string>
+<key>CFBundleDisplayName</key><string>Nestra</string>
 <key>CFBundleIdentifier</key><string>dev.nestra.desktop</string>
 <key>CFBundleExecutable</key><string>NestraDesktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.44.0</string>
-<key>CFBundleVersion</key><string>48</string>
+<key>CFBundleShortVersionString</key><string>0.46.0</string>
+<key>CFBundleVersion</key><string>54</string>
 <key>CFBundleIconFile</key><string>Nestra.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

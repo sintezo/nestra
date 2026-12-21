@@ -19,25 +19,26 @@ struct RunView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let error { Notice(error) }
             if let run {
-                Text(run.goal).font(.title2.bold()).lineLimit(3).textSelection(.enabled)
-                Text(taskProgress(status: run.status, done: run.milestonesDone, total: run.milestonesTotal))
-                    .foregroundStyle(.secondary)
+                Text(run.goal).font(.system(size: 17, weight: .semibold)).lineLimit(3).help(run.goal).textSelection(.enabled)
+                Label(taskProgress(status: run.status, done: run.milestonesDone, total: run.milestonesTotal),
+                      systemImage: run.isRunning ? "waveform.path.ecg" : "list.bullet")
+                    .fontWeight(.medium).foregroundStyle(Color.signal)
                 if run.milestonesTotal > 0 {
                     ProgressView(value: Double(run.milestonesDone), total: Double(run.milestonesTotal)).controlSize(.small)
                 }
                 if run.hasLiveActivity, let activity = ActivitySummary.latest(run.liveActivity) {
                     Text(activity).lineLimit(2).textSelection(.enabled)
                 }
-                if !notice.isEmpty { Text(notice).foregroundStyle(Color.accentColor) }
+                if !notice.isEmpty { Text(notice).foregroundStyle(Color.signal) }
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if CompletedOutcome.isCompletedStatus(run.status) && !run.isRunning {
-                            completedOverview(run)
+                            completedOverview(run).padding(16).insetSurface()
                         } else if let reason = run.reason?.nonempty {
                             Text(humanizeRunReason(reason)).textSelection(.enabled)
                         }
-                        if let question = run.openQuestion { questionView(question, run) }
+                        if let question = run.openQuestion { questionView(question, run).padding(16).insetSurface() }
                         if let digest = run.validMorningDigest {
                             if !digest.blockers.isEmpty {
                                 ForEach(digest.blockers, id: \.self) { blocker in
@@ -66,7 +67,7 @@ struct RunView: View {
                             }
                         }
                         Divider()
-                        Text("Results & changes").font(.headline)
+                        Label("Results & changes", systemImage: "square.stack").font(.headline)
                         if !run.evidence.images.isEmpty {
                             ScrollView(.horizontal) {
                                 HStack(spacing: 8) {
@@ -141,9 +142,10 @@ struct RunView: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
                 }
+                Divider()
                 actions(run)
             } else if error == nil { ProgressView() }
-        }.padding(20).frame(width: 710, height: 565).task(id: refresh) {
+        }.dialogInsets().task(id: refresh) {
             while !Task.isCancelled {
                 do {
                     let result = try await api.fetchRunDetail(runKey: key)
@@ -182,7 +184,7 @@ struct RunView: View {
             HStack {
                 Label(outcome.kind.badgeTitle, systemImage: outcome.kind.symbol)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.signal)
                 Text("·").foregroundStyle(.secondary)
                 Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
             }
@@ -259,7 +261,7 @@ struct RunView: View {
             ForEach(question.options ?? [], id: \.self) { option in
                 Button(option) { answer = option }.buttonStyle(.link)
             }
-            TextField("Your decision", text: $answer, axis: .vertical).textFieldStyle(.roundedBorder)
+            TextField("Your decision", text: $answer, axis: .vertical).modifier(DialogFieldSurface())
             Button("Send decision without resuming") {
                 let value = answer.trimmed
                 app.perform {
@@ -272,7 +274,7 @@ struct RunView: View {
                     answer = ""
                     refresh += 1
                 }
-            }.disabled(disabled || answer.trimmed.isEmpty || !detail.pendingAnswers.isEmpty)
+            }.buttonStyle(DialogButton(primary: true)).disabled(disabled || answer.trimmed.isEmpty || !detail.pendingAnswers.isEmpty)
             if !detail.pendingAnswers.isEmpty { Text("A decision is queued. Resume to continue.") }
         }
     }
@@ -281,9 +283,9 @@ struct RunView: View {
         HStack {
             if detail.isRunning { Button("Stop", role: .destructive) { control("Stop", detail) } }
             else if detail.isExplicitlyReadyForInitialStart {
-                Button("Start approved task") { control("Start", detail) }.buttonStyle(InkButton())
+                Button("Start approved task") { control("Start", detail) }.buttonStyle(DialogButton(primary: true))
             } else if !CompletedOutcome.isCompletedStatus(detail.status) && detail.status != "ARCHIVED" {
-                Button("Resume") { control("Resume", detail) }
+                Button("Resume") { control("Resume", detail) }.buttonStyle(DialogButton(primary: true))
             }
             Spacer()
             if app.canReadCode, let branch = detail.branch?.nonempty {

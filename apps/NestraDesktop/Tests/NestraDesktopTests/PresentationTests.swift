@@ -116,3 +116,94 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(message(.assistant).availableActions == [retry])
     #expect(NegotiatePresentation.safeActionLabel(for: retry, polish: true) == "Dokończ porównanie")
 }
+
+@Test func revisionActivityStaysConciseAndKeepsTheReplyAndResumeAction() throws {
+    var reply = LiveReply()
+    for (index, value) in ["Planning on saved revision abc123", "Sprawdzam wpływ zmian · 4",
+                           "Neon · Receiving response"].enumerated() {
+        reply.receive(try decode(TurnEvent.self, """
+            {"seq":\(index + 1),"event":"activity","text":"\(value)"}
+            """))
+        #expect(reply.activity == (index == 0 ? "Planning on saved revision" : "Sprawdzam wpływ zmian"))
+    }
+    let message = try decode(ChatMessage.self, """
+        {"message_id":"m","role":"assistant","content":"Your earlier work is saved.","created_at":"1","model_status":"llm",
+         "negotiate_summary":{"consensus":"unavailable","resumable":true,"vetoes":["revision_conflict"]},
+         "draft_failed":{"error":"revision_conflict","message":"Your earlier work is saved."},
+         "suggested_actions":[{"id":"retry","kind":"resume_negotiate","label":"Approve"}]}
+        """)
+    #expect(message.availableActions.map(\.kind) == ["resume_negotiate"])
+    #expect(NegotiatePresentation.shouldShowAssistantBubble(content: message.content,
+        summary: message.negotiateSummary, draftFailed: message.draftFailed))
+    #expect(!NegotiatePresentation.shouldShowDraftFailureBanner(summary: message.negotiateSummary,
+        draftFailed: message.draftFailed))
+}
+
+@Test func replyFormattingKeepsCodeLiteralAndSupportsStreaming() {
+    let code = "    let tag = \"**bold**\"\n\n    # untouched"
+    let prefix = "## Result\n\n- Check the export\n- Compare\n\n```swift\n"
+    let parts: [ReplyBlock] = [.heading("Result"), .prose("•  Check the export\n•  Compare"), .code("swift", code)]
+    #expect(ReplyBlock.parse(prefix + code) == parts)
+    #expect(ReplyBlock.parse(prefix + code + "\n```\n\nDone.") == parts + [.prose("Done.")])
+    #expect(ReplyBlock.parse("Keep ```inline``` here") == [.prose("Keep ```inline``` here")])
+}
+
+@Test func dialogTaskFiltersCombineStateAndTextWithoutChangingHostOrder() throws {
+    let tasks = try decode([RunSummary].self, """
+        [
+          {"run_id":"a","run_key":"a","status":"WAITING_FOR_OWNER","goal":"Release",
+           "open_question":{"question_id":"q","prompt":"Ship today?","seq":2}},
+          {"run_id":"b","run_key":"b","status":"BLOCKED","goal":"Blocked build"},
+          {"run_id":"c","run_key":"c","status":"RUNNING","is_running":true,"goal":"Café"},
+          {"run_id":"d","run_key":"d","status":"COMPLETED","is_running":false,"goal":"Release"},
+          {"run_id":"e","run_key":"e","status":"READY","goal":"Another build"}
+        ]
+        """)
+    #expect(TaskFilter.all.results(tasks, matching: " ").map(\.runKey) == ["a","b","c","d","e"])
+    #expect(TaskFilter.attention.results(tasks, matching: "").map(\.runKey) == ["a","b"])
+    #expect(TaskFilter.attention.results(tasks, matching: " ship ").map(\.runKey) == ["a"])
+    #expect(TaskFilter.active.results(tasks, matching: "CAFÉ").map(\.runKey) == ["c"])
+    #expect(TaskFilter.completed.results(tasks, matching: "Release").map(\.runKey) == ["d"])
+    #expect(TaskFilter.active.results(tasks, matching: "Release").isEmpty)
+}
+
+@Test func studioSearchKeepsThreadAndTaskIdentitiesDistinct() throws {
+    let chats = try (0...6).map { try thread(String($0), "Atlas", "Release \($0)") }
+    let task = try decode(RunSummary.self, """
+        {"run_key":"0","run_id":"0","status":"BLOCKED","goal":"Release with Atlas"}
+        """)
+    func results(_ query: String, _ tasks: [RunSummary] = [task]) -> [StudioMatch.Target] {
+        StudioMatch.results(query, projects: [], threads: chats, runs: tasks).map(\.id)
+    }
+    #expect(results("Atlas release").count == 8)
+    #expect(results("  ") == [.thread("0"), .thread("1"), .thread("2"), .thread("3"), .run("0")])
+    #expect(results("atlas ship 6") == [.thread("6")])
+    #expect(results("BLOCKED release") == [.run("0")])
+    #expect(results("blocked", []).isEmpty)
+    #expect(results("missing").isEmpty)
+}
+
+@Test func highlightedSourceIsAlwaysVerbatim() {
+    let original = "fn update_svg() {\r\n  let name = \"Przęsło 🏗️\"; // #1\n}\n"
+    let ink = SourceInk.render(original, language: "Rust")
+    #expect(String(ink.characters).utf8.elementsEqual(original.utf8))
+    #expect(ink.runs.count > 4)
+    for (sample, language) in [("<!-- <a href='url'> -->", "html"), (String(repeating: original, count: 500), "swift")] {
+        let plain = SourceInk.render(sample, language: language)
+        #expect(String(plain.characters).utf8.elementsEqual(sample.utf8))
+        #expect(plain.runs.count == 1)
+    }
+}
+
+@Test func quickSearchMovesAcrossKindsAndWrapsUsingLiveSelection() throws {
+    let chats = try [thread("one", nil, "First"), thread("two", nil, "Second")]
+    let task = try decode(RunSummary.self, #"{"run_id":"job","run_key":"one","goal":"Build","status":"RUNNING"}"#)
+    let rows = StudioMatch.results("", projects: [], threads: chats, runs: [task])
+    let second = StudioMatch.moved(nil, by: 1, in: rows)
+    #expect(second == .thread("two"))
+    let third = StudioMatch.moved(second, by: 1, in: rows)
+    #expect(third == .run("one"))
+    #expect(StudioMatch.moved(third, by: 1, in: rows) == .thread("one"))
+    #expect(StudioMatch.moved(nil, by: -1, in: rows) == third)
+    #expect(StudioMatch.moved(third, by: 1, in: []) == nil)
+}

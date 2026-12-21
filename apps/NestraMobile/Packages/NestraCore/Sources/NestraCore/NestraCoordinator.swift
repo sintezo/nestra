@@ -191,11 +191,12 @@ public final class NestraCoordinator {
     /// Build a separate, read-only snapshot. Never seed an existing coordinator.
     public static func simulatorPreview(
         node: PairedNodeConfig?, runs: [RunSummary], inbox: [InboxItem],
-        projects: [RegisteredProject], ideas: [ProjectIdea]
+        projects: [RegisteredProject], ideas: [ProjectIdea],
+        secondMac: PairedNodeConfig? = nil
     ) -> NestraCoordinator {
         let preview = NestraCoordinator(
             tokenStore: InMemoryTokenStore(),
-            metadataStore: PreviewStore(nodes: node.map { [$0] } ?? []),
+            metadataStore: PreviewStore(nodes: [node, secondMac].compactMap { $0 }),
             biometricGate: MockBiometricGate(shouldApprove: false),
             cache: OfflineSummaryCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent("Preview"))
         )
@@ -204,6 +205,10 @@ public final class NestraCoordinator {
         preview.runsByNode[node.id] = runs
         preview.inboxByNode[node.id] = inbox
         preview.projectsByNode[node.id] = projects
+        if let secondMac {
+            preview.nodeStatuses[secondMac.id] = NodeRuntimeStatus(node: secondMac, online: false)
+            preview.projectsByNode[secondMac.id] = Array(projects.prefix(1))
+        }
         for project in projects {
             let key = preview.ideaProjectKey(nodeId: node.id, projectId: project.id)
             preview.ideasByProject[key] = ideas.filter { $0.projectUid == project.projectUid }

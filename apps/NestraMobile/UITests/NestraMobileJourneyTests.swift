@@ -88,9 +88,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         let commands = app.descendants(matching: .any)["architect-commands"]
         let missionLink = app.buttons["conversation-mission"].firstMatch
 
-        func enterGoal(_ goal: String) {
+        func enterGoal(_ goal: String) throws {
             ready(composer).tap()
             composer.typeText(goal)
+            try capture("typing", "Conversation", "Type a goal", "Keep method and Send visible above the keyboard",
+                        showing: app.buttons["composer-method"])
             ready(app.buttons["Send message"]).tap()
             visible(scope).tap()
             scope.typeText("Sources")
@@ -100,7 +102,14 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(button(containing: "Project, General")).tap()
         ready(app.buttons["Garden Journal"]).tap()
         ready(button(containing: "Project, Garden Journal"))
-        enterGoal("Zbuduj aplikację do planowania ogrodu")
+        let starter = ready(app.buttons["starter-challenge"])
+        try capture("welcome", "Conversation", "Select project", "Offer methods without submitting", showing: starter)
+        starter.tap()
+        XCTAssertTrue(starter.isSelected)
+        XCTAssertFalse(app.buttons["Send message"].isEnabled)
+        starter.tap()
+        XCTAssertFalse(starter.isSelected)
+        try enterGoal("Zbuduj aplikację do planowania ogrodu")
         XCTAssertTrue(create.label.contains("Przygotuj plan"))
         try capture("polish", "ARCHITECT", "Send a Polish app goal using AUTO",
                     "Review the editable goal, project, scope and limits", showing: create)
@@ -117,7 +126,7 @@ final class NestraMobileJourneyTests: XCTestCase {
 
         ready(app.buttons["conversation-project"]).tap()
         ready(app.buttons["Garden Journal"]).tap()
-        enterGoal("Build an app for spring planting")
+        try enterGoal("Build an app for spring planting")
         create.tap()
         let failure = app.descendants(matching: .any).matching(identifier: "architect-error").firstMatch
         _ = visible(failure)
@@ -166,19 +175,33 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["result-done"]).tap()
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(app.buttons["Threads"]).tap()
-        ready(button(containing: "Zbuduj aplikację")).tap()
+        let previousThread = ready(button(containing: "Zbuduj aplikację"))
+        try capture("chats", "Chats", "Switch conversations", "Compare titles, projects and last activity", showing: previousThread)
+        previousThread.tap()
         ready(refused)
         XCTAssertFalse((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(app.buttons["Threads"]).tap()
         let search = ready(app.searchFields.firstMatch)
         search.tap()
         search.typeText("spring planting")
-        ready(button(containing: "Build an app for spring planting")).tap()
+        let found = ready(button(containing: "Build an app for spring planting"))
+        XCTAssertNotEqual(found.identifier, "search-task")
+        try capture("matches", "Search", "Find matching titles", "Show conversations before tasks", showing: found)
+        found.tap()
         XCTAssertTrue(app.staticTexts["Draft restored"].waitForExistence(timeout: 10))
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         _ = visible(missionLink)
         try capture("restored", "Conversation", "Search for the English thread and reopen it",
                     "Restore the unsent draft and its linked work", showing: missionLink)
+        ready(app.buttons["Threads"]).tap()
+        let quickSearch = ready(app.searchFields.firstMatch)
+        quickSearch.tap()
+        quickSearch.typeText("Build a garden journal")
+        let task = ready(app.buttons["search-task"].firstMatch)
+        try capture("search", "Chats", "Look up a task by title", "Show matching tasks on this Mac", showing: task)
+        task.tap()
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         // A failed AUTO review may be rewritten as a question before resubmission.
         ready(app.buttons["Threads"]).tap()
         ready(button(containing: "Zbuduj aplikację")).tap()
@@ -191,6 +214,49 @@ final class NestraMobileJourneyTests: XCTestCase {
         composer.typeText("?")
         ready(app.buttons["Send message"]).tap()
         wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes?"), evaluatedWith: composer)], timeout: 10)
+    }
+
+    func testConversationBrowser() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["NESTRA_JOURNEY_OUT_DIR"] else { throw XCTSkip("Requires simulator journey capture") }
+        continueAfterFailure = false
+        directory = URL(fileURLWithPath: root).appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        app.launchArguments = ["--demo-preview", "--demo-browser", "--demo-screen", "chat",
+                               "--demo-appearance", env["NESTRA_JOURNEY_APPEARANCE"] ?? "dark",
+                               "-AppleLanguages", "(pl)", "-AppleLocale", "pl_PL"]
+        app.launch()
+        let copy = ready(app.buttons["copy-code"])
+        try capture("reply", "Conversation", "Read a Swift example", "Keep code legible and selectable", showing: copy)
+        XCTAssertEqual(copy.label, "Kopiuj")
+        copy.tap()
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Skopiowano", timeout: 2))
+        ready(app.buttons["Threads"]).tap()
+        try capture("chats", "Rozmowy", "Open history", "Show conversations and active project",
+                    showing: button(containing: "Nawigacja na zegarku"))
+        ready(app.buttons["Wszystkie"]).tap()
+        ready(app.buttons["Summit Maps"]).tap()
+        XCTAssertTrue(button(containing: "Pomysły na weekend").waitForNonExistence(timeout: 3))
+        _ = ready(button(containing: "Nawigacja na zegarku"))
+        ready(app.buttons["Projekty"]).tap()
+        let duplicates = app.buttons.matching(identifier: "Summit Maps")
+        try capture("projects", "Projekty", "Switch to projects", "Group same-name projects by Mac",
+                    showing: duplicates.firstMatch)
+        XCTAssertEqual(duplicates.count, 2)
+        XCTAssertEqual(app.buttons.matching(identifier: "Bez projektu").count, 1)
+        let addProject = app.buttons["Nowy projekt…"]
+        XCTAssertTrue(addProject.exists)
+        XCTAssertFalse(addProject.isEnabled)
+        ready(app.buttons["Bez projektu"]).tap()
+        try capture("choose", "Mac", "Start a general conversation", "Choose the destination before switching",
+                    showing: app.buttons["MacBook Pro · Offline"])
+        ready(app.buttons["MacBook Pro · Offline"]).tap()
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForNonExistence(timeout: 4))
+        ready(app.buttons["conversation-project"]).tap()
+        let general = ready(app.buttons["Bez projektu"])
+        XCTAssertTrue(general.isSelected)
+        XCTAssertEqual(general.value as? String, "MacBook Pro")
+        try capture("selected", "Projekty", "Check the selected Mac", "Identify General on the chosen Mac", showing: general)
     }
 
     func testChatTimeline() throws {
@@ -211,6 +277,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(ready(filter).value as? String == "Garden Journal · Garden Mac")
         ready(app.navigationBars["Zadania"].buttons.firstMatch).tap()
         ready(project).tap()
+        try capture("picker", "Projects", "Choose a project", "One list by Mac and a single general action", showing: app.buttons["Garden Journal"])
         let search = ready(app.searchFields.firstMatch)
         search.tap()
         search.typeText("Garden")
@@ -221,10 +288,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         composer.tap()
         composer.typeText("Porównaj układy ekranu rozmowy")
         ready(app.buttons["Send message"]).tap()
-        let stage = app.staticTexts["Porównuję podejścia"].firstMatch
+        let stage = app.staticTexts["Sprawdzam wpływ zmian"].firstMatch
         try capture("progress", "Chat", "Receive 40 heartbeats", "One stage with two model states", showing: stage)
         ready(button(containing: "Wcześniejsze etapy")).tap()
         let previous = app.staticTexts["Zbieram propozycje"].firstMatch
+        XCTAssertTrue(ready(app.staticTexts["Porównuję podejścia"].firstMatch).exists)
         try capture("history", "Chat", "Expand earlier steps", "Prior stages only", showing: previous)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Odbieranie odpowiedzi")).firstMatch.exists)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Neon · w toku")).count, 1)

@@ -50,6 +50,20 @@ class ChatAdapter(unittest.TestCase):
         self.assertTrue(plan["criteria"][0]["behavioral"])
         self.assertEqual(nc.evaluate_plan_execution_gate(plan)["execution_gate"], "ready")
 
+    def test_revision_and_signoff_launchers_use_inline_json_contract(self):
+        adapter = nc.HostLLMAdapter()
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(run_neon, "find_agy_binary", return_value="agy"), \
+                mock.patch.object(run_astra, "find_codex_binary", return_value="codex"):
+            for name, launcher in (("neon", run_neon), ("astra", run_astra)):
+                for stage in ("plan_impact", "negotiate_impact", "negotiate_r2"):
+                    argv = adapter._resolve_partner_argv(partner=name, mode=stage)
+                    args = launcher.parse_args(argv[2:])
+                    self.assertEqual((args.mode, args.lens), ("read-only", "mobile-plan"))
+                    preamble = launcher.build_preamble(name.title(), "lead", "SOLO", args.lens)
+                    self.assertIn("Never use tools", preamble)
+                    self.assertNotIn("Claim -> Evidence", preamble)
+
     def test_builtin_launchers_accept_stdin_and_only_return_the_answer(self):
         for binary, launcher, label in (("agy", run_neon, "NEON"), ("codex", run_astra, "ASTRA")):
             output = f"diagnostics\n=== {label} RESPONSE ===\nmodel text\n=== END {label} RESPONSE ===\n"

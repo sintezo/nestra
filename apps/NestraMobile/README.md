@@ -1,7 +1,22 @@
-# Nestra Mobile for iPhone and iPad
+# Nestra for iPhone and iPad
 
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
+## Studio on iOS in 0.46.0 (55)
+
+The Mac and iPhone apps share the folded violet mark, welcome artwork and code highlighting. In an empty project conversation, tap **Plan**, **Compare** or **Review** to set a method. Tap the selected shortcut again to return to **Auto**. You can also use the method menu beside Send. Changing a method leaves your message unsent.
+
+Use the sidebar icon to search conversations and task titles on the selected Mac. With **All** selected, matching conversations come first and tasks appear separately when the Mac is online. Filtering to a project searches just its conversations. Opening a task takes you to its details and preserves the chat draft.
+
+## Planning progress in 0.46.0 (50)
+
+During **Compare approaches**, chat shows the current planning step. Tap **Earlier steps** to see how the Mac checked changes, updated affected steps or reviewed the plan. The reply explains which work the Mac kept. If **Project changed · Progress saved** appears, tap **Resume negotiation** on the latest reply when available. This leaves approval and Start as separate decisions.
+
+## Finding conversations and projects in 0.45
+
+Tap the sidebar icon to search this Mac’s chats by title, preview or project. Open **All** and choose the current project to narrow the list. Use the compose icon to start a new conversation in the same project.
+
+Tap the chat title or switch to **Projects** to see projects grouped by Mac. The checkmark identifies the current selection. Use **+** to add a project or **General** to chat without one. If you have paired several Macs, choose the destination for either action. The menu shows which Macs are offline or require access.
 
 ## Returning to work in 0.43 and 0.44
 
@@ -85,7 +100,7 @@ In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/W
 ## Features
 - **Nestra** opens on a fresh conversation. The project menu selects a Mac and project. Use **Threads** to reopen a saved conversation. The strip above the thread shows a pending decision or a delivery that’s active or ready.
 - **Explore** in **Work → Saved Ideas** starts a project conversation immediately. Use **+ → Attach Idea** to choose an idea and write your own question. The removable chip and message tag show context stored separately from your words.
-- **Live replies** arrive over server-sent events. Expand **Details** for host activity or tap **Stop** to cancel. A dropped stream resumes from the last event after checking the saved turn. Pull down to reconnect after going offline.
+- **Live replies** arrive over server-sent events. Expand **Earlier steps** for host activity or tap **Stop** to cancel. A dropped stream resumes from the last event after checking the saved turn. Pull down to reconnect after going offline.
 - **Plans** appear inline. Ask for a plan or reply “Tak” or “Yes” to a plan offer. In General, the host uses the sole registered project or asks which one to use. Reply with the project name or ID in the same conversation. You can also type “Revise the plan”, “Resume negotiation” or “Plan status”. **Review & Launch** checks the draft fingerprint and opens Plan Review. Launch requires a separate biometric confirmation.
 - **Chat actions** include “Show projects”, “Show ideas” and “Project status”. “Save idea – remind me to water the garden” adds an entry to Saved Ideas. If the agent proposes an idea, it shows the text and waits for confirmation. These actions also work in Polish.
 - **Work** groups runs by attention, activity, morning digests and recent wins. Browse plan drafts, capture ideas or open a mission to see evidence. Long-press a stopped run to archive it with biometric confirmation and `decide` or `admin` access. Restore it on the Mac with `nestra archive --state-dir <dir> --undo`.
@@ -106,7 +121,7 @@ In chat try **“Pokaż udostępnione katalogi”**, **“Udostępnij folder ~/W
    ```bash
    nestra pair --scopes read,code_read,chat,decide --label "iPhone" --origin https://<host>.<tailnet>.ts.net
    ```
-4. Scan the QR code from **Nestra Mobile**, verify origin / `node_id` / scopes, and confirm.
+4. Scan the QR code in **Nestra**, verify origin / `node_id` / scopes, and confirm.
 
 ## Agent journeys on the simulator
 
@@ -285,7 +300,7 @@ uses the recorded negotiation, without a model call or a code search. Older
 turns may lack a recorded cause.
 
 Choose **Resume negotiation** or type **Wznów negocjacje** in the same thread
-to reuse successful responses. **Prepare plan (SOLO)** is an explicit separate
+to reuse successful responses. **Plan without comparing** is an explicit separate
 choice. Only two approvals for the same complete plan hash yield a negotiated
 draft. Resuming never approves a draft or starts a mission.
 
@@ -299,8 +314,10 @@ draft. Resuming never approves a draft or starts a mission.
 - The Mac atomically stores one private checkpoint per thread under the host
   auth directory. It contains redacted intermediate responses and possibly an
   unpublished draft. The phone receives only the summary and recovery actions.
-  The original request, host, project identity, Git HEAD and code access must
-  still match. Progress expires after 24 hours and is replaced by a fresh
+  The original request, host, project identity and code access must still
+  match. A compatible Mac can check changes since the saved Git revision.
+  Older hosts may require a fresh comparison if the revision changed.
+  Progress expires after 24 hours and is replaced by a fresh
   negotiation or cleared on final approval, veto or switching to SOLO.
   After a host restart, type **Resume negotiation** if no button was delivered.
 

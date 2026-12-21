@@ -104,25 +104,33 @@ struct LocalTools: View {
     var dirty: Bool { editing && Data(text.utf8) != original }
 
     var body: some View {
-        VStack {
-            HStack {
-                Picker("Tool", selection: $tool) {
-                    ForEach(Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 420)
-                Spacer()
-                Button("Done") {
-                    if dirty || terminal.running { discard = true } else { app.sheet = nil }
-                }.keyboardShortcut(.cancelAction)
-            }
-            if let repo {
-                Text(repo.root.path).textSelection(.enabled).foregroundStyle(.secondary)
-                switch tool {
-                case .files: browser(repo)
-                case .git: GitView(repo: repo)
-                case .terminal: TerminalView(shell: terminal, root: repo.root)
+        VStack(alignment: .leading, spacing: 12) {
+            if discard {
+                Notice("Closing this workspace ends the shell and discards unsaved edits.")
+                HStack {
+                    Button("Keep working") { discard = false }.keyboardShortcut(.cancelAction)
+                    Button("Close workspace", role: .destructive) { app.sheet = nil }
                 }
-            } else { Spacer() }
-        }.padding().frame(width: 850, height: 565).interactiveDismissDisabled()
+            } else {
+                HStack {
+                    ForEach(Tool.allCases, id: \.self) { item in
+                        DialogTab(title: item.rawValue, icon: item.symbol, selected: tool == item) { tool = item }
+                    }
+                    Spacer()
+                    DialogClose {
+                        if dirty || terminal.running { discard = true } else { app.sheet = nil }
+                    }
+                }
+                if let repo {
+                    Text(repo.root.path).textSelection(.enabled).font(.caption).foregroundStyle(.secondary)
+                    switch tool {
+                    case .files: browser(repo)
+                    case .git: GitView(repo: repo)
+                    case .terminal: TerminalView(shell: terminal, root: repo.root)
+                    }
+                }
+            }
+        }.dialogInsets()
             .onAppear {
                 tool = initial
                 guard app.local, let project = app.project else { return }
@@ -132,9 +140,7 @@ struct LocalTools: View {
                     navigate(local.root, local)
                 } catch { app.issue = error.localizedDescription }
             }
-            .confirmationDialog("End the shell and discard any unsaved edits?", isPresented: $discard) {
-                Button("Close workspace", role: .destructive) { app.sheet = nil }
-            }.onDisappear { terminal.stop() }
+            .onDisappear { terminal.stop() }
     }
 
     func navigate(_ url: URL, _ repo: Repository) {
@@ -168,11 +174,11 @@ struct LocalTools: View {
                         Button("Refresh", systemImage: "arrow.clockwise") { navigate(folder, repo) }.labelStyle(.iconOnly)
                     }
                 }
-                List(files, id: \.self) { item in
+                ScrollView { LazyVStack(alignment: .leading, spacing: 1) { ForEach(files, id: \.self) { item in
                     Button(item.lastPathComponent, systemImage: item.hasDirectoryPath ? "folder" : "doc") {
                         navigate(item, repo)
-                    }.buttonStyle(.plain).lineLimit(1)
-                }
+                    }.buttonStyle(.plain).lineLimit(1).padding(7).modifier(DialogRow())
+                } }.padding(5) }.insetSurface()
             }.frame(minWidth: 200, idealWidth: 230, maxWidth: 320).disabled(dirty)
             VStack {
                 if let file {
@@ -221,9 +227,10 @@ struct GitView: View {
     @State var revision = 0
     var body: some View {
         HStack {
-            Picker("Git", selection: $index) {
-                Text("Status").tag(0); Text("Working tree").tag(1); Text("Staged").tag(2); Text("History").tag(3)
-            }.pickerStyle(.segmented)
+            ForEach(Array(["Status", "Working tree", "Staged", "History"].enumerated()), id: \.offset) { i, label in
+                DialogTab(title: label, icon: ["list.bullet", "doc", "checkmark", "clock"][i], selected: index == i) { index = i }
+            }
+            Spacer()
             Button("Refresh") { revision += 1 }
         }
         ScrollView([.horizontal, .vertical]) {
@@ -236,5 +243,23 @@ struct GitView: View {
                     if !Task.isCancelled { output = value.nonempty ?? "No changes." }
                 } catch { output = error.localizedDescription }
             }
+    }
+}
+
+// Keep editing in a document-modal sheet so closing the parent cannot discard local work.
+struct LocalToolPresentation: ViewModifier {
+    let app: Desktop
+    let chat: Conversation?
+
+    private var toolPanel: Binding<Panel?> {
+        Binding(get: { app.sheet?.showsDoneButton == false ? app.sheet : nil }, set: { app.sheet = $0 })
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(item: toolPanel) { panel in
+            StudioDialog(app: app, chat: chat, panel: panel)
+                .frame(width: panel.presentation.width, height: panel.presentation.height)
+                .interactiveDismissDisabled()
+        }
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-command repeatable promoter for Nestra Mobile -> Apple Internal TestFlight.
+# Single-command repeatable promoter for Nestra -> Apple Internal TestFlight.
 #
 # Examples:
 #   # 1. Verify tag locally WITHOUT uploading (default safe mode):
@@ -196,7 +196,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "================================================================"
-echo " Nestra Mobile — Internal TestFlight Promotion"
+echo " Nestra — Internal TestFlight Promotion"
 echo " Ref / Commit : ${TAG} (${TARGET_COMMIT:0:12})"
 echo " Version      : ${VERSION} (build ${BUILD_NUM})"
 echo " Bundle ID    : ${BUNDLE_ID:-<unset: preflight only>}"

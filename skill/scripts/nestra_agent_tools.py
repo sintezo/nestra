@@ -334,6 +334,7 @@ class GitReadOnlyInspector:
         repo_path: Path,
         guard: ns.RedactionGuard,
         *,
+        commit: str | None = None,
         max_ops: int = MAX_TOTAL_OPS,
         max_bytes: int = MAX_TOOL_BYTES,
     ) -> None:
@@ -349,8 +350,10 @@ class GitReadOnlyInspector:
         self.bytes_used = 0
         self.verified_spans: list[dict[str, Any]] = []
 
+        if commit is not None and not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit):
+            raise ValueError("invalid pinned revision")
         rev = subprocess.run(
-            ["git", "--no-optional-locks", "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "--no-replace-objects", "rev-parse", "--verify", (commit or "HEAD") + "^{commit}"],
             cwd=str(self.root), capture_output=True, text=True, timeout=3, check=False,
         )
         sha = rev.stdout.strip()
@@ -360,7 +363,7 @@ class GitReadOnlyInspector:
 
         # Index regular tracked blobs ONCE at the pinned commit (excluding symlinks 120000 and submodules 160000).
         ls_proc = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "ls-tree", "-r", "--full-tree", self.commit],
+            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "--no-replace-objects", "ls-tree", "-r", "--full-tree", self.commit],
             cwd=str(self.root), capture_output=True, text=True, timeout=4, check=False,
         )
         allowed: list[str] = []
@@ -403,7 +406,7 @@ class GitReadOnlyInspector:
     def recent_commits(self, *, limit: int = 10) -> dict[str, Any]:
         cap = max(1, min(int(limit or 10), 20))
         proc = subprocess.run(
-            ["git", "--no-optional-locks", "log", "-n", str(cap), "--oneline", self.commit],
+            ["git", "--no-optional-locks", "--no-replace-objects", "log", "-n", str(cap), "--oneline", self.commit],
             cwd=str(self.root), capture_output=True, text=True, timeout=3, check=False,
         )
         lines = [self.guard.scrub_text(ln.strip()) for ln in proc.stdout.splitlines() if ln.strip()] if proc.returncode == 0 else []
@@ -415,7 +418,7 @@ class GitReadOnlyInspector:
             return {"ok": False, "op": "search", "error": "invalid_query"}
         cap = max(1, min(int(limit or 15), 25))
         norm_pref = (path_prefix or "").replace("\\", "/").lstrip("/")
-        cmd = ["git", "-c", "core.quotePath=false", "--no-optional-locks", "grep", "-n", "-I", "-F", "-m", "5", "-e", q, self.commit]
+        cmd = ["git", "-c", "core.quotePath=false", "--no-optional-locks", "--no-replace-objects", "grep", "-n", "-I", "-F", "-m", "5", "-e", q, self.commit]
         if norm_pref and not norm_pref.startswith("-") and ".." not in norm_pref.split("/"):
             cmd.extend(["--", norm_pref])
         proc = subprocess.run(cmd, cwd=str(self.root), capture_output=True, text=True, timeout=4, check=False)
@@ -457,7 +460,7 @@ class GitReadOnlyInspector:
         s_line = max(1, int(start_line or 1))
         e_line = max(s_line, min(int(end_line or (s_line + 79)), s_line + MAX_READ_LINES - 1))
         proc = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "show", f"{self.commit}:{rel}"],
+            ["git", "-c", "core.quotePath=false", "--no-optional-locks", "--no-replace-objects", "show", f"{self.commit}:{rel}"],
             cwd=str(self.root), capture_output=True, timeout=4, check=False,
         )
         if proc.returncode != 0:
@@ -693,6 +696,7 @@ def coordinate_mobile_negotiation(
     polish: bool = True,
     saved: dict[str, Any] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    reconcile: Callable | None = None,
 ) -> dict[str, Any]:
     """One bounded attempt, including synthesis and retries. Only the coordinator writes progress."""
     if budget_s is None:
@@ -845,6 +849,37 @@ def coordinate_mobile_negotiation(
         return failure
 
     draft = results["plan:planner"]
+    review_context = ""
+    if reconcile:
+        import nestra_revision as revision
+
+        def request(prompt, *, reserve=2):
+            nonlocal calls
+            check_cancel()
+            left = deadline - time.monotonic()
+            # Charge the impact assessment to the same budget, reserving both votes.
+            if left <= 0 or calls + 1 + reserve > MAX_NEGOTIATE_CALLS:
+                raise revision.Conflict("budget")
+            calls += 1
+            reply, status = invoke_partner("astra", "negotiate_impact", prompt, left if budget_s else None)
+            check_cancel()
+            if time.monotonic() >= deadline:
+                raise revision.Conflict("budget")
+            if status != "llm" or not reply:
+                raise revision.Conflict("response")
+            return reply
+
+        try:
+            draft, review_context = reconcile(results, request)
+        except revision.Conflict as exc:
+            detail = revision.explanation(str(exc), polish)
+            note = ("Zachowałem plan. Wznów sprawdzanie." if polish else "Plan saved. Resume the review.")
+            return finish("unavailable", detail + " " + note, "pending", "pending",
+                          vetoes=["revision_conflict"], resumable=True)
+        if review_context:
+            emit("Ponownie sprawdzam plan", "Reviewing updated plan")
+        if checkpoint:
+            checkpoint(results)
     plan_sha = draft["plan_sha256"]
     plan_json = json.dumps(draft["plan"], ensure_ascii=False)
     stage = "r2"
@@ -853,7 +888,7 @@ def coordinate_mobile_negotiation(
         f"You are {name.title()} in Nestra NEGOTIATE Round 2 Final Sign-Off. Review this COMPLETE canonical plan bound to "
         f"plan_sha256={plan_sha}. Output JSON ONLY: "
         '{"verdict": "APPROVE" | "VETO", "plan_sha256": "<exact_hash>", "summary": "<1-2 concise lines>", "veto_reason": "<if VETO else empty>"}.\n'
-        f"CANONICAL PLAN:\n{plan_json}\n"
+        f"{review_context}CANONICAL PLAN:\n{plan_json}\n"
     ) for name in partners})
     votes, vetoes, summaries = [], [], []
     for name in partners:
@@ -874,6 +909,22 @@ def coordinate_mobile_negotiation(
         return finish("veto", "\n".join([header, *vetoes]), *votes, vetoes=vetoes)
     if failure:
         return failure
+    if reconcile:
+        # A first change can arrive while the final votes are in flight. One
+        # remaining call can assess it, but votes never carry to a different plan.
+        try:
+            last, _ = reconcile(results, lambda prompt: request(prompt, reserve=0), late=True)
+            if checkpoint:
+                checkpoint(results)
+            if last["plan_sha256"] != plan_sha:
+                raise revision.Conflict("revote")
+            draft = last
+        except revision.Conflict as exc:
+            detail = revision.explanation(str(exc), polish)
+            note = ("Zachowałem plan. Wznów sprawdzanie." if polish else "Plan saved. Resume the review.")
+            return finish("unavailable", detail + " " + note, "pending", "pending",
+                          vetoes=["revision_moved" if str(exc) in ("moved", "revote") else "revision_conflict"],
+                          resumable=True)
     header = "**Konsensus Neon × Astra (APPROVE)**" if polish else "**Neon × Astra consensus (APPROVE)**"
     goal = f"- **{'Cel' if polish else 'Goal'}:** {draft['plan']['goal']}"
     return finish("approved", "\n".join([header, goal, *summaries]), *votes, draft=draft)

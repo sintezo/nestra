@@ -42,6 +42,7 @@ private struct ProjectFilterSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle(polishTasks ? "Projekty" : "Projects")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
@@ -416,7 +417,8 @@ struct CommandView: View {
         }
         return NavigationLink(value: item) {
             TaskLabel(title: item.missionTitle, subtitle: subtitle, host: host(item.node),
-                      icon: state.icon, color: state.color)
+                      icon: state.icon, color: state.color,
+                      progress: live && run.milestonesTotal > 0 ? Double(run.milestonesDone) / Double(run.milestonesTotal) : nil)
         }
         .modifier(RunArchiveMenu(coordinator: coordinator, item: item))
     }
@@ -481,18 +483,21 @@ private struct TaskLabel: View {
     let host: String?
     let icon: String
     let color: Color
+    var progress: Double? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(color).frame(width: 24).accessibilityHidden(true)
+            Image(systemName: icon).foregroundStyle(color).frame(width: 34, height: 34)
+                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                Text(title).font(.callout.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 let detail = [subtitle, host].compactMap { $0 }.joined(separator: " · ")
                 if !detail.isEmpty {
                     Text(detail).font(.footnote).foregroundStyle(NestraTheme.muted)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
+                if let progress { ProgressView(value: progress).tint(color).accessibilityHidden(true) }
             }
         }
         .frame(minHeight: 44)

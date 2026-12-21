@@ -74,7 +74,7 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.44.0"
+VERSION = "0.46.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -6159,6 +6159,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     setup_default_folder=self.server.project_setup.chat_default,
                     targets=self.server.project_registry.chat_targets(),
                     resolve_project=self.server.project_registry.get,
+                    planning_access=lambda: self.server.device_store.check_principal_access(
+                        principal, required_scopes=("chat", "code_read") if allow_code_read else ("chat",))[0],
                     project_id=project["project_id"] if project else None,
                     project_uid=project["project_uid"] if project else None,
                     node_id=node_id,
@@ -6606,6 +6608,15 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("draft_plan_sha256_mismatch")
                     if req_base != draft.get("base_commit"):
                         raise ValueError("draft_base_commit_mismatch")
+                    if draft.get("planning_target"):
+                        repo = Path(draft["repo_path"])
+                        if nc.revision.branch(repo) != draft["planning_target"]:
+                            raise ValueError("draft_target_changed")
+                        if draft.get("project_uid"):
+                            reg = self.server.project_registry.get(draft["project_id"])
+                            if (not reg or reg.get("project_uid") != draft["project_uid"]
+                                    or Path(reg["repo_path"]).resolve() != repo.resolve()):
+                                raise ValueError("draft_project_changed")
                     _validate_climb_identity(
                         self.server,
                         draft["plan"],

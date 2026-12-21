@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -212,8 +213,9 @@ class TestNegotiationRecovery(unittest.TestCase):
             self.server.chat_store.submit_turn(self.tid, **payload, allow_code_read=False, repo_path=self.repo)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
                         "commit", "-q", "--allow-empty", "-m", "New base"], cwd=self.repo, check=True)
-        self.assertEqual(self.post(**payload)["draft_failed"]["error"], "stale_context")
-        self.assertEqual(before, self.counts)
+        done = self.post(**payload)
+        self.assertEqual(done["negotiate_summary"]["consensus"], "approved")
+        self.assertEqual(before["negotiate_r0:astra"], self.counts["negotiate_r0:astra"])
 
     def test_damaged_checkpoint_never_replays_votes(self):
         self.failing_mode = "negotiate_r2:astra"
@@ -323,13 +325,324 @@ time.sleep(8)
         self.assertEqual(self.counts["negotiate_r1:neon"], 0)
         self.assertIn("saved reply", self.prompts[self.failing_mode])
 
-    def _commit_empty(self, repo: Path, message: str = "New base") -> str:
+    def _switch_branch(self, repo: Path, message: str = "New base") -> str:
+        # A different target still requires explicit recovery, even for an identical tree.
+        subprocess.run(["git", "switch", "-q", "-c", "other-" + str(time.time_ns())], cwd=repo, check=True)
+        return self._commit(repo, message)
+
+    def _commit(self, repo, message="Concurrent work"):
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
              "commit", "-q", "--allow-empty", "-m", message],
             cwd=repo, check=True,
         )
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    def _advance(self, path, text):
+        changed = self.repo / path
+        changed.write_text(text)
+        subprocess.run(["git", "add", path], cwd=self.repo, check=True)
+        return self._commit(self.repo)
+
+    def _snapshot_runner(self, *, relevant=False, ambiguous=False, late=False, repeat=False):
+        self.fail_count = 0
+        self.original = nc._git_head_sha(self.repo)
+        self.path = "app/ChatView.swift" if relevant else "release-notes.md"
+        self.latest = None
+
+        def run(mode, prompt, limit):
+            if mode == ("negotiate_r2:neon" if late else "negotiate_r0:neon") and not self.latest:
+                self.latest = self._advance(self.path, "new declaration" if relevant else "release note")
+                (self.repo / "uncommitted.txt").write_text("never include the index")
+                subprocess.run(["git", "add", "uncommitted.txt"], cwd=self.repo, check=True)
+            answer = self.runner(mode, prompt, limit)
+            if mode == "plan":
+                plan = json.loads(answer)
+                plan["milestones"].append(dict(id="M2", title="Docs", task="Preserved", covers=["C1"], risk=[]))
+                return json.dumps(plan)
+            if mode == "negotiate_impact:astra":
+                updates = [dict(id="M1", path=self.path, adjustment="Adapt the new declaration and test it.")] if relevant else []
+                return json.dumps(dict(impact="uncertain" if ambiguous else "relevant" if relevant else "unrelated",
+                                       reason="Checked file dependencies", updates=updates))
+            if mode == "negotiate_r2:astra" and repeat and self.counts[mode] == 1:
+                self.latest = self._advance("app/ChatView.swift", "newer declaration")
+            return answer
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+
+    def test_concurrent_unrelated_commit_uses_pinned_objects_then_rebinds(self):
+        self._snapshot_runner()
+        msg = self.post("Compare approaches for caching search results")
+        draft = self.server.chat_store.get_draft(msg["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.latest)
+        self.assertEqual(draft["revision"]["affected"], [])
+        self.assertEqual(draft["revision"]["base"], self.original)
+        self.assertFalse(draft["approved"])
+        for mode in ("negotiate_r0:neon", "negotiate_r0:astra", "plan"):
+            self.assertNotIn(self.path, self.prompts[mode])
+            self.assertNotIn("uncommitted.txt", self.prompts[mode])
+            self.assertEqual(self.counts[mode], 1)
+        self.assertIn(self.path, self.prompts["negotiate_impact:astra"])
+        self.assertIn("did not affect", msg["content"])
+
+    def test_relevant_commit_only_amends_named_step_before_both_votes(self):
+        self._snapshot_runner(relevant=True)
+        msg = self.post()
+        draft = self.server.chat_store.get_draft(msg["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.latest)
+        self.assertEqual(draft["revision"]["affected"], ["M1"])
+        self.assertIn("M1", msg["content"])
+        self.assertIn("Adapt the new declaration", draft["plan"]["milestones"][0]["task"])
+        self.assertEqual(draft["plan"]["milestones"][1]["task"], "Preserved")
+        self.assertEqual(msg["negotiate_summary"]["calls_used"], 8)
+        for name in ("astra", "neon"):
+            prompt = self.prompts["negotiate_r2:" + name]
+            self.assertIn(draft["plan_sha256"], prompt)
+            self.assertIn("new declaration", prompt)
+
+    def test_uncertain_keeps_canonical_plan_and_resumes_only_impact(self):
+        self._snapshot_runner(ambiguous=True)
+        msg = self.post()
+        self.assertNotIn("plan_card", msg)
+        self.assertEqual(msg["draft_failed"]["error"], "revision_conflict")
+        self.assertIn("plan:planner", json.loads(self.file.read_text())["results"])
+        self.assertEqual(self.counts["negotiate_r2:neon"], 0)
+        self._snapshot_runner()
+        done = self.post(**self.resume_payload(msg))
+        self.assertEqual(done["negotiate_summary"]["consensus"], "approved")
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["negotiate_r0:astra"], 1)
+
+    def _pause_direct(self, *, switch=False):
+        def run(mode, prompt, limit):
+            if mode == "plan":
+                answer = json.loads(self.runner(mode, prompt, limit))
+                if self.counts["plan"] == 1:
+                    if switch:
+                        self._switch_branch(self.repo)
+                    else:
+                        self._advance("notes.md", "unrelated")
+                answer["goal"] = "Feature B" if "Feature B" in prompt else "Feature A"
+                return json.dumps(answer)
+            if mode == "plan_impact":
+                return json.dumps(dict(impact="uncertain", reason="Needs review", updates=[]))
+            return self.runner(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+        return self.post("Prepare a plan for Feature A", intent="draft_plan")
+
+    def test_new_direct_goal_never_reuses_previous_correction(self):
+        paused = self._pause_direct()
+        self.assertEqual(paused["draft_failed"]["error"], "revision_conflict")
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(self.counts["plan"], 2)
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+
+    def test_direct_target_switch_does_not_offer_invalid_checkpoint(self):
+        paused = self._pause_direct(switch=True)
+        self.assertNotIn("plan_card", paused)
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+        self.assertNotIn("Draft saved", paused["content"])
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+
+    def test_retry_after_switch_is_retired_without_paid_replay(self):
+        paused = self._pause_direct()
+        self._switch_branch(self.repo)
+        retry = paused["suggested_actions"][0]
+        changed = self.post(retry["label"], intent=retry["kind"], action_id=retry["id"])
+        self.assertNotIn("plan_card", changed)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertFalse(self.file.with_name("direct-revision.json").exists())
+        self.assertNotEqual(changed["draft_failed"]["error"], "revision_conflict")
+        fresh = self.post("Prepare a plan for Feature B", intent="draft_plan")
+        self.assertEqual(fresh["plan_card"]["goal"], "Feature B")
+
+    def test_back_to_base_then_paused_vote_can_resume_again(self):
+        self._snapshot_runner(relevant=True, late=True)
+        first = self.post()
+        self.assertIn("checked", json.loads(self.file.read_text())["results"])
+        # Move only the disposable fixture's ref. Staged files must not become evidence.
+        subprocess.run(["git", "update-ref", "HEAD", self.original, self.latest], cwd=self.repo, check=True)
+        self.failing_mode = "negotiate_r2:neon"
+        self.fail_count = 3
+        second = self.post(**self.resume_payload(first))
+        saved = json.loads(self.file.read_text())["results"]
+        self.assertNotIn("checked", saved)
+        self.assertNotIn("evidence", saved)
+        self.assertIn("r2:astra", saved)
+        third = self.post(**dict(self.resume_payload(second), client_turn_id="resume-2"))
+        draft = self.server.chat_store.get_draft(third["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.original)
+        self.assertNotIn("revision", draft)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["negotiate_r2:astra"], 2)
+
+    def test_impact_fence_requires_one_complete_json_object(self):
+        payload = json.dumps(dict(impact="unrelated", updates=[], reason="Docs only"))
+        def parse(text):
+            return nc.revision._amend({}, text, [], nc.ns.RedactionGuard())
+        for tag in ("json", "", "JSON"):
+            self.assertEqual(parse(f"```{tag}\n{payload}\n```"), parse(payload))
+        for bad in ("Notes: " + payload, payload + " more", payload + payload, "```json\n" + payload):
+            with self.assertRaises(nc.revision.Conflict):
+                parse(bad)
+
+    def test_status_does_not_offer_resume_after_target_changes(self):
+        self._snapshot_runner(ambiguous=True)
+        self.post()
+        self._switch_branch(self.repo)
+        before = self.counts.copy()
+        status = self.post("Dlaczego?")
+        self.assertNotIn("Wznów sprawdzanie", status["content"])
+        self.assertNotIn("resume_negotiate", [a["kind"] for a in status["suggested_actions"]])
+        self.assertEqual(self.counts, before)
+
+    def test_missing_checkout_during_resume_preserves_work(self):
+        paused = self.post()
+        before = self.counts.copy()
+        saved = self.file.read_bytes()
+        with patch.object(nc.revision, "branch", side_effect=nc.revision.Conflict("base")):
+            failed = self.post(**self.resume_payload(paused))
+        self.assertEqual(failed["draft_failed"]["error"], "stale_context")
+        self.assertNotIn("plan_card", failed)
+        self.assertEqual(self.counts, before)
+        self.assertEqual(self.file.read_bytes(), saved)
+
+    def test_non_utf8_diff_reports_unreadable_content_not_lost_history(self):
+        base = nc._git_head_sha(self.repo)
+        (self.repo / "latin.txt").write_bytes(b"caf\xe9")
+        subprocess.run(["git", "add", "latin.txt"], cwd=self.repo, check=True)
+        with self.assertRaisesRegex(nc.revision.Conflict, "encoding"):
+            nc.revision.reconcile(dict(base_commit=base, repo_path=str(self.repo)), self._commit(self.repo),
+                                  nc.ns.RedactionGuard(), True, None, lambda _: None, False)
+
+    def test_direct_draft_preserves_generation_across_uncertain_impact(self):
+        def run(mode, prompt, limit):
+            if mode == "plan":
+                self._advance("notes.md", "unrelated")
+            if mode == "plan_impact":
+                self.counts[mode] += 1
+                return json.dumps(dict(impact="uncertain" if self.counts[mode] == 1 else "unrelated",
+                                       reason="Checked notes", updates=[]))
+            return self.runner(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+        msg = self.post("Prepare a plan", intent="draft_plan")
+        self.assertEqual(msg["draft_failed"]["error"], "revision_conflict")
+        retry = msg["suggested_actions"][0]
+        done = self.post(retry["label"], intent=retry["kind"], action_id=retry["id"])
+        draft = self.server.chat_store.get_draft(done["plan_card"]["draft_id"])
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["plan_impact"], 2)
+        self.assertEqual(draft["base_commit"], nc._git_head_sha(self.repo))
+
+    def test_permission_lost_during_planning_blocks_inspection_and_approval(self):
+        self.fail_count = 0
+        devices = self.server.device_store
+        device = devices.list_devices()[0]["device_id"]
+
+        def run(mode, prompt, limit):
+            if mode == "plan":
+                self._advance("notes.md", "unrelated")
+                devices.update_device_scopes(device, remove=["code_read"])
+            return self.runner(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+        status, response = _http_json(self.origin, "POST", self.url, token=self.token,
+                                      payload={"message": "$nestra rozkmiń pomysł"})
+        self.assertEqual(status, 202)
+        turn = response["turn"]["turn_id"]
+        store = self.server.chat_store
+        until = time.monotonic() + 6
+        while time.monotonic() < until and store.get_turn(self.tid, turn)["status"] not in ("completed", "failed"):
+            time.sleep(.025)
+        self.assertEqual(_http_json(self.origin, "GET", f"{self.url}/{turn}", token=self.token)[0], 403)
+        msg = store.read_turn_events(self.tid, turn)[-1]["assistant_message"]
+        self.assertNotIn("plan_card", msg)
+        self.assertIn("uprawnienia", msg["content"])
+        self.assertEqual(self.counts["negotiate_impact:astra"], 0)
+        self.assertEqual(self.counts["negotiate_r2:neon"], 0)
+
+    def test_unavailable_or_private_changes_never_reach_impact_model(self):
+        for path, code in ((".env", "private"), ("large.txt", "size")):
+            with self.subTest(path=path):
+                base = nc._git_head_sha(self.repo)
+                head = self._advance(path, "x" * 25001)
+                with self.assertRaisesRegex(nc.revision.Conflict, code):
+                    nc.revision._changes(self.repo, base, head, nc.ns.RedactionGuard(), True)
+                with self.assertRaisesRegex(nc.revision.Conflict, "access"):
+                    nc.revision._changes(self.repo, base, head, nc.ns.RedactionGuard(), False)
+
+    def test_impact_cannot_replace_checks_or_mutate_permissions(self):
+        self._snapshot_runner(relevant=True)
+        agent = self.server.chat_store.llm_adapter._runner
+
+        def run(mode, prompt, limit):
+            if mode == "negotiate_impact:astra":
+                return json.dumps(dict(impact="unrelated", reason="ok", updates=[], permissions={}))
+            return agent(mode, prompt, limit)
+
+        self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=run)
+        msg = self.post()
+        self.assertNotIn("plan_card", msg)
+        self.assertEqual(msg["draft_failed"]["error"], "revision_conflict")
+        self.assertEqual(self.counts["negotiate_r2:astra"], 0)
+        self.assertTrue(self.file.exists())
+
+    def test_first_commit_during_voting_unrelated_preserves_votes(self):
+        self._snapshot_runner(late=True)
+        msg = self.post()
+        draft = self.server.chat_store.get_draft(msg["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.latest)
+        self.assertEqual(msg["negotiate_summary"]["calls_used"], 8)
+        self.assertEqual(self.counts["negotiate_r2:neon"], 1)
+        self.assertEqual(self.counts["plan"], 1)
+
+    def test_first_relevant_commit_during_vote_saves_correction_then_revotes(self):
+        self._snapshot_runner(late=True, relevant=True)
+        msg = self.post()
+        self.assertNotIn("plan_card", msg)
+        results = json.loads(self.file.read_text())["results"]
+        self.assertNotIn("r2:astra", results)
+        self.assertNotIn("r2:neon", results)
+        self.assertEqual(results["checked"]["revision"]["affected"], ["M1"])
+        done = self.post(**self.resume_payload(msg))
+        self.assertEqual(done["plan_card"]["plan_sha256"], results["checked"]["plan_sha256"])
+        self.assertEqual(self.counts["negotiate_impact:astra"], 1)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["negotiate_r2:astra"], 2)
+
+    def test_same_commit_on_other_branch_cannot_approve_checked_draft(self):
+        self._snapshot_runner()
+        msg = self.post()
+        did = msg["plan_card"]["draft_id"]
+        draft = self.server.chat_store.get_draft(did)
+        subprocess.run(["git", "switch", "-q", "-c", "different"], cwd=self.repo, check=True)
+        self.assertEqual(nc._git_head_sha(self.repo), draft["base_commit"])
+        devices = self.server.device_store
+        challenge = devices.create_pairing_challenge(scopes=["read", "chat", "code_read", "decide"], label="approver")
+        token = devices.redeem_pairing_challenge(code=challenge["code"], device_label="approver")[1]["token"]
+        status, response = _http_json(self.origin, "POST", f"/api/v1/drafts/{did}/approve", token=token,
+                                      payload=dict(node_id=draft["node_id"], base_commit=draft["base_commit"],
+                                                   plan_sha256=draft["plan_sha256"], run_id="do-not-start"))
+        self.assertIn(status, (400, 409), response)
+        self.assertIn("draft_target_changed", str(response))
+        self.assertFalse(self.server.chat_store.get_draft(did)["approved"])
+
+    def test_repeated_changes_pause_without_loop_no_old_votes_on_resume(self):
+        self._snapshot_runner(relevant=True, repeat=True)
+        msg = self.post()
+        self.assertEqual(msg["draft_failed"]["error"], "revision_moved")
+        self.assertFalse(list((self.auth / "drafts").glob("*.json")))
+        done = self.post(**self.resume_payload(msg))
+        draft = self.server.chat_store.get_draft(done["plan_card"]["draft_id"])
+        self.assertEqual(draft["base_commit"], self.latest)
+        self.assertEqual(self.counts["plan"], 1)
+        self.assertEqual(self.counts["negotiate_r2:astra"], 2)
+        self.assertEqual(self.counts["negotiate_r2:neon"], 2)
+        self.assertIn("newer declaration", self.prompts["negotiate_r2:neon"])
 
     def test_mid_negotiation_stale_head_followup_clarification_and_explicit_fresh_recovery(self):
         self.fail_count = 0
@@ -346,7 +659,7 @@ time.sleep(8)
                 self.prompts[mode] = prompt
                 return chat_reply["payload"]
             if mode == "negotiate_r1:astra" and not new_head["sha"]:
-                new_head["sha"] = self._commit_empty(self.repo, "Advance HEAD mid-negotiation")
+                new_head["sha"] = self._switch_branch(self.repo, "Advance HEAD mid-negotiation")
             return self.runner(mode, prompt, limit)
 
         self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=stale_then_recover)
@@ -419,7 +732,7 @@ time.sleep(8)
 
         def stale_once(mode, prompt, limit):
             if mode == "negotiate_r1:neon" and not new_head["sha"]:
-                new_head["sha"] = self._commit_empty(self.repo, "New English base")
+                new_head["sha"] = self._switch_branch(self.repo, "New English base")
             return self.runner(mode, prompt, limit)
 
         self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=stale_once)
@@ -468,7 +781,7 @@ time.sleep(8)
     def test_paused_resume_stale_head_ack_and_explicit_recovery(self):
         paused = self.post("$nestra Dodaj alerty push")
         old_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
-        new_head = self._commit_empty(self.repo, "Commit while paused")
+        new_head = self._switch_branch(self.repo, "Commit while paused")
         resume_req = self.resume_payload(paused)
         before = self.counts.copy()
         stale = self.post(**resume_req)
@@ -512,7 +825,7 @@ time.sleep(8)
         def stale_studio_once(mode, prompt, limit):
             if mode == "negotiate_r1:astra" and not bumped["done"]:
                 bumped["done"] = True
-                bumped["sha"] = self._commit_empty(other, "Studio HEAD moved")
+                bumped["sha"] = self._switch_branch(other, "Studio HEAD moved")
             return self.runner(mode, prompt, limit)
 
         self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=stale_studio_once)
@@ -567,7 +880,7 @@ time.sleep(8)
         def stale_nestra_once(mode, prompt, limit):
             if mode == "negotiate_r1:astra" and not bumped_nestra["done"]:
                 bumped_nestra["done"] = True
-                self._commit_empty(self.repo, "Nestra HEAD moved")
+                self._switch_branch(self.repo, "Nestra HEAD moved")
             return self.runner(mode, prompt, limit)
         self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=stale_nestra_once)
         self.assertEqual(self.post("$nestra Dodaj sekcję pomocy")["draft_failed"]["error"], "stale_context")
@@ -582,7 +895,7 @@ time.sleep(8)
 
         def move_once(mode, prompt, limit):
             if mode == "negotiate_r1:neon" and not self.counts[mode]:
-                self._commit_empty(self.repo, "New base")
+                self._switch_branch(self.repo, "New base")
             return self.runner(mode, prompt, limit)
 
         self.server.chat_store.llm_adapter = nc.HostLLMAdapter(runner=move_once)

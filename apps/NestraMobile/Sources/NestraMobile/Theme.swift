@@ -3,27 +3,23 @@ import SwiftUI
 import UIKit
 
 enum NestraTheme {
-    private static func adaptive(dark: Int, light: Int) -> Color {
-        Color(uiColor: UIColor { traits in
-            UIColor(cgColor: NestraNexus.rgb(traits.userInterfaceStyle == .dark ? dark : light))
-        })
-    }
+    private static func adaptive(dark: Int, light: Int) -> Color { .studio(light, dark) }
 
-    static let canvas = adaptive(dark: 0x0F1012, light: 0xF6F4EF)
-    static let surface = adaptive(dark: 0x181A1E, light: 0xFFFFFF)
-    static let secondarySurface = adaptive(dark: 0x22252B, light: 0xEDEAE2)
-    static let hairline = adaptive(dark: 0x2B2E36, light: 0xDCD8CE)
-    static let ink = adaptive(dark: 0xF3F1EC, light: 0x161513)
-    static let muted = adaptive(dark: 0xA3A098, light: 0x5A5750)
-    static let neon = adaptive(dark: 0x6EA8FF, light: 0x155EEF)
+    static let canvas = adaptive(dark: 0x0F0E12, light: 0xF7F6FA)
+    static let surface = adaptive(dark: 0x1C1B21, light: 0xFFFFFF)
+    static let secondarySurface = adaptive(dark: 0x26232E, light: 0xF0ECF9)
+    static let hairline = adaptive(dark: 0x393641, light: 0xE1DDE9)
+    static let ink = adaptive(dark: 0xF5F4F8, light: 0x17151D)
+    static let muted = adaptive(dark: 0xAAA6B6, light: 0x605C6D)
+    static let neon = Color.studioAccent
     static let astra = adaptive(dark: 0xF2935C, light: 0xB94A12)
     static let cyan = neon
     static let amber = adaptive(dark: 0xF5B74F, light: 0x9A5300)
     static let emerald = adaptive(dark: 0x55C595, light: 0x1F6F54)
     static let rose = adaptive(dark: 0xFF8594, light: 0xB4233C)
-    static let actionFill = ink
-    static let onAction = adaptive(dark: 0x0F1012, light: 0xFAF9F6)
-    static let onSignal = adaptive(dark: 0x0F1012, light: 0xFFFFFF)
+    static let actionFill = neon
+    static let onAction = adaptive(dark: 0x09090B, light: 0xFFFFFF)
+    static let onSignal = adaptive(dark: 0x09090B, light: 0xFFFFFF)
 
     enum Typography {
         static let display = Font.system(.largeTitle, design: .rounded, weight: .bold)

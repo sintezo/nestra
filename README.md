@@ -2,9 +2,15 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
+## Nestra Studio 0.46.0
+
+The [Mac workspace](apps/NestraDesktop/README.md) and [iPhone and iPad app](apps/NestraMobile/README.md) share a violet theme, project shortcuts and syntax-highlighted code. In a project conversation, choose **Plan**, **Compare** or **Review** before sending, or leave **Auto** on. Press **Command-K** on Mac or tap the sidebar icon on iPhone to search conversations and tasks on the selected Mac.
+
+Keep working while Nestra compares approaches. Both models plan on the same saved Git revision. The host checks new commits before approval, identifies affected steps and saves unfinished review work. [How revision checks and resuming work](docs/conversation.md#planning-while-the-project-changes-in-046)
+
 ## Project conversations in 0.44.0 (build 48)
 
-Use the chat bubbles to find conversations or tap the title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)
+Tap the chat title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)
 
 iPhone saves drafts in protected, backup-excluded app storage. Reopen the conversation to recover text, a plan brief and any unresolved submission ID. Drafts are local to the pairing, access grant, project registration and conversation. Changing devices does not transfer unsent text. Previously submitted work is still on the project Mac. Restore never sends a turn or approves a plan.
 
@@ -511,7 +517,7 @@ nestra interventions list --project garden --limit 20 --json
 nestra interventions analyze --project garden --json
 ```
 
-In [Nestra Mobile](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
+In [Nestra for iPhone and iPad](apps/NestraMobile/README.md#intervention-history-and-automation-ideas),
 review the history under **Work → Saved Ideas → Friction Insights**. Select
 **Save as candidate** for an individual recurring cause. This creates a draft
 idea for review, leaves the run untouched and never delegates owner decisions.
@@ -556,7 +562,7 @@ python3 ~/.codex/skills/nestra/scripts/calibrate.py --json
 
 ## v0.24 — Add a Mac project from iPhone
 
-In [Nestra Mobile](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
+In [Nestra for iPhone and iPad](apps/NestraMobile/README.md#mac-projects), type **“Create a project named Invoices in Projects”** or **“Dodaj folder Projects/Faktury jako projekt”**. You can also use the project menu. Review the location and Git changes before confirming. The app opens a separate project conversation, where “Prepare a plan” uses that project automatically. The original conversation stays in Threads.
 
 ### Choose shared folders in v0.25.0
 

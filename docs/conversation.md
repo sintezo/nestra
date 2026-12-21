@@ -1,6 +1,6 @@
 # One conversation for a project
 
-Use [Nestra Desktop](../apps/NestraDesktop/README.md) or [Nestra Mobile](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
+Use [Nestra for Mac](../apps/NestraDesktop/README.md) or [Nestra for iPhone and iPad](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
 
 ## From a message to a result
 
@@ -26,3 +26,13 @@ nestra import-chat --project bridge --file exported.json
 ```
 
 The importer keeps user and assistant text, marks the history as requiring code access, and ignores tool calls and permissions. Review sensitive material before import. Importing the same text twice reuses the thread. This is a one-time copy with no live connection to T3.
+
+## Planning while the project changes in 0.46
+
+**Compare approaches** reads the selected Git commit. The two proposals and the joint plan see the same version. Uncommitted edits and the staging area are excluded. You can continue committing on that branch.
+
+- If the branch advances, the host checks the committed changes before offering a plan. Identical trees require no model call. For a readable diff Astra assesses the impact, and can add implementation and verification guidance to named steps only. Both agents review the resulting plan. The owner sees the affected step IDs. The goal, executable checks, permissions and limits stay fixed.
+- Each comparison turn has at most nine calls, including any retries and impact assessment. If the first change arrives during final voting, an unrelated change can keep the votes for the identical plan. A changed plan requires two fresh votes. Select **Resume negotiation** to finish those votes without repeating the proposals. If the repository changes again, the host saves progress instead of restarting in a loop.
+- The private comparison checkpoint lasts 24 hours. An ambiguous response, divergent history, private file, binary change, or diff above 60 paths or 24,000 bytes pauses review. Resolve the obstacle before resuming. Switching branches, replacing a project registration or losing access prevents reuse across targets. Approval still requires the exact current commit and plan. No planning action starts execution.
+- A direct chat draft uses its original planner for one impact assessment when needed. Its retry action can reuse a saved draft for the same project and revision context.
+- **ARCHITECT** keeps its five planning calls. The host compares tracked paths, maps changes to tasks and downstream dependencies, and shows which steps need attention. This is a scope check. Dependencies outside the declared paths may require human inspection. A revised blueprint needs fresh explicit review before any experiment or approval. An ambiguous change keeps the original draft available for inspection on the Mac.

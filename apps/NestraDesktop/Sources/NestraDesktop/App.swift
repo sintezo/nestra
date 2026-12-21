@@ -16,9 +16,12 @@ struct NestraDesktopApp: App {
                     }
                 }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1190, height: 790)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("Quick Search…") { app.sheet = .search }
+                    .keyboardShortcut("k").disabled(app.busy || app.sheet != nil)
                 Button("New Conversation") { app.perform { try await app.newThread(app.project?.id) } }
                     .keyboardShortcut("n").disabled(!app.online || app.busy || app.sheet != nil)
                 Button("New Project…") { app.sheet = .setup }
@@ -30,16 +33,31 @@ struct NestraDesktopApp: App {
 }
 
 extension Color {
-    static var paper: Color { Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.095, green: 0.108, blue: 0.132, alpha: 1)
-            : NSColor(srgbRed: 0.973, green: 0.965, blue: 0.948, alpha: 1)
-    }) }
-    static var rail: Color { Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.128, green: 0.142, blue: 0.169, alpha: 1)
-            : NSColor(srgbRed: 0.934, green: 0.923, blue: 0.901, alpha: 1)
-    }) }
+    static let paper = studio(0xFFFFFF, 0x0F0E12)
+    static let rail = studio(0xF7F6FA, 0x09090B)
+    static let raised = studio(0xFFFFFF, 0x1C1B21)
+    static let bubble = studio(0xF2F0FA, 0x26232E)
+    static let signal = studioAccent
+}
+
+struct StudioMark: View {
+    @Environment(\.colorScheme) var scheme
+    var body: some View {
+        Canvas { canvas, size in
+            let scale = min(size.width, size.height) / 660
+            canvas.withCGContext { context in
+                context.translateBy(x: size.width / 2, y: size.height / 2)
+                context.scaleBy(x: scale, y: scale)
+                NestraNexus.draw(in: context, light: scheme == .light)
+            }
+        }.aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
+    }
+}
+
+struct WelcomeArt: View {
+    var body: some View {
+        StudioRibbon().overlay { StudioMark().frame(width: 46, height: 46) }
+    }
 }
 
 struct InkButton: ButtonStyle {
@@ -69,12 +87,15 @@ struct DesktopView: View {
 
     var body: some View {
         HSplitView {
-            NavigationRail(app: app)
-                .id(app.selectionKey)
-                .frame(minWidth: 225, idealWidth: 260, maxWidth: 310).background(Color.rail)
+            if app.showSidebar {
+                NavigationRail(app: app)
+                    .id(app.selectionKey)
+                    .frame(minWidth: 213, idealWidth: 246, maxWidth: 266).background(Color.rail).ignoresSafeArea(.container, edges: .top)
+            }
             VStack(spacing: 0) {
                 if let issue = app.issue, app.sheet == nil {
                     HStack { Notice(issue); Button("Dismiss") { app.issue = nil } }.padding(10)
+                        .padding(.leading, app.showSidebar ? 0 : 78)
                 }
                 if let error = app.offline {
                     if let sync = app.lastSync {
@@ -82,28 +103,23 @@ struct DesktopView: View {
                     }
                     HStack { Notice("Disconnected · \(error)"); Button("Hosts") { app.sheet = .hosts }
                         Button("Reconnect") { Task { await app.refresh() } }.disabled(app.refreshing) }.padding()
+                        .padding(.leading, app.showSidebar ? 0 : 78)
                 }
                 if let chat, chat.thread.id == app.activeID, chat.api === app.api {
                     Transcript(app: app, chat: chat).id(app.draftKey + (app.online ? ".on" : ".off"))
                 } else {
-                    ContentUnavailableView {
-                        Label(app.online ? "Start a conversation" : app.name, systemImage: "bubble.left.and.bubble.right")
-                    } description: {
-                        Text(app.chatError ?? (app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."))
-                    } actions: {
-                        if app.online {
-                            Button("Add project…") { app.sheet = .setup }.disabled(!app.canSetup)
-                            Button("New conversation") { app.perform { try await app.newThread(nil) } }.disabled(app.chatError != nil)
-                        } else { Button("Manage hosts…") { app.sheet = .hosts }.buttonStyle(InkButton()) }
-                    }
+                    HStack { SidebarToggle(app: app); Spacer() }.padding(.horizontal, 22).padding(.leading, app.showSidebar ? 0 : 76).frame(height: 34).padding(.bottom, 14)
+                    emptyConversation
                 }
-            }.frame(minWidth: 435, maxWidth: .infinity, maxHeight: .infinity).background(Color.paper)
+            }.frame(minWidth: 435, maxWidth: .infinity, maxHeight: .infinity).background(Color.paper).ignoresSafeArea(.container, edges: .top)
             if app.showWork, let chat, chat.thread.id == app.activeID, app.api === chat.api, app.api != nil {
                 WorkInspector(app: app, chat: chat).id(app.draftKey)
-                    .frame(minWidth: 242, idealWidth: 295, maxWidth: 430).background(Color.rail)
+                    .frame(minWidth: 242, idealWidth: 295, maxWidth: 430).background(Color.rail).ignoresSafeArea(.container, edges: .top)
             }
         }
         .frame(minWidth: 925, minHeight: 610)
+        .ignoresSafeArea(.container, edges: .top)
+        .tint(Color.signal)
         .onChange(of: (app.api.map { String(describing: ObjectIdentifier($0)) } ?? "offline") + "|" + app.draftKey + "|" + String(app.restoredOffline), initial: true) { _, _ in
             if let existing = chat, existing.api != nil, existing.visitChange == nil, !existing.loading,
                existing.scope == app.draftScope(for: existing.thread) {
@@ -125,35 +141,53 @@ struct DesktopView: View {
                 chat = nil
             }
         }
-        .sheet(item: $app.sheet, onDismiss: { app.issue = nil }) { panel in
-            VStack(spacing: 0) {
-                HStack {
-                    Label(app.name, systemImage: "desktopcomputer").font(.headline)
-                    if let origin = app.api?.approvedOrigin { Text(origin).foregroundStyle(.secondary) }
-                    Spacer()
-                    if app.busy { ProgressView().controlSize(.small) }
-                    if case .tools = panel { EmptyView() } else {
-                        Button("Done") { app.sheet = nil }.keyboardShortcut(.cancelAction).disabled(app.busy)
-                    }
-                }.padding()
-                Divider()
-                if let error = app.issue { Notice(error).padding() }
-                Group {
-                    switch panel {
-                    case .hosts: HostsView(app: app)
-                    case .setup: SetupView(app: app)
-                    case .work: AllRuns(app: app)
-                    case .tools(let tool): LocalTools(app: app, initial: tool)
-                    case .run(let key):
-                        if let api = app.api { RunView(app: app, api: api, key: key) }
-                    case .proposal(let job):
-                        if let chat { ProposalView(app: app, chat: chat, original: job) }
-                    case .draft(let card): DraftView(app: app, card: card)
-                    case .attachment(let file):
-                        ScrollView { Text(file.content).font(.body.monospaced()).textSelection(.enabled) }.padding()
-                    }
-                }.disabled(app.busy)
-            }.frame(minWidth: 600, minHeight: 460).interactiveDismissDisabled(app.busy)
+        .disabled(app.sheet != nil)
+        .allowsHitTesting(app.sheet == nil)
+        .accessibilityHidden(app.sheet != nil)
+        .blur(radius: app.sheet == nil ? 0 : 3)
+        .overlay {
+            if let panel = app.sheet, panel.showsDoneButton {
+                StudioDialog(app: app, chat: chat, panel: panel)
+                    .id(panel.id)
+            }
         }
+        #if !NESTRA_SANDBOX
+        .modifier(LocalToolPresentation(app: app, chat: chat))
+        #endif
+        .onChange(of: app.sheet == nil) { _, closed in
+            if closed { app.issue = nil }
+        }
+    }
+
+    private var emptyConversation: some View {
+        let title: String = app.online ? "Start a conversation" : app.name
+        let hint = app.online ? "Choose a project or begin without one." : "Connect to a Nestra host to continue."
+        return VStack(spacing: 16) {
+            WelcomeArt()
+            Text(title).font(.system(size: 26, weight: .semibold)).tracking(-0.7)
+            Text(app.chatError ?? hint).foregroundStyle(.secondary)
+            HStack(spacing: 14) {
+                if app.online {
+                    Button("New conversation", systemImage: "square.and.pencil") {
+                        app.perform { try await app.newThread(nil) }
+                    }.buttonStyle(InkButton()).disabled(app.chatError != nil || app.busy)
+                    Button("Add project…", systemImage: "folder.badge.plus") { app.sheet = .setup }
+                        .buttonStyle(.plain).disabled(!app.canSetup || app.busy)
+                } else {
+                    Button("Manage hosts…") { app.sheet = .hosts }.buttonStyle(InkButton())
+                }
+            }.padding(.top, 8)
+        }.padding(.bottom, 72).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct SidebarToggle: View {
+    let app: Desktop
+    var body: some View {
+        Button(app.showSidebar ? "Hide sidebar" : "Show sidebar", systemImage: "sidebar.left") {
+            app.showSidebar.toggle()
+        }.buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+            .font(.system(size: 15)).keyboardShortcut("s", modifiers: [.control, .command])
+            .help("Toggle sidebar")
     }
 }

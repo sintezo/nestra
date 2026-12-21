@@ -103,6 +103,21 @@ public struct TaskReadinessView: View {
                 } else if job.stage == "assessing" {
                     ProgressView(pl ? "Trwa ocena zadań" : "Assessing tasks")
                 } else if ["reviewed", "draft"].contains(job.stage) {
+                    #if os(macOS)
+                    if confirm {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(pl ? "Wysłać plan do obu modeli?" : "Send the plan to both models?").fontWeight(.semibold)
+                            Text(pl ? "Każdy model otrzyma cel, plan i testy. Do 240 s na model. Ocena nie uruchamia projektu."
+                                 : "Both receive the goal, blueprint and checks. Up to 240 s each. This will leave the project stopped.")
+                            HStack {
+                                Button(pl ? "Anuluj" : "Cancel") { confirm = false }
+                                Button(pl ? "Oceń zadania · 2 wywołania" : "Assess tasks · 2 calls") { confirm = false; request() }
+                            }
+                        }.padding(12).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                    } else {
+                        Button(pl ? "Sprawdź z Astrą i Neonem · 2 wywołania" : "Ask Astra and Neon · 2 calls") { confirm = true }
+                    }
+                    #else
                     Button(pl ? "Sprawdź z Astrą i Neonem · 2 wywołania" : "Ask Astra and Neon · 2 calls") { confirm = true }
                         .confirmationDialog(pl ? "Wysłać plan do obu modeli?" : "Send the plan to both models?",
                                             isPresented: $confirm, titleVisibility: .visible) {
@@ -111,6 +126,7 @@ public struct TaskReadinessView: View {
                             Text(pl ? "Każdy model otrzyma cel, plan i testy. Do 240 s na model. Ocena nie uruchamia projektu."
                                  : "Both receive the goal, blueprint and checks. Up to 240 s each. This will leave the project stopped.")
                         }
+                    #endif
                 }
             }.font(.callout).fixedSize(horizontal: false, vertical: true)
         }

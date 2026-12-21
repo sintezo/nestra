@@ -89,7 +89,7 @@ struct TerminalView: View {
                 }.onChange(of: shell.transcript) { _, _ in reader.scrollTo("end") }
             }.font(.system(.body, design: .monospaced)).foregroundStyle(.white).padding(10)
                 .background(Color(white: 0.1), in: RoundedRectangle(cornerRadius: 8))
-            TextField("Enter a command", text: $command).textFieldStyle(.roundedBorder)
+            TextField("Enter a command", text: $command).modifier(DialogFieldSurface())
                 .font(.body.monospaced()).disabled(!shell.running).onSubmit { send(command + "\n"); command = "" }
         }
     }

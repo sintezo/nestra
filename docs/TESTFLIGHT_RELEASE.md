@@ -1,6 +1,23 @@
-# Nestra Mobile — Repeatable Internal TestFlight Promotion Guide
+# Nestra internal TestFlight release guide
 
-This guide defines the repeatable, agent-executable release workflow for promoting any tagged release of **Nestra Mobile** (`apps/NestraMobile`) to **Apple Internal TestFlight**.
+Use this workflow to distribute a tagged build of **Nestra** to internal TestFlight testers. App Store Connect controls the TestFlight name. The installed app uses **Nestra** on iPhone, iPad and Mac. The iOS scheme produces `NestraMobile.app`. The native macOS scheme `NestraDesktop` produces `Nestra.app`. Both share the same App Store Connect record and bundle identifier.
+
+## Native Mac beta
+
+Use the shared project and local signing config below. Verify the signed package first. With an Apple account signed into Xcode, use the following commands from the repository root. Set `VERSION` and `BUILD` to the intended version and build number.
+
+```bash
+swift test --package-path apps/NestraDesktop
+ASC_CONFIG_PATH='' apps/NestraMobile/scripts/upload_testflight.sh --platform macos --version "$VERSION" --build "$BUILD" --export-only
+```
+
+For an approved internal upload, replace `--export-only` with `--upload`. Setting `ASC_CONFIG_PATH` to an empty string disables automatic loading of API credentials during packaging. Leave the ASC key environment variables unset to let Xcode sign the Mac installer with the local account. After a successful upload, use the configured App Store Connect API credentials and internal group to verify processing and assignment.
+
+```bash
+python3 apps/NestraMobile/scripts/distribute_testflight.py --platform MAC_OS --version "$VERSION" --build "$BUILD"
+```
+
+Always specify the Mac platform in both commands. The default is iOS, which can have the same version and build. The tagged promotion workflow below covers iOS.
 
 ## Release Guardrails (Non-Negotiable)
 

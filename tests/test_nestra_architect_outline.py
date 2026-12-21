@@ -26,7 +26,7 @@ def documents(case):
     blueprint["milestones"][0]["tasks"][0]["check"].append("PRIVATE_CHECK_ARG")
     blueprint["decisions"][0]["experiment"]["argv"].append("PRIVATE_PROBE_ARG")
 
-    def proof(repo, base, spec):
+    def proof(repo, base, spec, *, recheck=None):
         return dict(id=spec["id"], base_sha=base, spec_sha256=a.digest(spec), rc=0,
                     output_sha256=a.digest(["PRIVATE_PROOF", ""]), excerpt="PRIVATE_PROOF")
 

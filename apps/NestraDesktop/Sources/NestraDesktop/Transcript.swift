@@ -10,16 +10,15 @@ struct Transcript: View {
         return Binding(get: { app.draft(for: thread) }, set: { app.updateDraft($0, for: thread) })
     }
 
-    func marker(_ job: WorkspaceJob) -> String { "workspace_\(job.id)_\(job.stage)" }
     var unplacedJobs: [WorkspaceJob] {
         let messages = Set(chat.messages.map(\.id))
-        return (chat.workspace?.jobs ?? []).reversed().filter { !messages.contains(marker($0)) }
+        return (chat.workspace?.jobs ?? []).reversed().filter { !messages.contains($0.transcriptMarker) }
     }
 
     func proposal(_ job: WorkspaceJob) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(job.stageTitle).font(.headline).foregroundStyle(Color.accentColor)
-            Text(job.goal).font(.system(size: 17, weight: .semibold)).lineLimit(4)
+            Text(job.stageTitle).font(.headline).foregroundStyle(Color.signal)
+            Text(job.goal).font(.system(size: 16, weight: .semibold)).lineLimit(4)
             if !job.summary.isEmpty { Text(job.summary).lineLimit(5).textSelection(.enabled) }
             if !job.error.isEmpty { Notice(job.error) }
             HStack {
@@ -44,18 +43,21 @@ struct Transcript: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(app.active?.title.nonempty ?? "New conversation").font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    Text("\(app.project?.label ?? chat.thread.projectId ?? "General")  ·  \(app.name)").lineLimit(1).foregroundStyle(.secondary)
-                }
-                Spacer()
+            HStack(spacing: 12) {
+                SidebarToggle(app: app)
+                HStack(spacing: 9) {
+                    Image(systemName: app.project == nil ? "bubble.left" : "folder")
+                    Text(app.project?.label ?? chat.thread.projectId ?? "General").lineLimit(1).truncationMode(.middle)
+                    Text("/").foregroundStyle(.tertiary)
+                }.foregroundStyle(.secondary)
+                Text(app.active?.title.nonempty ?? "New conversation").fontWeight(.medium)
+                    .lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 0)
                 Toggle("Tasks & tools", systemImage: "sidebar.right", isOn: $app.showWork)
-                    .toggleStyle(.button).fixedSize()
-                    .buttonStyle(.borderless).keyboardShortcut("i", modifiers: [.command, .option])
+                    .labelStyle(.iconOnly).font(.system(size: 16)).toggleStyle(.button).buttonStyle(.borderless)
+                    .help("Tasks & tools").keyboardShortcut("i", modifiers: [.command, .option])
                     .disabled(!app.online)
-            }.padding(.horizontal, 22).frame(height: 64)
-            Divider()
+            }.font(.system(size: 13)).padding(.horizontal, 22).padding(.leading, app.showSidebar ? 0 : 76).frame(height: 34).padding(.bottom, 14)
             if let error = chat.historyError { Notice(error).padding() }
             if let change = chat.visitChange {
                 SinceLastVisitBanner(app: app, chat: chat, change: change)
@@ -63,121 +65,27 @@ struct Transcript: View {
             if let pending = chat.unconfirmed {
                 UnconfirmedSendBanner(app: app, chat: chat, pending: pending, draft: draftBinding.wrappedValue)
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        if chat.loading && chat.messages.isEmpty { ProgressView().controlSize(.small) }
-                        else if chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false && chat.historyError == nil {
-                            Text(app.online ? "What would you like to work on?" : "No saved replies for this conversation yet.")
-                                .font(.title2.weight(.semibold))
-                        }
-                        ForEach(chat.messages) { message in
-                            if message.id == chat.visitChange?.firstNewMessageId {
-                                NewSinceDivider()
-                            }
-                            if let job = chat.workspace?.jobs.first(where: { marker($0) == message.id }) {
-                                proposal(job)
-                            } else {
-                                MessageRow(app: app, chat: chat, message: message)
-                            }
-                        }
-                        if let turn = chat.activeTurn {
-                            if app.online, let api = chat.api {
-                                HStack {
-                                    ProgressView().controlSize(.small)
-                                    Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                        app.perform {
-                                            _ = try await api.cancelTurn(threadId: chat.thread.id, turnId: turn)
-                                            chat.revision += 1
-                                        }
-                                    }
-                                }
-                                if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
-                            } else {
-                                Label("Reply in progress on \(app.name). Reconnect to resume.", systemImage: "clock.arrow.circlepath")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                        if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
-                            VStack(alignment: .leading, spacing: 7) {
-                                Label("Suggested improvement", systemImage: "wrench.and.screwdriver").font(.headline)
-                                if !library.summary.isEmpty { Text(library.summary) }
-                                if library.conflicts > 0 { Text("Review divergent versions before activation · \(library.conflicts)") }
-                                if app.local { Button("Show project tools") { app.showWork = true } }
-                                else { Text("Choose storage in Tasks & tools on the Mac running this project.") }
-                            }
-                        }
-                        ForEach(unplacedJobs) { job in proposal(job) }
-                        let completedKeys = chat.completedLinkedKeys(in: app)
-                        if !completedKeys.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(Array(completedKeys.enumerated()), id: \.element) { index, runKey in
-                                    if let loaded = chat.completedOutcomes[runKey] {
-                                        let outcome = CompletedOutcome.build(
-                                            detail: loaded.detail,
-                                            changes: loaded.changes,
-                                            canReadCode: app.canReadCode,
-                                            isLocalHost: app.local
-                                        )
-                                        if index == 0 {
-                                            CompletedWorkCard(
-                                                app: app,
-                                                chat: chat,
-                                                outcome: outcome,
-                                                previewImage: loaded.previewImage,
-                                                previewError: loaded.previewError,
-                                                focusComposer: { composing = true }
-                                            )
-                                        } else {
-                                            DisclosureGroup {
-                                                CompletedWorkCard(
-                                                    app: app,
-                                                    chat: chat,
-                                                    outcome: outcome,
-                                                    previewImage: loaded.previewImage,
-                                                    previewError: loaded.previewError,
-                                                    focusComposer: { composing = true }
-                                                )
-                                                .padding(.top, 6)
-                                            } label: {
-                                                HStack(spacing: 8) {
-                                                    Image(systemName: outcome.kind.symbol).foregroundStyle(Color.accentColor)
-                                                    Text(outcome.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                                    Spacer()
-                                                    Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
-                                    } else if let summary = app.runs.first(where: { $0.runKey == runKey }) {
-                                        HStack(spacing: 10) {
-                                            ProgressView().controlSize(.small)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(summary.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                                Text("Loading completed result…").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            Button("Open task") { app.sheet = .run(runKey) }.buttonStyle(.link)
-                                        }
-                                        .padding(12)
-                                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
-                                    }
-                                }
-                            }
-                        }
-                        Color.clear.frame(height: 1).id("tail")
-                    }.font(.system(size: 15)).lineSpacing(3).padding(24)
-                }
-                .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
-                .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
-                .onChange(of: chat.completedOutcomes.count) { _, _ in proxy.scrollTo("tail") }
-                .onChange(of: chat.live.answer) { _, _ in proxy.scrollTo("tail") }
+            if isNewChat {
+                Spacer(minLength: 0)
+                WelcomeArt().frame(minHeight: 0).clipped()
+                Text("What are we building?")
+                    .font(.system(size: 27, weight: .semibold)).tracking(-0.9).padding(.bottom, 18)
+            } else {
+                history
             }
             if let step = chat.nextStep(in: app) {
-                NextStepBar(app: app, step: step)
+                NextStepBar(app: app, step: step).frame(maxWidth: 768)
             }
             Composer(app: app, chat: chat, draft: draftBinding, focus: $composing)
+                .frame(maxWidth: 768).padding(.horizontal, 26).padding(.bottom, isNewChat ? 14 : 24)
+            if isNewChat {
+                if app.supportsWork, app.canSetup, let project = app.project,
+                   let uid = project.projectUid, uid == chat.thread.projectUid {
+                    StartOptions(mode: draftBinding.mode) { composing = true }
+                        .disabled(app.busy || chat.sending)
+                }
+                Spacer(minLength: 0)
+            }
         }
         .task(id: chat.revision) {
             guard chat.api != nil else { chat.loading = false; return }
@@ -196,7 +104,130 @@ struct Transcript: View {
                 }
             } catch { /* The status poll reconciles disconnects and terminal events. */ }
         }
-        .onChange(of: app.sheet == nil) { _, closed in if closed { composing = true } }
+        .onAppear { composing = app.sheet == nil }
+        .onChange(of: app.sheet == nil) { _, closed in composing = closed }
+    }
+
+    private var isNewChat: Bool {
+        app.online && !chat.loading && chat.historyError == nil && chat.activeTurn == nil
+            && chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false
+            && chat.completedLinkedKeys(in: app).isEmpty && (chat.workspace?.library?.summary.isEmpty != false && (chat.workspace?.library?.conflicts ?? 0) == 0)
+            && chat.unconfirmed == nil && draftBinding.wrappedValue.method != .architect
+    }
+
+    private var history: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    if chat.loading && chat.messages.isEmpty { ProgressView().controlSize(.small) }
+                    if !app.online && chat.messages.isEmpty {
+                        Text("No saved replies for this conversation yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(chat.messages) { message in
+                        if message.id == chat.visitChange?.firstNewMessageId {
+                            NewSinceDivider()
+                        }
+                        if let job = chat.workspace?.jobs.first(where: { $0.transcriptMarker == message.id }) {
+                            proposal(job)
+                        } else {
+                            MessageRow(app: app, chat: chat, message: message)
+                        }
+                    }
+                    if let turn = chat.activeTurn {
+                        if app.online, let api = chat.api {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
+                                    app.perform {
+                                        _ = try await api.cancelTurn(threadId: chat.thread.id, turnId: turn)
+                                        chat.revision += 1
+                                    }
+                                }
+                            }
+                            if !chat.live.answer.isEmpty { ReplyText(source: chat.live.answer).textSelection(.enabled) }
+                        } else {
+                            Label("Reply in progress on \(app.name). Reconnect to resume.", systemImage: "clock.arrow.circlepath")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Label("Suggested improvement", systemImage: "wrench.and.screwdriver").font(.headline)
+                            if !library.summary.isEmpty { Text(library.summary) }
+                            if library.conflicts > 0 { Text("Review divergent versions before activation · \(library.conflicts)") }
+                            if app.local { Button("Show project tools") { app.showWork = true } }
+                            else { Text("Choose storage in Tasks & tools on the Mac running this project.") }
+                        }
+                    }
+                    ForEach(unplacedJobs) { job in proposal(job) }
+                    let completedKeys = chat.completedLinkedKeys(in: app)
+                    if !completedKeys.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(Array(completedKeys.enumerated()), id: \.element) { index, runKey in
+                                if let loaded = chat.completedOutcomes[runKey] {
+                                    let outcome = CompletedOutcome.build(
+                                        detail: loaded.detail,
+                                        changes: loaded.changes,
+                                        canReadCode: app.canReadCode,
+                                        isLocalHost: app.local
+                                    )
+                                    if index == 0 {
+                                        CompletedWorkCard(
+                                            app: app,
+                                            chat: chat,
+                                            outcome: outcome,
+                                            previewImage: loaded.previewImage,
+                                            previewError: loaded.previewError,
+                                            focusComposer: { composing = true }
+                                        )
+                                    } else {
+                                        DisclosureGroup {
+                                            CompletedWorkCard(
+                                                app: app,
+                                                chat: chat,
+                                                outcome: outcome,
+                                                previewImage: loaded.previewImage,
+                                                previewError: loaded.previewError,
+                                                focusComposer: { composing = true }
+                                            )
+                                            .padding(.top, 6)
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: outcome.kind.symbol).foregroundStyle(Color.signal)
+                                                Text(outcome.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                Spacer()
+                                                Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                } else if let summary = app.runs.first(where: { $0.runKey == runKey }) {
+                                    HStack(spacing: 10) {
+                                        ProgressView().controlSize(.small)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(summary.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                            Text("Loading completed result…").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Button("Open task") { app.sheet = .run(runKey) }.buttonStyle(.link)
+                                    }
+                                    .padding(12)
+                                    .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("tail")
+                }.font(.system(size: 14)).lineSpacing(4)
+                    .frame(maxWidth: 752, alignment: .leading).padding(.horizontal, 34)
+                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+            }
+            .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
+            .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
+            .onChange(of: chat.completedOutcomes.count) { _, _ in proxy.scrollTo("tail") }
+            .onChange(of: chat.live.answer) { _, _ in proxy.scrollTo("tail") }
+        }
     }
 }
 
@@ -210,13 +241,19 @@ struct MessageRow: View {
         VStack(alignment: .leading, spacing: 10) {
             if message.role == .user {
                 Text(message.content).padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(Color.rail, in: RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 32)
+                    .background(Color.bubble, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                    .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 58)
             } else {
-                Text("Nestra").font(.headline).foregroundStyle(Color.accentColor)
                 if NegotiatePresentation.shouldShowAssistantBubble(content: message.content,
                     summary: message.negotiateSummary, draftFailed: message.draftFailed) {
-                    Text(message.content)
+                    if message.role == .assistant {
+                        HStack(spacing: 7) {
+                            StudioMark().frame(width: 17, height: 17)
+                            Text("Nestra").font(.system(size: 13, weight: .semibold)).tracking(-0.2)
+                        }.foregroundStyle(Color.studio(0x48267E, 0xDACEFF))
+                    }
+                    ReplyText(source: message.content).equatable()
+                    CopyControl(text: message.content, title: "Copy response", compact: true)
                 }
             }
             if let card = message.planCard {
@@ -229,7 +266,10 @@ struct MessageRow: View {
                 Button("Set up project…") { app.sheet = .setup }.disabled(!app.canSetup)
             }
             let polish = chat.thread.language == "pl"
-            if let summary = message.negotiateSummary {
+            if let summary = message.negotiateSummary, NegotiatePresentation.isRevisionPause(summary) {
+                Label(NegotiatePresentation.headerTitle(for: summary, polish: polish), systemImage: "pause.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if let summary = message.negotiateSummary {
                 DisclosureGroup(NegotiatePresentation.headerTitle(for: summary, polish: polish)) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(["Astra", "Neon"], id: \.self) { name in
@@ -263,6 +303,63 @@ struct MessageRow: View {
     }
 }
 
+private extension ConversationMode {
+    var glyph: String {
+        switch self {
+        case .auto: "sparkles"
+        case .plan: "list.bullet.indent"
+        case .solo: "bubble.left"
+        case .architect: "square.3.layers.3d"
+        case .challenge: "checkmark.bubble"
+        case .negotiate: "arrow.triangle.branch"
+        case .climb: "chart.line.uptrend.xyaxis"
+        }
+    }
+
+    var composerPrompt: String {
+        switch self {
+        case .auto, .solo: "Ask Nestra anything…"
+        case .plan, .architect: "Describe the goal and constraints…"
+        case .challenge: "Which changes should I review?"
+        case .negotiate: "What should we compare?"
+        case .climb: "What should improve, and by how much?"
+        }
+    }
+}
+
+private struct StartOptions: View {
+    @Binding var mode: ConversationMode
+    let focus: () -> Void
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            options(compact: false)
+            options(compact: true)
+        }.padding(.bottom, 8)
+    }
+
+    private func options(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach([ConversationMode.plan, .negotiate, .challenge], id: \.self) { item in
+                let selected = item == mode
+                Button {
+                    mode = selected ? .auto : item
+                    focus()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: selected ? "checkmark" : item.glyph).foregroundStyle(Color.signal)
+                        Text(compact ? (item == .plan ? "Plan" : item == .challenge ? "Review" : "Compare") : item.menuTitle)
+                    }.font(.system(size: 12, weight: .medium)).fixedSize()
+                        .foregroundStyle(selected ? Color.signal : Color.primary.opacity(0.76))
+                        .padding(.horizontal, 10).frame(height: 31)
+                        .background(Color.signal.opacity(selected ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 9))
+                        .modifier(DialogRow())
+                }.buttonStyle(.plain).help(selected ? "Switch back to Auto" : item.menuTitle)
+                    .accessibilityLabel(item.menuTitle).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 struct Composer: View {
     let app: Desktop
     let chat: Conversation
@@ -280,7 +377,7 @@ struct Composer: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Generate a proposal only. Review, approval and execution are separate decisions.")
                         TextField("Allowed paths, one per line", text: $draft.scope, axis: .vertical)
-                            .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                            .textFieldStyle(.plain).lineLimit(2...4).padding(10).insetSurface()
                         HStack { limit("Total (s)", $draft.wall); limit("Sessions", $draft.sessions)
                             limit("Each (s)", $draft.seconds); limit("Retries", $draft.retries) }
                         if !draft.valid {
@@ -304,42 +401,73 @@ struct Composer: View {
             if count > 3200 || !draft.attachments.isEmpty {
                 Text("\(count) / 4,000 characters").foregroundStyle(count > 4000 ? Color.red : Color.secondary)
             }
-            if !draft.isEmpty && app.draftScope(for: chat.thread) != nil {
-                Label(
-                    app.online
-                        ? "Draft saved locally for this conversation"
-                        : "Draft saved offline — send unlocks when reconnected",
-                    systemImage: app.online ? "doc.badge.clock" : "icloud.slash"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .center, spacing: 12) {
-                Button("Attach text", systemImage: "plus") {
-                    let panel = NSOpenPanel()
-                    panel.allowsMultipleSelection = true
-                    if panel.runModal() == .OK {
-                        do { draft.attachments += try panel.urls.map { try Attachment(url: $0) } }
-                        catch { app.issue = error.localizedDescription }
+            VStack(alignment: .leading, spacing: 15) {
+                TextField("Message", text: $draft.text, prompt: Text(draft.mode.composerPrompt).foregroundStyle(.secondary), axis: .vertical)
+                    .focused(focus).lineLimit(1...7).font(.system(size: 14)).textFieldStyle(.plain)
+                    .task(id: app.sheet == nil) {
+                        // AppKit selects the entire restored draft on programmatic focus.
+                        // Leave partial selections, marked text and any active user edit alone.
+                        guard app.sheet == nil, !draft.text.isEmpty else { return }
+                        let original = draft.text
+                        try? await Task.sleep(for: .milliseconds(65))
+                        guard !Task.isCancelled, focus.wrappedValue, app.sheet == nil, draft.text == original,
+                              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              !editor.hasMarkedText(), editor.string == original,
+                              editor.selectedRange() == NSRange(location: 0, length: original.utf16.count) else { return }
+                        editor.setSelectedRange(NSRange(location: original.utf16.count, length: 0))
                     }
-                }.labelStyle(.iconOnly).buttonStyle(.plain).help("Attach UTF-8 text files")
-                TextField("Message \(app.name)…", text: $draft.text, axis: .vertical)
-                    .focused(focus).lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain)
                     .onSubmit { if ready { submit() } }
-                Menu(draft.mode.menuTitle) {
-                    Picker("Mode", selection: $draft.mode) {
-                        ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
-                    }.pickerStyle(.inline)
-                }.fixedSize().menuStyle(.borderlessButton).help("Choose how Nestra handles this message")
-                Button(action: submit) {
-                    if draft.method == .architect { Text("Plan") }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 31)) }
-                }.buttonStyle(.plain).disabled(!ready).keyboardShortcut(.return, modifiers: .command)
-                    .help(draft.method == .architect ? "Authorize planning" : "Send message").accessibilityLabel("Send")
-            }.padding(.leading, 15).padding(.trailing, 9).padding(.vertical, 9)
-                .background(.background, in: RoundedRectangle(cornerRadius: 25))
-                .overlay(RoundedRectangle(cornerRadius: 25).stroke(.quaternary))
-        }.padding(17).disabled(chat.sending || app.busy)
+                    .padding(.horizontal, 6).padding(.top, 6)
+                HStack(spacing: 12) {
+                    Button("Attach text", systemImage: "paperclip") {
+                        let panel = NSOpenPanel()
+                        panel.allowsMultipleSelection = true
+                        if panel.runModal() == .OK {
+                            do { draft.attachments += try panel.urls.map { try Attachment(url: $0) } }
+                            catch { app.issue = error.localizedDescription }
+                        }
+                    }.labelStyle(.iconOnly).buttonStyle(.plain).help("Attach UTF-8 text files")
+                        .font(.system(size: 16)).frame(width: 26, height: 28)
+                    if !draft.isEmpty && app.draftScope(for: chat.thread) != nil {
+                        Label(app.online ? "Draft saved" : "Offline draft", systemImage: app.online ? "checkmark" : "icloud.slash")
+                            .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+
+                    Menu {
+                        Picker("Mode", selection: $draft.mode) {
+                            ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Label(draft.mode.menuTitle, systemImage: draft.mode.glyph).lineLimit(1)
+                    }.fixedSize().menuStyle(.borderlessButton)
+                        .padding(.horizontal, 9).frame(height: 27)
+                        .background(Color.signal.opacity(0.085), in: Capsule())
+                        .help("Choose how Nestra handles this message")
+                    Button(action: submit) {
+                        Group {
+                            if draft.method == .architect { Text("Plan").padding(.horizontal, 12) }
+                            else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)) }
+                        }.frame(minWidth: 30, minHeight: 30)
+                            .foregroundStyle(Color.paper)
+                            .background(ready ? Color.signal : Color.signal.opacity(0.48), in: Capsule())
+                    }.buttonStyle(.plain).disabled(!ready).keyboardShortcut(.return, modifiers: .command)
+                        .help(draft.method == .architect ? "Authorize planning" : "Send message")
+                        .accessibilityLabel(draft.method == .architect ? "Authorize planning" : "Send")
+                }
+            }.padding(12)
+                .background(Color.raised, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(
+                        LinearGradient(colors: focus.wrappedValue
+                                       ? [Color.signal.opacity(0.72), Color.signal.opacity(0.22), Color.signal.opacity(0.52)]
+                                       : [Color.primary.opacity(0.14), Color.primary.opacity(0.09)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: Color.signal.opacity(focus.wrappedValue ? 0.095 : 0), radius: 20, y: 4)
+                .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
+        }.padding(.top, 12).disabled(chat.sending || app.busy)
     }
 
     @State private var expanded = true
@@ -407,7 +535,7 @@ private struct SinceLastVisitBanner: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "sparkles")
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.signal)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Since your last visit").font(.subheadline.weight(.semibold))
                 Text(change.summaryItems.joined(separator: "  ·  "))
@@ -440,7 +568,7 @@ private struct NewSinceDivider: View {
             VStack { Divider() }
             Text("New since your last visit")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.signal)
                 .fixedSize()
             VStack { Divider() }
         }
@@ -504,7 +632,7 @@ struct CompletedWorkCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(outcome.kind.badgeTitle, systemImage: outcome.kind.symbol)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.signal)
                 Text("·").foregroundStyle(.secondary)
                 Text(outcome.statusLabel)
                     .font(.caption.weight(.medium))
@@ -674,5 +802,69 @@ struct CompletedWorkCard: View {
             }
             focusComposer()
         }
+    }
+}
+
+private struct CopyControl: View {
+    let text: String
+    let title: String
+    var compact = false
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(text, forType: .string)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                if !compact { Text(copied ? "Copied" : title) }
+            }
+            .font(.system(size: 12)).foregroundStyle(.secondary).frame(minWidth: 18, minHeight: 18)
+        }.buttonStyle(.plain).help(title).accessibilityLabel(copied ? "Copied" : title)
+            .task(id: copied) {
+                guard copied else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                if !Task.isCancelled { copied = false }
+            }
+    }
+}
+
+private struct ReplyText: View, Equatable {
+    let source: String
+    var body: some View {
+        let blocks = ReplyBlock.parse(source)
+        VStack(alignment: .leading, spacing: 13) {
+            ForEach(blocks.indices, id: \.self) { i in
+                switch blocks[i] {
+                case .prose(let text):
+                    inline(text)
+                case .heading(let text):
+                    inline(text).font(.system(size: 16, weight: .semibold)).padding(.top, i == 0 ? 0 : 4)
+                case .code(let language, let code):
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(Color.signal)
+                            Text(language.nonempty ?? "Code").font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color.signal).lineLimit(1)
+                            Spacer()
+                            CopyControl(text: code, title: "Copy")
+                        }.padding(.horizontal, 15).padding(.vertical, 9).background(Color.primary.opacity(0.028))
+                        Divider().opacity(0.55)
+                        ScrollView(.horizontal) {
+                            Text(SourceInk.render(code, language: language)).font(.system(size: 12.5, design: .monospaced))
+                                .fixedSize().padding(15)
+                        }
+                    }.background(Color.rail, in: RoundedRectangle(cornerRadius: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.09)))
+                }
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func inline(_ text: String) -> Text {
+        // Keep destinations and raw markup visible without opening model-authored links.
+        if text.contains("](") || text.contains("<") { return Text(verbatim: text) }
+        return Text(NestraMarkdownCache.shared.attributedString(for: text))
     }
 }

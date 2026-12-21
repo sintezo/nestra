@@ -20,6 +20,7 @@ ISSUER_ID="${ASC_ISSUER_ID:-}"
 INTERNAL_GROUP="${ASC_INTERNAL_GROUP:-}"
 ASC_CONFIG="${ASC_CONFIG_PATH-$HOME/.nestra/asc.json}"
 DO_UPLOAD=0
+PLATFORM=ios
 PROJECT_DIR=""
 LOCAL_XCCONFIG=""
 KEEP_EXPORT_DIR=""
@@ -54,6 +55,7 @@ Authentication (choose ONE):
   ASC API Key (.p8)       Provide ALL THREE: --key-path <file> --key-id <ID> --issuer-id <UUID>
 
 Mode & safety options:
+  --platform ios|macos    Archive the mobile client (default) or the native macOS client.
   --upload                Explicitly upload to Apple Internal TestFlight (destination = upload).
                           Without --upload, runs local export verification ONLY (destination = export).
   --group <NAME>          Optional Internal TestFlight group name (e.g. PR) to auto-assign via ASC API
@@ -71,6 +73,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --platform) require_opt_arg "$@"; PLATFORM="$2"; shift 2 ;;
     --team-id) require_opt_arg "$@"; TEAM_ID="$2"; shift 2 ;;
     --bundle-id) require_opt_arg "$@"; BUNDLE_ID="$2"; shift 2 ;;
     --version) require_opt_arg "$@"; VERSION="$2"; shift 2 ;;
@@ -247,6 +250,11 @@ if [[ "$WRITE_PLIST_REQUESTED" -eq 1 ]]; then
   exit 0
 fi
 
+case "$PLATFORM" in
+  ios) SCHEME=NestraMobile; SDK=iOS; ASC_PLATFORM=IOS; APP_PATH=NestraMobile.app; CONTENTS="" ;;
+  macos) SCHEME=NestraDesktop; SDK=macOS; ASC_PLATFORM=MAC_OS; APP_PATH=Nestra.app; CONTENTS=Contents/ ;;
+  *) echo "Invalid --platform (expected ios or macos)" >&2; exit 2 ;;
+esac
 PROJECT="$PROJECT_DIR/NestraMobile.xcodeproj"
 if [[ ! -d "$PROJECT" ]]; then
   echo "ERROR: Xcode project not found at $PROJECT" >&2
@@ -256,7 +264,7 @@ fi
 WORK_DIR="$(mktemp -d -t nestra-tf-XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-ARCHIVE_PATH="$WORK_DIR/NestraMobile.xcarchive"
+ARCHIVE_PATH="$WORK_DIR/$SCHEME.xcarchive"
 EXPORT_PATH="$WORK_DIR/export"
 EXPORT_PLIST="$WORK_DIR/ExportOptions.plist"
 write_export_options_plist "$EXPORT_PLIST" "$EXPORT_DESTINATION"
@@ -272,14 +280,14 @@ fi
 
 echo "==> Mode     : ${AUTH_MODE} | destination=${EXPORT_DESTINATION} | internalTestingOnly=true"
 echo "==> Target   : ${BUNDLE_ID} v${VERSION} (build ${BUILD_NUM})"
-echo "==> Archiving NestraMobile..."
+echo "==> Archiving $SCHEME..."
 
 if [[ "${#AUTH_ARGS[@]}" -gt 0 ]]; then
   "$XCODEBUILD_BIN" archive \
     -project "$PROJECT" \
-    -scheme NestraMobile \
+    -scheme "$SCHEME" \
     -configuration Release \
-    -destination 'generic/platform=iOS' \
+    -destination "generic/platform=$SDK" \
     -archivePath "$ARCHIVE_PATH" \
     -allowProvisioningUpdates \
     "${AUTH_ARGS[@]}" \
@@ -290,9 +298,9 @@ if [[ "${#AUTH_ARGS[@]}" -gt 0 ]]; then
 else
   "$XCODEBUILD_BIN" archive \
     -project "$PROJECT" \
-    -scheme NestraMobile \
+    -scheme "$SCHEME" \
     -configuration Release \
-    -destination 'generic/platform=iOS' \
+    -destination "generic/platform=$SDK" \
     -archivePath "$ARCHIVE_PATH" \
     -allowProvisioningUpdates \
     DEVELOPMENT_TEAM="$TEAM_ID" \
@@ -302,8 +310,8 @@ else
 fi
 
 # Mandatory pre-export verification gate: verify Bundle ID, Version, Build, Export Compliance & Code Signature!
-APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/NestraMobile.app"
-APP_PLIST="$APP_BUNDLE/Info.plist"
+APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/$APP_PATH"
+APP_PLIST="$APP_BUNDLE/${CONTENTS}Info.plist"
 if [[ ! -f "$APP_PLIST" ]]; then
   echo "ERROR: Archived app Info.plist not found at $APP_PLIST" >&2
   exit 1
@@ -353,7 +361,7 @@ fi
 if [[ "$DO_UPLOAD" -eq 1 ]]; then
   echo "==> Exporting & uploading archive to Apple Internal TestFlight (testFlightInternalTestingOnly=true)..."
 else
-  echo "==> Exporting signed IPA locally WITHOUT uploading (pass --upload to send to Apple TestFlight)..."
+  echo "==> Exporting signed build locally WITHOUT uploading (pass --upload to send to Apple TestFlight)..."
 fi
 
 if [[ "${#AUTH_ARGS[@]}" -gt 0 ]]; then
@@ -376,6 +384,7 @@ if [[ "$DO_UPLOAD" -eq 1 ]]; then
   if [[ -n "$INTERNAL_GROUP" && "$AUTH_MODE" == "asc-api-key" ]]; then
     echo "==> Waiting for Apple processing and assigning build to Internal TestFlight group '${INTERNAL_GROUP}'..."
     python3 "$SCRIPT_DIR/distribute_testflight.py" \
+      --platform "$ASC_PLATFORM" \
       --bundle-id "$BUNDLE_ID" \
       --version "$VERSION" \
       --build "$BUILD_NUM" \

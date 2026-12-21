@@ -32,6 +32,12 @@ public struct WorkspaceJob: Codable, Hashable, Sendable, Identifiable {
     public let macOnly: Bool
     public var readiness: String? = nil
     public var assessed: Bool? = nil
+    private(set) var messageId: String? = nil
+    public var transcriptMarker: String {
+        let legacy = "workspace_\(id)_\(stage)"
+        guard let messageId, messageId.hasPrefix(legacy + "_") else { return legacy }
+        return messageId
+    }
     /// A host can refresh advisory prerequisites without issuing a new approval revision.
     public func matchesDecision(_ other: WorkspaceJob) -> Bool {
         !sha256.isEmpty && id == other.id && stage == other.stage &&
@@ -41,7 +47,7 @@ public struct WorkspaceJob: Codable, Hashable, Sendable, Identifiable {
     public var isBusy: Bool { ["planning", "reviewing", "approving", "assessing"].contains(stage) }
 
     enum CodingKeys: String, CodingKey {
-        case readiness, assessed
+        case readiness, assessed, messageId = "message_id"
         case id, stage, goal, summary, details, sha256, error, runKey = "run_key", macOnly = "mac_only"
     }
 }
