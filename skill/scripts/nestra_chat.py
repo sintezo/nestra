@@ -269,10 +269,44 @@ def _offers_plan(reply: str) -> bool:
 
 _PROJECT_ACTIONS = {"draft_plan", "draft_climb", "negotiate_and_plan", "resume_negotiate", "save_idea"}
 _READ_ACTIONS = {"list_projects", "list_ideas", "project_status", "plan_status"}
+_NEGOTIATE_LABEL_PL = "Porównaj podejścia"
+_NEGOTIATE_LABEL_EN = "Compare approaches"
+_LEGACY_NEGOTIATE_LABELS = {
+    "rozkmiń z nestrą (neon × astra)", "rozkmin z nestra (neon × astra)",
+    "rozkmiń z nestrą (neon x astra)", "rozkmin z nestra (neon x astra)",
+    "negotiate (neon × astra)", "negotiate (neon x astra)",
+}
 
 
 _SAVE_VERB = r"(?:zapisz|dodaj|zachowaj|save|add|capture) (?:ten |tę |an? |this )?(?:pomysł|pomysl|ideę|idee|idea)"
 _PROJECT_PREFIX = r"(?:dla projektu|w projekcie|for project|in project)"
+
+
+_NEGOTIATE_CLARIFY_RE = re.compile(
+    r"^(?:dlaczego|czemu|co si[eę] (?:sta[łl]o|zmieni[łl]o)|o co chodzi|jakie zmiany|wyja[sś]nij|wyt[łl]umacz|why|what (?:happened|changed)|explain)\b"
+    r"|\b(?:o co chodzi|co si[eę] (?:sta[łl]o|zmieni[łl]o)|(?:dlaczego|czemu) (?:projekt|to|tak|musz[eę])|what (?:happened|changed)|why did)\b",
+    re.I,
+)
+_NEGOTIATE_CMD_RE = re.compile(
+    r"^(?:prosz[eę][, ]+|please )?(?:negocjuj|przenegocjuj|rozpocznij(?: nowe)? (?:negocjacje|por[oó]wnanie)|"
+    r"pon[oó]w (?:negocjacje|por[oó]wnanie)|por[oó]wnaj podej[sś]cia|"
+    r"rozkmi[nń]\w*(?:\s+to)?(?:\s+z)?\s+nestr\w*|"
+    r"negotiate|start(?: a)?(?: new| fresh)? (?:negotiation|comparison)|"
+    r"retry (?:negotiation|comparison|comparing approaches)|compare approaches)\b",
+    re.I,
+)
+
+
+def _is_explicit_negotiate_request(text: str) -> bool:
+    """Explicit owner request to compare approaches; clarification questions stay conversational."""
+    s = (text or "").strip()
+    if not s or nat.is_negated_request(s) or _NEGOTIATE_CLARIFY_RE.search(s):
+        return False
+    if "?" in s:
+        after = re.sub(r"^\$nestra\b[\s:,-]*", "", s, flags=re.I)
+        if after == s or not after or _NEGOTIATE_CLARIFY_RE.search(after):
+            return False
+    return nat.classify_owner_confirmation(s, has_pending=False) == "negotiate" or bool("?" not in s and _NEGOTIATE_CMD_RE.match(s))
 
 
 def _owner_command(text: str) -> tuple[str | None, str]:
@@ -304,9 +338,7 @@ def _owner_command(text: str) -> tuple[str | None, str]:
         return "project_status", ""
     if re.fullmatch(r"(?:wzn[oó]w (?:negocjacje|rozmowy)|resume negotiation[s]?)[.!]?", text, re.I):
         return "resume_negotiate", ""
-    if nat.classify_owner_confirmation(text, has_pending=False) == "negotiate":
-        return "negotiate_and_plan", ""
-    if re.match(r"^(?:negocjuj|przenegocjuj|rozpocznij negocjacje|negotiate)\b", text, re.I) and "?" not in text:
+    if _is_explicit_negotiate_request(text):
         return "negotiate_and_plan", ""
     if re.match(r"^(?:proszę[, ]+|please )?(?:przygotuj|zrób|zrob|stwórz|stworz|rozpisz|popraw|zmień|zmien|"
                 r"zaktualizuj|draft|prepare|create|make|revise|update)\s+(?:(?:mi|ten|z tego|nowy|a|the|this|my|new) )*(?:project )?plan\b",
@@ -346,7 +378,7 @@ def _accept_offer(pending: dict[str, Any], text: str, choice: dict[str, str] | N
     """A project mention in a new question or a qualified yes is not consent."""
     # A failure notice is not a yes/no question. Retry buttons and explicit
     # retry requests are handled separately in submit_turn.
-    if pending.get("retry_draft") or nat.is_negated_request(text) or "?" in text:
+    if pending.get("retry_draft") or pending.get("retry_negotiate") or nat.is_negated_request(text) or "?" in text:
         return False
     if pending.get("awaiting_project"):
         return choice is not None
@@ -393,17 +425,23 @@ def _infer_plain_reply_offer(reply: str, *, polish: bool) -> tuple[dict[str, Any
             "rozpisać plan", "rozpisac plan", "stworzyć plan", "stworzyc plan",
             "przejść do planu", "przejsc do planu", "draft a plan", "create a plan",
             "prepare a plan", "want me to plan", "chcesz plan", "rozkmini",
-            "proponuję", "proponuje", "krok po kroku", "kolejny krok",
+            "porównać podejści", "porownac podejsci", "porównaj podejści", "porownaj podejsci",
+            "compare approach", "proponuję", "proponuje", "krok po kroku", "kolejny krok",
         )
     )
     if not asks_plan:
         return None, []
     summary = _trim_cleanly(" ".join(reply.split()), 200)
-    kind = "negotiate_and_plan" if any(t in low for t in ("negotiate", "neon × astra", "neon x astra", "rozkmini")) else "draft_plan"
+    kind = (
+        "negotiate_and_plan"
+        if any(t in low for t in ("negotiate", "neon × astra", "neon x astra", "rozkmini",
+                                  "porównaj podejści", "porownaj podejsci", "compare approach"))
+        else "draft_plan"
+    )
     pending = {"kind": kind, "summary": summary}
     suggested = [
         {"kind": "draft_plan", "label": "Przygotuj plan" if polish else "Prepare plan"},
-        {"kind": "negotiate_and_plan", "label": "Rozkmiń z Nestrą (Neon × Astra)" if polish else "Negotiate (Neon × Astra)"},
+        {"kind": "negotiate_and_plan", "label": _NEGOTIATE_LABEL_PL if polish else _NEGOTIATE_LABEL_EN},
     ]
     return pending, suggested
 
@@ -1768,6 +1806,104 @@ class ChatAndDraftStore:
                 return False
         return True
 
+    @staticmethod
+    def _active_stale_negotiation(thread: dict[str, Any]) -> dict[str, Any] | None:
+        raw = thread.get("stale_negotiation")
+        if not isinstance(raw, dict):
+            return None
+        for key in ("project_id", "project_uid", "repo_path", "topic", "source_message_id"):
+            if not isinstance(raw.get(key), str) or not raw[key]:
+                return None
+        exp = raw.get("expires_at")
+        if isinstance(exp, str) and exp:
+            try:
+                if datetime.fromisoformat(exp.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                    return None
+            except ValueError:
+                return None
+        return raw
+
+    @staticmethod
+    def _is_bare_negotiate_command(text: str, targets: list[dict[str, str]] | None = None) -> bool:
+        """Return True when the owner sent a bare retry/compare command (optionally with only a project target)."""
+        stripped = (text or "").strip()
+        if not stripped or "?" in stripped or nat.is_negated_request(stripped):
+            return False
+        match = re.fullmatch(
+            r"(?:prosz[eę][, ]+|please )?(?:"
+            r"por[oó]wnaj podej[sś]cia|compare approaches|"
+            r"rozkmi[nń](?: to)?(?: z)? nestr[aą](?:\s*\(neon\s*[×x]\s*astra\))?|"
+            r"negotiate(?:\s*\(neon\s*[×x]\s*astra\))?|negocjuj|przenegocjuj|"
+            r"rozpocznij(?: nowe)? (?:negocjacje|por[oó]wnanie)|"
+            r"start(?: a)?(?: new| fresh)? (?:negotiation|comparison)|"
+            r"pon[oó]w(?: negocjacje| por[oó]wnanie)?|"
+            r"retry(?: negotiation| comparison| comparing approaches)?|"
+            r"spr[oó]buj ponownie(?: por[oó]wna[cć](?: podej[sś]cia)?| negocjacj[eę]| negocjowa[cć])?|"
+            r"try again|\$nestra)(?:\s+(?P<rest>.+?))?[.!]?",
+            stripped,
+            re.I,
+        )
+        if not match:
+            return False
+        rest = (match.group("rest") or "").strip()
+        if not rest:
+            return True
+        qual = re.fullmatch(rf"(?:{_PROJECT_PREFIX}|projekt|project)\s+(.+)", rest, re.I)
+        return bool(qual and _matching_project(qual[1], targets or [], allow_topic=False) is not None)
+
+    @staticmethod
+    def _stale_negotiation_explanation(
+        *,
+        polish: bool,
+        head_changed: bool,
+        from_resume: bool,
+        old_head: str | None = None,
+        new_head: str | None = None,
+    ) -> str:
+        """Explain stale negotiation cause, preserved work, and explicit next step in Polish or English."""
+        old_short = (old_head or "").strip()[:7]
+        new_short = (new_head or "").strip()[:7]
+        rev = f" ({old_short} → {new_short})" if (old_short and new_short and old_short != new_short) else ""
+        if head_changed:
+            if polish:
+                cause = (
+                    f"Repozytorium projektu przeszło na nowszy commit{rev} od czasu wstrzymania porównania, "
+                    "więc poprzednie rundy nie mogą zostać wznowione na nowym kodzie."
+                    if from_resume
+                    else f"Repozytorium projektu przeszło na nowszy commit{rev} w trakcie porównywania podejść, "
+                    "więc nie utworzono ani nie zatwierdzono planu z poprzedniego stanu kodu."
+                )
+                return (
+                    f"{cause}\n"
+                    "Rozmowa i Twój pierwotny cel są zachowane w tym wątku.\n"
+                    f"Wybierz „{_NEGOTIATE_LABEL_PL}”, aby uruchomić świeże porównanie na aktualnym stanie projektu "
+                    "z tym samym celem, albo przygotuj plan SOLO."
+                )
+            cause = (
+                f"The project repository moved to a newer commit{rev} since this comparison paused, "
+                "so earlier rounds cannot be resumed against the new code."
+                if from_resume
+                else f"The project repository moved to a newer commit{rev} while comparing approaches, "
+                "so no plan was created or approved from the previous code state."
+            )
+            return (
+                f"{cause}\n"
+                "Your conversation and original goal are still preserved in this thread.\n"
+                f"Choose “{_NEGOTIATE_LABEL_EN}” to run a fresh comparison on the current HEAD "
+                "with the same goal, or prepare a SOLO plan."
+            )
+        if polish:
+            return (
+                "Zapis porównania wygasł albo zmieniło się powiązanie projektu, więc nie można użyć poprzedniego stanu.\n"
+                "Historia rozmowy w tym wątku pozostała zachowana i nie utworzono żadnego planu.\n"
+                f"Jeśli chcesz porównać podejścia od nowa dla właściwego projektu, wybierz „{_NEGOTIATE_LABEL_PL}”."
+            )
+        return (
+            "Saved comparison progress expired or the project binding changed, so the earlier state cannot be reused.\n"
+            "Your chat history is preserved and no plan was created.\n"
+            f"To start fresh for the right project, choose “{_NEGOTIATE_LABEL_EN}”."
+        )
+
     def submit_turn(
         self,
         thread_id: str,
@@ -1810,6 +1946,7 @@ class ChatAndDraftStore:
         targets = targets or []
         idea_text = ""
         action_topic = content
+        negotiate_source_id: str | None = None
         from_offer = False
         shared_request = setup_request = None
         climb_draft_req: dict[str, Any] | None = None
@@ -1969,6 +2106,9 @@ class ChatAndDraftStore:
                     if (not routed_action and current_offer and pending.get("retry_draft")
                             and re.fullmatch(r"(?:spróbuj ponownie(?: przygotować plan)?|ponów|retry(?: drafting plan)?|try again)[.!]?", content, re.I)):
                         routed_action, from_offer = "draft_plan", True
+                    if (not routed_action and current_offer and pending.get("retry_negotiate")
+                            and self._is_bare_negotiate_command(content)):
+                        routed_action, from_offer = "negotiate_and_plan", True
                     if (not routed_action and last_asst and prior_messages[-1] is last_asst
                             and last_asst.get("plan_card") and re.fullmatch(r"(?:i jak tam|jak tam|any update)[.!?]?", content, re.I)):
                         routed_action = "plan_status"
@@ -1982,6 +2122,10 @@ class ChatAndDraftStore:
                 else:
                     choosing = routed_action is None and current_offer and pending.get("awaiting_project")
                     named, target = _named_target(content, targets, reply=bool(choosing))
+                if (routed_action == "negotiate_and_plan" and not from_offer and current_offer
+                        and pending.get("retry_negotiate") and self._is_bare_negotiate_command(content, targets)
+                        and (not named or (target is not None and target["project_id"] == pending.get("project_id")))):
+                    from_offer = True
                 if routed_action is None:
                     if norm_intent in ("solo", "challenge"):
                         routed_action = norm_intent
@@ -1997,12 +2141,13 @@ class ChatAndDraftStore:
                         routed_action = "draft_plan"
                     else:
                         cls = nat.classify_owner_confirmation(content, has_pending=pending_active)
-                        retry_acknowledged = (current_offer and pending.get("retry_draft") and cls == "confirm"
-                                              and not _wants_plan_card(content, intent))
-                        if cls == "negotiate":
+                        retry_acknowledged = (current_offer and (pending.get("retry_draft") or pending.get("retry_negotiate"))
+                                              and cls == "confirm" and not _wants_plan_card(content, intent))
+                        if _is_explicit_negotiate_request(content):
                             routed_action = "negotiate_and_plan"
-                        elif cls == "decline" and pending_active:
+                        elif cls == "decline" and (pending_active or self._active_stale_negotiation(thread) is not None):
                             thread["pending_action"] = None
+                            thread["stale_negotiation"] = None
                             _consume_last_asst_actions(last_asst)
                         elif current_offer and _accept_offer(pending, content, target):
                             routed_action = pending["kind"]
@@ -2019,6 +2164,7 @@ class ChatAndDraftStore:
                             routed_action = "draft_plan"
 
                 progress_file = self._turns_dir / thread_id / "negotiation.json"
+                stale_neg = self._active_stale_negotiation(thread)
 
                 def _read_checkpoint() -> dict[str, Any] | None:
                     try:
@@ -2045,6 +2191,12 @@ class ChatAndDraftStore:
                         if project and project["project_uid"] == ctx["uid"]:
                             project_id, project_uid = project["project_id"], project["project_uid"]
                             repo_path = Path(project["repo_path"])
+                    elif routed_action == "negotiation_status" and stale_neg is not None:
+                        project = resolve_project(stale_neg["project_id"])
+                        if (project and project["project_uid"] == stale_neg["project_uid"]
+                                and str(Path(project["repo_path"]).resolve()) == stale_neg["repo_path"]):
+                            project_id, project_uid = project["project_id"], project["project_uid"]
+                            repo_path = Path(project["repo_path"])
 
                 target_conflict = False
                 if routed_action in _PROJECT_ACTIONS:
@@ -2053,7 +2205,11 @@ class ChatAndDraftStore:
                     if pending_active:
                         pending["consumed_at"] = now
                     if from_offer:
-                        if pending.get("retry_draft") or isinstance(pending.get("calibration_request"), dict):
+                        if (
+                            pending.get("retry_draft")
+                            or pending.get("retry_negotiate")
+                            or isinstance(pending.get("calibration_request"), dict)
+                        ):
                             # A retry or calibration opt-in cannot follow a new General selection or a replaced registration.
                             pid = pending.get("project_id")
                             if pid and not project_id and resolve_project:
@@ -2067,6 +2223,8 @@ class ChatAndDraftStore:
                                 and pending["project_uids"].get(project_id) != project_uid):
                             raise ActionConsumedError("action_already_consumed_or_expired")
                         action_topic = pending.get("topic") or content
+                        if pending.get("retry_negotiate") and isinstance(pending.get("negotiate_source_message_id"), str):
+                            negotiate_source_id = pending["negotiate_source_message_id"]
                         if routed_action == "save_idea":
                             idea_text = pending["summary"]
                     if (
@@ -2112,6 +2270,22 @@ class ChatAndDraftStore:
                                     and (pinned is None or pinned.get(target["project_id"]) == target["project_uid"])):
                                 project_id, project_uid = project["project_id"], project["project_uid"]
                                 repo_path = Path(project["repo_path"])
+                    resolved_pid = project_id or thread.get("project_id")
+                    resolved_puid = project_uid or thread.get("project_uid")
+                    if (
+                        routed_action == "negotiate_and_plan"
+                        and not target_conflict
+                        and negotiate_source_id is None
+                        and stale_neg is not None
+                        and self._is_bare_negotiate_command(action_topic, targets)
+                        and resolved_pid == stale_neg["project_id"]
+                        and resolved_puid == stale_neg["project_uid"]
+                        and repo_path is not None
+                        and str(repo_path.resolve()) == stale_neg["repo_path"]
+                        and (not resolve_project or (resolve_project(resolved_pid) or {}).get("project_uid") == resolved_puid)
+                    ):
+                        action_topic = stale_neg["topic"]
+                        negotiate_source_id = stale_neg["source_message_id"]
                 code_read_active = bool(
                     allow_code_read and repo_path is not None
                     and routed_action not in _READ_ACTIONS | {
@@ -2230,24 +2404,36 @@ class ChatAndDraftStore:
                 draft_failed_info: dict[str, Any] | None = None
                 negotiate_summary: dict[str, Any] | None = None
                 new_pending: dict[str, Any] | None = None
+                new_stale_negotiation: dict[str, Any] | None = None
+                clear_stale_on_commit = False
+                discard_stale_head_checkpoint = False
                 suggested_actions: list[dict[str, str]] = []
                 clean_reply = ""
                 model_status = "llm"
 
                 def _recovery_actions(resume: bool) -> list[dict[str, str]]:
                     primary = ("resume_negotiate", "Wznów negocjacje", "Resume negotiation") if resume else (
-                        "negotiate_and_plan", "Rozkmiń z Nestrą (Neon × Astra)", "Negotiate (Neon × Astra)")
+                        "negotiate_and_plan", _NEGOTIATE_LABEL_PL, _NEGOTIATE_LABEL_EN)
                     return [
                         {"id": f"act_{secrets.token_hex(6)}", "kind": kind, "label": pl if use_pl else en}
                         for kind, pl, en in (primary, ("draft_plan", "Przygotuj plan (SOLO)", "Prepare plan (SOLO)"))
                     ]
+
+                def _registration_matches() -> bool:
+                    if not (eff_pid and eff_puid and repo_path):
+                        return False
+                    if resolve_project:
+                        reg = resolve_project(eff_pid)
+                        if not reg or reg.get("project_uid") != eff_puid:
+                            return False
+                    return True
 
                 def _progress_context() -> dict[str, Any]:
                     return dict(thread=thread_id, node=node_id, project=eff_pid, uid=eff_puid,
                                 repo=str(repo_path.resolve()), head=_git_head_sha(repo_path), code_read=code_read_active)
 
                 def _load_progress() -> dict[str, Any] | None:
-                    if not (eff_pid and eff_puid and repo_path):
+                    if not _registration_matches():
                         return None
                     try:
                         data = _read_checkpoint()
@@ -2265,6 +2451,7 @@ class ChatAndDraftStore:
 
                 def _run_negotiate_flow(topic_text: str) -> None:
                     nonlocal staged_draft, negotiate_summary, clean_reply, suggested_actions, draft_failed_info
+                    nonlocal new_pending, new_stale_negotiation, clear_stale_on_commit, discard_stale_head_checkpoint
                     resume = routed_action == "resume_negotiate"
                     if not resume and not project_ready:
                         clean_reply = ("Wybierz projekt przed uruchomieniem negocjacji." if use_pl
@@ -2272,16 +2459,61 @@ class ChatAndDraftStore:
                         return
                     data = _load_progress() if resume else None
                     if not resume:
+                        src_id = (
+                            negotiate_source_id
+                            if (negotiate_source_id and any(m.get("message_id") == negotiate_source_id for m in thread_msgs_snapshot))
+                            else user_msg["message_id"]
+                        )
                         data = dict(context=_progress_context(), expires=time.time() + 86400,
-                                    source=user_msg["message_id"], topic=topic_text, results={})
+                                    source=src_id, topic=topic_text, results={})
                     # Reconstruct the frozen owner request, excluding retry labels and diagnostic questions.
                     source = next((i for i, m in enumerate(thread_msgs_snapshot)
                                    if data and m.get("message_id") == data["source"]), None)
                     if source is None or data is None:
-                        clean_reply = ("Zapis wygasł lub zmienił się projekt. Rozpocznij negocjacje od początku."
-                                       if use_pl else "Saved progress expired or the project changed. Start a new negotiation.")
+                        raw_cp = _read_checkpoint() if resume else None
+                        cur_ctx = _progress_context() if _registration_matches() else None
+                        cp_ctx = raw_cp.get("context") if isinstance(raw_cp, dict) else None
+                        cp_source = raw_cp.get("source") if isinstance(raw_cp, dict) else None
+                        cp_topic = raw_cp.get("topic") if isinstance(raw_cp, dict) else None
+                        head_only_stale = (
+                            isinstance(raw_cp, dict)
+                            and cur_ctx is not None
+                            and isinstance(cp_ctx, dict)
+                            and isinstance(cp_source, str)
+                            and isinstance(cp_topic, str)
+                            and bool(cp_topic.strip())
+                            and any(m.get("message_id") == cp_source for m in thread_msgs_snapshot)
+                            and {k: v for k, v in cp_ctx.items() if k != "head"}
+                                == {k: v for k, v in cur_ctx.items() if k != "head"}
+                            and cp_ctx.get("head") != cur_ctx.get("head")
+                        )
+                        clean_reply = self._stale_negotiation_explanation(
+                            polish=use_pl,
+                            head_changed=head_only_stale,
+                            from_resume=True,
+                            old_head=cp_ctx.get("head") if head_only_stale else None,
+                            new_head=cur_ctx.get("head") if head_only_stale else None,
+                        )
                         suggested_actions = _recovery_actions(False)
                         draft_failed_info = {"error": "stale_context", "message": clean_reply}
+                        if head_only_stale:
+                            discard_stale_head_checkpoint = True
+                            new_pending = {
+                                "kind": "negotiate_and_plan",
+                                "summary": clean_reply,
+                                "topic": cp_topic,
+                                "retry_negotiate": True,
+                                "negotiate_source_message_id": cp_source,
+                            }
+                            new_stale_negotiation = {
+                                "project_id": eff_pid,
+                                "project_uid": eff_puid,
+                                "repo_path": cur_ctx["repo"],
+                                "topic": cp_topic,
+                                "source_message_id": cp_source,
+                                "old_head": cp_ctx.get("head"),
+                                "new_head": cur_ctx.get("head"),
+                            }
                         self._append_turn_event_if_running(tdir, thread_id, turn_id, "draft.failed", draft_failed_info)
                         return
                     original = thread_msgs_snapshot[:source + 1]
@@ -2337,11 +2569,58 @@ class ChatAndDraftStore:
                         saved=data["results"] if resume else None, checkpoint=save_progress,
                     )
                     draft = result["draft"]
-                    if data["context"] != _progress_context() or (draft and draft["base_commit"] != data["context"]["head"]):
+                    cur_ctx = _progress_context()
+                    reg_ok = _registration_matches()
+                    context_changed = (
+                        not reg_ok
+                        or data["context"] != cur_ctx
+                        or bool(draft and draft["base_commit"] != data["context"]["head"])
+                    )
+                    if context_changed:
+                        old_head = data["context"].get("head")
+                        new_head = cur_ctx.get("head")
+                        observed_new_head = (
+                            new_head
+                            if new_head != old_head
+                            else (draft["base_commit"] if draft else new_head)
+                        )
+                        head_only_stale = (
+                            reg_ok
+                            and {k: v for k, v in data["context"].items() if k != "head"}
+                                == {k: v for k, v in cur_ctx.items() if k != "head"}
+                            and observed_new_head != old_head
+                        )
                         draft = None
+                        stale_msg = self._stale_negotiation_explanation(
+                            polish=use_pl,
+                            head_changed=head_only_stale,
+                            from_resume=resume,
+                            old_head=old_head if head_only_stale else None,
+                            new_head=observed_new_head if head_only_stale else None,
+                        )
                         result.update(consensus="unavailable", resumable=False, vetoes=["stale_context"],
-                                      summary="Projekt uległ zmianie. Rozpocznij nowe negocjacje." if use_pl
-                                      else "The project changed. Start a new negotiation.")
+                                      summary=stale_msg)
+                        if head_only_stale:
+                            new_pending = {
+                                "kind": "negotiate_and_plan",
+                                "summary": stale_msg,
+                                "topic": data["topic"],
+                                "retry_negotiate": True,
+                                "negotiate_source_message_id": data["source"],
+                            }
+                            new_stale_negotiation = {
+                                "project_id": eff_pid,
+                                "project_uid": eff_puid,
+                                "repo_path": cur_ctx["repo"],
+                                "topic": data["topic"],
+                                "source_message_id": data["source"],
+                                "old_head": old_head,
+                                "new_head": observed_new_head,
+                            }
+                        else:
+                            clear_stale_on_commit = True
+                    else:
+                        clear_stale_on_commit = True
                     negotiate_summary = {k: result[k] for k in (
                         "consensus", "neon_verdict", "astra_verdict", "vetoes", "calls_used", "stage",
                         "diagnostics", "resumable", "resumed")}
@@ -2636,20 +2915,55 @@ class ChatAndDraftStore:
                     # Answer locally from host facts, even if both providers are offline.
                     summary = previous_neg["negotiate_summary"]
                     details = list(summary.get("diagnostics") or [])
-                    if details:
+                    stale_match = (
+                        stale_neg is not None
+                        and _registration_matches()
+                        and eff_pid == stale_neg["project_id"]
+                        and eff_puid == stale_neg["project_uid"]
+                        and str(repo_path.resolve()) == stale_neg["repo_path"]
+                        and (
+                            summary.get("source_message_id") == stale_neg["source_message_id"]
+                            or "stale_context" in (summary.get("vetoes") or [])
+                        )
+                    )
+                    stale_cause = "stale_context" in (summary.get("vetoes") or []) or stale_match
+                    if stale_cause:
+                        parts = [nat.explain_failure(d, use_pl) for d in details]
+                        parts.append(
+                            self._stale_negotiation_explanation(
+                                polish=use_pl,
+                                head_changed=stale_match,
+                                from_resume=bool(summary.get("resumed") or summary.get("resumable")),
+                                old_head=stale_neg.get("old_head") if stale_match else None,
+                                new_head=stale_neg.get("new_head") if stale_match else None,
+                            )
+                        )
+                        clean_reply = "\n".join(p for p in parts if p)
+                        suggested_actions = _recovery_actions(False)
+                        if stale_match:
+                            new_pending = {
+                                "kind": "negotiate_and_plan",
+                                "summary": clean_reply,
+                                "topic": stale_neg["topic"],
+                                "retry_negotiate": True,
+                                "negotiate_source_message_id": stale_neg["source_message_id"],
+                            }
+                    elif details:
                         clean_reply = "\n".join(nat.explain_failure(d, use_pl) for d in details)
                         if summary.get("consensus") == "veto" and not summary.get("resumable"):
                             clean_reply += "\n" + previous_neg["content"]
                         if summary.get("consensus") == "approved":
                             clean_reply += "\n" + ("Ostatecznie oba modele zatwierdziły plan." if use_pl
                                                    else "Both models ultimately approved the plan.")
+                        if summary.get("consensus") in ("single_model", "unavailable") or summary.get("resumable"):
+                            suggested_actions = _recovery_actions(bool(summary.get("resumable") and _load_progress()))
                     else:
                         clean_reply = previous_neg["content"]
                         if summary.get("consensus") in ("single_model", "unavailable"):
                             clean_reply += "\n" + ("Ta wersja hosta nie zapisała przyczyny przerwania." if use_pl
                                                    else "That host version did not record the cause.")
-                    if summary.get("consensus") in ("single_model", "unavailable") or summary.get("resumable"):
-                        suggested_actions = _recovery_actions(bool(summary.get("resumable") and _load_progress()))
+                        if summary.get("consensus") in ("single_model", "unavailable") or summary.get("resumable"):
+                            suggested_actions = _recovery_actions(bool(summary.get("resumable") and _load_progress()))
                     _emit_answer_deltas(clean_reply)
                 elif routed_action in ("negotiate_and_plan", "resume_negotiate"):
                     _run_negotiate_flow(action_topic)
@@ -2743,8 +3057,8 @@ class ChatAndDraftStore:
                     if not clean_reply:
                         if declined:
                             clean_reply = "Nie wykonuję tej akcji." if use_pl else "I won’t do that."
-                        elif (env_res.get("pending_action") or {}).get("kind") == "negotiate_and_plan":
-                            clean_reply = "Rozpocząć negocjacje?" if use_pl else "Start negotiating?"
+                        elif (env_res.get("pending_action") or {}).get("kind") == "negotiate_and_plan" or env_res.get("host_action") == "negotiate_and_plan":
+                            clean_reply = "Porównać podejścia?" if use_pl else "Compare approaches?"
                         else:
                             clean_reply = "Czy przygotować plan?" if use_pl else "Shall I prepare a plan?"
                     # Owner negation ALWAYS overrides untrusted model-returned host_action!
@@ -2752,6 +3066,10 @@ class ChatAndDraftStore:
                         host_action = None
                     else:
                         host_action = env_res.get("host_action")
+                        if host_action == "negotiate_and_plan":
+                            # Never auto-launch dual-model negotiation from an untrusted model reply;
+                            # explicit owner requests are routed before Path C.
+                            host_action = None
                         if host_action is None and _wants_plan_card(content, intent):
                             host_action = "draft_plan"
 
@@ -2765,9 +3083,6 @@ class ChatAndDraftStore:
                         _emit_answer_deltas(clean_reply)
                     elif not project_ready and (host_action or promised):
                         _request_project(host_action or "draft_plan")
-                    elif host_action == "negotiate_and_plan" and project_ready and not _stopped():
-                        _run_negotiate_flow(content)
-                        _emit_answer_deltas(clean_reply)
                     else:
                         if promised and not host_action:
                             clean_reply = ("Czy przygotować plan do przeglądu?" if use_pl
@@ -2788,10 +3103,14 @@ class ChatAndDraftStore:
                             if env_pending is not None:
                                 new_pending = dict(env_pending)
                             for sa in env_sugg[:2]:
+                                sa_kind = str(sa["kind"])
+                                sa_label = guard.scrub_text(str(sa["label"]))[:64]
+                                if sa_kind == "negotiate_and_plan" and sa_label.casefold() in _LEGACY_NEGOTIATE_LABELS:
+                                    sa_label = _NEGOTIATE_LABEL_PL if use_pl else _NEGOTIATE_LABEL_EN
                                 suggested_actions.append({
                                     "id": f"act_{secrets.token_hex(6)}",
-                                    "kind": str(sa["kind"]),
-                                    "label": guard.scrub_text(str(sa["label"]))[:64],
+                                    "kind": sa_kind,
+                                    "label": sa_label,
                                 })
                             if new_pending is None and _offers_plan(clean_reply) and any(
                                     sa["kind"] == "draft_plan" for sa in suggested_actions):
@@ -2805,9 +3124,9 @@ class ChatAndDraftStore:
                                     "id": f"act_{secrets.token_hex(6)}",
                                     "kind": str(new_pending["kind"]),
                                     "label": (
-                                        "Rozkmiń z Nestrą (Neon × Astra)"
+                                        _NEGOTIATE_LABEL_PL
                                         if new_pending["kind"] == "negotiate_and_plan" and use_pl
-                                        else ("Negotiate (Neon × Astra)" if new_pending["kind"] == "negotiate_and_plan" else ("Przygotuj plan" if use_pl else "Prepare plan"))
+                                        else (_NEGOTIATE_LABEL_EN if new_pending["kind"] == "negotiate_and_plan" else ("Przygotuj plan" if use_pl else "Prepare plan"))
                                     ),
                                 })
 
@@ -2834,8 +3153,13 @@ class ChatAndDraftStore:
                     finished = (project_ready and not target_conflict
                                 and (staged_draft or routed_action == "draft_plan" or negotiate_summary)
                                 and not (negotiate_summary or {}).get("resumable"))
-                    if discard_invalid or finished:
+                    if discard_invalid or discard_stale_head_checkpoint or finished:
                         progress_file.unlink(missing_ok=True)
+                    if new_stale_negotiation is not None:
+                        stale_exp = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds").replace("+00:00", "Z")
+                        latest_thread["stale_negotiation"] = dict(new_stale_negotiation, expires_at=stale_exp)
+                    elif staged_draft is not None or clear_stale_on_commit:
+                        latest_thread["stale_negotiation"] = None
                     asst_msg_id = f"msg_{secrets.token_hex(8)}"
 
                     if (project_ready and resolve_project and (staged_draft or staged_idea)
@@ -2888,10 +3212,15 @@ class ChatAndDraftStore:
                             "topic": new_pending.get("topic", content) if new_pending["kind"] == "negotiate_and_plan" else None,
                             "project_uids": (
                                 {eff_pid: eff_puid}
-                                if (new_pending.get("retry_draft") or isinstance(new_pending.get("calibration_request"), dict))
+                                if (
+                                    new_pending.get("retry_draft")
+                                    or new_pending.get("retry_negotiate")
+                                    or isinstance(new_pending.get("calibration_request"), dict)
+                                )
                                 else {t["project_id"]: t["project_uid"] for t in targets}
                             ),
                             "retry_draft": bool(new_pending.get("retry_draft")),
+                            "retry_negotiate": bool(new_pending.get("retry_negotiate")),
                             # A project mentioned during a discussion isn't a target for a later confirmation.
                             "project_id": eff_pid,
                             "source_message_id": asst_msg_id,
@@ -2899,6 +3228,8 @@ class ChatAndDraftStore:
                             "expires_at": exp_at,
                             "consumed_at": None,
                         }
+                        if isinstance(new_pending.get("negotiate_source_message_id"), str):
+                            pending_obj["negotiate_source_message_id"] = new_pending["negotiate_source_message_id"]
                         if isinstance(new_pending.get("climb_request"), dict):
                             pending_obj["climb_request"] = dict(new_pending["climb_request"])
                         if isinstance(new_pending.get("calibration_request"), dict):
@@ -3063,12 +3394,18 @@ class ChatAndDraftStore:
 
     @staticmethod
     def _thread_summary(data: dict[str, Any]) -> dict[str, Any]:
-        summary = {key: value for key, value in data.items() if key != "messages"}
+        summary = {
+            key: value for key, value in data.items()
+            if key not in ("messages", "stale_negotiation")
+        }
         if isinstance(summary.get("pending_action"), dict):
             summary["pending_action"] = {
                 key: value
                 for key, value in summary["pending_action"].items()
-                if key not in ("topic", "project_uids", "climb_request", "calibration_request")
+                if key not in (
+                    "topic", "project_uids", "climb_request", "calibration_request",
+                    "retry_negotiate", "negotiate_source_message_id",
+                )
             }
         return summary
 
