@@ -16,25 +16,19 @@ struct Transcript: View {
         return (chat.workspace?.jobs ?? []).reversed().filter { !messages.contains(marker($0)) }
     }
 
-    var activeWork: [RunSummary] {
-        let linked = Set((chat.workspace?.runs ?? []).filter(\.linked).map(\.runKey)
-            + (app.active?.linkedRuns ?? []).filter { $0.nodeId == chat.api.nodeId }.map(\.runKey))
-        return app.runs.filter { linked.contains($0.runKey) && ($0.isRunning || $0.openQuestion != nil) }
-    }
-
     func proposal(_ job: WorkspaceJob) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("ARCHITECT  ·  \(job.stage.capitalized)").font(.headline).foregroundStyle(Color.accentColor)
+            Text(job.stageTitle).font(.headline).foregroundStyle(Color.accentColor)
             Text(job.goal).font(.system(size: 17, weight: .semibold)).lineLimit(4)
             if !job.summary.isEmpty { Text(job.summary).lineLimit(5).textSelection(.enabled) }
             if !job.error.isEmpty { Notice(job.error) }
             HStack {
                 if job.isBusy { ProgressView().controlSize(.small) }
-                Button(job.stage == "draft" ? "Review proposal" : "Plan & permissions") {
+                Button("Plan & permissions") {
                     app.sheet = .proposal(job)
-                }.buttonStyle(InkButton())
+                }.buttonStyle(.link)
                 if !job.runKey.isEmpty {
-                    Button("View work") { app.sheet = .run(job.runKey) }.buttonStyle(.link)
+                    Button("Open task") { app.sheet = .run(job.runKey) }.buttonStyle(.link)
                 } else {
                     Button("Revise in chat") {
                         var draft = app.compositions[app.draftKey] ?? Composition()
@@ -53,10 +47,11 @@ struct Transcript: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(app.active?.title.nonempty ?? "New conversation").font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    Text("\(app.project?.label ?? chat.thread.projectId ?? "General")  ·  \(app.name)").foregroundStyle(.secondary)
+                    Text("\(app.project?.label ?? chat.thread.projectId ?? "General")  ·  \(app.name)").lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Work", systemImage: "sidebar.right") { app.showWork.toggle() }
+                Toggle("Tasks & tools", systemImage: "sidebar.right", isOn: $app.showWork)
+                    .toggleStyle(.button).fixedSize()
                     .buttonStyle(.borderless).keyboardShortcut("i", modifiers: [.command, .option])
             }.padding(.horizontal, 22).frame(height: 64)
             Divider()
@@ -78,7 +73,7 @@ struct Transcript: View {
                         if let turn = chat.activeTurn {
                             HStack {
                                 ProgressView().controlSize(.small)
-                                Text(chat.live.activity).foregroundStyle(.secondary)
+                                Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
                                 Spacer()
                                 Button("Stop", systemImage: "stop.circle", role: .destructive) {
                                     app.perform {
@@ -94,39 +89,20 @@ struct Transcript: View {
                                 Label("Suggested improvement", systemImage: "wrench.and.screwdriver").font(.headline)
                                 if !library.summary.isEmpty { Text(library.summary) }
                                 if library.conflicts > 0 { Text("Review divergent versions before activation · \(library.conflicts)") }
-                                if app.local { Button("Open tool library") { app.showWork = true } }
-                                else { Text("Use Work on the executing Mac to choose storage.") }
+                                if app.local { Button("Show project tools") { app.showWork = true } }
+                                else { Text("Choose storage in Tasks & tools on the Mac running this project.") }
                             }
                         }
                         ForEach(unplacedJobs) { job in proposal(job) }
-                        ForEach(activeWork) { work in
-                            VStack(alignment: .leading, spacing: 9) {
-                                if let question = work.openQuestion {
-                                    Text(question.prompt).font(.system(size: 21, weight: .semibold)).textSelection(.enabled)
-                                    Button("Review question") { app.sheet = .run(work.runKey) }.buttonStyle(InkButton())
-                                } else {
-                                    Text(work.goal).font(.headline).lineLimit(2)
-                                    HStack {
-                                        Button("Inspect progress", systemImage: "waveform.path.ecg") { app.sheet = .run(work.runKey) }
-                                            .buttonStyle(.link)
-                                        Spacer()
-                                        Button("Stop work", systemImage: "stop.circle", role: .destructive) {
-                                            app.perform {
-                                                try await app.authorize("Stop \(work.goal.prefix(80))", on: chat.api)
-                                                _ = try await chat.api.stopRun(runKey: work.runKey)
-                                                await app.refresh()
-                                            }
-                                        }.disabled(!app.online || app.busy || (!app.local && !app.canSetup))
-                                    }
-                                }
-                            }
-                        }
                         Color.clear.frame(height: 1).id("tail")
                     }.font(.system(size: 15)).lineSpacing(3).padding(24)
                 }
                 .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.live.answer) { _, _ in proxy.scrollTo("tail") }
+            }
+            if let step = chat.nextStep(in: app) {
+                NextStepBar(app: app, step: step)
             }
             Composer(app: app, chat: chat, draft: draftBinding, focus: $composing)
         }
@@ -169,13 +145,13 @@ struct MessageRow: View {
                 Button(card.goal, systemImage: "doc.text") { app.sheet = .draft(card) }.buttonStyle(.link)
             }
             if let key = message.context?.runKey {
-                Button(message.context?.title ?? "View linked work", systemImage: "paperclip") { app.sheet = .run(key) }.buttonStyle(.link)
+                Button(message.context?.title ?? "Open linked task", systemImage: "paperclip") { app.sheet = .run(key) }.buttonStyle(.link)
             }
             if message.projectSetup != nil {
                 Button("Set up project…") { app.sheet = .setup }.disabled(!app.canSetup)
             }
             if let negotiation = message.negotiateSummary {
-                DisclosureGroup("Negotiation · \(negotiation.consensus) · \(negotiation.callsUsed) calls") {
+                DisclosureGroup("Comparison · \(negotiation.consensus) · \(negotiation.callsUsed) calls") {
                     Text(pretty(negotiation)).font(.body.monospaced())
                 }
             }
@@ -193,16 +169,16 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if draft.mode == .auto && ![.auto, .architect].contains(draft.method) {
-                Text("Auto suggests " + draft.method.rawValue.uppercased()).font(.caption).foregroundStyle(.secondary)
+                Text("Auto suggests " + draft.method.menuTitle).font(.caption).foregroundStyle(.secondary)
             }
             if draft.method == .architect {
-                if chat.workspace == nil { Notice(chat.workError ?? "ARCHITECT needs a project and a host with conversation workspace access.") }
-                DisclosureGroup("ARCHITECT · Up to 5 provider calls", isExpanded: $expanded) {
+                if chat.workspace == nil { Notice(chat.workError ?? "Select a project on a Mac with planning access.") }
+                DisclosureGroup("Project plan · Up to 5 model calls", isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Generate a proposal only. Review, approval and execution are separate decisions.")
                         TextField("Allowed paths, one per line", text: $draft.scope, axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                        HStack { limit("Wall (s)", $draft.wall); limit("Sessions", $draft.sessions)
+                        HStack { limit("Total (s)", $draft.wall); limit("Sessions", $draft.sessions)
                             limit("Each (s)", $draft.seconds); limit("Retries", $draft.retries) }
                         if !draft.valid {
                             Text("Enter a goal and relative paths without wildcards. Limits are 1–86,400 s, 1–100 sessions, 1–3,600 s each and 1–10 retries.")
@@ -237,9 +213,11 @@ struct Composer: View {
                 TextField("Message \(app.name)…", text: $draft.text, axis: .vertical)
                     .focused(focus).lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain)
                     .onSubmit { if ready { submit() } }
-                Picker("Mode", selection: $draft.mode) {
-                    ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.rawValue.uppercased()).tag(mode) }
-                }.labelsHidden().fixedSize().pickerStyle(.menu).controlSize(.small)
+                Menu(draft.mode.menuTitle) {
+                    Picker("Mode", selection: $draft.mode) {
+                        ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
+                    }.pickerStyle(.inline)
+                }.fixedSize().menuStyle(.borderlessButton).help("Choose how Nestra handles this message")
                 Button(action: submit) {
                     if draft.method == .architect { Text("Plan") }
                     else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 31)) }
@@ -268,5 +246,37 @@ struct Composer: View {
             TextField(title, text: Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
                                            set: { value.wrappedValue = Int($0) ?? 0 })).textFieldStyle(.roundedBorder)
         }
+    }
+}
+
+private struct NextStepBar: View {
+    let app: Desktop
+    let step: NextStep
+
+    var body: some View {
+        Group {
+            switch step {
+            case .question(let task):
+                shortcut("Question about \(task.goal)", task.openQuestion?.prompt ?? "", "Review question", .run(task.runKey))
+            case .proposal(let job):
+                let title = job.macOnly && !app.local ? "Review on the Mac running this project" : job.stageTitle
+                shortcut(title, job.goal, "Review plan", .proposal(job))
+            case .start(let task):
+                shortcut("Ready to start", task.goal, "Review task", .run(task.runKey))
+            case .inspect(let task):
+                shortcut(task.progressText, task.goal, "View task", .run(task.runKey))
+            }
+        }.padding(.horizontal, 17).disabled(!app.online || app.busy)
+    }
+
+    private func shortcut(_ title: String, _ detail: String, _ action: String, _ panel: Panel) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline).lineLimit(1)
+                Text(detail).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            Button(action) { app.sheet = panel }.fixedSize()
+        }.padding(12).background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
     }
 }

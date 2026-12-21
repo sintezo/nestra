@@ -23,7 +23,7 @@ final class Desktop {
     var busy = false
     var refreshing = false
     var lastSync: Date?
-    var showWork = true
+    var showWork = false
     var sheet: Panel?
     private var generation = UUID()
 
@@ -272,7 +272,7 @@ final class Conversation {
         let key = app.draftKey
         if draft.method == .architect {
             guard workspace?.matches(thread, project: app.project) == true else { throw DesktopError("A current project workspace is required.") }
-            try await app.authorize("Generate a plan with up to five provider calls", on: api)
+            try await app.authorize("Generate a plan with up to five model calls", on: api)
             guard app.activeID == thread.id else { throw DesktopError("Conversation changed.") }
             let id = receipts.requestID(["plan", draft.message, draft.scope, String(draft.wall), String(draft.sessions), String(draft.seconds), String(draft.retries)])
             let result = try await api.workspaceAction(threadId: thread.id, action: "plan", requestId: id,
