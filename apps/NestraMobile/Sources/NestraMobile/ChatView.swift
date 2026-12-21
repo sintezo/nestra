@@ -360,6 +360,9 @@ private final class AgentThread {
     func save() -> Bool {
         saving?.cancel()
         guard !parked, !awaitingFirstThread, let place else { return false }
+        // The user can leave a newly selected thread before its history and draft arrive.
+        if thread != nil, !visited, messages.isEmpty, text.isEmpty, brief == nil,
+           pending == nil, unconfirmed.isEmpty { return false }
         let unsent = pending.flatMap { live != nil && $0.request.actionID == nil ? $0.request : nil }
         let seen = messages.last(where: { $0.role == .assistant })?.id ??
             messages.last(where: { $0.role == .user && $0.turnId != nil })?.id
@@ -422,6 +425,13 @@ private final class AgentThread {
 
     func suspend() {
         parked = true
+        // A cancelled POST may have reached the host. Keep its exact retry in the parked composer.
+        if live != nil, let pending, pending.request.actionID == nil, text.isEmpty {
+            text = pending.request.content
+            mode = ConversationMode(rawValue: pending.mode) ?? .auto
+            intent = pending.intent
+            restored = true
+        }
         saving?.cancel()
         turnTask?.cancel()
         turnTask = nil
@@ -514,6 +524,7 @@ private final class AgentThread {
                         intent = nil
                         mode = .auto
                     }
+                    save()
                 }
                 guard last.role == .user else { return }
                 // A prior app launch may have ended after the host saved the user half.
