@@ -2,6 +2,10 @@
 
 **Nestra** brings two coding agents into one conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
+## Nestra Studio 0.51.0
+
+Open **This Mac → General → Mac Session** to work in a folder, a running application or both. Ask Agent to locate a function, edit it and then run its Python tests in a separate message. Review each command or app action in the conversation. [See how the session works](docs/conversation.md#mac-session-in-051), including what leaves your Mac and which changes you can undo.
+
 ## Nestra Studio 0.50.0
 
 Start in **Auto**. Everyday chat uses Astra Low. For demanding writing and code questions, Nestra can switch to **Agent** in the same conversation. You can also select Agent yourself.

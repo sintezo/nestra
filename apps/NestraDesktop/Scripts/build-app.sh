@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:---local}
-version=0.50.0
-build=59
+version=0.51.0
+build=60
 [[ $# -le 1 ]] || exit 2
 case "$mode" in
     --local) output=dist ;;

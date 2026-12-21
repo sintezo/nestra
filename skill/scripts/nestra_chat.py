@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator
 
 import nestra_agent_tools as nat
 import nestra_computer as computer
+import nestra_control as control
 import nestra_auth as na
 import nestra_live as live
 import nestra_climb_chat as ncc
@@ -1152,6 +1153,8 @@ class HostLLMAdapter:
                 "For questions about selecting folders without typing paths, explain that the owner can say "
                 "'Pokaż foldery na Macu' or 'Browse Mac folders' to browse on the phone, subject to Mac policy. "
                 "For individual file tasks outside projects, the local Mac app supports choosing a folder for one Agent turn in General. "
+                "With version 0.51 on both sides, a local Mac Session in General can also use a chosen running app "
+                "or run supported checks on a copy of a folder. The Mac owner approves individual actions there. "
                 "Never claim to see or share folders yourself or to have inspected unavailable code.\n"
                 f"{tool_spec}"
                 f"{round_hint}"
@@ -1579,6 +1582,7 @@ class ChatAndDraftStore:
         self.auth_dir = auth_dir.expanduser()
         self.llm_adapter = llm_adapter or HostLLMAdapter()
         self._mem_lock = threading.RLock()
+        self._restores = control.Restores()
         self._turn_controls: dict[str, dict[str, Any]] = {}
 
     @staticmethod
@@ -1826,6 +1830,28 @@ class ChatAndDraftStore:
                 out.append(reconciled)
         return sorted(out, key=lambda t: str(t.get("created_at") or ""))
 
+    def computer_control(self, thread_id, turn_id, body):
+        """Only the HTTP loopback owner can reach this decision channel."""
+        key = f"{thread_id}::{turn_id}"
+        turn = self.get_turn(thread_id, turn_id)
+        active = self._turn_controls.get(key) or {}
+        session = active.get("session")
+        if turn["status"] != "running" or (active and active["cancel"].is_set()):
+            session = None
+        if body:
+            if set(body) == {"undo"} and body["undo"] is True:
+                with self._thread_flock(thread_id, blocking=False), self._locked():
+                    if (turn["status"] != "completed" or
+                            any(t["status"] == "running" for t in self._list_thread_turns(thread_id))):
+                        raise ValueError("not_completed")
+                    self._restores.undo(key)
+            elif session and set(body) == {"id", "allow"}:
+                session.decide(body["id"], body["allow"])
+            else:
+                raise ValueError("stale_decision")
+        return {"pending": session.pending() if session else None,
+                "undo": turn["status"] == "completed" and self._restores.available(key)}
+
     def cancel_turn(self, thread_id: str, turn_id: str) -> dict[str, Any]:
         turn = self.get_turn(thread_id, turn_id)
         if turn.get("status") in ("completed", "failed", "cancelled"):
@@ -2014,7 +2040,10 @@ class ChatAndDraftStore:
             if (not allow_code_read or not ctid or intent != "solo" or project_id or project_uid
                     or repo_path is not None or context is not None or action_id is not None):
                 raise ValueError("invalid_computer_request")
-            folder = computer.Folder(computer_selection, self.auth_dir, guard)
+            if isinstance(computer_selection, dict) and computer_selection.get("access") == "control":
+                folder = control.Session(computer_selection, self.auth_dir, guard)
+            else:
+                folder = computer.Folder(computer_selection, self.auth_dir, guard)
 
         active_fd: int | None = None
         routed_action: str | None = None
@@ -3525,6 +3554,8 @@ class ChatAndDraftStore:
 
                     if folder:
                         ok, receipt = folder.apply(tdir, use_pl)
+                        if isinstance(folder, control.Session) and folder.restore:
+                            self._restores.add(ctrl_key, folder.restore)
                         # Report only confirmed writes. Suppress any prediction
                         # of success after a conflict or partial commit.
                         text = (receipt + "\n\n" + clean_reply) if ok else receipt
@@ -3611,7 +3642,10 @@ class ChatAndDraftStore:
                         pass
 
         worker = threading.Thread(target=_worker, name=f"nestra-turn-{turn_id}", daemon=True)
-        self._turn_controls[ctrl_key] = {"cancel": cancel_ev, "procs": procs, "worker": worker}
+        self._turn_controls[ctrl_key] = {
+            "cancel": cancel_ev, "procs": procs, "worker": worker,
+            "session": folder if isinstance(folder, control.Session) else None,
+        }
         worker.start()
         return {"turn": turn_meta, "user_message": user_msg, "thread": thread_summary, "reused": False}
 

@@ -111,6 +111,22 @@ struct HostReadRecoveryTests {
         ])
     }
 
+    @Test func controlRequiresNativeOwnerEvenForLoopbackPairing() async throws {
+        let tokens = InMemoryTokenStore()
+        try tokens.saveToken("test", for: "mac")
+        let client = try NestraAPIClient(nodeId: "mac", origin: "http://127.0.0.1:9", tokenStore: tokens)
+        #expect(!client.isLocalOwner)
+        for action in [ComputerControl.status, .decide(id: "a", allow: true), .decide(id: "a", allow: false), .undo] {
+            await #expect(throws: NestraError.actionUnavailable) {
+                try await client.computerControl(threadId: "t", turnId: "id", action: action)
+            }
+        }
+        let app = ComputerApp(pid: 123, bundle: "dev.fixture", name: "Test")
+        await #expect(throws: NestraError.actionUnavailable) {
+            try await client.submitControlTurn(threadId: "t", message: "test", clientTurnId: "id", folder: nil, app: app)
+        }
+    }
+
     @Test func computerTurnPostsOnlyTheSelectedFolderAndNeverReplaysOnDisconnect() async throws {
         let host = Process()
         host.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -127,6 +143,13 @@ struct HostReadRecoveryTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var folder = try ComputerFolder(directory: root)
         folder.access = .edit
+        #expect(api.isLocalOwner)
+        await #expect(throws: NestraError.actionUnavailable) {
+            try await api.submitControlTurn(threadId: "t", message: "test", clientTurnId: "id", folder: nil, app: nil)
+        }
+        await #expect(throws: NestraError.actionUnavailable) {
+            try await api.computerControl(threadId: "t", turnId: "id", action: .decide(id: "", allow: true))
+        }
         await #expect(throws: NestraError.actionUnavailable) {
             try await api.submitComputerTurn(threadId: "t", message: "edit", clientTurnId: "", folder: folder)
         }
@@ -142,6 +165,13 @@ struct HostReadRecoveryTests {
         #expect(posts == [["/api/v1/chat/threads/t/turns", expected] as [Any]] as NSArray)
         let retry = try await api.submitComputerTurn(threadId: "t", message: "edit", clientTurnId: "same", folder: folder)
         #expect(retry.reused && retry.turn.clientTurnId == "same")
+        _ = try await api.submitControlTurn(threadId: "t", message: "edit", clientTurnId: "same", folder: folder, app: nil)
+        let (after, _) = try await URLSession.shared.data(from: url)
+        let requests = try #require(JSONSerialization.jsonObject(with: after) as? NSArray)
+        var controlled = expected
+        controlled["computer"] = ["access": "control", "folder": expected["computer"]!]
+        #expect(requests.count == 3)
+        #expect(requests.lastObject as? NSArray == ["/api/v1/chat/threads/t/turns", controlled] as NSArray)
     }
 
     private static let simulatedHost = #"""

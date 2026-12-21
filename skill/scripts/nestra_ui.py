@@ -77,7 +77,7 @@ import nestra_pipeline as pipeline
 import nestra_update as updates
 import nestra_live as live
 
-VERSION = "0.50.0"
+VERSION = "0.51.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -5183,6 +5183,12 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
 
     def _node_info_payload(self, ctx: ng.GatewayContext) -> dict[str, Any]:
         principal = ctx.principal
+        computer_features = []
+        if principal and principal.is_loopback_owner and not ctx.is_public_host:
+            import nestra_ax
+            computer_features = ["computer_agent", "computer_control"]
+            if nestra_ax.available():
+                computer_features.append("computer_accessibility")
         transport = (
             na.TailscaleServeTransport() if self.server.public_origins else na.LoopbackTransport()
         ).describe(
@@ -5201,7 +5207,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
-            ] + (["computer_agent"] if principal and principal.is_loopback_owner else []) + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
+            ] + computer_features + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],
@@ -6162,6 +6168,17 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 project_uid=project["project_uid"] if project else None,
             )
             self._send_json(201, {"node_id": node_id, "thread": thread}, ctx=ctx)
+            return
+        if len(tail) == 4 and tail[1] == "turns" and tail[3] == "control":
+            if ctx.is_public_host or not (principal and principal.is_loopback_owner):
+                self._send_json(403, {"error": "local_owner_required"}, ctx=ctx)
+                return
+            try:
+                result = store.computer_control(tail[0], tail[2], body)
+            except (OSError, ValueError, TypeError):
+                self._send_json(409, {"error": "computer_action_unavailable"}, ctx=ctx)
+                return
+            self._send_json(200, result, ctx=ctx)
             return
         if len(tail) == 4 and tail[1] == "turns" and tail[3] == "cancel":
             existing = store.get_turn(tail[0], tail[2])

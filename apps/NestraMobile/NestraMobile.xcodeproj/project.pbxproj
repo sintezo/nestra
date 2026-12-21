@@ -44,6 +44,7 @@
 		AC460000000000000000006C /* RunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D0 /* RunView.swift */; };
 		AC460000000000000000006D /* TaskPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D1 /* TaskPresentation.swift */; };
 		AC460000000000000000006E /* Transcript.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D2 /* Transcript.swift */; };
+		AC510000000000000000006E /* MacSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC51000000000000000000D2 /* MacSession.swift */; };
 		AC460000000000000000006F /* Work.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D3 /* Work.swift */; };
 		AC4600000000000000000009 /* NestraCore in Frameworks */ = {isa = PBXBuildFile; productRef = AC4600000000000000000008 /* NestraCore */; };
 		AC4600000000000000000199 /* Brand in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000014 /* render_app_icon.swift */; };
@@ -102,6 +103,7 @@
 		AC46000000000000000000D0 /* RunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunView.swift; sourceTree = "<group>"; };
 		AC46000000000000000000D1 /* TaskPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskPresentation.swift; sourceTree = "<group>"; };
 		AC46000000000000000000D2 /* Transcript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transcript.swift; sourceTree = "<group>"; };
+		AC51000000000000000000D2 /* MacSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSession.swift; sourceTree = "<group>"; };
 		AC46000000000000000000D3 /* Work.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Work.swift; sourceTree = "<group>"; };
 		AC4600000000000000000003 /* Nestra.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Nestra.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -225,6 +227,7 @@
 				AC46000000000000000000D0 /* RunView.swift */,
 				AC46000000000000000000D1 /* TaskPresentation.swift */,
 				AC46000000000000000000D2 /* Transcript.swift */,
+				AC51000000000000000000D2 /* MacSession.swift */,
 				AC46000000000000000000D3 /* Work.swift */,
 			);
 			name = NestraDesktop;
@@ -400,6 +403,7 @@
 				AC460000000000000000006C /* RunView.swift */,
 				AC460000000000000000006D /* TaskPresentation.swift */,
 				AC460000000000000000006E /* Transcript.swift */,
+				AC510000000000000000006E /* MacSession.swift */,
 				AC460000000000000000006F /* Work.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

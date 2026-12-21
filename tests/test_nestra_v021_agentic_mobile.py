@@ -227,7 +227,7 @@ class TestV021AgenticMobileStudio(unittest.TestCase):
                 # Verify /api/v1/node version & new capabilities
                 st_n, node_info = _http_json(origin, "GET", "/api/v1/node", token=tok)
                 self.assertEqual(st_n, 200)
-                self.assertEqual(node_info["version"], "0.50.0")
+                self.assertEqual(node_info["version"], "0.51.0")
                 for cap in ("agent_tools", "pending_actions", "mobile_negotiate"):
                     self.assertIn(cap, node_info["capabilities"])
 
