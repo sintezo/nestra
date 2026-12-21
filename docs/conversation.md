@@ -1,8 +1,33 @@
-# One conversation for a project
+# One conversation on your Mac
 
 Use [Nestra for Mac](../apps/NestraDesktop/README.md) or [Nestra for iPhone and iPad](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
 
-## From a message to a result
+## Chat and Agent in 0.50
+
+Start a general conversation without adding a repository. **Auto** uses Astra at low reasoning effort for ordinary questions. Asking for code, a review of a design or substantial writing usually switches to **Agent** at high effort. Short follow-ups can keep the last mode. The choice uses language cues in English and Polish. Select **Agent** yourself for a difficult question that looks simple. An existing custom chat provider can override the default. Review, comparison, optimization and project planning remain available.
+
+### Work with files on this Mac
+
+1. On the Mac running a 0.50 or newer host, select **This Mac** and open a conversation without a project.
+2. Choose a folder by the message field. The initial setting allows reading. Enable editing only if the message calls for file changes.
+3. For example, ask “Read notes.txt and put the open questions into questions.md.” Check the folder and permission when sending. The host can list subfolders and read UTF-8 files. With edit access it can also create files or replace files it has just read.
+4. Check the list of saved files in the reply. If a batch stops partway through, check the reported files before trying again. Each save is atomic. The whole batch is not. Previous contents are kept with the private turn record on the host as `original-<index>.json`. A changed file or folder requires a new request.
+
+The folder selection covers one request, for at most ten minutes and five model calls. The host sends names and requested content to the provider. The resulting chat is visible to paired readers with code access. Select only folders you are comfortable sharing with this audience. A paired device cannot grant itself access to another folder.
+
+This workflow supports up to eight file changes per request, in existing directories, with a 64 KiB limit per file. It skips hidden files, known sensitive paths, symbolic links, hard-linked files and binary content. It does not expose a shell, delete files or run a build. For a build, tests or a reviewed change in an isolated worktree, use the project flow below.
+
+## Confirmation profiles
+
+In the host settings on Mac or iPhone, choose how often that device verifies your identity. A change affects only that installation. It never grants access on the host.
+
+- **Standard** verifies plan approval. Routine planning, linking, archiving, stopping and starting an already approved task with a confirmed budget do not repeat the identity check.
+- **Relaxed** keeps a separate confirmation for eligible bounded internal plans on a trusted device, without another identity prompt. Approving a plan from one Mac on another Mac still requires biometrics.
+- **Strict** also verifies routine controls.
+
+New access, sensitive actions, experiment review and lowering protection still require fresh verification. Missing or ambiguous evidence can also trigger a prompt. Apple may request Touch ID, Face ID or local Mac authentication depending on the device and action.
+
+## From a project message to a result
 
 1. Select the host and a registered Git project. Create one if necessary. Only a paired device with read, chat, code_read and decide access can use the full project workspace.
 2. Start a conversation. Try “Build a desktop app for planning a garden”. Auto suggests ARCHITECT for broad build requests. Choose a method explicitly when the suggestion misses your intent. Auto routes each new request. An active approved execution retains its original limits and permissions.

@@ -102,7 +102,7 @@ struct LibrarySetupView: View {
             do {
                 guard let api = chat.api else { throw DesktopError("Reconnect to update the library.") }
                 if decision != nil || approval != nil {
-                    try await app.authorize("Confirm tool storage for this project", on: api)
+                    try await app.authorize(.sensitive, "Confirm tool storage for this project", on: api)
                 }
                 guard app.local, app.api === api, app.activeID == workspace.threadId,
                       chat.workspace?.projectUid == workspace.projectUid else { throw DesktopError("Reopen the current conversation.") }

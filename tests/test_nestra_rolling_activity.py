@@ -99,6 +99,19 @@ class RollingActivity(unittest.TestCase):
         self.assertEqual((activity.count, activity.tools), (0, 0))
         self.assertEqual(len(feed.getvalue().splitlines()), 1)
 
+    def assert_quiet_chat(self, adapter, lane, reply):
+        # Connect both activity sources just like a durable chat turn. The
+        # provider can keep the watchdog alive, but only the host names the lane.
+        messages = []
+        adapter.activity = messages.append
+        envelope, status = adapter.chat_with_tools(
+            message="Hello", history="", snapshot={}, redactor=chat.ns.RedactionGuard(),
+            emit_activity=messages.append, polish=False,
+        )
+        self.assertEqual(status, "llm")
+        self.assertEqual(envelope["reply"], reply)
+        self.assertEqual(messages, [lane])
+
     def test_chat_uses_live_neon_bridge_without_exposing_private_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "agy"
@@ -115,21 +128,13 @@ print(json.dumps(dict(event='result', result=dict(status='SUCCESS', response='do
             with patch.dict(os.environ, NESTRA_AGY_BIN=str(binary), NESTRA_DEPTH="0",
                             NESTRA_CHAT_LLM_DISABLED="", NESTRA_IDLE_TIMEOUT_S=".8"):
                 adapter = chat.HostLLMAdapter()
-                messages = []
-                adapter.activity = messages.append
-                self.assertEqual(adapter._invoke_prompt("chat", "test", partner="neon"), ("done", "llm"))
-                self.assertTrue(any("Neon" in m for m in messages), messages)
-                self.assertNotIn("PRIVATE", str(messages))
+                adapter._conversation_role = "neon"
+                self.assert_quiet_chat(adapter, "Review", "done")
 
     def test_custom_chat_strips_progress_from_reply(self):
         argv = [sys.executable, "-c", """print('{"nestra_progress":"private marker"}');print('answer')"""]
         with patch.dict(os.environ, NESTRA_CHAT_LLM_ARGV=json.dumps(argv), NESTRA_CHAT_LLM_DISABLED=""):
-            adapter = chat.HostLLMAdapter()
-            messages = []
-            adapter.activity = messages.append
-            self.assertEqual(adapter._invoke_prompt("chat", "test"), ("answer", "llm"))
-            self.assertTrue(messages)
-            self.assertNotIn("private marker", str(messages))
+            self.assert_quiet_chat(chat.HostLLMAdapter(), "Chat", "answer")
 
     def test_silence_after_last_signal(self):
         result = runner._run_bounded_argv([sys.executable, "-c", """

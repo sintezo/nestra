@@ -24,7 +24,7 @@ public enum NegotiatePresentation {
         case "negotiate_and_plan":
             return polish ? "Porównaj podejścia" : "Compare approaches"
         case "draft_plan":
-            if ["Przygotuj plan (SOLO)", "Prepare plan (SOLO)"].contains(action.label) {
+            if ["Przygotuj plan (SOLO)", "Prepare plan (SOLO)", "Przygotuj plan bez porównania", "Plan without comparing"].contains(action.label) {
                 return polish ? "Przygotuj plan bez porównania" : "Plan without comparing"
             }
             let fallback = polish ? "Przygotuj plan" : "Prepare plan"

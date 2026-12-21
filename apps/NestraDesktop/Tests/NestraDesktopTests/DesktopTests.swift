@@ -17,17 +17,17 @@ private func disposable() throws -> URL {
     try Data("Use warm paper.".utf8).write(to: file)
     var draft = Composition(text: "Build an app")
     #expect(draft.method == .architect)
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     draft.scope = "Sources\nTests"
     draft.attachments = [try Attachment(url: file)]
-    #expect(draft.valid)
+    #expect(draft.valid(for: draft.method))
     #expect(draft.message.hasSuffix("spec.md\nUse warm paper."))
     draft.scope = "Sources/../secrets"
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     draft.mode = .solo
-    #expect(draft.method == .solo && draft.valid)
+    #expect(draft.method == .solo && draft.valid(for: draft.method))
     draft.text = String(repeating: "🙂", count: 4000)
-    #expect(!draft.valid)
+    #expect(!draft.valid(for: draft.method))
     try Data([0,1,2]).write(to: file)
     #expect(throws: DesktopError.self) { try Attachment(url: file) }
 }
@@ -107,10 +107,39 @@ private func disposable() throws -> URL {
     }
     let port = try #require(Int(try String(contentsOf: portFile, encoding: .utf8)))
     prefs.set(port, forKey: "port")
-    let desktop = Desktop(defaults: prefs, tokens: InMemoryTokenStore())
+    let owner = MockBiometricGate(shouldApprove: false)
+    let desktop = Desktop(defaults: prefs, tokens: InMemoryTokenStore(), storageDirectory: home, ownerGate: owner)
     await desktop.refresh()
     #expect(desktop.offline == nil)
     let client = try #require(desktop.api)
+    if settings["NESTRA_DESKTOP_TEST_SCRIPTS"] == nil {
+        try #require(desktop.supportsComputer)
+    }
+    if desktop.supportsComputer {
+        // Use the real local API with models disabled. Cancelling leaves the
+        // text intact and sends nothing. Confirming consumes the selection once.
+        try await desktop.newThread(nil, title: "Trip")
+        let general = try #require(desktop.active)
+        let notes = home.appendingPathComponent("Travel notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
+        let folder = try ComputerFolder(directory: notes)
+        let chat = Conversation(api: client, thread: general, defaults: prefs, scope: desktop.draftScope(for: general))
+        let draft = Composition(text: "List the files")
+        desktop.updateDraft(draft)
+        chat.computer = folder
+        let receipt = chat.receipts.requestID(["computer", folder.fingerprint, draft.message])
+        await #expect(throws: NestraError.self) {
+            try await chat.send(draft, app: desktop, folder: folder)
+        }
+        #expect(owner.callCount == 1 && chat.unconfirmed == nil && chat.activeTurn == nil)
+        #expect(desktop.draft().text == draft.text)
+        owner.setApproved(true)
+        try await chat.send(draft, app: desktop, folder: folder)
+        #expect(owner.callCount == 2 && chat.computer == nil)
+        let replay = try await client.submitComputerTurn(threadId: general.id, message: draft.message,
+                                                         clientTurnId: receipt, folder: folder)
+        #expect(replay.reused && replay.turn.codeReadEnabled && replay.turn.id == chat.activeTurn)
+    }
     let roots = try await client.browseProjectFolders()
     let folder = try #require(roots.folders.first { $0.name == "Projects" })
     let preview = try await client.previewProjectSetup(mode: .create, folder: folder.folder, name: "Desktop Probe")
@@ -309,16 +338,71 @@ func architectLifecycleWhenHostSupportsIt() async throws {
     try await act("review", second)
     let reviewed = try await stage("reviewed")
     #expect(reviewed.sha256 != second.sha256)
+    #expect(AuthorizationAction.workspace("approve", job: second) == .sensitive)
+    #expect(AuthorizationAction.workspace("approve", job: reviewed) == .boundedApproval)
     do { try await act("approve", second); Issue.record("Accepted a stale approval") }
     catch NestraError.httpError(409, _) {}
     try await act("approve", reviewed)
     let approved = try await stage("approved")
     let run = try await api.fetchRunDetail(runKey: approved.runKey)
     #expect(run.isExplicitlyReadyForInitialStart)
+    #expect(AuthorizationAction.run("start", detail: run) == .routine)
     #expect(!run.isRunning && run.sessionsUsed == 0)
     let other = try await api.createChatThread(projectId: project.id)
     let before = try await api.fetchWorkspace(threadId: other.id)
     #expect(before.runs.first?.linked == false)
     let linked = try await api.workspaceAction(threadId: other.id, action: "link", requestId: UUID().uuidString, runKey: approved.runKey)
     #expect(linked.runs.first?.linked == true)
+}
+
+@Test @MainActor func profileRetainsLocalAndPairedIdentityChecks() async throws {
+    let directory = try disposable()
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer {
+        prefs.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let tokens = InMemoryTokenStore()
+    let owner = MockBiometricGate()
+    let paired = MockBiometricGate(shouldApprove: false)
+    let app = Desktop(defaults: prefs, tokens: tokens, storageDirectory: directory,
+                      ownerGate: owner, pairedGate: paired)
+    let api = try NestraAPIClient(nodeId: "test", origin: "http://127.0.0.1:9", tokenStore: tokens)
+    app.api = api
+    try await app.authorize(.workspace("plan"), "Plan", on: api)
+    try await app.authorize(.run("stop"), "Stop", on: api)
+    #expect(owner.callCount == 0)
+    try await app.authorize(.boundedApproval, "Approve", on: api)
+    try await app.authorization.change(to: .relaxed)
+    try await app.authorize(.boundedApproval, "Approve", on: api)
+    #expect(owner.callCount == 2)
+    #expect(Desktop(defaults: prefs, tokens: tokens, storageDirectory: directory).authorization.profile == .relaxed)
+    let remote = PairedNodeConfig(nodeId: "test", origin: "https://example.test", displayName: "Remote",
+                                  deviceId: "owner", scopes: ["read", "decide"])
+    let remoteAPI = try NestraAPIClient(nodeId: remote.id, origin: remote.origin, tokenStore: tokens)
+    try tokens.saveToken("test", for: remote.id)
+    app.hosts = [remote]
+    app.selected = remote.id
+    app.api = remoteAPI
+    do {
+        try await app.authorize(.routine, "Link", on: api)
+        Issue.record("A skipped prompt must still reject a replaced client")
+    } catch is DesktopError {}
+    do {
+        try await app.authorize(.sensitive, "Share", on: remoteAPI)
+        Issue.record("A paired operation cannot fall back to the local owner")
+    } catch NestraError.biometricsFailed {}
+    #expect(paired.callCount == 1)
+    do {
+        try await app.authorize(.boundedApproval, "Approve on another Mac", on: remoteAPI)
+        Issue.record("Relaxing local prompts cannot waive paired Mac approval")
+    } catch NestraError.biometricsFailed {}
+    #expect(paired.callCount == 2)
+    try await app.authorization.change(to: .strict)
+    do {
+        try await app.authorize(.routine, "Link", on: remoteAPI)
+        Issue.record("Strict must authenticate linking")
+    } catch NestraError.biometricsFailed {}
+    #expect(paired.callCount == 3 && owner.callCount == 2)
 }

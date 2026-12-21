@@ -29,9 +29,9 @@ class HostDefaults(unittest.TestCase):
                 with self.subTest(binary=binary), mock.patch.dict(os.environ, {"PATH": tmp}, clear=True):
                     executable = Path(tmp) / binary
                     executable.touch(mode=0o755)
-                    if binary == "codex":
-                        # Suppress the preferred launcher even on Macs with a global agy.
-                        os.environ["NESTRA_AGY_BIN"] = str(Path(tmp) / "missing")
+                    # Isolate single-provider discovery from global installations.
+                    other = "NESTRA_AGY_BIN" if binary == "codex" else "NESTRA_CODEX_BIN"
+                    os.environ[other] = str(Path(tmp) / "missing")
                     adapter = chat.HostLLMAdapter()
                     argv = adapter._resolve_default_argv()
                     self.assertIsNotNone(argv)

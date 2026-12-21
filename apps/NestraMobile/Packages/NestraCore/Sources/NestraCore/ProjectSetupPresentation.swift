@@ -138,15 +138,15 @@ public enum ProjectSetupPresentation {
     ) -> String {
         if preview.alreadyRegistered {
             if preview.gitState.createsEmptyInitialCommit {
-                return polish ? "Przygotuj Git z Face ID" : "Set Up Git with Face ID"
+                return polish ? "Przygotuj Git" : "Set Up Git"
             }
-            return polish ? "Otwórz projekt z Face ID" : "Open Project with Face ID"
+            return polish ? "Otwórz projekt" : "Open Project"
         }
         switch mode {
         case .create:
-            return polish ? "Utwórz projekt z Face ID" : "Create Project with Face ID"
+            return polish ? "Utwórz projekt" : "Create Project"
         case .existing:
-            return polish ? "Dodaj projekt z Face ID" : "Add Project with Face ID"
+            return polish ? "Dodaj projekt" : "Add Project"
         }
     }
 

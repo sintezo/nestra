@@ -495,7 +495,12 @@ class Workspace:
                     auth._atomic_write_json_0600(path.with_suffix(".oversize"), data)
                 job.update(stage="failed", error="plan_too_large")
             with _lock(self.mutex):
-                auth._atomic_write_json_0600(path, job)
-                self._publish(job)
+                try:
+                    auth._atomic_write_json_0600(path, job)
+                    self._publish(job)
+                finally:
+                    # The next decision can arrive as soon as the new stage
+                    # is visible. Release this operation before the mutex.
+                    fcntl.flock(active, fcntl.LOCK_UN)
         finally:
             os.close(active)

@@ -505,7 +505,7 @@ struct NestraLiveTests {
         let cache = OfflineSummaryCache(directory: directory)
         let tokens = InMemoryTokenStore()
         let metadata = InMemoryMetadataStore()
-        let coordinator = NestraCoordinator(tokenStore: tokens, metadataStore: metadata, cache: cache)
+        let coordinator = NestraCoordinator(tokenStore: tokens, metadataStore: metadata, biometricGate: MockBiometricGate(), cache: cache)
         let original = try await coordinator.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
         let credential = try #require(try tokens.loadToken(for: original.id))
         let api = try coordinator.client(for: original)
@@ -659,6 +659,7 @@ struct NestraLiveTests {
         #expect(coordinator.pendingDecisionCount == 1)
         let before = await cache.load(nodeId: node.id)
         #expect(before?.inbox.map(\.runKey) == [run.runKey])
+        try await coordinator.authorization.change(to: .strict)
         let priorCalls = biometrics.callCount
         biometrics.setApproved(false)
         do {
@@ -1021,7 +1022,7 @@ struct NestraLiveTests {
 
         let tokenStore = InMemoryTokenStore()
         let metaStore = InMemoryMetadataStore()
-        let biometrics = MockBiometricGate(shouldApprove: false)
+        let biometrics = MockBiometricGate()
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("nestra-cache-\(UUID().uuidString)")
         defer {
             if FileManager.default.fileExists(atPath: cacheDir.path) {
@@ -1113,6 +1114,7 @@ struct NestraLiveTests {
         #expect(draft.nodeId == paired.nodeId)
         #expect(!draft.approved)
 
+        biometrics.setApproved(false)
         // 6) Biometric gate MUST block mutations when rejected (zero network call!)
         do {
             _ = try await coord.submitDecision(item: coord.inboxItems[0], answer: "Ship it", resume: false)
@@ -1120,7 +1122,7 @@ struct NestraLiveTests {
         } catch let err as NestraError {
             if case .biometricsFailed = err {} else { Issue.record("Expected .biometricsFailed, got \(err)") }
         }
-        #expect(biometrics.callCount == 1)
+        #expect(biometrics.callCount == 2) // Pairing and the rejected answer
 
         // 7) Biometrics approved -> submit decision -> explicitly `queued (202)` -> runner commits -> inbox clears!
         biometrics.setApproved(true)
@@ -1159,19 +1161,15 @@ struct NestraLiveTests {
         let resume = try await api.resumeRun(runKey: runKey)
         #expect(resume.noop == true)
         #expect(resume.runKey == runKey)
-        let stop = try await api.stopRun(runKey: runKey)
-        #expect(stop.stopped == false)
-
+        let beforeOrganization = biometrics.callCount
         biometrics.setApproved(false)
-        do {
-            try await coord.archiveRun(node: paired, runKey: runKey)
-            Issue.record("Archive must require biometric confirmation")
-        } catch NestraError.biometricsFailed {}
+        let stop = try await coord.triggerRunAction(node: paired, runKey: runKey, action: "stop")
+        #expect(stop.stopped == false)
         let before = try await api.fetchRuns()
         #expect(before.contains { $0.runKey == runKey })
         let priorSnapshot = await cache.load(nodeId: paired.id)
-        biometrics.setApproved(true)
         let archived = try await coord.archiveRun(node: paired, runKey: runKey)
+        #expect(biometrics.callCount == beforeOrganization)
         #expect(archived.archived == true)
         let remaining = before.filter { $0.runKey != runKey }.map(\.runKey)
         #expect(remaining == [draftApproval.runKey])
@@ -1643,7 +1641,8 @@ extension NestraLiveTests {
         #expect(coord2.lifecyclePhase(for: recoveredA) == .approvedReady(runKey: outcome.approval.runKey))
         #expect(coord2.federatedRun(nodeId: paired.nodeId, runKey: outcome.approval.runKey) != nil, "Open Run must resolve immediately after restart")
 
-        // Biometric denial MUST block Retry Start
+        try await coord2.authorization.change(to: .strict)
+        // Strict must block Retry Start on denial
         biometrics.setApproved(false)
         do {
             _ = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
@@ -1652,9 +1651,13 @@ extension NestraLiveTests {
             if case .biometricsFailed = err {} else { Issue.record("Expected .biometricsFailed, got \(err)") }
         }
 
-        // Biometric approval -> Retry Start succeeds cleanly (second call fails closed once run is no longer READY!)
+        // Standard starts this already-approved run without repeating verification.
         biometrics.setApproved(true)
+        try await coord2.authorization.change(to: .standard)
+        biometrics.setApproved(false)
+        let priorCalls = biometrics.callCount
         let startRes = try await coord2.retryStartApprovedDraft(node: paired, draft: recoveredA)
+        #expect(biometrics.callCount == priorCalls)
         #expect(startRes.ok)
         // Wait briefly for worker to run/complete and verify Retry Start is refused when no longer READY
         try await Task.sleep(nanoseconds: 700_000_000)
@@ -1976,6 +1979,7 @@ extension NestraLiveTests {
             #expect(msg == "run_identity_mismatch")
         }
 
+        try await coord.authorization.change(to: .strict)
         // 2e) Transition READY -> BLOCKED DURING Face ID prompt -> post-biometric revalidation blocks POST!
         try await postControl(["detail_override": NSNull(), "detail_seq": [baseDetailDict, blockedPersistedReady]])
         do {
@@ -2141,7 +2145,7 @@ extension NestraLiveTests {
         let boot = try #require(JSONSerialization.jsonObject(with: buf) as? [String: Any])
         let payload = try PairingURIParser.parse(try #require(boot["pair_uri"] as? String))
 
-        let biometrics = MockBiometricGate(shouldApprove: false) // Start with biometrics DENIED!
+        let biometrics = MockBiometricGate()
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(), biometricGate: biometrics,
@@ -2160,7 +2164,9 @@ extension NestraLiveTests {
         #expect(!ex.authorizedExecution)
         #expect(ex.ideaIds == [created1.idea.id, created2.idea.id])
 
-        // 3) State mutation & Mute toggle MUST fail closed when biometrics are denied!
+        try await coord.authorization.change(to: .strict)
+        biometrics.setApproved(false)
+        // 3) Strict blocks organization changes when verification fails.
         do {
             _ = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12")
             Issue.record("Expected biometric denial to block candidate marking")
@@ -2170,14 +2176,18 @@ extension NestraLiveTests {
             Issue.record("Expected biometric denial to block mute toggle")
         } catch NestraError.biometricsFailed {}
 
-        // 4) With Face ID approved -> Candidate, Mute, and informational Vision draft backlink succeed!
+        // 4) Standard keeps organization available without an identity prompt.
         biometrics.setApproved(true)
+        try await coord.authorization.change(to: .standard)
+        let priorCalls = biometrics.callCount
+        biometrics.setApproved(false)
         let cand = try await coord.setIdeaState(on: paired, projectId: "hive-app", ideaId: created1.idea.id, state: "candidate", candidateVersion: "v0.12", candidateNote: "Worth exploring")
         #expect(cand.state == "candidate")
         #expect(cand.candidateVersion == "v0.12")
 
         let muteRes = try await coord.setIdeaCaptureMuted(on: paired, projectId: "hive-app", muted: true)
         #expect(muteRes.ideaCaptureMuted)
+        #expect(biometrics.callCount == priorCalls)
         #expect(coord.isIdeaCaptureMuted(nodeId: paired.nodeId, projectId: "hive-app"))
 
         let api = try coord.client(for: paired)
@@ -2452,7 +2462,7 @@ extension NestraCoreTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let coordinator = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
-                                            cache: OfflineSummaryCache(directory: directory))
+                                            biometricGate: MockBiometricGate(), cache: OfflineSummaryCache(directory: directory))
         try await withChatHosts { payloads in
             _ = try await coordinator.confirmAndCompletePairing(payload: payloads[0], deviceLabel: "Phone")
         }
@@ -2468,9 +2478,11 @@ extension NestraCoreTests {
     @MainActor
     func testChatThreadsMultiTurnModelUnavailableAndPlanPreview() async throws {
         try await withChatHosts { payloads in
+            let gate = MockBiometricGate()
             let coord = NestraCoordinator(tokenStore: InMemoryTokenStore(), metadataStore: InMemoryMetadataStore(),
-                                          biometricGate: MockBiometricGate(shouldApprove: false))
+                                          biometricGate: gate)
             let node = try await coord.confirmAndCompletePairing(payload: payloads[0], deviceLabel: "Phone")
+            gate.setApproved(false)
             let initial = try await coord.listChatThreads(on: node)
             XCTAssertTrue(initial.isEmpty)
             let cluster = try await coord.createChatThread(on: node, title: "Cluster")
@@ -2515,6 +2527,7 @@ extension NestraCoreTests {
                 XCTAssertEqual(error, .httpError(503, "model_unavailable"))
             }
             XCTAssertEqual(coord.drafts(for: node.id, projectId: "maps").count, 2)
+            gate.setApproved(true)
             let read = try await coord.confirmAndCompletePairing(payload: payloads[1], deviceLabel: "Reader")
             do {
                 _ = try await coord.createChatThread(on: read)
@@ -2530,7 +2543,7 @@ extension NestraCoreTests {
     func testPushTokenLaunchPairingRotationAndUnregister() async throws {
         try await withChatHosts { payloads in
             let tokens = InMemoryTokenStore(), metadata = InMemoryMetadataStore()
-            let coord = NestraCoordinator(tokenStore: tokens, metadataStore: metadata)
+            let coord = NestraCoordinator(tokenStore: tokens, metadataStore: metadata, biometricGate: MockBiometricGate())
             await coord.registerPushToken(String(repeating: "ab", count: 32), environment: "sandbox")
             for payload in payloads {
                 let node = try await coord.confirmAndCompletePairing(payload: payload, deviceLabel: "Phone")
@@ -2542,7 +2555,7 @@ extension NestraCoreTests {
             let removed = try await coord.unregisterPushToken(on: first)
             XCTAssertFalse(removed.registered)
             XCTAssertNil(removed.environment)
-            let launched = NestraCoordinator(tokenStore: tokens, metadataStore: metadata)
+            let launched = NestraCoordinator(tokenStore: tokens, metadataStore: metadata, biometricGate: MockBiometricGate())
             await launched.registerPushToken(String(repeating: "cd", count: 32), environment: "production")
             XCTAssertEqual(launched.pushStatuses.count, 2)
             for node in launched.nodes {

@@ -621,7 +621,7 @@ private struct CompactClimbChart: View {
     }
 }
 
-// MARK: - Chat Climb Control Card (explicit Face ID confirmation, never automatic)
+// MARK: - Chat Climb Control Card (explicit owner confirmation, never automatic)
 
 struct ClimbControlChatCard: View {
     let coordinator: NestraCoordinator
@@ -672,7 +672,7 @@ struct ClimbControlChatCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(
                         polish ? "Potwierdzenie właściciela" : "Owner confirmation required",
-                        systemImage: "faceid"
+                        systemImage: "checkmark.shield"
                     )
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(NestraTheme.amber)
@@ -852,8 +852,8 @@ struct HillClimbPlanAgreementCard: View {
             Divider()
             Label(
                 polish
-                    ? "Jedna zgoda Face ID obejmuje całą misję w tych granicach. Zmiany nie zostaną automatycznie scalone ani wdrożone."
-                    : "One Face ID approval covers this entire optimization within these boundaries. Changes are never auto-merged or deployed.",
+                    ? "Jedna zgoda obejmuje całą misję w tych granicach. Zmiany nie zostaną automatycznie scalone ani wdrożone."
+                    : "One approval covers this entire optimization within these boundaries. Changes are never auto-merged or deployed.",
                 systemImage: "lock.shield"
             )
             .font(.footnote)
@@ -1873,7 +1873,7 @@ struct HillClimbDetailView: View {
         let canDecide = online && item.node.hasScope("decide")
 
         return VStack(alignment: .leading, spacing: 12) {
-            Label(polish ? "Sterowanie właściciela" : "Owner controls", systemImage: "faceid")
+            Label(polish ? "Sterowanie właściciela" : "Owner controls", systemImage: "checkmark.shield")
                 .font(.headline)
 
             if let actionNotice {

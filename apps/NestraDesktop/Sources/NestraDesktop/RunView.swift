@@ -257,7 +257,7 @@ struct RunView: View {
             Button("Send decision without resuming") {
                 let value = answer.trimmed
                 app.perform {
-                    try await app.authorize("Answer the displayed question without resuming", on: api)
+                    try await app.authorize(.sensitive, "Answer the displayed question without resuming", on: api)
                     let receipts = ReceiptBook(api, thread: "question-" + key, defaults: app.defaults)
                     let result = try await receipts.submit([question.questionId, String(question.seq), value]) { id in
                         try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
@@ -289,16 +289,17 @@ struct RunView: View {
 
     func control(_ action: String, _ detail: RunDetail) {
         app.perform {
-            try await app.authorize("\(action) \(detail.goal.prefix(80))", on: api)
+            try await app.authorize(.run(action.lowercased(), detail: detail), "\(action) \(detail.goal.prefix(80))", on: api)
             let current = try await api.fetchRunDetail(runKey: key)
-            guard current.status == detail.status, current.isRunning == detail.isRunning,
-                  current.sessionsUsed == detail.sessionsUsed, current.openQuestion == detail.openQuestion
+            guard app.api === api, app.online, current.identifies(run: key, on: api.nodeId),
+                  current.matchesAuthorization(detail, for: action.lowercased())
             else { throw DesktopError("Task changed. Review the current state.") }
             let result: RunActionResult
             switch action {
             case "Start": result = try await api.startRun(runKey: key)
             case "Stop": result = try await api.stopRun(runKey: key)
-            default: result = try await api.resumeRun(runKey: key)
+            case "Resume": result = try await api.resumeRun(runKey: key)
+            default: throw DesktopError("Unknown task action.")
             }
             notice = result.error ?? result.message ?? result.status ?? (result.ok ? "Request received." : "Request not accepted.")
             refresh += 1

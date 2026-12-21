@@ -112,6 +112,7 @@ struct Transcript: View {
         }
         #endif
         .onAppear { composing = app.sheet == nil }
+        .onDisappear { chat.computer = nil }
         .onChange(of: app.sheet == nil) { _, closed in composing = closed }
     }
 
@@ -119,7 +120,7 @@ struct Transcript: View {
         app.online && !chat.loading && chat.historyError == nil && chat.activeTurn == nil
             && chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false
             && chat.completedLinkedKeys(in: app).isEmpty && (chat.workspace?.library?.summary.isEmpty != false && (chat.workspace?.library?.conflicts ?? 0) == 0)
-            && chat.unconfirmed == nil && draftBinding.wrappedValue.method != .architect
+            && chat.unconfirmed == nil && chat.method(for: draftBinding.wrappedValue, app: app) != .architect
     }
 
     private var history: some View {
@@ -144,7 +145,9 @@ struct Transcript: View {
                         if app.online, let api = chat.api {
                             HStack {
                                 ProgressView().controlSize(.small)
-                                Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
+                                if chat.live.answer.isEmpty, let activity = chat.live.activity {
+                                    Text(activity).lineLimit(2).foregroundStyle(.secondary)
+                                }
                                 Spacer()
                                 Button("Stop", systemImage: "stop.circle", role: .destructive) {
                                     app.perform {
@@ -376,12 +379,19 @@ struct Composer: View {
     @Binding var draft: Composition
     var focus: FocusState<Bool>.Binding
 
+    private var method: ConversationMode { chat.method(for: draft, app: app) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            if draft.mode == .auto && ![.auto, .architect].contains(draft.method) {
-                Text("Auto suggests " + draft.method.menuTitle).font(.caption).foregroundStyle(.secondary)
+            if let folder = chat.computer {
+                FolderAccessRow(chat: chat, folder: folder)
+                if !chat.canUseComputer(app) {
+                    Notice("Reconnect to this Mac or remove the folder to send a regular message.")
+                }
+            } else if draft.mode == .auto && ![.auto, .architect].contains(method) {
+                Text("Auto suggests " + method.menuTitle).font(.caption).foregroundStyle(.secondary)
             }
-            if draft.method == .architect {
+            if method == .architect {
                 if chat.workspace == nil { Notice(chat.workError ?? "Select a project on a Mac with planning access.") }
                 DisclosureGroup("Project plan · Up to 5 model calls", isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -390,7 +400,7 @@ struct Composer: View {
                             .textFieldStyle(.plain).lineLimit(2...4).padding(10).insetSurface()
                         HStack { limit("Total (s)", $draft.wall); limit("Sessions", $draft.sessions)
                             limit("Each (s)", $draft.seconds); limit("Retries", $draft.retries) }
-                        if !draft.valid {
+                        if !draft.valid(for: method) {
                             Text("Enter a goal and relative paths without wildcards. Limits are 1–86,400 s, 1–100 sessions, 1–3,600 s each and 1–10 retries.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -438,32 +448,47 @@ struct Composer: View {
                         }
                     }.labelStyle(.iconOnly).buttonStyle(.plain).help("Attach UTF-8 text files")
                         .font(.system(size: 16)).frame(width: 26, height: 28)
+                    if chat.canUseComputer(app), chat.computer == nil {
+                        Button("Folder…", systemImage: "folder", action: selectFolder)
+                            .buttonStyle(.plain).fixedSize().foregroundStyle(Color.signal)
+                            .help("Choose a folder on this Mac for one Agent request")
+                    }
                     if !draft.isEmpty && app.draftScope(for: chat.thread) != nil {
-                        Label(app.online ? "Draft saved" : "Offline draft", systemImage: app.online ? "checkmark" : "icloud.slash")
-                            .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                        let title = app.online ? "Draft saved" : "Offline draft"
+                        let icon = app.online ? "checkmark" : "icloud.slash"
+                        ViewThatFits(in: .horizontal) {
+                            Label(title, systemImage: icon).fixedSize()
+                            Image(systemName: icon).accessibilityLabel(title).help(title)
+                        }.font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
 
-                    Menu {
-                        Picker("Mode", selection: $draft.mode) {
-                            ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
-                        }.pickerStyle(.inline)
-                    } label: {
-                        Label(draft.mode.menuTitle, systemImage: draft.mode.glyph).lineLimit(1)
-                    }.fixedSize().menuStyle(.borderlessButton)
-                        .padding(.horizontal, 9).frame(height: 27)
+                    Group {
+                        if chat.computer != nil {
+                            Label(ConversationMode.solo.menuTitle, systemImage: ConversationMode.solo.glyph)
+                                .foregroundStyle(Color.signal).help("Remove the folder to change mode")
+                        } else {
+                            Menu {
+                                Picker("Mode", selection: $draft.mode) {
+                                    ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
+                                }.pickerStyle(.inline)
+                            } label: {
+                                Label(draft.mode.menuTitle, systemImage: draft.mode.glyph).lineLimit(1)
+                            }.menuStyle(.borderlessButton)
+                                .help("Choose how Nestra handles this message")
+                        }
+                    }.fixedSize().padding(.horizontal, 9).frame(height: 27)
                         .background(Color.signal.opacity(0.085), in: Capsule())
-                        .help("Choose how Nestra handles this message")
                     Button(action: submit) {
                         Group {
-                            if draft.method == .architect { Text("Plan").padding(.horizontal, 12) }
+                            if method == .architect { Text("Plan").padding(.horizontal, 12) }
                             else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)) }
                         }.frame(minWidth: 30, minHeight: 30)
                             .foregroundStyle(Color.paper)
                             .background(ready ? Color.signal : Color.signal.opacity(0.48), in: Capsule())
                     }.buttonStyle(.plain).disabled(!ready).keyboardShortcut(.return, modifiers: .command)
-                        .help(draft.method == .architect ? "Authorize planning" : "Send message")
-                        .accessibilityLabel(draft.method == .architect ? "Authorize planning" : "Send")
+                        .help(method == .architect ? "Authorize planning" : "Send message")
+                        .accessibilityLabel(method == .architect ? "Authorize planning" : "Send")
                 }
             }.padding(12)
                 .background(Color.raised, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
@@ -482,18 +507,37 @@ struct Composer: View {
 
     @State private var expanded = true
     var blockedByUnconfirmed: Bool {
-        guard let pending = chat.unconfirmed, let digest = pending.draftDigest else { return false }
-        return digest != draft.digest
+        chat.unconfirmed?.matches(draft, folder: chat.computer) == false
     }
     var ready: Bool {
-        draft.valid && app.online && !chat.sending && chat.activeTurn == nil && !chat.loading
+        draft.valid(for: method) && app.online && (chat.computer == nil || chat.canUseComputer(app))
+            && !chat.sending && chat.activeTurn == nil && !chat.loading
             && chat.historyError == nil && !blockedByUnconfirmed
-            && (draft.method != .architect || chat.workspace != nil)
+            && (method != .architect || chat.workspace != nil)
+    }
+
+    private func selectFolder() {
+        guard chat.canUseComputer(app) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose folder"
+        panel.message = "Agent can read this folder for one request. You can allow edits before sending."
+        guard panel.runModal() == .OK, let url = panel.url, chat.canUseComputer(app) else { return }
+        do {
+            chat.computer = try ComputerFolder(directory: url)
+            focus.wrappedValue = true
+        } catch {
+            app.issue = "Choose a regular folder on this Mac. Hidden, Library and system folders are unavailable."
+        }
     }
 
     func submit() {
         let snapshot = draft
-        app.perform { try await chat.send(snapshot, app: app) }
+        let folder = chat.computer
+        app.perform { try await chat.send(snapshot, app: app, folder: folder) }
     }
 
     func limit(_ title: String, _ value: Binding<Int>) -> some View {
@@ -502,6 +546,37 @@ struct Composer: View {
             TextField(title, text: Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
                                            set: { value.wrappedValue = Int($0) ?? 0 })).textFieldStyle(.roundedBorder)
         }
+    }
+}
+
+private struct FolderAccessRow: View {
+    let chat: Conversation
+    let folder: ComputerFolder
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder").foregroundStyle(Color.signal)
+                Text(verbatim: folder.path).lineLimit(2).truncationMode(.middle)
+                    .help(folder.path).textSelection(.enabled)
+                Spacer(minLength: 0)
+                Picker("Folder access", selection: Binding(
+                    get: { folder.access }, set: { chat.computer?.access = $0 }
+                )) {
+                    Text("Read only").tag(ComputerFolder.Access.read)
+                    Text("Edit").tag(ComputerFolder.Access.edit)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Button("Remove folder", systemImage: "xmark.circle.fill") { chat.computer = nil }
+                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    .help("Remove folder")
+            }
+            Text(folder.access == .read
+                 ? "One request • Agent can read files in this folder. No changes or deletions."
+                 : "One request • Agent can read, edit and create UTF-8 text files in this folder. No deletions.")
+            Text("Paired devices with code access can see replies in this conversation.")
+                .foregroundStyle(.secondary).help("Requires the code_read permission")
+        }.font(.callout).fixedSize(horizontal: false, vertical: true)
+            .padding(10).background(Color.signal.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -593,7 +668,8 @@ private struct UnconfirmedSendBanner: View {
 
     var canRetrySafely: Bool {
         app.online && !chat.sending && !app.busy && chat.activeTurn == nil
-            && pending.draftDigest == draft.digest && draft.valid
+            && pending.matches(draft, folder: chat.computer) && draft.valid(for: chat.method(for: draft, app: app))
+            && (chat.computer == nil || chat.canUseComputer(app))
     }
 
     var body: some View {
@@ -602,7 +678,9 @@ private struct UnconfirmedSendBanner: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Previous send not confirmed").font(.subheadline.weight(.semibold))
-                Text("Connection dropped before a reply arrived. Check status or retry safely with the same request ID so it won’t send twice.")
+                Text(pending.folderDigest != nil
+                     ? "Check status. To retry, choose the same folder and access level, then authorize again."
+                     : "Connection dropped before a reply arrived. Check status or retry safely with the same request ID so it won’t send twice.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -611,11 +689,13 @@ private struct UnconfirmedSendBanner: View {
                 if canRetrySafely {
                     Button("Retry safely") {
                         let snapshot = draft
-                        app.perform { try await chat.send(snapshot, app: app) }
+                        let folder = chat.computer
+                        app.perform { try await chat.send(snapshot, app: app, folder: folder) }
                     }
                 }
             }
             Button("Dismiss", systemImage: "xmark") { chat.dismissUnconfirmed() }
+                .disabled(app.busy || chat.sending)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)

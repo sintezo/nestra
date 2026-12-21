@@ -1,6 +1,14 @@
 # Nestra
 
-**Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
+**Nestra** brings two coding agents into one conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
+
+## Nestra Studio 0.50.0
+
+Start in **Auto**. Everyday chat uses Astra Low. For demanding writing and code questions, Nestra can switch to **Agent** in the same conversation. You can also select Agent yourself.
+
+In a general conversation on **This Mac**, [choose a folder and work on text files](docs/conversation.md#work-with-files-on-this-mac) without registering a Git project. Read access is the default. Editing is a separate choice for each request.
+
+This release includes the 0.49 [device confirmation profiles](docs/conversation.md#confirmation-profiles). Standard keeps routine actions quick. You still decide when a task can start.
 
 ## Nestra Studio 0.48.0
 

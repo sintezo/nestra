@@ -411,7 +411,7 @@ public enum SharedFoldersPresentation {
                     : "Only subfolders inside this folder can be opened or created as projects.",
                 unavailableWarningTitle: unavailableTitle,
                 unavailableWarningBody: unavailableBody,
-                confirmButtonTitle: polish ? "Udostępnij katalog • Face ID" : "Share Folder with Face ID",
+                confirmButtonTitle: polish ? "Udostępnij katalog" : "Share Folder",
                 tone: preview.available ? .info : .warning
             )
         case .remove:
@@ -437,7 +437,7 @@ public enum SharedFoldersPresentation {
                 lastShareWarningBody: lastBody,
                 unavailableWarningTitle: unavailableTitle,
                 unavailableWarningBody: unavailableBody,
-                confirmButtonTitle: polish ? "Wyłącz udostępnianie • Face ID" : "Stop Sharing with Face ID",
+                confirmButtonTitle: polish ? "Wyłącz udostępnianie" : "Stop Sharing",
                 tone: .warning
             )
         }

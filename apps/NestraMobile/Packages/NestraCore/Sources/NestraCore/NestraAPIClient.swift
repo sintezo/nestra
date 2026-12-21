@@ -301,7 +301,10 @@ public final class NestraAPIClient: Sendable {
             if let ids = context.ideaIds, !ids.isEmpty { ctxObj["idea_ids"] = ids }
             if !ctxObj.isEmpty { payload["context"] = ctxObj }
         }
-        let body = try JSONSerialization.data(withJSONObject: payload)
+        return try await postTurn(path: path, body: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func postTurn(path: String, body: Data) async throws -> TurnSubmitResponse {
         let data = try await sendJSON(method: "POST", path: path, body: body, expectedStatuses: [202], timeoutSeconds: 20)
         let res = try decode(TurnSubmitResponse.self, from: data)
         try assertNodeMatches(res.nodeId)
@@ -621,7 +624,7 @@ public final class NestraAPIClient: Sendable {
         return res
     }
 
-    // MARK: - Explicit Mutations (`decide` scope — callers MUST gate with BiometricAuthorizer first!)
+    // MARK: - Explicit Mutations (`decide` scope — apply the device authorization policy first)
 
     public func approveDraft(_ draft: PlanDraft, runId: String) async throws -> DraftApprovalResult {
         try assertNodeMatches(draft.nodeId)
@@ -713,7 +716,7 @@ public final class NestraAPIClient: Sendable {
         return result
     }
 
-    /// Explicit hill-climbing owner control (`decide` scope). Callers MUST gate with `BiometricAuthorizer` first!
+    /// Explicit hill-climbing owner control (`decide` scope). Apply the device authorization policy first.
     @discardableResult
     public func performClimbAction(
         runKey: String,
@@ -1197,6 +1200,23 @@ private struct LoopbackSession: SecretTokenStore {
 }
 
 extension NestraAPIClient {
+    /// Keep the local-only request separate so a project, context or action can never accompany it.
+    public func submitComputerTurn(threadId: String, message: String, clientTurnId: String,
+                                   folder: ComputerFolder) async throws -> TurnSubmitResponse {
+        guard tokenStore is LoopbackSession, !clientTurnId.isEmpty else { throw NestraError.actionUnavailable }
+        let path = "/api/v1/chat/threads/\(try encodePathSegment(threadId))/turns"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "message": message, "client_turn_id": clientTurnId, "intent": "solo",
+            "computer": ["path": folder.path, "access": folder.access.rawValue,
+                         "device": folder.device, "inode": folder.inode] as [String: Any]
+        ])
+        let result = try await postTurn(path: path, body: body)
+        guard result.turn.threadId == threadId, result.turn.clientTurnId == clientTurnId else {
+            throw NestraError.decodingFailed("Unexpected folder request receipt")
+        }
+        return result
+    }
+
     /// Only a literal localhost address can use the native Mac owner session.
     public static func localOwner(port: Int = 8787) async throws -> NestraAPIClient {
         guard (1...65535).contains(port) else { throw NestraError.invalidOrigin("port") }

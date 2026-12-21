@@ -602,7 +602,7 @@ struct ProjectSetupSheet: View {
                             mode: context.mode,
                             polish: polish
                         ),
-                        systemImage: "faceid"
+                        systemImage: "lock.shield"
                     )
                     .frame(maxWidth: .infinity)
                 }

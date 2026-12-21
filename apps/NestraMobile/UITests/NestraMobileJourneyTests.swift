@@ -22,10 +22,8 @@ final class NestraMobileJourneyTests: XCTestCase {
             app.launchArguments += ["--qa-journey", "--qa-screen", "command",
                                     "--qa-live-origin", try XCTUnwrap(env["NESTRA_JOURNEY_ORIGIN"]),
                                     "--qa-live-code", try XCTUnwrap(env["NESTRA_JOURNEY_CODE_" + journey])]
-            if journey == "project_setup" || journey == "shared_folders" || journey == "folder_browser" || journey == "hill_climb" || journey == "workspace" {
-                app.launchArguments += ["--qa-mock-biometrics"]
-            }
         }
+        app.launchArguments += ["--qa-mock-biometrics"]
         app.launch()
     }
 
@@ -142,12 +140,17 @@ final class NestraMobileJourneyTests: XCTestCase {
         let review = visible(app.buttons["architect-review"])
         try capture("review", "Draft", "Read the exact commands", "Separate experiment consent from execution", showing: review)
         review.tap()
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
         let reviewed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "swift test passed")).firstMatch
         XCTAssertTrue(reviewed.waitForExistence(timeout: 12))
         visible(inspect).tap()
         let approve = visible(app.buttons["architect-approve"])
         try capture("approve", "Reviewed", "Inspect reviewed plan", "Approve only the reviewed revision", showing: approve)
         approve.tap()
+        ready(app.alerts.buttons["Cancel"].firstMatch).tap()
+        XCTAssertFalse(missionLink.exists)
+        ready(approve).tap()
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
         _ = visible(missionLink)
         try capture("ready", "Conversation", "Approve", "Show the linked mission awaiting Start", showing: missionLink)
         ready(composer).tap()
@@ -377,7 +380,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         review.tap()
         let back = app.navigationBars["Plan Review"].buttons["Done"]
         try capture("plan", "Plan Review", "Review & Launch", "Present milestones and limits", showing: back)
-        let approve = app.buttons["Approve & Launch with Face ID"]
+        let approve = app.buttons["plan-approve-launch-button"]
         if !approve.isHittable {
             for index in 1...5 {
                 app.swipeUp()
@@ -388,7 +391,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         }
         XCTAssertTrue(app.staticTexts["Acceptance checks"].exists)
         XCTAssertTrue(app.staticTexts["Save a flower and its first bloom date in the garden journal."].exists)
-        try capture("approval", "Plan Review", "Inspect Face ID action", "Leave the draft unapproved", showing: approve)
+        try capture("approval", "Plan Review", "Inspect approval action", "Leave the draft unapproved", showing: approve)
         back.tap()
         XCTAssertTrue(back.waitForNonExistence(timeout: 5))
         try capture("return_chat", "Nestra", "Dismiss Plan Review", "Restore the inline plan", showing: review)
@@ -464,6 +467,14 @@ final class NestraMobileJourneyTests: XCTestCase {
         cluster.tap()
         let done = app.navigationBars["Hosts & Pairing"].buttons["Done"]
         try capture("hosts", "Hosts & Pairing", "Tap Macs", "Present paired hosts", showing: done)
+        let standard = app.buttons["authorization-standard"]
+        for _ in 0..<4 where !standard.isHittable { app.swipeUp() }
+        XCTAssertTrue(ready(standard).isSelected)
+        for option in ["strict", "relaxed", "standard"] {
+            let choice = app.buttons["authorization-" + option]
+            ready(choice).tap()
+            XCTAssertTrue(choice.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        }
         done.tap()
         try capture("close_hosts", "Nestra", "Close Hosts", "Restore the thread", showing: resolve)
     }
@@ -1062,6 +1073,7 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Present immutable objective contract, context policy, evidence review policy, guards, and bounds", showing: agreement)
 
         tapReachable(approveLaunch)
+        ready(app.alerts.buttons["plan-consent-confirm"].firstMatch).tap()
 
         // 4. Inspect live interactive detail Swift Chart, missing-metric band, trial inspector, and denominators.
         let chart = app.descendants(matching: .any)["climb-detail-chart"]
@@ -1178,22 +1190,22 @@ final class NestraMobileJourneyTests: XCTestCase {
                     "Distinguish unconfirmed vetoes, host guard rejections, reproduced counterexamples, and bounded repairs",
                     showing: reviewEvidenceCard)
 
-        // 5. Exercise Face ID owner controls: Pause -> Resume -> Finish & Verify -> Keep Branch.
+        // 5. Exercise explicit owner controls: Pause -> Resume -> Finish & Verify -> Keep Branch.
         let pauseBtn = app.buttons["climb-action-pause"]
         tapReachable(pauseBtn)
-        let confirmPause = app.buttons["Wstrzymaj z Face ID"]
+        let confirmPause = app.buttons["Potwierdź wstrzymanie"]
         ensureVisible(confirmPause)
         try capture("confirm_pause", "Mission · Wykres", "Tap Wstrzymaj",
-                    "Require explicit confirmation dialog before Face ID pause", showing: confirmPause)
+                    "Require explicit confirmation before pause", showing: confirmPause)
         confirmPause.tap()
 
         let resumeBtn = app.buttons["climb-action-resume"]
         ensureVisible(resumeBtn, timeout: 15)
-        try capture("paused_state", "Mission · Wykres", "Confirm Pause with Face ID",
+        try capture("paused_state", "Mission · Wykres", "Confirm Pause",
                     "Transition mission to PAUSED and expose Resume control", showing: resumeBtn)
 
         tapReachable(resumeBtn)
-        ready(app.buttons["Wznów z Face ID"]).tap()
+        ready(app.buttons["Potwierdź wznowienie"]).tap()
         let finishBtn = app.buttons["climb-action-finish"]
         tapReachable(finishBtn)
         let confirmFinish = app.buttons["Zakończ z Face ID"]

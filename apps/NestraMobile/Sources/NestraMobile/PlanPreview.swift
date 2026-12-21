@@ -234,10 +234,11 @@ struct PlanPreview: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             }
             .nestraCard()
-            Button { Task { await approve(node) } } label: {
+            PlanConsentButton(target: "\(node.displayName) · \(current.goal.prefix(120)) · \(current.planSha256.prefix(10))",
+                              polish: polish, start: true, perform: { Task { await approve(node) } }) {
                 Label(
-                    current.isHillClimb && polish ? "Zatwierdź i uruchom z Face ID" : "Approve & Launch with Face ID",
-                    systemImage: "faceid"
+                    polish ? "Zatwierdź i uruchom" : "Approve & Launch",
+                    systemImage: "play.fill"
                 ).frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle())
@@ -246,8 +247,8 @@ struct PlanPreview: View {
         case .approvedReady:
             Button { Task { await retry(node) } } label: {
                 Label(
-                    current.isHillClimb && polish ? "Ponów start z Face ID" : "Retry Start with Face ID",
-                    systemImage: "faceid"
+                    polish ? "Ponów start" : "Retry Start",
+                    systemImage: "play.fill"
                 ).frame(maxWidth: .infinity)
             }
             .buttonStyle(NestraPrimaryButtonStyle(tint: NestraTheme.amber))
