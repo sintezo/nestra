@@ -252,25 +252,36 @@ class Application:
                 return path, element, name
         raise ValueError("invalid_action")
 
-    def prepare(self, action):
+    def prepare(self, action, polish=False):
         self._pending = None
         proposal = self._proposal(action)
         path, _, name = self._resolve(proposal)
         self._bind()
         self._pending = proposal
-        target = " → ".join(f"{n.role}[{n.index}] {json.dumps(n.label, ensure_ascii=False)}" for n in path)
-        effect = {"press": "Press this control", "set_value": "Replace the entire field",
-                  "scroll": "Scroll one step"}[proposal[0]]
-        return (f"{self._identity[1]} ({self.bundle}, PID {self.pid})\n{target}\n"
-                f"{effect}\n{name} {json.dumps(action, ensure_ascii=False)}")
+        labels = [json.dumps(n.label, ensure_ascii=False) for n in path if n.label]
+        location = " → ".join(labels)
+        op, _, value = proposal
+        effect = {"press": ("Naciśnij", "Press"), "set_value": ("Zastąp całą treść pola", "Replace entire field"),
+                  "scroll": ("Przewiń", "Scroll")}[op][0 if polish else 1]
+        if op == "set_value":
+            effect += " → " + json.dumps(value, ensure_ascii=False)
+        elif op == "scroll":
+            effect += " " + ({"up": "w górę", "down": "w dół"}[value] if polish else value)
+        # Disambiguate otherwise identical or unnamed elements.
+        position = ".".join(str(node.index + 1) for node in path)
+        return (f"{self._identity[1]} ({self.bundle}, PID {self.pid})\n{location}\n"
+                f"{effect}\n{path[-1].role} · {position} · {name}")
 
-    def execute(self, action):
+    def execute(self, action, *, stopped=lambda: False):
         pending, self._pending = self._pending, None
         try:
             proposal = self._proposal(action)
             _require(pending == proposal)
             _, element, name = self._resolve(proposal)
             self._bind()
+            # Revalidation may have made several round trips to the app.
+            if stopped():
+                raise InterruptedError()
             self._native.perform(element, name, proposal[2])
             return dict(op=proposal[0], id=proposal[1], performed=True)
         finally:

@@ -1,8 +1,7 @@
 """One-use, owner-approved Mac actions. Project code runs only in Seatbelt."""
 from __future__ import annotations
 
-import hashlib
-import json
+import shlex
 import os
 from pathlib import Path
 import re
@@ -120,6 +119,7 @@ class Command:
         self.stopped = stopped
         self._prepared = None
         self._used = False
+        self.polish = False
 
     def __enter__(self):
         return self
@@ -198,7 +198,7 @@ class Command:
                 else:
                     info, _ = self.folder.read(fd, names[-1])
             absolute = str(root.joinpath(*names))
-            return ("Reveal in Finder", absolute), "reveal", stamp(info)
+            return ("Pokaż w Finderze" if self.polish else "Reveal in Finder", absolute), "reveal", stamp(info)
 
         _require(set(action) == {"op", "argv"} and action["op"] == "run")
         args = action["argv"]
@@ -216,16 +216,15 @@ class Command:
         files = self._sources(target)
         if argv[-2:] == ("-s", "tests"):
             _require(any(path.startswith("tests/") for path in files))
-        digest = hashlib.sha256()
-        for path, (_, text) in sorted(files.items()):
-            digest.update(path.encode() + b"\0" + text.encode() + b"\0")
-        detail = (f"Folder: {root}\nCommand: {json.dumps(argv, ensure_ascii=False)}\n"
-                  f"Apple Python (-I -S -B), filtered copy of {len(files)} .py file(s).\n"
-                  f"Snapshot SHA-256: {digest.hexdigest()}\n"
-                  f"Limit: {_TIMEOUT} seconds, {_MAX_OUTPUT} output bytes. Some files may be omitted.\n"
-                  "Project tests can execute untrusted code. No network or original folder access. "
-                  "Output may be returned to the model.")
-        return ("Run in Mac sandbox", detail), "run", (argv, runtime, files)
+        # The complete private snapshot is re-compared by execute(). Display
+        # the exact arguments as one quoted line, never interpreted by a shell.
+        title = "Uruchomić w odizolowanej kopii?" if self.polish else "Run in an isolated copy?"
+        scope = (f"Pliki .py: {len(files)} · bez sieci · do {_TIMEOUT} s" if self.polish else
+                 f"{len(files)} .py file(s) · no network · up to {_TIMEOUT} s")
+        note = ("Kod z folderu może zostać wykonany. Wynik trafi do modelu." if self.polish else
+                "May execute project code. Output goes to the model.")
+        detail = f"{shlex.join(argv)}\n{root}\n{scope}\n{note}"
+        return (title, detail), "run", (argv, runtime, files)
 
     def prepare(self):
         _require(not self._used and self._prepared is None)

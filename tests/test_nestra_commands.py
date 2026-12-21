@@ -1,5 +1,5 @@
 """Owner-approved command boundaries. Only disposable inputs, never launch Finder."""
-import json
+import shlex
 import os
 from pathlib import Path
 import signal
@@ -70,7 +70,7 @@ class CommandTests(unittest.TestCase):
                 action = run_action("unittest")
                 with self.subTest(change=change), self.command(action) as cmd:
                     _, detail = cmd.prepare()
-                    self.assertIn(json.dumps(action["argv"]), detail)
+                    self.assertEqual(shlex.split(detail.splitlines()[0]), action["argv"])
                     self.assertIn(str(self.root), detail)
                     if change == "argv":
                         action["argv"][2:] = ["compileall", "."]

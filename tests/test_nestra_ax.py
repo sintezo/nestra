@@ -139,7 +139,7 @@ class ApplicationTests(unittest.TestCase):
             for s in ("Paper", SELECTION["bundle"], str(PID), "Document", "Editor", role, expected):
                 self.assertIn(s, detail)
             self.assertNotIn("Advisory", detail)
-            self.assertEqual(json.loads(detail.splitlines()[-1].split(" ", 1)[1]), proposal)
+            self.assertIn(args.get("value", "Press"), detail)
             self.assertEqual(self.app.execute(proposal), dict(op=op, id=view["id"], performed=True))
             self.assertEqual(self.api.operations.pop(), (target, expected, args.get("value")))
             with self.assertRaises(ValueError):
@@ -158,13 +158,23 @@ class ApplicationTests(unittest.TestCase):
         self.app.execute(action)
         self.assertEqual(self.api.operations, [(self.api.group, "AXScrollDownByPage", "down")])
 
+    def test_stop_during_final_revalidation(self):
+        view = self.observe()["AXButton"]
+        proposal = dict(op="press", id=view["id"])
+        self.app.prepare(proposal)
+        with self.assertRaises(InterruptedError):
+            self.app.execute(proposal, stopped=lambda: True)
+        self.assertFalse(self.api.operations)
+        with self.assertRaises(ValueError):
+            self.app.execute(proposal)
+
     def test_exact_unicode_value_and_no_old_text_in_approval(self):
         value = '  Łódź "café" 🗒  '
         proposal = dict(op="set_value", id=self.observe()["AXTextField"]["id"], value=value)
         detail = self.app.prepare(proposal)
         self.assertFalse(self.api.operations)
         self.assertNotIn("old text", detail)
-        self.assertEqual(json.loads(detail.splitlines()[-1].split(" ", 1)[1]), proposal)
+        self.assertEqual(json.loads(detail.splitlines()[-2].split(" → ", 1)[1]), value)
         self.app.execute(dict(proposal))
         self.assertEqual(self.api.operations, [(self.api.field, "AXValue", value)])
 

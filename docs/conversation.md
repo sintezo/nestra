@@ -2,6 +2,37 @@
 
 Use [Nestra for Mac](../apps/NestraDesktop/README.md) or [Nestra for iPhone and iPad](../apps/NestraMobile/README.md). The host on the executing Mac owns the project registration, conversation, approvals and worktree. Connect both clients to that same host to follow one thread. Pairing another Mac as a client lets it read that history. A different execution host has its own projects and threads.
 
+## Mac Session in 0.51
+
+Use the native Mac app and host, both at 0.51 or newer. In **This Mac**, start a general conversation and choose **Mac Session** beside the message field. Select a folder, a running application or both. Folder access begins read-only. Choose **Read & edit** only for folders where Agent can make changes without another prompt. Check the selection and start the session.
+
+The selection is local to this chat. The app remembers your authorization in memory for up to ten minutes. Each message starts a bounded task with up to 12 model calls and its own ten-minute limit. Nothing runs just because you select a target. You can still use the one-message folder option below.
+
+### Try a small task
+
+1. Choose a folder with a small Python module and a standard-library test. Ask “Find the total function and explain why the test fails.” Agent can list files, search for literal text, read line ranges and report available space on that volume.
+2. With editing enabled, ask “Fix total without changing the tests.” Check the saved file names in the reply. The host writes at the end of the turn, so use a separate message to test the saved changes.
+3. Ask “Run python3 -m unittest here.” Inspect the command, folder and filtered file count. **Allow once** runs that check. **Deny** ends the request. The decision expires after at most two minutes.
+4. To work with an app, choose a running application with a standard Mac window. Ask “What buttons can you see?” and then “Press the Next button once.” Confirm the window and target before allowing the action. If the app or control changes during review, the host stops.
+
+### What gets shared
+
+The model provider receives the conversation, file names, requested file contents, matching lines, command output and supported labels from the selected app's main window. Select only material suitable for sharing. Filtering and redaction cannot recognize all private content. Paired readers with code access can see the conversation. A paired device cannot start a Mac Session, approve a computer action or undo a save.
+
+The host uses macOS Accessibility for app controls. Its permission is separate from the Mac app's folder selection. If unavailable, remove the app selection to keep using files. Nestra never grants itself permission. Supported actions include pressing labeled buttons, replacing the entire contents of eligible fields with one printable line, and scrolling where the app exposes a supported action. Some custom interfaces expose no usable controls. The view is bounded to 96 elements. Password fields and sensitive applications are excluded. There is no screen capture, synthetic keyboard or coordinate fallback.
+
+### Checks and limits
+
+Finder can reveal a selected file or folder after confirmation. The supported checks use Apple Python from Command Line Tools or Xcode with the macOS sandbox. They are limited to `python3 -m unittest`, `python3 -m unittest discover` (optionally `-s tests`), `python3 -m py_compile FILE.py` and `python3 -m compileall .`. The host revalidates the inputs after approval. Checks run in a filtered copy with up to 256 Python files totaling 2 MiB, a 15-second deadline and 16 KiB of output. They cannot use the network, spawn child processes or access the original folder. Projects needing packages, other files or a full build should use a project plan. Check the number of tests that ran.
+
+File edits cover up to eight UTF-8 files of at most 512 KiB each. Searches are bounded and can miss results. Agent must read a file before replacing it or read the exact unique text before patching it. Only existing folders can receive files. Hidden, linked and sensitive files are excluded.
+
+### Stop and recovery
+
+**Stop** cancels remaining work. An action already sent to an application may still take effect. Check the app before retrying. Approval requests are held only in the active host process. Closing a window is not a cancellation. A lost response can be reconciled using the same request identifier.
+
+**Undo changes** covers the saved file edits for that turn. It restores overwritten text and removes unchanged new files. It cannot reverse app or Finder actions. The host checks all file identities before starting and refuses to overwrite a later edit. The latest eight restore records on a host last up to ten minutes in memory and disappear at restart. A batch can stop partway through if a file changes during the operation. Previous contents are also kept in private turn backups as described below.
+
 ## Chat and Agent in 0.50
 
 Start a general conversation without adding a repository. **Auto** uses Astra at low reasoning effort for ordinary questions. Asking for code, a review of a design or substantial writing usually switches to **Agent** at high effort. Short follow-ups can keep the last mode. The choice uses language cues in English and Polish. Select **Agent** yourself for a difficult question that looks simple. An existing custom chat provider can override the default. Review, comparison, optimization and project planning remain available.

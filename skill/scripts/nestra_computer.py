@@ -92,18 +92,18 @@ class Folder:
         finally:
             os.close(fd)
 
-    def read(self, fd, name):
+    def read(self, fd, name, *, limit=MAX_FILE):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_FILE)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit)
         with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
             require(os.path.samestat(os.fstat(f.fileno()), info))
-            raw = f.read(MAX_FILE + 1)
-            require(len(raw) <= MAX_FILE and b"\x00" not in raw and stamp(os.fstat(f.fileno())) == stamp(info))
+            raw = f.read(limit + 1)
+            require(len(raw) <= limit and b"\x00" not in raw and stamp(os.fstat(f.fileno())) == stamp(info))
         data = raw.decode("utf-8")
         require(data == self.guard.scrub_text(data))
         return info, data
 
-    def listing(self, relative):
+    def listing(self, relative, *, limit=MAX_FILE):
         items = []
         with self.directory(relative) as fd, os.scandir(fd) as children:
             for index, item in enumerate(children):
@@ -114,7 +114,7 @@ class Folder:
                     info = item.stat(follow_symlinks=False)
                     if stat.S_ISDIR(info.st_mode):
                         items.append(item.name + "/")
-                    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_FILE:
+                    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit:
                         items.append(item.name)
                 except (ValueError, OSError):
                     continue
@@ -135,7 +135,7 @@ class Folder:
             self.seen[path_key(path)] = stamp(info)
             return data
 
-    def prepare(self, edits):
+    def prepare(self, edits, *, limit=MAX_FILE):
         require(isinstance(edits, list) and len(edits) <= MAX_EDITS and (self.edit or not edits))
         # Validate the entire batch before making any change. Never blindly
         # overwrite an existing file or accept a stale model-generated patch.
@@ -148,7 +148,7 @@ class Folder:
             key = path_key(path)
             require(key not in identities)
             identities.add(key)
-            require(isinstance(data, str) and data.strip() and len(data.encode()) <= MAX_FILE
+            require(isinstance(data, str) and data.strip() and len(data.encode()) <= limit
                     and "\x00" not in data and data == self.guard.scrub_text(data))
             self.changes[path] = data
         for path in self.changes:
@@ -168,7 +168,7 @@ class Folder:
             return None, None
         raise ValueError("unread_target")
 
-    def apply(self, turn_dir, polish):
+    def apply(self, turn_dir, polish, *, on_saved=None):
         """Called inside the host's terminal turn lock, after the last cancellation check."""
         saved = []
         try:
@@ -194,6 +194,7 @@ class Folder:
                                 os.fchmod(f.fileno(), stat.S_IMODE(info.st_mode))
                             f.flush()
                             os.fsync(f.fileno())
+                            staged = os.fstat(f.fileno())
                         with self.directory(parents) as current:
                             require(os.path.samestat(os.fstat(current), os.fstat(fd)))
                             self.original(fd, path, name)
@@ -207,6 +208,10 @@ class Folder:
                             os.unlink(temp, dir_fd=fd)
                         except FileNotFoundError:
                             pass
+                    if on_saved:
+                        written, check = self.read(fd, name)
+                        require(check == data and os.path.samestat(written, staged))
+                        on_saved(path, stamp(written), previous)
         except (ValueError, OSError):
             note = ("Zapis przerwany. Sprawdź folder przed kolejną próbą." if polish else
                     "Save interrupted. Check the folder before trying again.")

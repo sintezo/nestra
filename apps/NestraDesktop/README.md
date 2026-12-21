@@ -2,7 +2,9 @@
 
 Native macOS 14+ conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. All builds run independently of T3 Code.
 
-## Workspace in 0.50.0 (59)
+## Workspace in 0.51.0 (60)
+
+Open **This Mac** and a project-free conversation. Choose [Mac Session](../../docs/conversation.md#mac-session-in-051) beside the message field. Select a folder, a running Mac app or both. Check the selection before enabling it. The Mac asks for owner authentication once for the session and shows separate decisions for individual actions. **Stop** interrupts work. **Off** ends the session. The standalone one-request folder option is still available.
 
 Start in **General** to ask a question or write code without setting up a project. **Auto** uses lightweight chat for everyday questions and switches to **Agent** for more involved work. You can also pick **Agent** directly.
 
