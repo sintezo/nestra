@@ -2,13 +2,15 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
-## Planning across commits in 0.46.0 (build 50)
+## Nestra Studio 0.46.0
+
+The [Mac workspace](apps/NestraDesktop/README.md) and [iPhone and iPad app](apps/NestraMobile/README.md) share a violet theme, project shortcuts and syntax-highlighted code. In a project conversation, choose **Plan**, **Compare** or **Review** before sending, or leave **Auto** on. Press **Command-K** on Mac or tap the sidebar icon on iPhone to search conversations and tasks on the selected Mac.
 
 Keep working while Nestra compares approaches. Both models plan on the same saved Git revision. The host checks new commits before approval, identifies affected steps and saves unfinished review work. [How revision checks and resuming work](docs/conversation.md#planning-while-the-project-changes-in-046)
 
 ## Project conversations in 0.44.0 (build 48)
 
-Use the chat bubbles to find conversations or tap the title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)
+Tap the chat title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)
 
 iPhone saves drafts in protected, backup-excluded app storage. Reopen the conversation to recover text, a plan brief and any unresolved submission ID. Drafts are local to the pairing, access grant, project registration and conversation. Changing devices does not transfer unsent text. Previously submitted work is still on the project Mac. Restore never sends a turn or approves a plan.
 
