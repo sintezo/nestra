@@ -292,6 +292,8 @@ private final class AgentThread {
     var intent: String? { didSet { scheduleSave() } }
     var failure: String?
     var loading = false
+    private var reconnecting = false
+    var loadingThread: Bool { loading && !reconnecting }
     var live: LiveTurn?
     var incomingProjectSetup: IncomingProjectSetup?
     var incomingSharedFolders: IncomingSharedFolders?
@@ -299,19 +301,16 @@ private final class AgentThread {
 
     // If the 202 response was lost, retrying this exact request must reuse the
     // host turn. A changed message, thread, intent or attachment is a new send.
-    private struct Submission: Equatable, Codable {
-        let threadID: String
-        let projectID: String?
-        let content: String
-        let context: TurnContext?
-        let intent: String?
-        let actionID: String?
+    private typealias Receipt = ConversationMemory.Receipt
+    private var retryReceipt: Receipt? {
+        guard let pending, pending.matches(threadID: thread?.id, projectID: projectID, content: input,
+                                           context: context, mode: mode, intent: intent) else { return nil }
+        return pending
     }
-    private struct Receipt: Codable {
-        let mode: String
-        let intent: String?
-        let request: Submission
-        let id: String
+
+    var suggestedMode: ConversationMode {
+        if retryReceipt != nil { return mode }
+        return mode == .auto && intent == nil && supportsWorkspace ? .suggested(for: input) : mode
     }
     private var pending: Receipt?
     // Reload ordinary drafts from disk. Keep ambiguous operations in their original session.
@@ -481,12 +480,15 @@ private final class AgentThread {
         }
     }
 
-    func open(_ item: ChatThread) async {
-        guard canChat, !busy else { return }
+    func open(_ item: ChatThread, reconnect: Bool = false) async {
+        guard canChat, !busy, !reconnect || !parked else { return }
         parked = false
+        // Refresh an existing thread without disabling the text field or
+        // dismissing the keyboard. Keep Send gated until receipts reconcile.
+        reconnecting = reconnect
         loading = true
         failure = nil
-        defer { loading = false }
+        defer { loading = false; reconnecting = false }
         do {
             let fetchStart = ContinuousClock.now
             let (history, networkDecodeMs) = try await AppPerformanceMonitor.shared.measureAsync("ChatThreadOpenFetch") {
@@ -515,10 +517,11 @@ private final class AgentThread {
             )
             if let last = history.last, let id = last.turnId, last.role == .user || pending != nil {
                 let snapshot = try await coordinator.fetchTurn(on: node, threadId: item.id, turnId: id)
-                guard pairing == node, canChat else { return }
+                guard pairing == node, canChat, !parked, thread?.id == item.id else { return }
                 if let pending, snapshot.turn.clientTurnId == pending.id {
+                    let unchanged = retryReceipt != nil
                     self.pending = nil
-                    if pending.request.actionID == nil, input == pending.request.content {
+                    if unchanged {
                         restored = false
                         text = ""
                         intent = nil
@@ -534,7 +537,9 @@ private final class AgentThread {
                 live = turn
                 turnTask = Task { await watch(turn, threadID: item.id, turnID: id) }
             }
-        } catch { report(error) }
+        } catch {
+            if !parked, !invalidated { report(error) }
+        }
     }
 
     func send(action: SuggestedAction? = nil, label: String? = nil) {
@@ -551,8 +556,12 @@ private final class AgentThread {
                                   createdAt: "", context: context)
         let sentMode = mode
         let explicitIntent = intent
-        let method = mode == .auto && supportsWorkspace ? ConversationMode.suggested(for: input) : mode
-        let requestedIntent = action?.kind ?? intent ?? method.intent
+        let requestedIntent: String?
+        if action == nil, let receipt = retryReceipt {
+            requestedIntent = receipt.request.intent
+        } else {
+            requestedIntent = action?.kind ?? intent ?? suggestedMode.intent
+        }
         let turn = LiveTurn()
         live = turn
         messages.append(request)
@@ -570,8 +579,10 @@ private final class AgentThread {
                 }
                 awaitingFirstThread = false
                 guard !Task.isCancelled, let thread else { live = nil; return }
-                let submission = Submission(threadID: thread.id, projectID: projectID, content: request.content,
-                                            context: request.context, intent: requestedIntent, actionID: action?.id)
+                let submission = Receipt.Submission(
+                    threadID: thread.id, projectID: projectID, content: request.content,
+                    context: request.context, intent: requestedIntent, actionID: action?.id
+                )
                 let clientID = pending.flatMap { $0.request == submission ? $0.id : nil } ?? request.id
                 pending = Receipt(mode: sentMode.rawValue, intent: explicitIntent, request: submission, id: clientID)
                 if place != nil, !save() { throw NestraError.httpError(500, "local_draft_unavailable") }
@@ -618,13 +629,13 @@ private final class AgentThread {
     }
 
     func reconnect() {
-        guard canChat, !loading, let thread else { return }
+        guard canChat, !loading, !parked, let thread else { return }
         if let turn = live {
             guard let id = turn.id, !turn.stopping else { return }
             turnTask?.cancel()
             turnTask = Task { await watch(turn, threadID: thread.id, turnID: id, refreshFirst: true) }
         } else {
-            Task { await open(thread) }
+            Task { await open(thread, reconnect: true) }
         }
     }
 
@@ -755,6 +766,20 @@ private final class LiveTurn {
     var answer = ""
     var summary: NegotiateSummary?
     var draftFailure: DraftFailureInfo?
+}
+
+/// A quick host replacement can finish between two polls without an offline sample.
+private struct ChatConnection: Equatable {
+    let version: String?
+    let capabilities: Set<String>?
+    let recovery: Int
+
+    init?(_ status: NodeRuntimeStatus?) {
+        guard let status, status.online else { return nil }
+        version = status.version
+        capabilities = status.capabilities
+        recovery = status.recoveryGeneration
+    }
 }
 
 private struct WorkspaceRefresh: Equatable {
@@ -981,13 +1006,13 @@ struct ChatView: View {
 
     private var connectedNavigation: some View {
         pairingNavigation
-        .onChange(of: chat.status?.online) { old, online in
-            if online == true, preview == nil {
-                if chat.thread == nil, !openFixtureThread {
-                    let current = chat
-                    Task { await current.returnToLastChat() }
-                } else if old == false { chat.reconnect() }
-            }
+        .onChange(of: ChatConnection(chat.status)) { _, connection in
+            guard connection != nil, preview == nil else { return }
+            if !chat.supportsWorkspace { chat.workspace = nil }
+            if chat.thread == nil, !openFixtureThread {
+                let current = chat
+                Task { await current.returnToLastChat() }
+            } else { chat.reconnect() }
         }
         .onChange(of: projects.map { $0.projectUid }) { _, _ in
             if !openFixtureThread, preview == nil, chat.thread == nil {
@@ -1331,7 +1356,7 @@ struct ChatView: View {
                         TurnProgress(live: live, polish: chat.polish)
                             .id(ObjectIdentifier(live))
                     }
-                    if chat.loading || (chat.checking && chat.workspace == nil) { ProgressView() }
+                    if chat.loadingThread || (chat.checking && chat.workspace == nil) { ProgressView() }
                     if let brief = chat.brief {
                         // SwiftUI can send a final field edit while removing its keyboard.
                         // A dismissed editor must never restore its draft or update a different thread.
@@ -1668,9 +1693,7 @@ struct ChatView: View {
     private func compose() {
         editing = false
         guard chat.canSend else { return }
-        let suggested = chat.mode == .auto && chat.intent == nil && chat.supportsWorkspace
-            ? ConversationMode.suggested(for: chat.input) : chat.mode
-        guard suggested == .architect else { chat.send(); return }
+        guard chat.suggestedMode == .architect else { chat.send(); return }
         let pl = usePolish(chat.input)
         guard chat.context == nil else {
             chat.failure = pl ? "Wklej treść pomysłu do celu i usuń załącznik."
@@ -2990,7 +3013,7 @@ private struct ChatComposerBar: View {
                     .lineLimit(1...5).focused(editing).padding(.horizontal, 11)
                     .frame(minHeight: 40).font(.callout)
                     .accessibilityIdentifier("agent-composer")
-                    .disabled(!chat.canChat || chat.loading || isPreview)
+                    .disabled(!chat.canChat || chat.loadingThread || isPreview)
                 HStack(spacing: 4) {
                     Menu {
                         Button(chat.polish ? "Dołącz pomysł" : "Attach Idea", systemImage: "paperclip", action: onAttachIdea)

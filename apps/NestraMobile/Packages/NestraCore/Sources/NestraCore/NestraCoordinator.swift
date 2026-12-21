@@ -18,6 +18,7 @@ public struct NodeRuntimeStatus: Identifiable, Sendable {
     public var online: Bool
     public var version: String?
     public var capabilities: Set<String>?
+    public internal(set) var recoveryGeneration = 0
     public var lastUpdated: Date?
     public var usingOfflineCache: Bool
     public var errorMessage: String?
@@ -443,7 +444,11 @@ public final class NestraCoordinator {
     /// Refresh a single node and immediately publish its updated state + authoritative decision commitments.
     @discardableResult
     public func refreshNode(_ node: PairedNodeConfig) async -> [ZeroContentNotificationPayload] {
-        guard var node = currentNode(for: node), isCurrent(node) else { return [] }
+        await refreshNode(node, retryInterruptedSnapshot: true)
+    }
+
+    private func refreshNode(_ node: PairedNodeConfig, retryInterruptedSnapshot: Bool) async -> [ZeroContentNotificationPayload] {
+        guard !Task.isCancelled, var node = currentNode(for: node), isCurrent(node) else { return [] }
         let id = node.id
         nodeRefreshGeneration[id, default: 0] += 1
         let generation = nodeRefreshGeneration[id, default: 0]
@@ -491,6 +496,7 @@ public final class NestraCoordinator {
                 capabilities = []
             }
             guard nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
+            let recovery = api.recoveryGeneration
             let fetchInbox = node.hasScope("decide")
             let fetchDrafts = node.canViewDrafts
             async let runs = api.fetchRuns()
@@ -498,11 +504,18 @@ public final class NestraCoordinator {
             async let projects = api.fetchProjects()
             async let drafts = fetchDrafts ? try? api.listDrafts() : nil
             let snapshot = try await (runs, inbox, projects, drafts)
+            guard !Task.isCancelled, nodeRefreshGeneration[id] == generation, isCurrent(node) else { return [] }
+            // Activation can land between /node and the summary reads. Recheck
+            // identity, grants and capabilities before publishing a mixed snapshot.
+            if retryInterruptedSnapshot, recovery != api.recoveryGeneration {
+                return await refreshNode(node, retryInterruptedSnapshot: false)
+            }
+            var status = NodeRuntimeStatus(
+                node: node, online: true, version: version, capabilities: capabilities, lastUpdated: Date()
+            )
+            status.recoveryGeneration = recovery
             return await applyNodeFetchResult(
-                node: node, api: api,
-                status: NodeRuntimeStatus(
-                    node: node, online: true, version: version, capabilities: capabilities, lastUpdated: Date()
-                ),
+                node: node, api: api, status: status,
                 runs: snapshot.0, inbox: snapshot.1, projects: snapshot.2, drafts: snapshot.3,
                 refreshGen: generation, draftGen: draftGen
             )

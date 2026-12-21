@@ -2,6 +2,19 @@
 
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
+## Automatic updates and reconnecting in 0.47.0 (56)
+
+Apple installs the app itself. To enable automatic updates, choose the setting for your installation.
+
+- **[TestFlight](https://testflight.apple.com/)** — Open Nestra’s page in TestFlight. Enable **Automatic Updates** under **App Information** on iPhone or iPad, or **App Settings** on Mac. This per-app choice also applies to an existing installation. Beta builds expire after up to 90 days.
+- **[App Store](https://support.apple.com/en-us/102629)** — On iPhone or iPad, open **Settings → Apps → App Store → App Updates**. On Mac, open **App Store → Settings → Automatic Updates**. These settings apply to App Store installations.
+
+Apple controls when an available build installs. No Apple-distributed client downloads executable updates from your Mac. Updating the Mac host separately can make supported features available without installing another phone build. Features that require new client code still need an Apple update.
+
+When you return to the app or a Mac reconnects, Nestra checks that Mac’s current permissions and features. Older hosts can omit update information. If a restart interrupts a read, the client waits briefly and retries. During a longer outage, cached summaries remain read-only. Unsent drafts stay on this device for the same pairing, permissions and project registration.
+
+If sending or approving was interrupted, check the thread or plan after reconnecting. Nestra reads back the result and never automatically resends a message, approval or Start request. If the message is still unsent, retrying it unchanged uses its original request ID. Editing it creates a new request.
+
 ## Studio on iOS in 0.46.0 (55)
 
 The Mac and iPhone apps share the folded violet mark, welcome artwork and code highlighting. In an empty project conversation, tap **Plan**, **Compare** or **Review** to set a method. Tap the selected shortcut again to return to **Auto**. You can also use the method menu beside Send. Changing a method leaves your message unsent.

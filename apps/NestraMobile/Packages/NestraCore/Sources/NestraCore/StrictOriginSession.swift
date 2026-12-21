@@ -23,7 +23,8 @@ public final class StrictRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let dest = request.url, OriginGuard.matchesApprovedOrigin(dest, approvedOrigin: approvedOrigin) else {
+        // Even a same-origin 307/308 can replay an approval or a pairing code.
+        guard task.originalRequest?.httpMethod == "GET", let dest = request.url, OriginGuard.matchesApprovedOrigin(dest, approvedOrigin: approvedOrigin) else {
             lock.lock()
             blockedDestinations.append(request.url?.absoluteString ?? "unknown")
             lock.unlock()
