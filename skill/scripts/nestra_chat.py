@@ -927,12 +927,9 @@ class HostLLMAdapter:
                     if reason != "accepted" or not self.activity or not phase:
                         return
                     if mode == "chat":
-                        # The watchdog still sees every signal. Only publish actual
-                        # stage changes, never private reasoning or a heartbeat.
-                        if phase == "planning":
-                            return
-                        if phase == "working":
-                            phase = "update"
+                        # Only host tools and the selected lane belong in chat.
+                        # The watchdog continues to receive provider heartbeats.
+                        return
                     if phase == previous:
                         return
                     previous = phase
@@ -942,11 +939,9 @@ class HostLLMAdapter:
                         "tool": ("Praca z narzędziem", "Tool activity"),
                         "responding": ("Odbieranie odpowiedzi", "Receiving response"),
                         "working": ("Praca w toku", "Working"),
-                        "update": ("Odebrano aktualizację", "Received update"),
                         "result": ("Odebrano wynik", "Received result"),
                     }
-                    name = f"Agent · {actor}" if mode == "chat" and self._agent_chat else actor
-                    self.activity(f"{name} · {labels[phase][0 if self.polish else 1]}")
+                    self.activity(f"{actor} · {labels[phase][0 if self.polish else 1]}")
 
                 def cancelled():
                     return ((cancel_event is not None and cancel_event.is_set())
@@ -1064,6 +1059,13 @@ class HostLLMAdapter:
         profile = profile or _chat_profile(message)
         adapter = copy.copy(self)
         adapter._agent_chat = self._conversation_role == "astra" or (not self._conversation_role and profile != "chat")
+        if emit_activity:
+            if self._conversation_role == "neon":
+                emit_activity("Recenzja" if polish else "Review")
+            elif adapter._agent_chat:
+                emit_activity("Agent")
+            else:
+                emit_activity("Czat" if polish else "Chat")
         inspector: nat.GitReadOnlyInspector | None = None
         prefetch_ctx: dict[str, Any] | None = None
         if allow_code_read and repo_path is not None and (profile == "code" or self._conversation_role):

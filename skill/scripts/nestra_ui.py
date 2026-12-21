@@ -77,7 +77,7 @@ import nestra_pipeline as pipeline
 import nestra_update as updates
 import nestra_live as live
 
-VERSION = "0.49.0"
+VERSION = "0.50.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
