@@ -168,7 +168,8 @@ import Testing
 }
 
 @Test func macTargetsExcludeProtectedApps() {
-    for name in ["Nestra", "Terminal", "System Settings", "1Password", "Keychain Access", "iTerm2", "Bitwarden"] {
+    for name in ["Nestra", "Terminal", "System Settings", "1Password", "Keychain Access", "iTerm2", "Bitwarden",
+                 "Script Editor", "Shortcuts", "Automator", "Console", "Warp", "PowerShell"] {
         #expect(!RunningTarget.eligible(ComputerApp(pid: 977, bundle: "dev.fixture", name: name)))
     }
     #expect(!RunningTarget.eligible(ComputerApp(pid: 977, bundle: "com.apple.systempreferences", name: "Settings")))
@@ -278,11 +279,17 @@ import Testing
     let cancel = try #require(mac.approval)
     clock += .seconds(90)
     await #expect(throws: DesktopError.self) { try await mac.decide(cancel, allow: true, chat: chat, app: app) }
-    try await chat.stop(cancel.turn, app: app)
-    #expect(mac.approval == nil && mac.turn == nil)
-    await chat.reload(app)
-    #expect(chat.activeTurn == nil)
+    #expect(!mac.endIfNeeded(chat, app))
     clock += .seconds(510)
+    #expect(mac.endIfNeeded(chat, app))
+    #expect(mac.approval == nil && mac.turn == nil && mac.grant == nil)
+    #expect(mac.endNotice?.contains("expired") == true)
+    for _ in 0..<20 where chat.activeTurn != nil {
+        try await Task.sleep(for: .milliseconds(50))
+        await chat.reload(app)
+    }
+    #expect(chat.activeTurn == nil)
+    try await captureMacSession("expired", app, chat)
     app.updateDraft(draft)
     await #expect(throws: DesktopError.self) { try await chat.send(draft, app: app, grantID: grant.id) }
     #expect(mac.grant == nil)

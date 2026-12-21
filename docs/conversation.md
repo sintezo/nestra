@@ -6,7 +6,7 @@ Use [Nestra for Mac](../apps/NestraDesktop/README.md) or [Nestra for iPhone and 
 
 Use the native Mac app and host, both at 0.51 or newer. In **This Mac**, start a general conversation and choose **Mac Session** beside the message field. Select a folder, a running application or both. Folder access begins read-only. Choose **Read & edit** only for folders where Agent can make changes without another prompt. Check the selection and start the session.
 
-The selection is local to this chat. The app remembers your authorization in memory for up to ten minutes. Each message starts a bounded task with up to 12 model calls and its own ten-minute limit. Nothing runs just because you select a target. You can still use the one-message folder option below.
+The selection is local to this chat. The app remembers your authorization in memory for up to ten minutes. While the conversation is open and connected, the Mac requests Stop at the ten-minute mark, even for a message just sent. Starting a new session requires a fresh confirmation. If you leave the conversation or disconnect, the host may still finish an accepted task. Each task has a separate upper limit of 12 model calls and ten minutes on the host. Nothing runs just because you select a target. You can still use the one-message folder option below.
 
 ### Try a small task
 

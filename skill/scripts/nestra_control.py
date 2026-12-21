@@ -348,7 +348,18 @@ Only use tools listed below. On your last call finish with a reply.
                 for request in batch:
                     if stopped():
                         raise InterruptedError()
-                    result = self.inspect(request, stopped)
+                    try:
+                        result = self.inspect(request, stopped)
+                    except InterruptedError:
+                        raise
+                    except (ValueError, OSError):
+                        # A missing or unreadable item is local to that read.
+                        # Never turn a lost app target or folder grant into a miss.
+                        if not (self.files and isinstance(request, dict)
+                                and request.get("op") in ("read", "list", "search", "storage")):
+                            raise
+                        with self.files.directory([]):
+                            result = "Unavailable"
                     task["observations"].append({"request": request, "result": result})
         except InterruptedError:
             raise

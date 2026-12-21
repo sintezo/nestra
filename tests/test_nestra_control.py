@@ -108,6 +108,42 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(len(self.calls),3)
         self.assertEqual(self.src.read_text(),original)
 
+    def test_inspection_misses_do_not_cancel_the_batch_or_grant_writes(self):
+        (self.root / "binary.dat").write_bytes(b"not\x00text")
+        self.answers = [dict(inspect=[dict(op="read", path="missing.txt"),
+                                      dict(op="list", path="absent"),
+                                      dict(op="read", path="binary.dat"),
+                                      dict(op="read", path=self.src.name, start=300),
+                                      dict(op="read", path=self.src.name)]),
+                        dict(reply="Found the text")]
+        self.start()
+        self.assertIn("Found the text", self.finish())
+        self.assertEqual(self.calls[-1][1].count('"result": "Unavailable"'), 4)
+        self.assertIn("Old text", self.calls[-1][1])
+        self.answers = [dict(inspect=[dict(op="read", path=self.src.name, start=300)]),
+                        dict(reply="Saved", edits=[dict(path=self.src.name, text="blind")])]
+        self.start()
+        self.assertNotIn("Saved", self.finish())
+        self.assertEqual(self.src.read_text(), "Old text")
+
+    def test_inspection_still_stops_on_cancel_root_change_and_app_loss(self):
+        self.answers = [dict(inspect=[dict(op="observe")])]
+        self.fake.observe.side_effect = [{"elements": []}, ValueError("target_changed")]
+        self.start(dict(self.scope, app=self.app))
+        self.assertIn("target changed", self.finish().lower())
+        self.assertEqual(len(self.calls), 1)
+        session = ctl.Session(self.scope, self.root.parent / "state", ns.RedactionGuard())
+        response = json.dumps(dict(inspect=[dict(op="read", path=self.src.name)]))
+        with patch.object(session, "inspect", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                session.run("Read", [], lambda *_: response, lambda _: None, False, lambda: False)
+        def move_folder(*_):
+            self.root.rename(self.root.with_name("moved"))
+            self.root.mkdir()
+            return response
+        self.assertIn("Could not verify", session.run("Read", [], move_folder, lambda _: None,
+                                                     False, lambda: False))
+
     def test_refuse_drift_before_any_undo(self):
         self.answers = [dict(inspect=[dict(op="read", path=self.src.name)]),
                         dict(reply="Done", edits=[dict(path="added.txt", text="New file"),

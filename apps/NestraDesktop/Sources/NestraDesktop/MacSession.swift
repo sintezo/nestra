@@ -11,11 +11,24 @@ struct RunningTarget: Equatable, Identifiable {
     static func eligible(_ app: ComputerApp) -> Bool {
         guard app.pid > 0, app.pid != ProcessInfo.processInfo.processIdentifier,
               !app.name.isEmpty, !app.bundle.isEmpty, app.bundle != Bundle.main.bundleIdentifier else { return false }
-        let label = (app.bundle + " " + app.name).lowercased()
-        return !["nestra", "password", "keychain", "bitwarden", "keepass", "strongbox", "safeincloud",
-                 "dashlane", "enpass", "lastpass", "protonpass", "proton.pass", "agilebits", "authenticator",
-                 "terminal", "iterm", "warp-terminal", "warp-stable", "ghostty", "wezterm", "alacritty", "kitty",
-                 "systempreferences", "system settings", "securityagent"].contains(where: label.contains)
+        let excluded = [
+            "nestra", "password", "keychain", "agilebits", "bitwarden", "keepass", "strongbox",
+            "dashlane", "keepersecurity", "lastpass", "enpass", "protonpass", "nordpass",
+            "vault", "authenticator", "authy", "yubico", "wallet", "securityagent", "loginwindow",
+            "systempreferences", "systemsettings", "systemevents", "securityprivacy", "authorization",
+            "terminal", "iterm", "warpterminal", "devwarp", "ghostty", "alacritty", "wezterm",
+            "kitty", "hyperterm", "cozeithyper", "tabby", "scripteditor", "automator",
+            "shortcuts", "console", "termius", "powershell", "prompt3", "securecrt",
+            "safeincloud", "warpstable"
+        ]
+        for label in [app.bundle, app.name] {
+            let key = label.precomposedStringWithCompatibilityMapping.lowercased()
+                .filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+            if ["warp", "keeper", "hyper", "pass"].contains(key) || excluded.contains(where: key.contains) {
+                return false
+            }
+        }
+        return true
     }
 
     static func target(_ app: NSRunningApplication) -> Self? {
@@ -81,6 +94,7 @@ final class MacSession {
     private(set) var approval: MacApproval?
     private(set) var undoTurn: String?
     private(set) var feedback: String?
+    private(set) var endNotice: String?
     private var checkedTurn: String?
     private var decided = Set<String>()
     private var epoch = UUID()
@@ -95,6 +109,7 @@ final class MacSession {
     }
 
     func invalidate() {
+        endNotice = nil
         grant = nil
         resetTurn()
     }
@@ -130,6 +145,7 @@ final class MacSession {
         try check()
         try await app.authorize(.sensitive, "Start a 10-minute Mac Session in this chat with \(selection.summary)", on: api)
         try check()
+        endNotice = nil
         grant = MacGrant(selection: selection, scope: scope, generation: generation, deadline: now() + .seconds(600))
     }
 
@@ -142,6 +158,22 @@ final class MacSession {
         }
         return now() < grant.deadline && grant.selection == selection
             && (grant.selection.target == nil || app.canUseAccessibility) && grant.selection.valid(lookup: lookup)
+    }
+
+    func endIfNeeded(_ chat: Conversation, _ app: Desktop) -> Bool {
+        guard let current = grant, !valid(chat, app) else { return false }
+        let active = turn
+        invalidate()
+        guard selection != nil else { return true }
+        endNotice = now() >= current.deadline ? "Your 10-minute session expired." : "Check the selected app or folder."
+        if let active {
+            endNotice = (endNotice ?? "") + " Check the last reply before retrying."
+            Task {
+                do { try await chat.stop(active, app: app) }
+                catch { app.issue = error.localizedDescription }
+            }
+        }
+        return true
     }
 
     func bind(_ id: String, to grantID: UUID) {
@@ -179,6 +211,7 @@ final class MacSession {
         } catch {
             guard stamp == epoch, !Task.isCancelled else { return }
             clear()
+            if active == nil { checkedTurn = id }
             if active != nil { app.issue = "Mac Session disconnected. Check the reply or stop the request." }
         }
     }
@@ -302,6 +335,9 @@ struct MacControls: View {
                         review(action)
                     }
                 } else {
+                    if let notice = mac.endNotice {
+                        Label(notice, systemImage: "clock.badge.exclamationmark").font(.callout)
+                    }
                     setup(selection)
                 }
             }
@@ -386,7 +422,7 @@ struct MacControls: View {
             }
         }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         HStack {
-            Text("This chat only · Use Off to stop").font(.callout).foregroundStyle(.secondary)
+            Text("Auto-stop at 10 minutes").font(.callout).foregroundStyle(.secondary)
             Spacer()
             Button("Start session") { app.perform { try await mac.start(chat, app) } }
                 .buttonStyle(InkButton()).disabled(selection.empty || chat.loading || chat.activeTurn != nil

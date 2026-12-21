@@ -122,17 +122,7 @@ struct Transcript: View {
         .task(id: chat.mac.grant?.id) {
             guard let grant = chat.mac.grant else { return }
             while !Task.isCancelled, chat.mac.grant?.id == grant.id {
-                if !chat.mac.valid(chat, app) {
-                    let turn = chat.mac.turn
-                    chat.mac.invalidate()
-                    if let turn {
-                        Task {
-                            do { try await chat.stop(turn, app: app) }
-                            catch { app.issue = error.localizedDescription }
-                        }
-                    }
-                    return
-                }
+                if chat.mac.endIfNeeded(chat, app) { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
