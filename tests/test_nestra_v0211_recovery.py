@@ -680,7 +680,7 @@ time.sleep(8)
         self.assertNotEqual(stale["content"], "Projekt uległ zmianie. Rozpocznij nowe negocjacje.")
         self.assertEqual(
             [(a["kind"], a["label"]) for a in stale["suggested_actions"]],
-            [("negotiate_and_plan", "Porównaj podejścia"), ("draft_plan", "Przygotuj plan (SOLO)")],
+            [("negotiate_and_plan", "Porównaj podejścia"), ("draft_plan", "Przygotuj plan bez porównania")],
         )
 
         # Wire summary stays stable for iOS (internal recovery fields stay host-private).
@@ -745,7 +745,7 @@ time.sleep(8)
         self.assertIn("Compare approaches", stale["content"])
         self.assertEqual(
             [(a["kind"], a["label"]) for a in stale["suggested_actions"]],
-            [("negotiate_and_plan", "Compare approaches"), ("draft_plan", "Prepare plan (SOLO)")],
+            [("negotiate_and_plan", "Compare approaches"), ("draft_plan", "Plan without comparing")],
         )
 
         # Immediate "Why?" answers locally with stale HEAD cause + preserved work + next step (zero LLM calls).

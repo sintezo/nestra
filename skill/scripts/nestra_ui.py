@@ -5201,7 +5201,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
-            ] + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
+            ] + (["computer_agent"] if principal and principal.is_loopback_owner else []) + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],
@@ -6180,6 +6180,12 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "insufficient_scope", "required_scope": "code_read"}, ctx=ctx)
                 return
             if action == "turns":
+                if "computer" in body:
+                    if ctx.is_public_host or not (principal and principal.is_loopback_owner):
+                        self._send_json(403, {"error": "local_owner_required"}, ctx=ctx)
+                        return
+                    if not isinstance(body["computer"], dict):
+                        raise ValueError("invalid_computer_scope")
                 thread = store.get_thread(thread_id)
                 project = self._thread_project(body.get("project_id"), thread)
                 repo_path = Path(project["repo_path"]) if (project and project.get("repo_path")) else None
@@ -6192,6 +6198,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                     action_id=body.get("action_id"),
                     allow_project_setup=bool(principal and all(principal.has_scope(s) for s in setup.SCOPES)),
                     setup_default_folder=self.server.project_setup.chat_default,
+                    computer_selection=body.get("computer"),
                     targets=self.server.project_registry.chat_targets(),
                     resolve_project=self.server.project_registry.get,
                     planning_access=lambda: self.server.device_store.check_principal_access(

@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import nestra_agent_tools as nat
+import nestra_computer as computer
 import nestra_auth as na
 import nestra_live as live
 import nestra_climb_chat as ncc
@@ -760,8 +761,8 @@ class HostLLMAdapter:
             options[options.index("SOLO")] = "CHALLENGE"
         if mode in ("chat", "idea_explore"):
             options.extend(["--lens", "mobile-chat"])
-        elif mode in ("plan", "plan_impact", "negotiate_impact", "negotiate_r2"):
-            # All four responses must be bare JSON. A general review preamble
+        elif mode in ("plan", "plan_impact", "negotiate_impact", "negotiate_r2", "computer"):
+            # These responses must be bare JSON. A general review preamble
             # requests prose and can otherwise turn a valid correction into a pause.
             options.extend(["--lens", "mobile-plan"])
         if self.generation and self.generation.scripts != _SCRIPTS_DIR:
@@ -1917,6 +1918,7 @@ class ChatAndDraftStore:
         action_id: str | None = None,
         allow_project_setup: bool = False,
         setup_default_folder: str = "Projects",
+        computer_selection: dict | None = None,
         targets: list[dict[str, str]] | None = None,
         resolve_project: Callable[[str], dict[str, Any] | None] | None = None,
         planning_access: Callable[[], bool] | None = None,
@@ -1942,6 +1944,12 @@ class ChatAndDraftStore:
         guard = redactor or ns.RedactionGuard()
         content = guard.scrub_text(message.strip())
         norm_ctx = _normalize_turn_context(context, guard)
+        folder = None
+        if computer_selection is not None:
+            if (not allow_code_read or not ctid or intent != "solo" or project_id or project_uid
+                    or repo_path is not None or context is not None or action_id is not None):
+                raise ValueError("invalid_computer_request")
+            folder = computer.Folder(computer_selection, self.auth_dir, guard)
 
         active_fd: int | None = None
         routed_action: str | None = None
@@ -1961,11 +1969,17 @@ class ChatAndDraftStore:
             with self._thread_flock(thread_id, blocking=False), ExitStack() as store_lock:
                 store_lock.enter_context(self._locked())
                 thread = self._read_thread(thread_id)
+                if folder and thread.get("project_id"):
+                    raise ValueError("project_bound")
                 original = copy.deepcopy(thread)
                 existing_turns = self._list_thread_turns(thread_id)
                 if ctid is not None:
                     dup = next((t for t in existing_turns if t.get("client_turn_id") == ctid), None)
                     if dup is not None:
+                        if folder or dup.get("computer_binding"):
+                            expected = nr._canonical_hash([folder.binding, content]) if folder else None
+                            if expected != dup.get("computer_binding"):
+                                raise TurnConflictError("computer_request_changed")
                         if dup.get("code_read_enabled") and not allow_code_read:
                             raise PermissionError("code_read_required")
                         user_msg = next(
@@ -2293,7 +2307,7 @@ class ChatAndDraftStore:
                     ):
                         action_topic = stale_neg["topic"]
                         negotiate_source_id = stale_neg["source_message_id"]
-                code_read_active = bool(
+                code_read_active = folder is not None or bool(
                     allow_code_read and repo_path is not None
                     and routed_action not in _READ_ACTIONS | {
                         "save_idea", "confirm_idea", "project_setup", "shared_folders",
@@ -2366,6 +2380,9 @@ class ChatAndDraftStore:
                     "created_at": now,
                     "updated_at": now,
                 }
+                if folder:
+                    turn_meta["computer_binding"] = nr._canonical_hash([folder.binding, content])
+                    turn_meta["routed_action"] = "computer"
                 na._atomic_write_json_0600(tdir / "turn.json", turn_meta)
                 self._append_turn_event_unlocked(tdir, "accepted", {"turn_id": turn_id, "user_message_id": user_msg["message_id"]})
         except BlockingIOError:
@@ -2440,7 +2457,7 @@ class ChatAndDraftStore:
                         "negotiate_and_plan", _NEGOTIATE_LABEL_PL, _NEGOTIATE_LABEL_EN)
                     return [
                         {"id": f"act_{secrets.token_hex(6)}", "kind": kind, "label": pl if use_pl else en}
-                        for kind, pl, en in (primary, ("draft_plan", "Przygotuj plan (SOLO)", "Prepare plan (SOLO)"))
+                        for kind, pl, en in (primary, ("draft_plan", "Przygotuj plan bez porównania", "Plan without comparing"))
                     ]
 
                 def _registration_matches() -> bool:
@@ -2893,7 +2910,20 @@ class ChatAndDraftStore:
                     return _trim_cleanly(guard.scrub_text(_read_action(kind, targets, snap, use_pl)), _MAX_MESSAGE_CHARS)
 
                 preserve_choice = routed_action in _READ_ACTIONS or routed_action == "shared_folders"
-                if routed_action == "shared_folders":
+                if folder:
+                    turn_adapter.activity = None  # Folder tools emit confirmed steps directly.
+                    def invoke_folder(prompt, remaining):
+                        turn_adapter.wall_s = remaining
+                        raw, status = turn_adapter._invoke_prompt(
+                            "computer", prompt, partner="astra", cancel_event=cancel_ev,
+                            cancel_check=_stopped, proc_holder=procs)
+                        if status == "cancelled" or _stopped():
+                            raise InterruptedError()
+                        if status != "llm":
+                            raise ModelUnavailable("model_unavailable")
+                        return raw
+                    clean_reply = folder.run(content, history_snapshot, invoke_folder, _emit_act, use_pl, _stopped)
+                elif routed_action == "shared_folders":
                     if allow_project_setup and shared_request["action"] == "browse":
                         clean_reply = ("Wybierz katalog na Macu. Udostępnisz go dopiero po potwierdzeniu."
                                        if use_pl else "Choose a folder on your Mac. Sharing requires confirmation.")
@@ -3415,6 +3445,15 @@ class ChatAndDraftStore:
                             previous["source_message_id"] = asst_msg_id
                         else:
                             latest_thread["pending_action"] = None
+
+                    if folder:
+                        ok, receipt = folder.apply(tdir, use_pl)
+                        # Report only confirmed writes. Suppress any prediction
+                        # of success after a conflict or partial commit.
+                        text = (receipt + "\n\n" + clean_reply) if ok else receipt
+                        clean_reply = _trim_cleanly(guard.scrub_text(text), _MAX_MESSAGE_CHARS)
+                        for start in range(0, len(clean_reply), 90):
+                            self._append_turn_event_unlocked(tdir, "answer.delta", {"delta": clean_reply[start:start + 90]})
 
                     asst_msg: dict[str, Any] = {
                         "message_id": asst_msg_id,
