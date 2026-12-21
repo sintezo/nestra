@@ -177,7 +177,45 @@ struct DraftView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(card.goal).font(.title2)
             if let draft {
-                ScrollView { Text(pretty(draft)).font(.body.monospaced()).textSelection(.enabled) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label(draft.projectId ?? "Project unavailable", systemImage: "folder")
+                        GroupBox("Allowed files") {
+                            Text(draft.permissions?.allowedScope?.joined(separator: "\n").nonempty ?? "Scope unavailable")
+                                .font(.body.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let limits = draft.limits {
+                            HStack {
+                                if let seconds = limits.wallS { Text("\(seconds.formatted()) s total") }
+                                if let count = limits.sessions { Text("\(count) sessions") }
+                                if let count = limits.retries { Text("\(count) retries") }
+                            }.foregroundStyle(.secondary)
+                        }
+                        if let reason = draft.executionGateReason?.nonempty { Notice(reason) }
+                        if !draft.secrets.isEmpty {
+                            Label("Required secrets · " + draft.secrets.joined(separator: ", "), systemImage: "key")
+                        }
+                        ForEach(draft.milestones) { item in
+                            DisclosureGroup(item.title.nonempty ?? item.id) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(item.task)
+                                    ForEach(item.risk, id: \.self) { risk in Label(risk, systemImage: "exclamationmark.triangle") }
+                                    if let check = item.check { Text(pretty(check)).font(.caption.monospaced()) }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        if !draft.criteria.isEmpty {
+                            DisclosureGroup("Acceptance checks (\(draft.criteria.count))") {
+                                ForEach(draft.criteria) { item in
+                                    Text(item.text).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        DisclosureGroup("Full plan and exact checks") {
+                            Text(pretty(draft)).font(.body.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
                 if let key = draft.approvedRunKey { Button("Open task") { app.sheet = .run(key) } }
                 else if !draft.approved && draft.planSha256 == card.planSha256 && draft.projectId == app.project?.id {
                     Button("Approve plan without starting") {

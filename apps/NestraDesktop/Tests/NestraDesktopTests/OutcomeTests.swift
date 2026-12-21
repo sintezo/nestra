@@ -182,7 +182,7 @@ private func makeValidPNG(width: Int = 240, height: Int = 140) throws -> Data {
     #expect(authorized.commitCount == 1)
     #expect(authorized.files.map(\.path) == ["Sources/CSVParser.swift", "Sources/Scratch.swift"])
     #expect(authorized.limitations.contains(where: { $0.contains("uncommitted") }))
-    #expect(authorized.limitations.contains(where: { $0.contains("truncated") }))
+    #expect(authorized.limitations.contains(where: { $0.contains("full diff") }))
     #expect(authorized.nextStep.action == .openLocalGit)
     #expect(authorized.deploymentNote?.contains("Not merged or deployed automatically") == true)
 

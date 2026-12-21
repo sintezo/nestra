@@ -332,7 +332,7 @@ struct CompletedOutcome: Equatable, Sendable {
                 notes.append("Contains \(count == 1 ? "1 uncommitted local file" : "\(count) uncommitted local files").")
             }
             if changes.diffTruncated {
-                notes.append("Diff preview is truncated; open the task or Git tools to inspect everything.")
+                notes.append("Open the task or Git tools to see the full diff.")
             }
         }
         if kind == .noArtifact {
@@ -340,9 +340,6 @@ struct CompletedOutcome: Equatable, Sendable {
         }
         if !isLocalHost {
             notes.append("Opening local project files or running commands requires the Mac that owns this project.")
-        }
-        if notes.isEmpty {
-            notes.append("Changes remain local until you separately review, merge, or deploy them.")
         }
         return notes
     }
@@ -393,7 +390,7 @@ struct CompletedOutcome: Equatable, Sendable {
             if isLocalHost && hasLocalProject && canReadCode {
                 return OutcomeNextStep(
                     title: "Inspect project files & preview",
-                    detail: "Verify the result locally before any separate merge or deployment approval.",
+                    detail: "Compare the preview with the app on your Mac.",
                     symbol: "doc.text.magnifyingglass",
                     action: .openLocalFiles
                 )
@@ -408,7 +405,7 @@ struct CompletedOutcome: Equatable, Sendable {
             if canReadCode && isLocalHost && hasLocalProject {
                 return OutcomeNextStep(
                     title: "Review changes in Git",
-                    detail: "Inspect the branch diff locally. Merging and deployment remain separate approvals.",
+                    detail: "Check the changed lines on this Mac.",
                     symbol: "arrow.triangle.branch",
                     action: .openLocalGit
                 )
