@@ -456,6 +456,21 @@ private func makeMessage(id: String, role: ChatMessage.Role, content: String, tu
         try await lostSession.send(Composition(text: "A conflicting second send"), app: offlineDesktop)
     }
 
+    // A second device can send identical text. Its receipt must not erase our draft.
+    let other = UnconfirmedSubmission(
+        clientTurnId: UUID().uuidString, kind: pendingSubmission.kind,
+        messageDigest: pendingSubmission.messageDigest, draftDigest: pendingSubmission.draftDigest,
+        priorLastMessageId: pendingSubmission.priorLastMessageId,
+        priorMessageCount: pendingSubmission.priorMessageCount, createdAt: Date()
+    )
+    lostSession.unconfirmed = other
+    lostSession.receipts.unconfirmed = other
+    await lostSession.reload(offlineDesktop)
+    #expect(lostSession.unconfirmed == other)
+    #expect(offlineDesktop.draft(for: thread).digest == lostDraft.digest)
+    lostSession.unconfirmed = pendingSubmission
+    lostSession.receipts.unconfirmed = pendingSubmission
+
     // Reconcile on reload: clears unconfirmed, clears matching draft, attaches/finishes without duplicate turn,
     // and reports the new reply since the user's last visit!
     for _ in 0..<40 {

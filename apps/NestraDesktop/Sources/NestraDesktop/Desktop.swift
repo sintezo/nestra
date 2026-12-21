@@ -607,8 +607,12 @@ final class Conversation {
             guard revision == stamp, !Task.isCancelled else { return }
             historyError = nil
             messages = history
-            await reconcileUnconfirmed(history: history, api: api, app: app, stamp: stamp)
-            app.recordLoadedMessages(history, for: thread)
+            try await reconcileUnconfirmed(history: history, api: api, app: app, stamp: stamp)
+            guard revision == stamp, !Task.isCancelled else { return }
+            if let scope {
+                guard app.draftScope(for: thread) == scope else { return }
+                app.recordLoadedMessages(history, for: thread)
+            }
         } catch {
             guard revision == stamp, !Task.isCancelled else { return }
             historyError = error.localizedDescription
@@ -747,7 +751,7 @@ final class Conversation {
         api: NestraAPIClient,
         app: Desktop,
         stamp: Int
-    ) async {
+    ) async throws {
         guard let pending = unconfirmed else { return }
         let trailing: ArraySlice<ChatMessage>
         if let priorId = pending.priorLastMessageId,
@@ -762,28 +766,28 @@ final class Conversation {
             trailing = history[history.endIndex...]
         }
 
-        guard let matched = trailing.first(where: { $0.role == .user && $0.content.trimmed.digest == pending.messageDigest }) else {
-            return
-        }
-        // Host already accepted this turn before the response was lost.
-        receipts.received(pending.clientTurnId)
-        receipts.unconfirmed = nil
-        unconfirmed = nil
-        if let draftDigest = pending.draftDigest, app.draft(for: thread).digest == draftDigest {
-            app.clearDraft(for: scope)
-        }
-        if let turnId = matched.turnId,
-           activeTurn == nil,
-           !history.contains(where: { $0.role == .assistant && $0.turnId == turnId }),
-           let turnSnap = try? await api.fetchTurn(threadId: thread.id, turnId: turnId),
-           revision == stamp, !Task.isCancelled {
-            for event in turnSnap.events { live.receive(event) }
-            if !turnSnap.turn.isTerminal {
+        // A second device can submit the same text. Only the host's exact receipt confirms ours.
+        for candidate in trailing.reversed() where candidate.role == .user && candidate.content.trimmed.digest == pending.messageDigest {
+            guard let turnId = candidate.turnId else { continue }
+            let snapshot = try await api.fetchTurn(threadId: thread.id, turnId: turnId)
+            guard revision == stamp, !Task.isCancelled, unconfirmed == pending,
+                  app.draftScope(for: thread) == scope else { return }
+            guard snapshot.turn.clientTurnId == pending.clientTurnId else { continue }
+            receipts.received(pending.clientTurnId)
+            receipts.unconfirmed = nil
+            unconfirmed = nil
+            if let draftDigest = pending.draftDigest, app.draft(for: thread).digest == draftDigest {
+                app.clearDraft(for: scope)
+            }
+            guard activeTurn == nil, !history.contains(where: { $0.role == .assistant && $0.turnId == turnId }) else { return }
+            for event in snapshot.events { live.receive(event) }
+            if !snapshot.turn.isTerminal {
                 activeTurn = turnId
                 receipts.active = turnId
-            } else if let err = turnSnap.turn.error, !err.isEmpty {
+            } else if let err = snapshot.turn.error, !err.isEmpty {
                 app.issue = err
             }
+            return
         }
     }
 
