@@ -166,7 +166,9 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(app.buttons["result-done"]).tap()
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(app.buttons["Threads"]).tap()
-        ready(button(containing: "Zbuduj aplikację")).tap()
+        let previousThread = ready(button(containing: "Zbuduj aplikację"))
+        try capture("chats", "Chats", "Switch conversations", "Compare titles, projects and last activity", showing: previousThread)
+        previousThread.tap()
         ready(refused)
         XCTAssertFalse((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(app.buttons["Threads"]).tap()
@@ -193,6 +195,37 @@ final class NestraMobileJourneyTests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "value == %@", "Review my changes?"), evaluatedWith: composer)], timeout: 10)
     }
 
+    func testConversationBrowser() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["NESTRA_JOURNEY_OUT_DIR"] else { throw XCTSkip("Requires simulator journey capture") }
+        continueAfterFailure = false
+        directory = URL(fileURLWithPath: root).appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        app.launchArguments = ["--demo-preview", "--demo-browser", "--demo-screen", "chat",
+                               "--demo-appearance", env["NESTRA_JOURNEY_APPEARANCE"] ?? "dark",
+                               "-AppleLanguages", "(pl)", "-AppleLocale", "pl_PL"]
+        app.launch()
+        ready(app.buttons["Threads"]).tap()
+        try capture("chats", "Rozmowy", "Open history", "Show conversations and active project",
+                    showing: button(containing: "Nawigacja na zegarku"))
+        ready(app.buttons["Wszystkie"]).tap()
+        ready(app.buttons["Summit Maps"]).tap()
+        XCTAssertTrue(button(containing: "Pomysły na weekend").waitForNonExistence(timeout: 3))
+        _ = ready(button(containing: "Nawigacja na zegarku"))
+        ready(app.buttons["Projekty"]).tap()
+        let duplicates = app.buttons.matching(identifier: "Summit Maps")
+        try capture("projects", "Projekty", "Switch to projects", "Group same-name projects by Mac",
+                    showing: duplicates.firstMatch)
+        XCTAssertEqual(duplicates.count, 2)
+        XCTAssertEqual(app.buttons.matching(identifier: "Bez projektu").count, 1)
+        ready(app.buttons["Bez projektu"]).tap()
+        try capture("choose", "Mac", "Start a general conversation", "Choose the destination before switching",
+                    showing: app.buttons["MacBook Pro"])
+        ready(app.buttons["MacBook Pro"]).tap()
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForNonExistence(timeout: 4))
+        _ = ready(button(containing: "MacBook Pro"))
+    }
+
     func testChatTimeline() throws {
         guard ProcessInfo.processInfo.environment["NESTRA_JOURNEY_CODE_workspace"] != nil else {
             throw XCTSkip("Requires the synthetic workspace server")
@@ -211,6 +244,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         XCTAssertTrue(ready(filter).value as? String == "Garden Journal · Garden Mac")
         ready(app.navigationBars["Zadania"].buttons.firstMatch).tap()
         ready(project).tap()
+        try capture("picker", "Projects", "Choose a project", "One list by Mac and a single general action", showing: app.buttons["Garden Journal"])
         let search = ready(app.searchFields.firstMatch)
         search.tap()
         search.typeText("Garden")

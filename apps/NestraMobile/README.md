@@ -3,6 +3,12 @@
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
 
+## Finding conversations and projects in 0.45
+
+Open the conversation icon to search this Mac’s chats by title, preview or project. **All** filters the list to your current project. Use the compose icon to start a new conversation in the same project.
+
+Tap the chat title or switch to **Projects** to see projects grouped by Mac. The checkmark identifies the current selection. Use **+** to add a project or **General** to chat without one. If you have paired several Macs, choose the destination for either action.
+
 ## Returning to work in 0.43 and 0.44
 
 Reopen a thread to recover its unsent draft and check for new replies. The draft stays on this device under the same pairing, permission revision and project registration. After an interrupted submission, retry the same request to reuse its identifier. Restoring a draft sends nothing.

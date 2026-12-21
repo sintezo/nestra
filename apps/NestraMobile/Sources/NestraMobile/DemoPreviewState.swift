@@ -18,6 +18,7 @@ final class DemoPreviewState {
     let changes: [String: RunChanges]
     let image: UIImage
     let chatThread: ChatThread
+    let browserThreads: [ChatThread]
     let chatMessages: [ChatMessage]
 
     init?(process: ProcessInfo) {
@@ -43,7 +44,9 @@ final class DemoPreviewState {
                                     scopes: ["read", "code_read", "chat", "decide"])
         do {
             let decoder = JSONDecoder()
-            chatThread = try decoder.decode(ChatThread.self, from: Data(Self.thread.utf8))
+            let browser = args.contains("--demo-browser")
+            browserThreads = browser ? try decoder.decode([ChatThread].self, from: Data(Self.chats.utf8)) : []
+            chatThread = try browserThreads.first ?? decoder.decode(ChatThread.self, from: Data(Self.thread.utf8))
             chatMessages = try decoder.decode([ChatMessage].self, from: Data(Self.conversation.utf8))
             let missions = [Data(Self.trails.utf8), Data(Self.notes.utf8)]
             let runs = try missions.map { try decoder.decode(RunSummary.self, from: $0) }
@@ -57,7 +60,11 @@ final class DemoPreviewState {
             let projects = try decoder.decode([RegisteredProject].self, from: Data(Self.projects.utf8))
             let ideas = try decoder.decode([ProjectIdea].self, from: Data(Self.ideas.utf8))
             coordinator = .simulatorPreview(node: screen == .onboarding ? nil : node, runs: runs,
-                                            inbox: [question], projects: projects, ideas: ideas)
+                                            inbox: [question], projects: projects, ideas: ideas,
+                                            secondMac: browser ? PairedNodeConfig(
+                                                nodeId: "laptop", origin: "https://laptop.invalid",
+                                                displayName: "MacBook Pro", deviceId: "preview",
+                                                scopes: node.scopes) : nil)
         } catch {
             // A broken fixture must fail capture, never fall back to the real stores.
             fatalError("Invalid demo fixture: \(error)")
@@ -83,6 +90,22 @@ final class DemoPreviewState {
             try Data("ready".utf8).write(to: url, options: .atomic)
         } catch { /* Cancellation or a failed write leaves the harness waiting for its timeout. */ }
     }
+
+    private static let chats = """
+    [
+      {"thread_id":"trail","project_id":"summit","project_uid":"summit","title":"Mapy szlaków bez internetu",
+       "language":"pl","created_at":"09:38","updated_at":"2026-12-20T08:18:00.524000Z","message_count":4,
+       "last_message_preview":"Mapa jest już dostępna w trybie offline.","linked_draft_ids":[]},
+      {"thread_id":"notes","project_id":"field","project_uid":"field","title":"Jak udostępnić dziennik całej drużynie?",
+       "created_at":"09:30","updated_at":"2026-12-19T13:07:00Z","message_count":2,
+       "last_message_preview":"Zaproszenie możesz wysłać z ustawień grupy.","linked_draft_ids":[]},
+      {"thread_id":"ideas","title":"Pomysły na weekend w Tatrach","created_at":"08:00","updated_at":"2026-12-18T17:15:00Z",
+       "message_count":6,"last_message_preview":"Wybrałem trzy trasy na krótszy dzień.","linked_draft_ids":[]},
+      {"thread_id":"watch","project_id":"summit","project_uid":"summit","title":"Nawigacja na zegarku",
+       "created_at":"09:00","updated_at":"2026-12-17T12:15:00Z","message_count":8,
+       "last_message_preview":"Dodałem ostrzeżenia przed zejściem ze szlaku.","linked_draft_ids":[]}
+    ]
+    """
 
     private static let thread = """
     {

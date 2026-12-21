@@ -1599,7 +1599,7 @@ struct ChatView: View {
     }
 
     private var threadPicker: some View {
-        ThreadBrowser(session: chat, preview: preview != nil, projects: $browsingProjects,
+        ThreadBrowser(session: chat, preview: preview, projects: $browsingProjects,
                       choose: { host, project in
             showingThreads = false
             if let project { chooseDestination(host, project) }
@@ -2162,7 +2162,7 @@ private struct ThreadKey: Hashable {
 
 private struct ThreadBrowser: View {
     let session: AgentThread
-    let preview: Bool
+    let preview: DemoPreviewState?
     @Binding var projects: Bool
     let choose: (PairedNodeConfig, String?) -> Void
     let create: (PairedNodeConfig) -> Void
@@ -2173,135 +2173,292 @@ private struct ThreadBrowser: View {
     @State private var search = ""
     @State private var projectOnly = false
 
-    private func matches(_ text: String) -> Bool {
-        search.isEmpty || text.localizedStandardContains(search)
-    }
-
-    @ViewBuilder private var projectList: some View {
-        let hosts = session.coordinator.nodes
-        ForEach(hosts) { host in
-            let all = session.coordinator.projectsByNode[host.id] ?? []
-            let results = all.filter { matches($0.name) || matches($0.id) || matches(host.displayName) }
-            if search.isEmpty || !results.isEmpty {
-                Section(host.displayName) {
-                    if search.isEmpty {
-                        Button { choose(host, nil) } label: {
-                            Label(pl ? "Bez projektu" : "General", systemImage: "bubble.left")
-                        }
-                        Button { create(host) } label: {
-                            Label(pl ? "Nowy projekt…" : "New Project…", systemImage: "folder.badge.plus")
-                        }.disabled(session.coordinator.nodeStatuses[host.id]?.unauthorized == true || preview || session.busy)
-                    }
-                    ForEach(results) { project in
-                        Button { choose(host, project.id) } label: {
-                            HStack {
-                                Label(project.name, systemImage: "folder")
-                                    .foregroundStyle(NestraTheme.ink)
-                                Spacer()
-                                if host == session.pairing && project.id == session.projectID {
-                                    Image(systemName: "checkmark").foregroundStyle(NestraTheme.cyan)
-                                }
-                            }.frame(minHeight: 32)
-                        }
-                    }
-                }
-            }
-        }
-        if !search.isEmpty && !hosts.contains(where: { host in
-            (session.coordinator.projectsByNode[host.id] ?? []).contains {
-                matches($0.name) || matches($0.id) || matches(host.displayName)
-            }
-        }) {
-            ContentUnavailableView.search(text: search)
-        }
-    }
-
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var pl: Bool { session.polish }
+    private var hosts: [PairedNodeConfig] { session.coordinator.nodes }
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var newProject: String { pl ? "Nowy projekt…" : "New Project…" }
+    private var general: String { pl ? "Bez projektu" : "General" }
+
     private func name(_ item: ChatThread) -> String {
-        session.coordinator.projectsByNode[session.node.id]?.first { $0.id == item.projectId }?.name
-            ?? item.projectId ?? (pl ? "Bez projektu" : "General")
+        session.coordinator.projectsByNode[session.node.id]?.first {
+            $0.id == item.projectId && (item.projectUid == nil || item.projectUid == $0.projectUid)
+        }?.name ?? item.projectId ?? general
+    }
+
+    private func tint(_ project: String?) -> Color {
+        guard let project else { return NestraTheme.muted }
+        let colors = [NestraTheme.neon, NestraTheme.emerald, NestraTheme.astra, NestraTheme.rose]
+        return colors[project.utf8.reduce(0) { ($0 * 31 + Int($1)) % colors.count }]
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Picker(pl ? "Pokaż" : "Show", selection: $projects) {
-                    Text(pl ? "Rozmowy" : "Chats").tag(false)
-                    Text(pl ? "Projekty" : "Projects").tag(true)
-                }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                if projects { projectList } else { conversationList }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if projects { projectList } else { conversationList }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+            }
+            .background(NestraTheme.canvas.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(pl ? "Gotowe" : "Done", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .principal) {
+                    Picker(pl ? "Pokaż" : "Show", selection: $projects) {
+                        Text(pl ? "Rozmowy" : "Chats").tag(false)
+                        Text(pl ? "Projekty" : "Projects").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(idealWidth: 230, maxWidth: 260)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if projects {
+                        hostAction(adding: true).labelStyle(.iconOnly)
+                    } else {
+                        Button(pl ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil") { select(nil) }
+                            .labelStyle(.iconOnly)
+                    }
+                }
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: projects ? (pl ? "Projekt lub Mac" : "Project or Mac") : (pl ? "Szukaj rozmowy" : "Search chats"))
-            .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
-            .navigationTitle(projects ? (pl ? "Wybierz projekt" : "Choose project") : session.node.displayName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(pl ? "Gotowe" : "Done") { dismiss() } }
+            .onChange(of: projects) { _, _ in search = "" }
             .task(id: projects) { if !projects { await load() } }
             .refreshable {
-                if projects && !preview { await session.coordinator.refreshAndNotify() }
+                if projects && preview == nil { await session.coordinator.refreshAndNotify() }
                 else if !projects { await load() }
             }
+        }
+        .presentationDragIndicator(.visible)
+    }
+
+    private func mayCreate(_ host: PairedNodeConfig) -> Bool {
+        preview == nil && !session.busy && session.coordinator.nodeStatuses[host.id]?.unauthorized != true
+    }
+
+    @ViewBuilder private func hostAction(adding: Bool) -> some View {
+        let title = adding ? newProject : general
+        let symbol = adding ? "plus" : "bubble.left"
+        if hosts.count == 1, let host = hosts.first {
+            Button(title, systemImage: symbol) { adding ? create(host) : choose(host, nil) }
+                .disabled(adding && !mayCreate(host))
+        } else {
+            Menu {
+                Section(pl ? "Wybierz Maca" : "Choose Mac") {
+                    ForEach(hosts) { host in
+                        Button(host.displayName, systemImage: hostIcon(host)) {
+                            adding ? create(host) : choose(host, nil)
+                        }.disabled(adding && !mayCreate(host))
+                    }
+                }
+            } label: {
+                Label(title, systemImage: symbol)
+            }.disabled(hosts.isEmpty)
+        }
+    }
+
+    private func hostIcon(_ host: PairedNodeConfig) -> String {
+        host.displayName.localizedCaseInsensitiveContains("macbook") ? "laptopcomputer" : "desktopcomputer"
+    }
+
+    private func hostHeading(_ host: PairedNodeConfig) -> some View {
+        let status = session.coordinator.nodeStatuses[host.id]
+        return HStack(spacing: 7) {
+            Image(systemName: hostIcon(host))
+            Text(host.displayName).lineLimit(2)
+            if let status, status.unauthorized || !status.online {
+                Text(status.unauthorized ? (pl ? "Brak dostępu" : "Access denied") : "Offline")
+                    .foregroundStyle(NestraTheme.amber)
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(NestraTheme.muted)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var groups: [(host: PairedNodeConfig, projects: [RegisteredProject])] {
+        hosts.compactMap { host in
+            let all = session.coordinator.projectsByNode[host.id] ?? []
+            let matchesHost = query.isEmpty || host.displayName.localizedStandardContains(query)
+            let result = all.filter { matchesHost || $0.name.localizedStandardContains(query) || $0.id.localizedStandardContains(query) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return matchesHost || !result.isEmpty ? (host, result) : nil
+        }
+    }
+
+    @ViewBuilder private var projectList: some View {
+        let found = groups
+        if found.isEmpty, !query.isEmpty {
+            ContentUnavailableView {
+                Label(pl ? "Brak wyników" : "No matches", systemImage: "magnifyingglass")
+            } actions: {
+                Button(pl ? "Wyczyść wyszukiwanie" : "Clear search") { search = "" }
+            }
+        }
+        ForEach(found, id: \.host.id) { group in
+            hostHeading(group.host)
+                .padding(.top, group.host.id == found.first?.host.id ? 0 : 22)
+                .padding(.bottom, 10)
+            if group.projects.isEmpty {
+                let known = session.coordinator.projectsByNode[group.host.id] != nil
+                Text(known ? (pl ? "Na tym Macu nie ma projektów." : "No projects on this Mac.") :
+                        (pl ? "Lista projektów jest niedostępna." : "Project list unavailable."))
+                    .font(.subheadline).foregroundStyle(NestraTheme.muted).padding(.vertical, 8)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(group.projects) { project in
+                        if project.id != group.projects.first?.id { Divider().padding(.leading, 64) }
+                        projectRow(project, host: group.host)
+                    }
+                }
+                .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
+        if query.isEmpty {
+            hostAction(adding: false)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(NestraTheme.ink)
+                .frame(minHeight: 44)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 16)
+        }
+    }
+
+    private func projectRow(_ project: RegisteredProject, host: PairedNodeConfig) -> some View {
+        let active = host == session.pairing && project.id == session.projectID
+        let color = tint(project.id)
+        return Button { choose(host, project.id) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder.fill").font(.body).foregroundStyle(color)
+                    .frame(width: 36, height: 36)
+                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+                Text(project.name).font(.body.weight(.medium)).foregroundStyle(NestraTheme.ink)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Image(systemName: active ? "checkmark.circle.fill" : "chevron.right")
+                    .font(active ? .body : .caption.weight(.semibold))
+                    .foregroundStyle(active ? NestraTheme.neon : NestraTheme.muted)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(project.name)
+        .accessibilityHint(host.displayName)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func matches(_ item: ChatThread) -> Bool {
+        if projectOnly, let project = session.bound {
+            guard item.projectId == project.id, item.projectUid == nil || item.projectUid == project.projectUid else {
+                return false
+            }
+        }
+        return query.isEmpty || [item.title, item.lastMessagePreview, name(item)].contains {
+            $0.localizedStandardContains(query)
         }
     }
 
     @ViewBuilder private var conversationList: some View {
-        Button(pl ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil") { select(nil) }
-        if let project = session.bound {
-            Toggle((pl ? "Tylko " : "Only ") + project.name, isOn: $projectOnly).tint(NestraTheme.cyan)
-        }
-        Section(session.node.displayName) {
-            if let failure {
-                MessageFailureBanner(message: failure)
-                Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
-            } else if let threads {
-                let results = threads.filter { item in
-                    (!projectOnly || item.projectId == session.projectID) &&
-                    (search.isEmpty || [item.title, item.lastMessagePreview, name(item)].contains {
-                        $0.localizedCaseInsensitiveContains(search)
-                    })
-                }
-                if threads.isEmpty {
-                    Text(pl ? "Na tym Macu nie ma jeszcze rozmów." : "No conversations on this Mac yet.")
-                } else if results.isEmpty {
-                    Button(pl ? "Brak wyników · Wyczyść filtry" : "No matches · Clear filters") {
-                        search = ""
-                        projectOnly = false
+        HStack {
+            hostHeading(session.node)
+            Spacer(minLength: 6)
+            if let project = session.bound {
+                Menu {
+                    Picker(pl ? "Zakres" : "Filter", selection: $projectOnly) {
+                        Text(pl ? "Wszystkie rozmowy" : "All chats").tag(false)
+                        Text(project.name).tag(true)
                     }
+                } label: {
+                    Label(projectOnly ? project.name : (pl ? "Wszystkie" : "All"),
+                          systemImage: projectOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .lineLimit(1).font(.subheadline.weight(.medium))
+                }.frame(minHeight: 44)
+            }
+        }.frame(minHeight: 32)
+        if let failure {
+            MessageFailureBanner(message: failure)
+            Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
+        } else if let threads {
+            let results = threads.filter { matches($0) }
+            if threads.isEmpty {
+                ContentUnavailableView(pl ? "Brak rozmów" : "No chats yet", systemImage: "bubble.left.and.bubble.right",
+                    description: Text(pl ? "Zacznij nową rozmowę przyciskiem u góry." : "Start a conversation using the compose button above."))
+            } else if results.isEmpty {
+                ContentUnavailableView {
+                    Label(pl ? "Brak wyników" : "No matches", systemImage: "magnifyingglass")
+                } actions: {
+                    Button(pl ? "Wyczyść filtry" : "Clear filters") { search = ""; projectOnly = false }
                 }
-                ForEach(results) { item in
-                    let active = item.id == session.thread?.id
-                    Button { select(item) } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: active ? "checkmark" : "bubble.left")
-                                .frame(width: 20).font(.subheadline)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title.isEmpty ? (pl ? "Rozmowa" : "Conversation") : item.title)
-                                    .font(.headline).foregroundStyle(NestraTheme.ink).lineLimit(2)
-                                if !item.lastMessagePreview.isEmpty {
-                                    Text(item.lastMessagePreview).lineLimit(1)
-                                        .font(.subheadline).foregroundStyle(NestraTheme.muted)
-                                }
-                                Text(name(item)).font(.caption)
-                            }
-                        }.padding(.vertical, 4)
-                    }
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .listRowBackground(active ? NestraTheme.cyan.opacity(0.1) : NestraTheme.surface)
-                }
-            } else { ProgressView() }
+            }
+            ForEach(results) { item in
+                if item.id != results.first?.id { Divider().padding(.horizontal, 3) }
+                threadRow(item)
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity).padding()
         }
+    }
+
+    private func threadRow(_ item: ChatThread) -> some View {
+        let active = item.id == session.thread?.id
+        let title = item.title.isEmpty ? (pl ? "Rozmowa" : "Conversation") : item.title
+        let previewText = item.lastMessagePreview.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+        let summary = String(NestraMarkdownCache.shared.attributedString(for: previewText).characters)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let date = (try? Date(item.updatedAt, strategy: .iso8601.time(includingFractionalSeconds: true))) ??
+            (try? Date(item.updatedAt, strategy: .iso8601))
+        return Button { select(item) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: item.projectId == nil ? "bubble.left" : "folder.fill")
+                        .foregroundStyle(tint(item.projectId))
+                    Text(name(item)).lineLimit(1)
+                    if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(NestraTheme.neon) }
+                    Spacer(minLength: 6)
+                    if let date {
+                        if Calendar.current.isDateInToday(date) {
+                            Text(date, style: .time)
+                        } else {
+                            Text(date, format: .dateTime.day().month(.abbreviated))
+                                .environment(\.locale, pl ? Locale(identifier: "pl_PL") : .current)
+                        }
+                    }
+                }.font(.caption.weight(.medium)).foregroundStyle(NestraTheme.muted)
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(NestraTheme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                if !summary.isEmpty && summary != title {
+                    Text(summary).font(.subheadline).foregroundStyle(NestraTheme.muted)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                }
+            }.multilineTextAlignment(.leading).padding(.vertical, 15).padding(.horizontal, 3)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func load() async {
         threads = nil
         failure = nil
-        guard !preview else { threads = [session.thread].compactMap { $0 }; return }
+        if let preview {
+            threads = preview.browserThreads.isEmpty ? [session.thread].compactMap { $0 } : preview.browserThreads
+            return
+        }
         do {
             let result = try await session.coordinator.listChatThreads(on: session.pairing)
             guard session.canChat, !Task.isCancelled else { return }
             threads = result
-        } catch { failure = mobileMessage(error) }
+        } catch {
+            if !Task.isCancelled { failure = mobileMessage(error) }
+        }
     }
 }
 
