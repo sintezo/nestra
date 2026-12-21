@@ -206,7 +206,7 @@ public final class NestraCoordinator {
         preview.inboxByNode[node.id] = inbox
         preview.projectsByNode[node.id] = projects
         if let secondMac {
-            preview.nodeStatuses[secondMac.id] = NodeRuntimeStatus(node: secondMac, online: true)
+            preview.nodeStatuses[secondMac.id] = NodeRuntimeStatus(node: secondMac, online: false)
             preview.projectsByNode[secondMac.id] = Array(projects.prefix(1))
         }
         for project in projects {

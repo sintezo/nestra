@@ -2245,24 +2245,63 @@ private struct ThreadBrowser: View {
         preview == nil && !session.busy && session.coordinator.nodeStatuses[host.id]?.unauthorized != true
     }
 
+    private func availability(_ host: PairedNodeConfig) -> String? {
+        guard let status = session.coordinator.nodeStatuses[host.id] else { return nil }
+        if status.unauthorized { return pl ? "Brak dostępu" : "Access denied" }
+        return status.online ? nil : "Offline"
+    }
+
+    private func destinationTitle(_ host: PairedNodeConfig) -> String {
+        guard let state = availability(host) else { return host.displayName }
+        return host.displayName + " · " + state
+    }
+
+    @ViewBuilder private func actionLabel(adding: Bool) -> some View {
+        if adding {
+            Label(newProject, systemImage: "plus")
+        } else {
+            HStack(spacing: 12) {
+                Image(systemName: "bubble.left").foregroundStyle(NestraTheme.neon)
+                    .frame(width: 36, height: 36)
+                Text(general).font(.body.weight(.medium))
+                Spacer(minLength: 4)
+                if session.projectID == nil {
+                    if hosts.count > 1 {
+                        Text(session.node.displayName).font(.subheadline)
+                            .foregroundStyle(NestraTheme.muted).lineLimit(1)
+                    }
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(NestraTheme.neon)
+                }
+                if hosts.count > 1 {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold)).foregroundStyle(NestraTheme.muted)
+                }
+            }
+            .foregroundStyle(NestraTheme.ink)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+            .contentShape(Rectangle())
+        }
+    }
+
     @ViewBuilder private func hostAction(adding: Bool) -> some View {
-        let title = adding ? newProject : general
-        let symbol = adding ? "plus" : "bubble.left"
         if hosts.count == 1, let host = hosts.first {
-            Button(title, systemImage: symbol) { adding ? create(host) : choose(host, nil) }
+            Button { adding ? create(host) : choose(host, nil) } label: { actionLabel(adding: adding) }
                 .disabled(adding && !mayCreate(host))
         } else {
             Menu {
                 Section(pl ? "Wybierz Maca" : "Choose Mac") {
                     ForEach(hosts) { host in
-                        Button(host.displayName, systemImage: hostIcon(host)) {
+                        let selected = !adding && session.projectID == nil && host == session.node
+                        Button(destinationTitle(host), systemImage: selected ? "checkmark" : hostIcon(host)) {
                             adding ? create(host) : choose(host, nil)
                         }.disabled(adding && !mayCreate(host))
                     }
                 }
             } label: {
-                Label(title, systemImage: symbol)
-            }.disabled(hosts.isEmpty)
+                actionLabel(adding: adding)
+            }
+            .disabled(hosts.isEmpty || (adding && !hosts.contains { mayCreate($0) }))
         }
     }
 
@@ -2271,13 +2310,11 @@ private struct ThreadBrowser: View {
     }
 
     private func hostHeading(_ host: PairedNodeConfig) -> some View {
-        let status = session.coordinator.nodeStatuses[host.id]
-        return HStack(spacing: 7) {
+        HStack(spacing: 7) {
             Image(systemName: hostIcon(host))
             Text(host.displayName).lineLimit(2)
-            if let status, status.unauthorized || !status.online {
-                Text(status.unauthorized ? (pl ? "Brak dostępu" : "Access denied") : "Offline")
-                    .foregroundStyle(NestraTheme.amber)
+            if let state = availability(host) {
+                Text(state).foregroundStyle(NestraTheme.amber)
             }
         }
         .font(.subheadline.weight(.medium))
@@ -2298,6 +2335,14 @@ private struct ThreadBrowser: View {
 
     @ViewBuilder private var projectList: some View {
         let found = groups
+        if query.isEmpty {
+            hostAction(adding: false)
+                .buttonStyle(.plain)
+                .accessibilityLabel(general)
+                .accessibilityValue(session.projectID == nil ? session.node.displayName : "")
+                .accessibilityAddTraits(session.projectID == nil ? .isSelected : [])
+                .padding(.bottom, 20)
+        }
         if found.isEmpty, !query.isEmpty {
             ContentUnavailableView {
                 Label(pl ? "Brak wyników" : "No matches", systemImage: "magnifyingglass")
@@ -2323,14 +2368,6 @@ private struct ThreadBrowser: View {
                 }
                 .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 18))
             }
-        }
-        if query.isEmpty {
-            hostAction(adding: false)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(NestraTheme.ink)
-                .frame(minHeight: 44)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 16)
         }
     }
 
@@ -2387,7 +2424,9 @@ private struct ThreadBrowser: View {
         }.frame(minHeight: 32)
         if let failure {
             MessageFailureBanner(message: failure)
-            Button(pl ? "Spróbuj ponownie" : "Retry") { Task { await load() } }
+            Button { Task { await load() } } label: {
+                Text(pl ? "Spróbuj ponownie" : "Retry").frame(minHeight: 44)
+            }.padding(.top, 6)
         } else if let threads {
             let results = threads.filter { matches($0) }
             if threads.isEmpty {
@@ -2430,10 +2469,10 @@ private struct ThreadBrowser: View {
                             Text(date, style: .time)
                         } else {
                             Text(date, format: .dateTime.day().month(.abbreviated))
-                                .environment(\.locale, pl ? Locale(identifier: "pl_PL") : .current)
                         }
                     }
                 }.font(.caption.weight(.medium)).foregroundStyle(NestraTheme.muted)
+                    .environment(\.locale, pl ? Locale(identifier: "pl_PL") : .current)
                 Text(title).font(.body.weight(.semibold)).foregroundStyle(NestraTheme.ink)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 if !summary.isEmpty && summary != title {

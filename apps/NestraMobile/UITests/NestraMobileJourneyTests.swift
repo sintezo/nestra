@@ -218,12 +218,19 @@ final class NestraMobileJourneyTests: XCTestCase {
                     showing: duplicates.firstMatch)
         XCTAssertEqual(duplicates.count, 2)
         XCTAssertEqual(app.buttons.matching(identifier: "Bez projektu").count, 1)
+        let addProject = app.buttons["Nowy projekt…"]
+        XCTAssertTrue(addProject.exists)
+        XCTAssertFalse(addProject.isEnabled)
         ready(app.buttons["Bez projektu"]).tap()
         try capture("choose", "Mac", "Start a general conversation", "Choose the destination before switching",
-                    showing: app.buttons["MacBook Pro"])
-        ready(app.buttons["MacBook Pro"]).tap()
+                    showing: app.buttons["MacBook Pro · Offline"])
+        ready(app.buttons["MacBook Pro · Offline"]).tap()
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForNonExistence(timeout: 4))
-        _ = ready(button(containing: "MacBook Pro"))
+        ready(app.buttons["conversation-project"]).tap()
+        let general = ready(app.buttons["Bez projektu"])
+        XCTAssertTrue(general.isSelected)
+        XCTAssertEqual(general.value as? String, "MacBook Pro")
+        try capture("selected", "Projekty", "Check the selected Mac", "Identify General on the chosen Mac", showing: general)
     }
 
     func testChatTimeline() throws {

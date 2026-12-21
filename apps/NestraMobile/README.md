@@ -5,9 +5,9 @@ Open **Chat**, choose the Mac and project, and describe what you want to build. 
 
 ## Finding conversations and projects in 0.45
 
-Open the conversation icon to search this Mac’s chats by title, preview or project. **All** filters the list to your current project. Use the compose icon to start a new conversation in the same project.
+Open the conversation icon to search this Mac’s chats by title, preview or project. Open **All** and choose the current project to narrow the list. Use the compose icon to start a new conversation in the same project.
 
-Tap the chat title or switch to **Projects** to see projects grouped by Mac. The checkmark identifies the current selection. Use **+** to add a project or **General** to chat without one. If you have paired several Macs, choose the destination for either action.
+Tap the chat title or switch to **Projects** to see projects grouped by Mac. The checkmark identifies the current selection. Use **+** to add a project or **General** to chat without one. If you have paired several Macs, choose the destination for either action. The menu shows which Macs are offline or require access.
 
 ## Returning to work in 0.43 and 0.44
 
