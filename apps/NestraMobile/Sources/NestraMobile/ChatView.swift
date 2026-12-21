@@ -6,7 +6,7 @@ enum Workspace: Hashable {
     case ideas(node: PairedNodeConfig? = nil, projectID: String? = nil, attaching: Bool = false)
 }
 
-private struct ArchitectBrief: Hashable {
+private struct ArchitectBrief: Hashable, Codable {
     var goal: String
     var projectUID: String?
     var scope = ""
@@ -29,7 +29,7 @@ private struct ArchitectBrief: Hashable {
 
 private enum OwnerRequest {
     // Match the exact wire payload. A status or presentation change must not invent a new request.
-    struct Identity: Hashable {
+    struct Identity: Hashable, Codable {
         let thread: String
         let action: String
         let brief: ArchitectBrief?
@@ -106,6 +106,9 @@ private final class AgentThread {
     var node: PairedNodeConfig { coordinator.currentNode(for: pairing) ?? pairing }
     var locked: Bool { coordinator.nodeStatuses[node.id]?.unauthorized == true }
     private var invalidated = false
+    private var visited = false
+    private var awaitingFirstThread = false
+    private var parked = false
     var canChat: Bool {
         !invalidated && !locked && coordinator.currentNode(for: pairing) == pairing && pairing.hasScope("chat")
     }
@@ -122,8 +125,8 @@ private final class AgentThread {
     }
 
     @ObservationIgnored private var turnTask: Task<Void, Never>?
-    var mode: ConversationMode = .auto
-    var brief: ArchitectBrief?
+    var mode: ConversationMode = .auto { didSet { scheduleSave() } }
+    var brief: ArchitectBrief? { didSet { scheduleSave() } }
     var workspace: ConversationWorkspace?
     var workError: String?
     var authorizing = false
@@ -236,6 +239,7 @@ private final class AgentThread {
             try await mobileBiometricGate().authorize(reason: "\(request.title(pl)) · \(project.name) · \(pairing.displayName)")
             guard workspaceAccess, supportsWorkspace, project.projectUid == bound?.projectUid,
                   status?.online == true, !Task.isCancelled else { throw NestraError.httpError(409, "project_changed") }
+            let previousPlace = place
             if thread == nil, let brief, brief.valid {
                 thread = try await coordinator.createChatThread(on: pairing, title: String(brief.goal.prefix(70)), projectId: project.id)
             }
@@ -254,6 +258,8 @@ private final class AgentThread {
             let key = request.identity(in: thread)
             let id = unconfirmed[key] ?? UUID().uuidString
             unconfirmed[key] = id
+            guard save() else { return false }
+            if let previousPlace, previousPlace.thread == nil { memory.remove(previousPlace) }
             let updated = try await api.workspaceAction(
                 threadId: thread.id, action: request.action, requestId: id, job: request.job,
                 runKey: request.run?.runKey, goal: brief?.goal, scope: brief?.paths ?? [],
@@ -263,6 +269,7 @@ private final class AgentThread {
             guard matches(updated, thread) else { throw NestraError.httpError(409, "project_changed") }
             workspace = updated
             unconfirmed.removeValue(forKey: key)
+            defer { save() }
             if brief != nil {
                 self.brief = nil
                 text = ""
@@ -280,9 +287,9 @@ private final class AgentThread {
     var projectID: String?
     var thread: ChatThread?
     var messages: [ChatMessage] = []
-    var text = ""
-    var context: TurnContext?
-    var intent: String?
+    var text = "" { didSet { scheduleSave() } }
+    var context: TurnContext? { didSet { scheduleSave() } }
+    var intent: String? { didSet { scheduleSave() } }
     var failure: String?
     var loading = false
     var live: LiveTurn?
@@ -292,7 +299,7 @@ private final class AgentThread {
 
     // If the 202 response was lost, retrying this exact request must reuse the
     // host turn. A changed message, thread, intent or attachment is a new send.
-    private struct Submission: Equatable {
+    private struct Submission: Equatable, Codable {
         let threadID: String
         let projectID: String?
         let content: String
@@ -300,7 +307,105 @@ private final class AgentThread {
         let intent: String?
         let actionID: String?
     }
-    private var pending: (request: Submission, id: String)?
+    private struct Receipt: Codable {
+        let mode: String
+        let intent: String?
+        let request: Submission
+        let id: String
+    }
+    private var pending: Receipt?
+    // Reload ordinary drafts from disk. Keep ambiguous operations in their original session.
+    var pendingOnlyInMemory: Bool { pending != nil || !unconfirmed.isEmpty || place == nil || failure != nil }
+    private struct Bookmark: Codable {
+        var text: String
+        var context: TurnContext?
+        var intent: String?
+        var mode: String
+        var brief: ArchitectBrief?
+        var receipt: Receipt?
+        var decisions: [OwnerRequest.Identity: String]
+        var seen: String?
+    }
+    var restored = false
+    var newReplies = 0
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    private var memory: ConversationMemory { ConversationMemory(node: pairing) }
+    func moveFirstPrompt(to id: String) {
+        let previous = place
+        projectID = id
+        brief?.projectUID = bound?.projectUid
+        if let previous, save() { memory.remove(previous) }
+    }
+    private var place: ConversationMemory.Place? {
+        guard canChat else { return nil }
+        if let thread {
+            guard thread.projectId == projectID,
+                  thread.projectUid == bound?.projectUid else { return nil }
+        }
+        return .init(project: projectID, uid: bound?.projectUid, thread: thread?.id)
+    }
+
+    private func scheduleSave() {
+        saving?.cancel()
+        saving = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            self?.save()
+        }
+    }
+
+    @discardableResult
+    func save() -> Bool {
+        saving?.cancel()
+        guard !parked, !awaitingFirstThread, let place else { return false }
+        let unsent = pending.flatMap { live != nil && $0.request.actionID == nil ? $0.request : nil }
+        let seen = messages.last(where: { $0.role == .assistant })?.id
+        if thread == nil && text.isEmpty && brief == nil && context == nil {
+            memory.remove(place)
+            return true
+        }
+        let value = Bookmark(text: text.isEmpty ? unsent?.content ?? "" : text, context: context,
+                             intent: intent, mode: mode.rawValue, brief: brief, receipt: pending,
+                             decisions: unconfirmed, seen: seen)
+        do { try memory.save(value, at: place); return true }
+        catch { failure = polish ? "Nie udało się zapisać szkicu na urządzeniu." : "Couldn't save the draft on this device."; return false }
+    }
+
+    func restore() {
+        guard let place, let saved = memory.restore(Bookmark.self, at: place) else { return }
+        newReplies = ConversationMemory.newReplies(since: saved.seen, in: messages)
+        guard !visited, text.isEmpty, context == nil, brief == nil, pending == nil else { return }
+        visited = true
+        text = saved.text
+        context = saved.context
+        intent = saved.intent
+        mode = ConversationMode(rawValue: saved.mode) ?? .auto
+        if let receipt = saved.receipt, receipt.request.actionID == nil, saved.text == receipt.request.content {
+            mode = ConversationMode(rawValue: receipt.mode) ?? .auto
+            intent = receipt.intent
+        }
+        brief = saved.brief
+        pending = saved.receipt
+        unconfirmed = saved.decisions
+        restored = !text.isEmpty || brief != nil
+    }
+
+    func returnToLastChat() async {
+        guard !visited, !parked, projectID == nil, status?.online == true else { return }
+        guard canChat, thread == nil, text.isEmpty, !busy, let last = memory.last,
+              last.uid == coordinator.projectsByNode[pairing.id]?.first(where: { $0.id == last.project })?.projectUid
+        else { return }
+        if let id = last.thread {
+            guard status?.online == true,
+                  let item = try? await coordinator.listChatThreads(on: pairing).first(where: { $0.id == id }),
+                  item.projectId == last.project, item.projectUid == last.uid,
+                  thread == nil, projectID == nil, text.isEmpty, !busy, !parked, !visited else { return }
+            await open(item)
+        } else {
+            projectID = last.project
+            restore()
+        }
+    }
 
     init(_ coordinator: NestraCoordinator, node: PairedNodeConfig, projectID: String? = nil) {
         self.coordinator = coordinator
@@ -313,6 +418,8 @@ private final class AgentThread {
     var canSend: Bool { !busy && canChat && brief == nil && status?.online == true && !input.isEmpty && input.unicodeScalars.count <= 4000 }
 
     func suspend() {
+        parked = true
+        saving?.cancel()
         turnTask?.cancel()
         turnTask = nil
         live = nil
@@ -323,6 +430,7 @@ private final class AgentThread {
     }
 
     func invalidate() {
+        saving?.cancel()
         invalidated = true
         clearThread()
     }
@@ -353,6 +461,7 @@ private final class AgentThread {
     private func report(_ error: Error) {
         switch error as? NestraError {
         case .forbidden, .unauthorized, .permissionsChanged, .missingToken:
+            memory.forgetNode()
             failure = mobileMessage(error)
             clearThread()
         default: failure = mobileMessage(error)
@@ -361,6 +470,7 @@ private final class AgentThread {
 
     func open(_ item: ChatThread) async {
         guard canChat, !busy else { return }
+        parked = false
         loading = true
         failure = nil
         defer { loading = false }
@@ -369,7 +479,7 @@ private final class AgentThread {
             let (history, networkDecodeMs) = try await AppPerformanceMonitor.shared.measureAsync("ChatThreadOpenFetch") {
                 try await coordinator.listChatMessages(on: node, threadId: item.id)
             }
-            guard pairing == node, canChat else { return }
+            guard pairing == node, canChat, !parked else { return }
             let applyStart = ContinuousClock.now
             if thread?.id != item.id {
                 text = ""
@@ -381,6 +491,9 @@ private final class AgentThread {
             refreshToken = UUID()
             projectID = item.projectId
             messages = history
+            restore()
+            visited = true
+            save()
             let applyMs = AppPerformanceMonitor.milliseconds(from: applyStart.duration(to: ContinuousClock.now))
             let totalMs = AppPerformanceMonitor.milliseconds(from: fetchStart.duration(to: ContinuousClock.now))
             AppPerformanceMonitor.shared.record(
@@ -393,6 +506,7 @@ private final class AgentThread {
                 if let pending, snapshot.turn.clientTurnId == pending.id {
                     self.pending = nil
                     if pending.request.actionID == nil, input == pending.request.content {
+                        restored = false
                         text = ""
                         intent = nil
                         mode = .auto
@@ -414,6 +528,9 @@ private final class AgentThread {
             guard !busy, canChat, brief == nil, !action.isConsumed, let last = messages.last, last.role == .assistant,
                   last.planCard == nil, last.suggestedActions?.contains(action) == true else { return }
         } else if !canSend { return }
+        restored = false
+        newReplies = 0
+        let originalPlace = place
         let original = text
         let content = action != nil ? (label ?? action!.label) : input
         let request = ChatMessage(messageId: UUID().uuidString, role: .user, content: content,
@@ -425,6 +542,7 @@ private final class AgentThread {
         let turn = LiveTurn()
         live = turn
         messages.append(request)
+        if thread == nil { save(); awaitingFirstThread = true }
         if action == nil {
             text = ""
             intent = nil
@@ -436,16 +554,20 @@ private final class AgentThread {
                 if thread == nil {
                     thread = try await coordinator.createChatThread(on: node, title: "", projectId: projectID)
                 }
+                awaitingFirstThread = false
                 guard !Task.isCancelled, let thread else { live = nil; return }
                 let submission = Submission(threadID: thread.id, projectID: projectID, content: request.content,
                                             context: request.context, intent: requestedIntent, actionID: action?.id)
                 let clientID = pending.flatMap { $0.request == submission ? $0.id : nil } ?? request.id
-                pending = (submission, clientID)
+                pending = Receipt(mode: sentMode.rawValue, intent: explicitIntent, request: submission, id: clientID)
+                if place != nil, !save() { throw NestraError.httpError(500, "local_draft_unavailable") }
+                if let originalPlace, originalPlace.thread == nil, place != nil { memory.remove(originalPlace) }
                 let response = try await coordinator.submitTurn(
                     on: node, threadId: thread.id, message: request.content, clientTurnId: clientID,
                     context: request.context, intent: requestedIntent, projectId: projectID, actionId: action?.id)
                 try Task.checkCancellation()
                 pending = nil
+                save()
                 if let updated = response.thread, updated.id == thread.id { self.thread = updated }
                 turn.id = response.turn.id
                 if let saved = response.userMessage, let index = messages.firstIndex(where: { $0.id == request.id }) {
@@ -457,6 +579,7 @@ private final class AgentThread {
                 guard !Task.isCancelled else { return }
                 live = nil
                 messages.removeAll { $0.id == request.id }
+                awaitingFirstThread = false
                 if action == nil, text.isEmpty { text = original; mode = sentMode; intent = explicitIntent }
                 report(error)
             }
@@ -777,7 +900,7 @@ struct ChatView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { wasBackgrounded = true }
+            if phase == .background { if preview == nil { chat.save() }; wasBackgrounded = true }
             if phase == .active, wasBackgrounded {
                 wasBackgrounded = false
                 if preview == nil { chat.reconnect() }
@@ -835,7 +958,18 @@ struct ChatView: View {
             parked = parked.filter { !locked.contains($0.key.host) }
         }
         .onChange(of: chat.status?.online) { old, online in
-            if old == false, online == true, preview == nil { chat.reconnect() }
+            if online == true, preview == nil {
+                if chat.thread == nil, !openFixtureThread {
+                    let current = chat
+                    Task { await current.returnToLastChat() }
+                } else if old == false { chat.reconnect() }
+            }
+        }
+        .onChange(of: projects.map { $0.projectUid }) { _, _ in
+            if !openFixtureThread, preview == nil, chat.thread == nil {
+                let current = chat
+                Task { await current.returnToLastChat() }
+            }
         }
         .onChange(of: chat.locked) { _, locked in
             if locked { newChat(chat.node, nil) }
@@ -861,8 +995,11 @@ struct ChatView: View {
                 chat.messages = preview.chatMessages
             } else if openFixtureThread, let item = try? await coordinator.listChatThreads(on: chat.node).first {
                 await chat.open(item)
+            } else if preview == nil {
+                await chat.returnToLastChat()
             }
         }
+        .onDisappear { if preview == nil { chat.save() } }
     }
 
     private var threadTitle: String {
@@ -1453,9 +1590,9 @@ struct ChatView: View {
 
     private func chooseDestination(_ host: PairedNodeConfig, _ projectID: String) {
         // A project chosen after typing a first prompt should not erase it or ship it to another Mac.
-        if chat.thread == nil, chat.pairing == host, chat.projectID == nil, chat.context == nil {
-            chat.projectID = projectID
-            chat.brief?.projectUID = chat.bound?.projectUid
+        if chat.thread == nil, chat.pairing == host, chat.projectID == nil, chat.context == nil,
+           !chat.input.isEmpty || chat.brief != nil {
+            chat.moveFirstPrompt(to: projectID)
             chat.failure = nil
         } else {
             newChat(host, projectID)
@@ -1463,6 +1600,7 @@ struct ChatView: View {
     }
 
     private func newChat(_ node: PairedNodeConfig, _ projectID: String?, opening: ChatThread? = nil) {
+        chat.save()
         if chat.canChat, let thread = chat.thread {
             chat.suspend()
             parked[ThreadKey(host: chat.pairing, id: thread.id)] = chat
@@ -1479,11 +1617,12 @@ struct ChatView: View {
         projectSetupRequest = nil
         sharedFoldersRequest = nil
         if let opening, let saved = parked.removeValue(forKey: ThreadKey(host: node, id: opening.id)),
-           saved.canChat, opening.projectUid == saved.thread?.projectUid {
+           saved.canChat, opening.projectUid == saved.thread?.projectUid, saved.pendingOnlyInMemory {
             chat = saved
         } else {
             chat = AgentThread(coordinator, node: node, projectID: projectID)
             chat.thread = opening
+            if opening == nil { chat.restore() }
         }
     }
 
@@ -2387,6 +2526,16 @@ private struct ChatComposerBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if chat.restored || chat.newReplies > 0 {
+                HStack {
+                    Label(chat.newReplies > 0
+                          ? (chat.polish ? "Nowe odpowiedzi · \(chat.newReplies)" : "New replies · \(chat.newReplies)")
+                          : (chat.polish ? "Przywrócono szkic" : "Draft restored"),
+                          systemImage: chat.newReplies > 0 ? "bubble.left.fill" : "pencil")
+                    Spacer()
+                    Button(chat.polish ? "Ukryj" : "Dismiss") { chat.restored = false; chat.newReplies = 0 }
+                }.font(.footnote).foregroundStyle(NestraTheme.muted)
+            }
             if let failure = chat.failure { MessageFailureBanner(message: failure) }
             if chat.input.unicodeScalars.count > 4000 {
                 Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)

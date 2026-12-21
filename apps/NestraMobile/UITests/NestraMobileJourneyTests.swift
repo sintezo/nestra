@@ -167,6 +167,7 @@ final class NestraMobileJourneyTests: XCTestCase {
         search.tap()
         search.typeText("spring planting")
         ready(button(containing: "Build an app for spring planting")).tap()
+        XCTAssertTrue(app.staticTexts["Draft restored"].waitForExistence(timeout: 10))
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         _ = visible(missionLink)
         try capture("restored", "Conversation", "Search for the English thread and reopen it",
