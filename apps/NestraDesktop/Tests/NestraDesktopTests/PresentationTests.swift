@@ -147,3 +147,22 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(ReplyBlock.parse(prefix + code + "\n```\n\nDone.") == parts + [.prose("Done.")])
     #expect(ReplyBlock.parse("Keep ```inline``` here") == [.prose("Keep ```inline``` here")])
 }
+
+@Test func dialogTaskFiltersCombineStateAndTextWithoutChangingHostOrder() throws {
+    let tasks = try decode([RunSummary].self, """
+        [
+          {"run_id":"a","run_key":"a","status":"WAITING_FOR_OWNER","goal":"Release",
+           "open_question":{"question_id":"q","prompt":"Ship today?","seq":2}},
+          {"run_id":"b","run_key":"b","status":"BLOCKED","goal":"Blocked build"},
+          {"run_id":"c","run_key":"c","status":"RUNNING","is_running":true,"goal":"Café"},
+          {"run_id":"d","run_key":"d","status":"COMPLETED","is_running":false,"goal":"Release"},
+          {"run_id":"e","run_key":"e","status":"READY","goal":"Another build"}
+        ]
+        """)
+    #expect(TaskFilter.all.results(tasks, matching: " ").map(\.runKey) == ["a","b","c","d","e"])
+    #expect(TaskFilter.attention.results(tasks, matching: "").map(\.runKey) == ["a","b"])
+    #expect(TaskFilter.attention.results(tasks, matching: " ship ").map(\.runKey) == ["a"])
+    #expect(TaskFilter.active.results(tasks, matching: "CAFÉ").map(\.runKey) == ["c"])
+    #expect(TaskFilter.completed.results(tasks, matching: "Release").map(\.runKey) == ["d"])
+    #expect(TaskFilter.active.results(tasks, matching: "Release").isEmpty)
+}

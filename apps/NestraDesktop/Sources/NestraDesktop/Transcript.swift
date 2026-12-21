@@ -97,8 +97,8 @@ struct Transcript: View {
                 }
             } catch { /* The status poll reconciles disconnects and terminal events. */ }
         }
-        .onAppear { composing = true }
-        .onChange(of: app.sheet == nil) { _, closed in if closed { composing = true } }
+        .onAppear { composing = app.sheet == nil }
+        .onChange(of: app.sheet == nil) { _, closed in composing = closed }
     }
 
     private var isNewChat: Bool {

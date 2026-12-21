@@ -169,37 +169,21 @@ struct DesktopView: View {
                 chat = nil
             }
         }
-        .sheet(item: $app.sheet, onDismiss: { app.issue = nil }) { panel in
-            VStack(spacing: 0) {
-                HStack {
-                    Label(app.name, systemImage: "desktopcomputer").font(.headline)
-                    if let origin = app.api?.approvedOrigin { Text(origin).foregroundStyle(.secondary) }
-                    Spacer()
-                    if app.busy { ProgressView().controlSize(.small) }
-                    if panel.showsDoneButton {
-                        Button("Done") { app.sheet = nil }.keyboardShortcut(.cancelAction).disabled(app.busy)
-                    }
-                }.padding()
-                Divider()
-                if let error = app.issue { Notice(error).padding() }
-                Group {
-                    switch panel {
-                    case .hosts: HostsView(app: app)
-                    case .setup: SetupView(app: app)
-                    case .work: AllRuns(app: app)
-                    #if !NESTRA_SANDBOX
-                    case .tools(let tool): LocalTools(app: app, initial: tool)
-                    #endif
-                    case .run(let key):
-                        if let api = app.api { RunView(app: app, api: api, key: key) }
-                    case .proposal(let job):
-                        if let chat { ProposalView(app: app, chat: chat, original: job) }
-                    case .draft(let card): DraftView(app: app, card: card)
-                    case .attachment(let file):
-                        ScrollView { Text(file.content).font(.body.monospaced()).textSelection(.enabled) }.padding()
-                    }
-                }.disabled(app.busy)
-            }.frame(minWidth: 600, minHeight: 460).interactiveDismissDisabled(app.busy)
+        .disabled(app.sheet != nil)
+        .allowsHitTesting(app.sheet == nil)
+        .accessibilityHidden(app.sheet != nil)
+        .blur(radius: app.sheet == nil ? 0 : 3)
+        .overlay {
+            if let panel = app.sheet, panel.showsDoneButton {
+                StudioDialog(app: app, chat: chat, panel: panel)
+                    .id(panel.id)
+            }
+        }
+        #if !NESTRA_SANDBOX
+        .modifier(LocalToolPresentation(app: app, chat: chat))
+        #endif
+        .onChange(of: app.sheet == nil) { _, closed in
+            if closed { app.issue = nil }
         }
     }
 

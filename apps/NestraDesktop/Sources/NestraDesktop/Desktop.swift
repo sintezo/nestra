@@ -507,7 +507,7 @@ final class Desktop {
 }
 
 enum Panel: Identifiable {
-    case hosts, setup, work, run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
+    case hosts, setup, work, library(ConversationWorkspace), run(String), proposal(WorkspaceJob), draft(ChatPlanCard), attachment(Attachment)
     #if !NESTRA_SANDBOX
     case tools(Tool)
     #endif
