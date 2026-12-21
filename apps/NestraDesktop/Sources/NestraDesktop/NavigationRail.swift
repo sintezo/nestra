@@ -94,6 +94,10 @@ struct NavigationRail: View {
                     .background(searching || !search.isEmpty ? Color.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(Rectangle()).modifier(RailHover()).onTapGesture { searching = true }
                 .onAppear { searching = true }
+                #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                .onAppear { app.updates.filtering = true }
+                .onDisappear { app.updates.filtering = false }
+                #endif
             }
             Button { app.sheet = .work } label: {
                 HStack(spacing: 10) {

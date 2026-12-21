@@ -1,6 +1,7 @@
 #if NESTRA_DIRECT && !NESTRA_SANDBOX
 import Foundation
 import NestraCore
+import Security
 import Sparkle
 import SwiftUI
 import Testing
@@ -165,6 +166,8 @@ import Testing
     for dark in [false, true] {
         if dark {
             await updates.runHost(.enable)
+            updates.configureDownloads(true)
+            updates.setWhenHidden(true)
             updates.stage(version: "0.48.0") {}
         }
         let frame = NSRect(x: 0, y: 0, width: 940, height: 630)
@@ -198,5 +201,16 @@ import Testing
     #expect(!updater.automaticallyChecksForUpdates)
     #expect(!updater.automaticallyDownloadsUpdates)
     #expect(updater.allowsAutomaticUpdates)
+    let id = try #require(bundle.bundleIdentifier)
+    let build = try #require(bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+    var code: SecStaticCode?
+    #expect(SecStaticCodeCreateWithPath(path as CFURL, [], &code) == errSecSuccess)
+    let original = try #require(code)
+    let requirement = try #require(HiddenLaunch.requirement(for: original))
+    #expect(HiddenLaunch.matches(path, identifier: id, build: build, requirement: requirement))
+    #expect(!HiddenLaunch.matches(path, identifier: id, build: "other", requirement: requirement))
+    #expect(!HiddenLaunch.matches(path, identifier: "other", build: build, requirement: requirement))
+    #expect(!HiddenLaunch.matches(path, identifier: id, build: build, requirement: Data()))
+    #expect(FileManager.default.isExecutableFile(atPath: path.appendingPathComponent("Contents/Helpers/HiddenLaunch").path))
 }
 #endif

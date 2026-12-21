@@ -55,10 +55,20 @@ struct HostUpdateStatus: Decodable, Sendable {
 }
 
 extension Desktop {
-    // All local editors and PTYs are owned by the tools sheet. Only accept
-    // relaunch from Updates, never from a timer, another panel or an OS prompt.
-    func restartBlocker(chat: Conversation?) -> String? {
-        guard case .updates = sheet else { return "Open Software Updates first." }
+    func restartBlocker(chat: Conversation?, automatic: Bool = false) -> String? {
+        if automatic {
+            guard sheet == nil, !refreshing, issue == nil, !updates.filtering,
+                  chat?.loading != true, chat?.historyError == nil, chat?.workError == nil,
+                  !runs.contains(where: { $0.ownerPriority == 0 }) else { return "Waiting for a safe break." }
+            if let activeID {
+                guard let chat, chat.thread.id == activeID, let scope = chat.scope,
+                      scope == draftScope(for: chat.thread), chat.api === api,
+                      online || restoredOffline else { return "Waiting for the conversation to load." }
+            } else if chat != nil { return "Waiting for the conversation to close." }
+        } else {
+            guard case .updates = sheet else { return "Open Software Updates first." }
+        }
+        if !updates.sessions.isEmpty { return "End the shell session first." }
         if busy || updates.hostBusy { return "Waiting for the local operation to finish." }
         if chat?.sending == true || chat?.activeTurn != nil || chat?.unconfirmed != nil {
             return "Finish or confirm the current message before restarting."
@@ -67,22 +77,17 @@ extension Desktop {
             return "Waiting for the current plan to finish."
         }
         if activeID != nil && chat?.thread.id != activeID { return "Waiting for this conversation to load." }
-        // Detached runs stay on the independent host. Passive reads can finish
-        // during the handoff. Validate the saved state again before termination.
-        // Check the receipts of background conversations too. No submission is replayed.
-        let preferences = defaults.dictionaryRepresentation()
-        for (key, value) in preferences where key.hasPrefix("receipts.host.") {
-            for prefix in value as? [String] ?? [] {
-                if preferences[prefix] != nil || preferences[prefix + ".unconfirmed"] != nil {
-                    return "Reopen the conversation with a pending message, including on other Macs."
-                }
-            }
+        // A decision/plan may have only a pending request ID. Scan the records
+        // themselves so even a missing or stale host index cannot hide one.
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix("turn.") {
+            if key.hasSuffix(".pending"), (value as? [String: String])?.isEmpty == true { continue }
+            return "Reopen the conversation with a pending message or decision, including on other Macs."
         }
         return nil
     }
 
-    func checkpointForRestart(chat: Conversation?) -> Bool {
-        guard restartBlocker(chat: chat) == nil else { return false }
+    func checkpointForRestart(chat: Conversation?, automatic: Bool = false) -> Bool {
+        guard restartBlocker(chat: chat, automatic: automatic) == nil else { return false }
         // Draft writes are best effort during typing. Require a successful round trip
         // through the existing scoped store before handing control to Sparkle.
         var unchecked = compositions
@@ -94,6 +99,14 @@ extension Desktop {
         guard unchecked.isEmpty else { return false }
         if let activeID { defaults.set(activeID, forKey: selectionKey) }
         persistOfflineSnapshot()
+        if automatic, let activeID {
+            guard defaults.string(forKey: selectionKey) == activeID, let scope = chat?.scope,
+                  let saved = continuity.loadSnapshot(origin: scope.origin, nodeId: scope.nodeId,
+                      owner: scope.owner, scopes: scope.scopes, permissionsRevision: scope.permissionsRevision,
+                      credentialGeneration: scope.credentialGeneration),
+                  saved.threads.contains(where: { $0.id == activeID }),
+                  !online || saved.activeThreadId == activeID else { return false }
+        }
         return defaults.synchronize()
     }
 }
@@ -101,9 +114,15 @@ extension Desktop {
 @MainActor
 final class DirectAppDelegate: NSObject, NSApplicationDelegate {
     weak var app: Desktop?
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains(HiddenLaunch.argument) {
+            NSApp.hide(nil)
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let app else { return .terminateNow }
-        if app.updates.restarting && !app.updates.canFinishRestart() {
+        if app.updates.restarting && !app.updates.confirmTermination() {
             app.updates.deferRestart()
             return .terminateCancel
         }
@@ -128,6 +147,18 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
     }
 
     weak var chat: Conversation?
+    var sessions = Set<UUID>()
+    @ObservationIgnored var system = RestartSystem()
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored weak var history: NSView?
+    @ObservationIgnored var filtering = false
+    @ObservationIgnored private var interval = InvisibleInterval()
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var restore: RestartViewState?
+    private var automatic = false
+    private var stagedBuild: String?
+    private var explicitRequested = false
+    private(set) var whenHidden = false
     private var updater: SPUUpdater?
     private var install: (() -> Void)?
     private(set) var restarting = false
@@ -143,6 +174,21 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
     func start(_ app: Desktop) {
         guard self.app == nil else { return }
         self.app = app
+        whenHidden = app.defaults.bool(forKey: "updates.whenHidden")
+        for event in [NSApplication.willUnhideNotification, NSApplication.didBecomeActiveNotification,
+                      NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification,
+                      NSWindow.didChangeOcclusionStateNotification, NSWindow.willBeginSheetNotification,
+                      NSWindow.willCloseNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(resetInterval), name: event, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resetInterval),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
+        restore = RestartViewState.take(app.defaults, build: system.build)
+        if let restore {
+            app.showSidebar = restore.sidebar
+            app.showWork = restore.work
+            restoreFrame()
+        }
         if !app.defaults.bool(forKey: "updates.offered"), app.sheet == nil {
             app.sheet = .updates
         }
@@ -157,7 +203,12 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
             catch { message = "Can’t start updates. Try again."; return }
             updater = engine
         }
+        configureDownloads(value)
+    }
+
+    func configureDownloads(_ value: Bool) {
         enabled = value
+        if !value { setWhenHidden(false) }
         app?.defaults.set(value, forKey: "updates.enabled")
         updater?.sendsSystemProfile = false
         updater?.automaticallyDownloadsUpdates = value
@@ -203,12 +254,15 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock handler: @escaping () -> Void) -> Bool {
-        stage(version: item.displayVersionString, install: handler)
+        stage(version: item.displayVersionString, build: item.versionString, install: handler)
         return true
     }
 
-    func stage(version: String, install: @escaping () -> Void) {
+    func stage(version: String, build: String? = nil, install: @escaping () -> Void) {
+        stagedBuild = build
+        explicitRequested = false
         self.install = install
+        monitorVisibility()
         needsManualInstall = false
         restartNotice = nil
         message = "\(version) downloaded · Installs on quit"
@@ -219,27 +273,119 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         restartNotice = nil
         restarting = true
         guard canFinishRestart() else { deferRestart(); return }
+        // Once Sparkle has been asked for a normal relaunch, do not mix
+        // install-on-quit and interactive relaunch in the same update cycle.
+        explicitRequested = true
+        timer?.cancel()
         install()
     }
 
+    func setWhenHidden(_ value: Bool) {
+        whenHidden = value
+        app?.defaults.set(value, forKey: "updates.whenHidden")
+        monitorVisibility()
+    }
+
+    @objc private func resetInterval(_ notification: Notification? = nil) { interval.reset() }
+
+    private func monitorVisibility() {
+        timer?.cancel()
+        resetInterval()
+        guard whenHidden, enabled, staged, stagedBuild != nil, !explicitRequested else { return }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.checkVisibility()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+
+    private var dialogsClosed: Bool {
+        NSApp?.modalWindow == nil && NSApp?.windows.contains {
+            $0.attachedSheet != nil || $0.isSheet || $0.isDocumentEdited || $0.inLiveResize
+        } != true
+    }
+
+    private func eligible() -> Bool {
+        guard let app else { return false }
+        let safe = enabled && whenHidden && staged && stagedBuild != nil && !explicitRequested && system.invisible(window) && dialogsClosed
+        let last = app.defaults.object(forKey: "updates.lastHiddenRestart")
+        guard last == nil || last is Date else { return false }
+        return interval.ready(safe: safe, uptime: system.uptime(), now: system.now(), last: last as? Date)
+    }
+
+    func checkVisibility() {
+        guard !restarting, eligible(), app?.checkpointForRestart(chat: chat, automatic: true) == true,
+              eligible() else { return }
+        automatic = true
+        restarting = true
+        // Sparkle has already staged a verified install-on-quit. Do not invoke
+        // its foreground launch callback. The delegate checks again on quit.
+        system.terminate()
+    }
+
     func canFinishRestart() -> Bool {
-        restarting && NSApp?.modalWindow == nil && NSApp?.windows.contains(where: { $0.attachedSheet != nil }) != true
-            && app?.checkpointForRestart(chat: chat) == true
+        restarting && dialogsClosed && (!automatic || eligible())
+            && app?.checkpointForRestart(chat: chat, automatic: automatic) == true
+    }
+
+    func confirmTermination() -> Bool {
+        guard let app, canFinishRestart() else { return false }
+        if let window, let stagedBuild {
+            guard let state = RestartViewState(app: app, build: stagedBuild, window: window, scroll: history?.enclosingScrollView),
+                  state.save(app.defaults) else { return false }
+        } else if automatic { return false }
+        guard automatic else { return true }
+        guard let stagedBuild, eligible() else { return false }
+        let key = "updates.lastHiddenRestart"
+        let previous = app.defaults.object(forKey: key)
+        app.defaults.set(system.now(), forKey: key)
+        guard app.defaults.synchronize(), system.prepare(stagedBuild) else {
+            app.defaults.set(previous, forKey: key)
+            return false
+        }
+        return true
+    }
+
+    func attach(_ window: NSWindow?) {
+        self.window = window
+        restoreFrame()
+    }
+
+    private func restoreFrame() {
+        guard let window, let restore, !window.styleMask.contains(.fullScreen),
+              let screen = NSScreen.screens.first(where: { $0.visibleFrame.intersects(restore.frame) }) else { return }
+        window.setFrame(window.constrainFrameRect(restore.frame, to: screen), display: false)
+    }
+
+    func restorePosition() {
+        guard let app, let window, let restore, let chat, !chat.loading, chat.thread.id == app.activeID else { return }
+        self.restore = nil
+        restore.restorePosition(app: app, window: window, scroll: history?.enclosingScrollView)
     }
 
     func deferRestart() {
+        app?.defaults.removeObject(forKey: RestartViewState.key)
+        restartNotice = automatic ? nil :
+            app?.restartBlocker(chat: chat) ?? "Close any open dialogs and check that drafts are saved."
+        resetRestart()
+    }
+
+    private func resetRestart() {
+        automatic = false
+        resetInterval()
         restarting = false
-        restartNotice = app?.restartBlocker(chat: chat) ?? "Close any open dialogs and check that drafts are saved."
     }
 
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
-        // This hook only controls relaunch after installation. Termination
-        // is vetoed exclusively by applicationShouldTerminate.
-        true
+        // Only the explicit button may ask Sparkle to launch in the foreground.
+        restarting && explicitRequested && !automatic
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        restarting = false
+        timer?.cancel()
+        resetRestart()
+        stagedBuild = nil
         install = nil
         restartNotice = nil
         guard enabled else { message = "Off"; return }
@@ -294,7 +440,17 @@ struct UpdatePreferences: View {
                                 get: { updates.enabled }, set: { updates.setEnabled($0) }
                             )).labelsHidden()
                         }
-                        Text("Download signed updates from GitHub in the background. Install when you quit or choose to restart.")
+                        Text("Download signed updates in the background. Install on quit or choose when to restart.")
+                        Divider().padding(.vertical, 2)
+                        HStack {
+                            Text("Restart when hidden or minimized").fontWeight(.semibold)
+                            Spacer()
+                            Toggle("Restart when hidden or minimized", isOn: Binding(
+                                get: { updates.whenHidden }, set: { updates.setWhenHidden($0) }
+                            )).labelsHidden().disabled(!updates.enabled)
+                        }
+                        Text("After 90 seconds with all windows hidden or minimized, reopen hidden if work is saved. At most once every 3 hours.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text(updates.message).foregroundStyle(.secondary)
                             Spacer()

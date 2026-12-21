@@ -132,6 +132,9 @@ struct LocalTools: View {
             }
         }.dialogInsets()
             .onAppear {
+                #if NESTRA_DIRECT && !NESTRA_SANDBOX
+                terminal.owner = app.updates
+                #endif
                 tool = initial
                 guard app.local, let project = app.project else { return }
                 do {

@@ -11,11 +11,12 @@ struct NestraDesktopApp: App {
         Window("Nestra", id: "desktop") {
             DesktopView(app: app)
                 .task {
-                    NSApplication.shared.setActivationPolicy(.regular)
-                    NSApplication.shared.activate(ignoringOtherApps: true)
                     #if NESTRA_DIRECT && !NESTRA_SANDBOX
                     delegate.app = app
                     app.updates.start(app)
+                    #else
+                    NSApplication.shared.setActivationPolicy(.regular)
+                    NSApplication.shared.activate(ignoringOtherApps: true)
                     #endif
                     while !Task.isCancelled {
                         await app.refresh()
@@ -155,6 +156,7 @@ struct DesktopView: View {
             }
         }
         #if NESTRA_DIRECT && !NESTRA_SANDBOX
+        .background(RestartProbe { [weak updates = app.updates] view in updates?.attach(view.window) })
         .onChange(of: chat.map(ObjectIdentifier.init), initial: true) { _, _ in app.updates.chat = chat }
         #endif
         .disabled(app.sheet != nil)

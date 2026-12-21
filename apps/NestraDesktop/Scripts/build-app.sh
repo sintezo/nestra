@@ -85,6 +85,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plist="$app/Contents/Info.plist"
 if [[ "$mode" != --local ]]; then
+    mkdir -p "$app/Contents/Helpers"
+    helper="$app/Contents/Helpers/HiddenLaunch"
+    architectures=("$(uname -m)")
+    if [[ "$mode" == --direct-release ]]; then architectures=(arm64 x86_64); fi
+    for arch in "${architectures[@]}"; do
+        xcrun swiftc -parse-as-library -O -target "$arch-apple-macosx14.0" -DNESTRA_RELAUNCH_HELPER \
+            Sources/NestraDesktop/HiddenLaunch.swift -o "$stage/HiddenLaunch.$arch"
+    done
+    lipo -create "$stage"/HiddenLaunch.* -output "$helper"
+    codesign "${sign[@]}" "$helper"
     framework="$app/Contents/Frameworks/Sparkle.framework"
     mkdir -p "$app/Contents/Frameworks"
     ditto "$stage/Sparkle.framework" "$framework"

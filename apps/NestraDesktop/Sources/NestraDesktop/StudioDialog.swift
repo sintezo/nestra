@@ -15,7 +15,7 @@ extension Panel {
         case .attachment(let file): (file.name, "paperclip", 660, 510)
         #if !NESTRA_SANDBOX
         #if NESTRA_DIRECT
-        case .updates: ("Software updates", "arrow.triangle.2.circlepath", 536, 456)
+        case .updates: ("Software updates", "arrow.triangle.2.circlepath", 556, 555)
         #endif
         case .tools: ("Project tools", "hammer", 852, 644)
         #endif
