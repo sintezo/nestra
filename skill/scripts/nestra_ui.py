@@ -5189,7 +5189,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 "project_registry", "project_setup", "shared_folders", "shared_folder_browse", "pwa", "project_chat", "chat_threads", "plan_drafts",
                 "decision_inbox", "zero_content_push", "apns", "secret_refs",
                 "agent_tools", "pending_actions", "mobile_negotiate", "hill_climb", "pipeline", "conversation_workspace",
-            ],
+            ] + (["managed_host_updates"] if getattr(self.server, "supervised", False) else []),
             "is_loopback_owner": bool(principal and principal.is_loopback_owner),
             "role": principal.role if principal else "viewer",
             "scopes": sorted(principal.scopes) if principal else [],
@@ -7764,6 +7764,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             control = os.environ.pop("NESTRA_CONTROL_FD", None)
             if control is not None:
+                srv.supervised = True
                 srv.admission.closed = True
                 channel = socket.socket(fileno=int(control))
                 threading.Thread(target=updates.child_control,

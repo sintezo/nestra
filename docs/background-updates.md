@@ -43,6 +43,6 @@ For manual signing, fetch origin/main and tags, then run the following command o
 python3 -I scripts/host_release.py --tag v0.47.0 --key "$HOST_KEY_PATH" --out "$STAGING" --publish
 ```
 
-The optional GitHub release step uses the matching protected `NESTRA_HOST_SIGNING_KEY` secret (PEM). Without it the regular release is unchanged and the maintainer signs locally. Use only one signing route. The packager verifies the remote stable lightweight tag and ancestry on main, builds from the tagged tree, signs the version, archive digest and inventory digest, extracts a verification copy and uploads `nestra-host.zip` and `nestra-host.json` without replacing existing assets. Release a new patch for a correction. While assets are unavailable, installed Macs keep working and retry later.
+The optional GitHub release step uses the matching protected `NESTRA_HOST_SIGNING_KEY` secret (PEM). Without it the regular release is unchanged and the maintainer signs locally. Use only one signing route. The packager verifies the commit of the remote lightweight or annotated tag and its ancestry on main, builds from the tagged tree, signs the version, archive digest and inventory digest, extracts a verification copy and uploads `nestra-host.zip` and `nestra-host.json` without replacing existing assets. Release a new patch for a correction. While assets are unavailable, installed Macs keep working and retry later.
 
 For app signing and the independent Sparkle feed see the [desktop release instructions](../apps/NestraDesktop/README.md). Never ship a local test build to users.

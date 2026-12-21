@@ -197,9 +197,41 @@ def enabled():
 
 def selected(seed):
     current = read('current')
-    if current and number(current) > number(version_of(seed)):
+    if current is not None and number(current) > number(version_of(seed)):
         return validate_slot(ROOT/current, current)
     return seed
+
+
+def recover(seed):
+    """Only the supervisor changes runtime pointers, never a status reader."""
+    try:
+        return selected(seed)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+
+    def pointer(name):
+        try:
+            value = read(name)
+            number(value)
+            return value
+        except (ValueError, OSError):
+            return None
+
+    failed = pointer('current')
+    previous = pointer('previous')
+    fallback = seed
+    if (previous and number(previous) > number(version_of(seed))
+            and (not failed or number(previous) < number(failed))):
+        try:
+            fallback = validate_slot(ROOT/previous, previous)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            failed = failed or previous
+    if failed:
+        write('quarantine', max(failed, pointer('quarantine') or '0.0.0', key=number))
+    write('current', previous if fallback != seed else None)
+    write('previous', None)
+    write('state', 'rolled_back')
+    return fallback
 
 
 def status(version):
@@ -231,6 +263,14 @@ def check(seed):
                 write('state', 'ready')
                 return
             slot = ROOT/version
+            require(not slot.is_symlink(), 'linked release')
+            if slot.exists():
+                try:
+                    validate_slot(slot, version)
+                except (ValueError, OSError):
+                    # Preserve damaged files for diagnosis. Never touch an active slot.
+                    require(version != read('current'), 'active release')
+                    slot.rename(ROOT/f'damaged-{version}-{time.time_ns()}')
             if not slot.exists():
                 payload = download(RELEASES+'download/v'+version+'/'+ARCHIVE, MAX_SIZE)
                 with tempfile.TemporaryDirectory(dir=ROOT) as temp:
@@ -260,6 +300,22 @@ def candidate(seed):
                               number(read('quarantine', '0.0.0'))):
         return None
     return validate_slot(ROOT/pending, pending)
+
+
+def staged(seed):
+    # Don't clear a newer pointer while another process publishes a download.
+    if not enabled() or not (ROOT/'pending').exists():
+        return None
+    try:
+        with lock('download.lock'):
+            try:
+                return candidate(seed)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                (ROOT/'pending').unlink(missing_ok=True)
+                write('state', 'rejected')
+    except BlockingIOError:
+        pass
+    return None
 
 
 def poll(seed, stop):
@@ -367,16 +423,7 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
     child = None
     node = None
     trial = None
-    try:
-        launch = selected(seed)
-    except (ValueError, OSError):
-        # A damaged active slot must not strand the managed service at login.
-        damaged = read('current')
-        number(damaged)
-        write('quarantine', damaged)
-        write('current', read('previous'))
-        write('state', 'rolled_back')
-        launch = selected(seed)
+    launch = recover(seed)
 
     def terminate(signum, frame):
         stop.set()
@@ -418,7 +465,7 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                         raise
                     rollback()
                     trial = None
-                    launch = selected(seed)
+                    launch = recover(seed)
                     continue
 
                 while child.poll() is None:
@@ -437,7 +484,7 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                             write('state', 'current')
                         continue
                     try:
-                        next_script = candidate(seed)
+                        next_script = staged(seed)
                         if not next_script:
                             continue
                         parent.sendall(b'?')
@@ -455,14 +502,10 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                     rollback()
                     trial = None
                 elif next_script:
-                    if enabled():
-                        try:
-                            trial = candidate(seed)
-                        except (OSError, ValueError, subprocess.SubprocessError):
-                            write('state', 'rejected')
+                    trial = staged(seed)
                 else:
                     return child.returncode
-                launch = trial or selected(seed)
+                launch = trial or recover(seed)
                 args = [arg for arg in args if arg != '--open']
     finally:
         stop.set()
@@ -478,6 +521,7 @@ def seed_bundle(resources):
     with tempfile.TemporaryDirectory(dir=base) as temp:
         target = Path(temp)/'runtime'
         for src, dst in (('host', 'scripts'), ('benchmarks', 'benchmarks')):
+            require(not (resources/src).is_symlink(), 'linked resource directory')
             (target/dst).mkdir(parents=True)
             for path in (resources/src).iterdir():
                 if allowed(dst+'/'+path.name):

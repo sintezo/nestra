@@ -116,6 +116,54 @@ class TestUpdate(unittest.TestCase):
             self.assertEqual(u.status('0.47.0')['state'], 'rolled_back')
             self.assertEqual(get.call_count, 2)
 
+    def test_recover_damaged_slots_and_pointers(self):
+        self.build()
+        u.write('enabled', True)
+        with patch.object(u, 'download', side_effect=self.download):
+            u.check(self.seed)
+        old = u.candidate(self.seed)
+        u.write('previous', self.version)
+        u.write('current', '0.47.2')
+        self.assertEqual(u.recover(self.seed), old)
+        self.assertEqual(u.read('current'), self.version)
+        self.assertIsNone(u.read('previous'))
+        old.unlink()
+        self.assertEqual(u.recover(self.seed), self.seed)
+        self.assertIsNone(u.read('current'))
+        self.assertEqual(u.read('quarantine'), '0.47.2')
+        for damaged in ('"0.47.2"', '"invalid"', '{', '[]'):
+            (self.root/'current').write_text(damaged)
+            u.write('previous', self.version)
+            self.assertEqual(u.recover(self.seed), self.seed)
+            self.assertIsNone(u.read('current'))
+            self.assertIsNone(u.read('previous'))
+            self.assertEqual(u.read('state'), 'rolled_back')
+
+    def test_restage_damaged_download_and_reject_bad_pending_once(self):
+        self.build()
+        u.write('enabled', True)
+        (self.root/self.version).mkdir()
+        with patch.object(u, 'download', side_effect=self.download):
+            u.check(self.seed)
+            u.staged(self.seed).write_text('damaged')
+            self.assertIsNone(u.staged(self.seed))
+            self.assertIsNone(u.read('pending'))
+            self.assertEqual(u.read('state'), 'rejected')
+            u.check(self.seed)
+            self.assertEqual(u.version_of(u.staged(self.seed)), self.version)
+
+    def test_release_checks_remote_tag_commit(self):
+        tag = 'v0.47.0'
+        ref = 'refs/tags/'+tag
+        for output in (f'commit\t{ref}', f'object\t{ref}\ncommit\t{ref}^{{}}'):
+            with patch.object(host_release, 'git', return_value=output) as git:
+                host_release.verify_tag(tag, 'commit')
+                self.assertEqual(git.call_args.args[-2:], (ref, ref+'^{}'))
+        for output in ('', f'commit\t{ref}\nother\t{ref}^{{}}', f'other\t{ref}'):
+            with patch.object(host_release, 'git', return_value=output):
+                with self.assertRaisesRegex(u.UpdateError, 'remote tag mismatch'):
+                    host_release.verify_tag(tag, 'commit')
+
     def test_offline_retry_and_wake(self):
         u.write('enabled', True)
         stop = threading.Event()
@@ -275,6 +323,7 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
             self.fail(str(u.read('state'))+' '+(self.tmp/'host.log').read_text()[-1400:])
         try:
             before = expect('ready')
+            self.assertIn('managed_host_updates', before['capabilities'])
             self.assertEqual(before['version'], '0.47.0')
             self.assertIsNone(u.read('current'))
             marker.unlink()

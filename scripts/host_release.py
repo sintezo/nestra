@@ -47,6 +47,13 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, text=True).strip()
 
 
+def verify_tag(tag, commit):
+    ref = 'refs/tags/' + tag
+    remote = git('ls-remote', 'https://github.com/sintezo/nestra.git', ref, ref+'^{}')
+    refs = {name: sha for sha, name in (line.split() for line in remote.splitlines())}
+    update.require(ref in refs and refs.get(ref+'^{}', refs[ref]) == commit, 'remote tag mismatch')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', required=True)
@@ -61,8 +68,7 @@ def main():
                    'use a private signing key file')
     commit = git('rev-parse', '--verify', 'refs/tags/'+args.tag+'^{commit}')
     git('merge-base', '--is-ancestor', commit, 'origin/main')
-    remote = git('ls-remote', 'https://github.com/sintezo/nestra.git', 'refs/tags/'+args.tag)
-    update.require(remote.split()[0] == commit, 'remote tag mismatch')
+    verify_tag(args.tag, commit)
     archive = subprocess.check_output(['git', 'archive', '--format=zip', commit, 'skill/scripts', 'benchmarks'],
                                       cwd=ROOT)
     with ZipFile(io.BytesIO(archive)) as source:
