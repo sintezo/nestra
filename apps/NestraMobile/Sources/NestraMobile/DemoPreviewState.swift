@@ -47,7 +47,7 @@ final class DemoPreviewState {
             let browser = args.contains("--demo-browser")
             browserThreads = browser ? try decoder.decode([ChatThread].self, from: Data(Self.chats.utf8)) : []
             chatThread = try browserThreads.first ?? decoder.decode(ChatThread.self, from: Data(Self.thread.utf8))
-            chatMessages = try decoder.decode([ChatMessage].self, from: Data(Self.conversation.utf8))
+            chatMessages = try decoder.decode([ChatMessage].self, from: Data((browser ? Self.studioChat : Self.conversation).utf8))
             let missions = [Data(Self.trails.utf8), Data(Self.notes.utf8)]
             let runs = try missions.map { try decoder.decode(RunSummary.self, from: $0) }
             let records = try missions.map { try decoder.decode(RunDetail.self, from: $0) }
@@ -114,6 +114,17 @@ final class DemoPreviewState {
       "last_message_preview":"Keep the last complete map.","linked_draft_ids":["trail-plan"]
     }
     """
+
+    private static let studioChat = #"""
+    [
+      {"message_id":"1","role":"user","created_at":"09:38","content":"Czy mapa szlaku zadziała bez internetu?"},
+      {"message_id":"2","role":"assistant","created_at":"09:39","model_status":"llm",
+       "content":"Tak. Wszystkie **48 fragmentów mapy** jest już na telefonie. W trybie samolotowym nadal widać całą trasę."},
+      {"message_id":"3","role":"user","created_at":"09:40","content":"A jeśli pobieranie przerwie się w połowie?"},
+      {"message_id":"4","role":"assistant","created_at":"09:41","model_status":"llm",
+       "content":"Zostawmy ostatnią pełną mapę. Po odzyskaniu zasięgu pobierzemy tylko brakujące fragmenty.\n\n```swift\nlet missing = tiles.subtracting(saved)\nfor tile in missing {\n    try await download(tile)\n}\n```\n\nNowa mapa zastąpi poprzednią dopiero po sprawdzeniu wszystkich plików."}
+    ]
+    """#
 
     private static let conversation = """
     [

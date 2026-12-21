@@ -2,6 +2,15 @@ import XCTest
 @testable import NestraCore
 
 final class ConversationTests: XCTestCase {
+    func testStudioReplyKeepsFencedCodeAndStreamingTail() {
+        let source = "let label = \"Zażółć 👋\"\n\n    // <a> [link](url)\n# Heading"
+        let reply = "# Review\n\n- Keep whitespace\n```swift\n" + source
+        let expected: [ReplyBlock] = [.heading("Review"), .prose("•  Keep whitespace"), .code("swift", source)]
+        XCTAssertEqual(ReplyBlock.parse(reply), expected)
+        XCTAssertEqual(ReplyBlock.parse(reply + "\n```\nDone"), expected + [.prose("Done")])
+        XCTAssertEqual(String(SourceInk.render(source, language: "swift").characters), source)
+    }
+
     func testAutoSuggestions() {
         for (text, mode) in [
             ("Zbuduj aplikację do tworzenia mostów", ConversationMode.architect),

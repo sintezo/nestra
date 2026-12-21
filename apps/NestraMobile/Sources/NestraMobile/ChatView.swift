@@ -1039,7 +1039,7 @@ struct ChatView: View {
     @ToolbarContentBuilder private var navigation: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button { editing = false; browsingProjects = false; showingThreads = true } label: {
-                Label(chat.polish ? "Rozmowy" : "Chats", systemImage: "bubble.left.and.bubble.right")
+                Label(chat.polish ? "Rozmowy" : "Chats", systemImage: "sidebar.left")
             }
             .accessibilityIdentifier("Threads")
                 .disabled(chat.authorizing || chat.loading || (chat.live != nil && chat.live?.id == nil) || !chat.canChat)
@@ -1058,7 +1058,7 @@ struct ChatView: View {
                     Text("\(name(chat.projectID)) · \(chat.node.displayName)")
                         .font(.caption).foregroundStyle(NestraTheme.muted)
                 }
-                .lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth: 134)
+                .lineLimit(1).minimumScaleFactor(0.9).frame(maxWidth: 160)
             }
             .accessibilityLabel("\(chat.polish ? "Projekt" : "Project"), \(name(chat.projectID)), \(chat.node.displayName), \(threadTitle)")
             .accessibilityIdentifier("conversation-project")
@@ -1167,14 +1167,15 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if job.isBusy { ProgressView().controlSize(.small) }
-                Text("Plan · \(job.stageLabel(pl))").font(.footnote.weight(.semibold))
+                Label("Plan · \(job.stageLabel(pl))", systemImage: "list.bullet.indent")
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(NestraTheme.cyan)
                 Spacer()
                 Text(chat.node.displayName).font(.footnote).foregroundStyle(NestraTheme.muted)
             }
-            Text(job.goal).font(.title3.weight(.semibold))
+            Text(job.goal).font(.headline)
             if !job.summary.isEmpty && job.stage != "declined" {
-                Text(verbatim: job.summary).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: job.summary).font(.subheadline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled).accessibilityIdentifier("architect-summary")
             }
             if job.stage == "declined" {
@@ -1199,7 +1200,7 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, 8)
+        .nestraCard()
     }
 
     @ViewBuilder private func missionResult(_ key: String, polish: Bool) -> some View {
@@ -1254,17 +1255,10 @@ struct ChatView: View {
                     if chat.messages.isEmpty && !chat.busy && !chat.checking && chat.brief == nil &&
                         chat.workspace?.jobs.isEmpty != false && chat.linkedKeys.isEmpty &&
                         chat.workError == nil && chat.failure == nil && chat.status?.online == true {
-                        VStack(spacing: 12) {
-                            NestraBrandMark().frame(width: 48, height: 48).accessibilityHidden(true)
-                            Text(chat.polish ? "Od czego zaczynamy?" : "What are we working on?")
-                                .font(.title2.weight(.semibold))
-                            Text(chat.projectID == nil
-                                 ? (chat.polish ? "Wybierz projekt powyżej albo zacznij od pytania." : "Choose a project above or start with a question.")
-                                 : (chat.polish ? "Opisz cel lub otwórz wcześniejszą rozmowę." : "Describe a goal or pick up an earlier conversation."))
-                                .foregroundStyle(NestraTheme.muted).multilineTextAlignment(.center)
-                            Button(chat.polish ? "Otwórz rozmowy" : "Browse conversations") { showingThreads = true }
-                                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-                        }.padding(.horizontal, 24).padding(.top, 56)
+                        StudioWelcome(chat: chat, compact: editing, preview: preview != nil) {
+                            browsingProjects = false
+                            showingThreads = true
+                        }
                     }
                     if window.hiddenCount > 0 {
                         Button {
@@ -1610,6 +1604,11 @@ struct ChatView: View {
         }, create: { host in
             setupHost = host
             showingThreads = false
+        }, openTask: { item in
+            guard item.node == chat.pairing, chat.status?.online == true,
+                  chat.status?.unauthorized == false, chat.mission(item.run.runKey) == item else { return }
+            showingThreads = false
+            path.append(item)
         }) { item in
             let node = chat.pairing
             guard let item else {
@@ -1930,7 +1929,7 @@ private struct ArchitectEditor: View {
             }
             Text(pl ? "Co ma powstać?" : "What should we build?").font(.title2.weight(.semibold))
             TextField(pl ? "Cel" : "Goal", text: $brief.goal, axis: .vertical)
-                .textFieldStyle(.roundedBorder).accessibilityIdentifier("architect-goal")
+                .textFieldStyle(.plain).nestraCard(padding: 12, radius: 12).accessibilityIdentifier("architect-goal")
             Label("\(session.bound?.name ?? "General") · \(session.pairing.displayName)", systemImage: "desktopcomputer")
                 .font(.subheadline.weight(.medium))
             if !session.workspaceAccess {
@@ -1952,13 +1951,13 @@ private struct ArchitectEditor: View {
             } else {
                 Text(pl ? "Dozwolone pliki i katalogi" : "Allowed files & folders").font(.headline)
                 TextField("Sources", text: $brief.scope, axis: .vertical).lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .textFieldStyle(.plain).font(.system(.subheadline, design: .monospaced))
+                    .nestraCard(padding: 12, radius: 12).autocorrectionDisabled().textInputAutocapitalization(.never)
                     .accessibilityIdentifier("architect-scope")
                 Text(pl ? "Po jednej ścieżce względem projektu w wierszu, bez symboli wieloznacznych."
                         : "One project-relative path per line. No wildcards.")
                     .font(.footnote).foregroundStyle(NestraTheme.muted)
-                limits
-                Divider()
+                limits.font(.subheadline).nestraCard(padding: 12, radius: 14)
                 Text(pl ? "Planowanie wymaga do 5 wywołań modeli. Eksperymenty i wykonanie wymagają osobnych zgód."
                         : "Planning uses up to 5 model calls. Experiments and execution need separate approval.")
                     .font(.subheadline)
@@ -2005,12 +2004,14 @@ private struct ArchitectReview: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Label("\(session.bound?.name ?? "") · \(session.pairing.displayName)", systemImage: "desktopcomputer")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NestraTheme.neon)
                     Text(job.goal).font(.title2.weight(.semibold))
                     Text(pl ? "Zakres, limity i polecenia" : "Scope, limits & commands").font(.headline)
                     ArchitectTermsView(job: job, polish: pl)
                         .padding(12)
                         .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                    Text(verbatim: job.summary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: job.summary).font(.subheadline).lineSpacing(3)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Divider()
                     if let error = session.workError { MessageFailureBanner(message: error).accessibilityElement(children: .combine).accessibilityIdentifier("architect-error") }
                     if !current {
@@ -2067,6 +2068,33 @@ private func taskStatus(_ status: String, polish: Bool) -> String {
     }
 }
 
+private struct StudioTaskRow: View {
+    let item: FederatedRunItem
+    let pl: Bool
+
+    var body: some View {
+        let run = item.run
+        let done = run.status == "COMPLETED"
+        let needsOwner = ["WAITING_FOR_OWNER", "BLOCKED"].contains(run.status)
+        let color = done ? NestraTheme.emerald : (needsOwner ? NestraTheme.amber : NestraTheme.neon)
+        HStack(spacing: 12) {
+            Image(systemName: done ? "checkmark" : (needsOwner ? "hand.raised" : "checklist"))
+                .font(.subheadline.weight(.semibold)).foregroundStyle(color)
+                .frame(width: 34, height: 34).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.missionTitle).font(.callout.weight(.medium)).foregroundStyle(NestraTheme.ink).lineLimit(2)
+                Text(taskStatus(run.status, polish: pl)).font(.footnote).foregroundStyle(NestraTheme.muted)
+                if run.hasLiveActivity && run.milestonesTotal > 0 {
+                    ProgressView(value: Double(run.milestonesDone), total: Double(run.milestonesTotal))
+                        .tint(color).accessibilityLabel(pl ? "Postęp" : "Progress")
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(NestraTheme.muted)
+        }.multilineTextAlignment(.leading).frame(minHeight: 44).padding(.vertical, 8).contentShape(Rectangle())
+    }
+}
+
 private struct LinkedWorkSheet: View {
     let session: AgentThread
     let open: (FederatedRunItem?) -> Void
@@ -2100,15 +2128,7 @@ private struct LinkedWorkSheet: View {
                     ForEach(session.linkedKeys, id: \.self) { key in
                         if let item = session.mission(key) {
                             Button { open(item) } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: item.run.status == "COMPLETED" ? "checkmark.circle" : "doc.text")
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.missionTitle).foregroundStyle(NestraTheme.ink).lineLimit(2)
-                                        Text(taskStatus(item.run.status, polish: pl)).font(.footnote).foregroundStyle(NestraTheme.muted)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.caption.bold())
-                                }.padding(.vertical, 4)
+                                StudioTaskRow(item: item, pl: pl)
                             }.accessibilityIdentifier("work-linked-item")
                         } else {
                             Button(pl ? "Odśwież zadanie" : "Refresh mission") {
@@ -2116,7 +2136,7 @@ private struct LinkedWorkSheet: View {
                             }
                         }
                     }
-                }
+                }.listRowBackground(NestraTheme.surface)
                 if let workspace = session.workspace, session.workspaceAccess {
                     let others = workspace.runs.filter { !$0.linked }
                     if !others.isEmpty {
@@ -2138,6 +2158,7 @@ private struct LinkedWorkSheet: View {
                     }
                 }
                 Button(pl ? "Zadania ze wszystkich projektów" : "Tasks across all projects") { open(nil) }
+                    .listRowBackground(NestraTheme.surface)
             }
             .scrollContentBackground(.hidden).background(NestraTheme.canvas.ignoresSafeArea())
             .navigationTitle(pl ? "Zadania" : "Tasks")
@@ -2169,6 +2190,7 @@ private struct ThreadBrowser: View {
     @Binding var projects: Bool
     let choose: (PairedNodeConfig, String?) -> Void
     let create: (PairedNodeConfig) -> Void
+    let openTask: (FederatedRunItem) -> Void
     let select: (ChatThread?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var threads: [ChatThread]?
@@ -2233,7 +2255,7 @@ private struct ThreadBrowser: View {
                 }
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: projects ? (pl ? "Projekt lub Mac" : "Project or Mac") : (pl ? "Szukaj rozmowy" : "Search chats"))
+                        prompt: projects ? (pl ? "Projekt lub Mac" : "Project or Mac") : (pl ? "Rozmowa lub zadanie" : "Chats or tasks"))
             .onChange(of: projects) { _, _ in search = "" }
             .task(id: projects) { if !projects { await load() } }
             .refreshable {
@@ -2408,6 +2430,14 @@ private struct ThreadBrowser: View {
         }
     }
 
+    private var taskMatches: [FederatedRunItem] {
+        guard !query.isEmpty, !projectOnly, session.status?.online == true,
+              session.status?.unauthorized == false, session.pairing.hasScope("read") else { return [] }
+        return session.coordinator.runs.filter {
+            $0.node == session.pairing && $0.missionTitle.localizedStandardContains(query)
+        }
+    }
+
     @ViewBuilder private var conversationList: some View {
         HStack {
             hostHeading(session.node)
@@ -2432,10 +2462,14 @@ private struct ThreadBrowser: View {
             }.padding(.top, 6)
         } else if let threads {
             let results = threads.filter { matches($0) }
-            if threads.isEmpty {
+            let tasks = taskMatches
+            if !tasks.isEmpty && !results.isEmpty {
+                Text(pl ? "Rozmowy" : "Chats").font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted).padding(.top, 8)
+            } else if threads.isEmpty && query.isEmpty {
                 ContentUnavailableView(pl ? "Brak rozmów" : "No chats yet", systemImage: "bubble.left.and.bubble.right",
                     description: Text(pl ? "Zacznij nową rozmowę przyciskiem u góry." : "Start a conversation using the compose button above."))
-            } else if results.isEmpty {
+            } else if results.isEmpty && tasks.isEmpty {
                 ContentUnavailableView {
                     Label(pl ? "Brak wyników" : "No matches", systemImage: "magnifyingglass")
                 } actions: {
@@ -2445,6 +2479,15 @@ private struct ThreadBrowser: View {
             ForEach(results) { item in
                 if item.id != results.first?.id { Divider().padding(.horizontal, 3) }
                 threadRow(item)
+            }
+            if !tasks.isEmpty {
+                Text(pl ? "Zadania" : "Tasks").font(.caption.weight(.semibold))
+                    .foregroundStyle(NestraTheme.muted).padding(.vertical, 10)
+                ForEach(tasks) { item in
+                    Button { openTask(item) } label: { StudioTaskRow(item: item, pl: pl) }
+                        .buttonStyle(.plain).accessibilityIdentifier("search-task")
+                    Divider()
+                }
             }
         } else {
             ProgressView().frame(maxWidth: .infinity).padding()
@@ -2482,7 +2525,11 @@ private struct ThreadBrowser: View {
                     Text(summary).font(.subheadline).foregroundStyle(NestraTheme.muted)
                         .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 }
-            }.multilineTextAlignment(.leading).padding(.vertical, 15).padding(.horizontal, 3)
+            }.multilineTextAlignment(.leading).padding(.vertical, 13).padding(.horizontal, 12)
+                .background(active ? NestraTheme.neon.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 15))
+                .overlay(alignment: .leading) {
+                    if active { Capsule().fill(NestraTheme.neon).frame(width: 3, height: 28) }
+                }
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -2699,6 +2746,46 @@ struct MessageFailureBanner: View {
     }
 }
 
+private struct StudioReply: View {
+    let content: String
+    private let pl = Locale.preferredLanguages.first?.hasPrefix("pl") == true
+
+    var body: some View {
+        let blocks = ReplyBlock.parse(content)
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(blocks.indices, id: \.self) { index in
+                switch blocks[index] {
+                case .prose(let text):
+                    NestraMarkdownText(text).equatable()
+                case .heading(let text):
+                    NestraMarkdownText(text).font(.headline).accessibilityAddTraits(.isHeader)
+                case .code(let language, let code):
+                    VStack(spacing: 0) {
+                        HStack {
+                            Label(language.isEmpty ? (pl ? "Kod" : "Code") : language, systemImage: "chevron.left.forwardslash.chevron.right")
+                                .lineLimit(1).foregroundStyle(NestraTheme.neon)
+                            Spacer()
+                            Button {
+                                UIPasteboard.general.string = code
+                            } label: {
+                                Label(pl ? "Kopiuj" : "Copy", systemImage: "doc.on.doc")
+                                    .frame(minHeight: 44).fixedSize(horizontal: true, vertical: false)
+                            }.accessibilityIdentifier("copy-code")
+                        }.font(.caption.weight(.medium)).padding(.horizontal, 12)
+                        Divider()
+                        ScrollView(.horizontal) {
+                            Text(SourceInk.render(code, language: language))
+                                .font(NestraTheme.Typography.code).fixedSize().padding(12)
+                        }
+                    }
+                    .background(Color.studio(0xFFFFFF, 0x09090B), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(NestraTheme.hairline, lineWidth: 0.7) }
+                }
+            }
+        }
+    }
+}
+
 struct ChatBubble: View, Equatable {
     let content: String
     let user: Bool
@@ -2720,19 +2807,104 @@ struct ChatBubble: View, Equatable {
             if user {
                 NestraMarkdownText(content).equatable()
                     .lineSpacing(3).textSelection(.enabled)
-                    .foregroundStyle(NestraTheme.onSignal)
+                    .font(.callout).foregroundStyle(NestraTheme.ink)
                     .padding(.horizontal, 15).padding(.vertical, 12)
-                    .background(NestraTheme.cyan, in: shape)
+                    .background(NestraTheme.secondarySurface, in: shape)
             } else {
-                NestraMarkdownText(content).equatable()
-                    .lineSpacing(5).textSelection(.enabled)
+                StudioReply(content: content)
+                    .font(.callout).lineSpacing(4).textSelection(.enabled)
                     .foregroundStyle(NestraTheme.ink).padding(.top, 3)
             }
         }
         .padding(user ? .leading : .trailing, user ? 42 : 4)
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: user ? .combine : .contain)
         .accessibilityHint(user ? "Your message" : "Nestra’s reply")
+    }
+}
+
+private extension ConversationMode {
+    var symbol: String {
+        switch self {
+        case .auto: "sparkles"
+        case .plan: "list.bullet.indent"
+        case .challenge: "text.magnifyingglass"
+        case .negotiate: "arrow.triangle.branch"
+        case .solo: "bubble.left"
+        case .climb: "chart.line.uptrend.xyaxis"
+        case .architect: "square.3.layers.3d"
+        }
+    }
+
+    func shortTitle(_ pl: Bool) -> String {
+        switch self {
+        case .auto: "Auto"
+        case .plan: "Plan"
+        case .challenge: pl ? "Recenzja" : "Review"
+        case .negotiate: pl ? "Porównaj" : "Compare"
+        case .solo: "Astra"
+        case .climb: pl ? "Optymalizacja" : "Optimize"
+        case .architect: pl ? "Architekt" : "Architect"
+        }
+    }
+}
+
+private struct StudioWelcome: View {
+    let chat: AgentThread
+    let compact: Bool
+    let preview: Bool
+    let browse: () -> Void
+    private var pl: Bool { chat.polish }
+    private var methods: some View {
+        ForEach([ConversationMode.plan, .negotiate, .challenge], id: \.self) { method in
+            let selected = chat.mode == method
+            Button {
+                chat.intent = nil
+                chat.mode = selected ? .auto : method
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: selected ? "checkmark" : method.symbol).foregroundStyle(NestraTheme.neon)
+                    Text(method.shortTitle(pl)).foregroundStyle(selected ? NestraTheme.neon : NestraTheme.ink)
+                }
+                .font(.subheadline.weight(.medium)).fixedSize()
+                .padding(.horizontal, 10).frame(minHeight: 34)
+                .background(selected ? NestraTheme.neon.opacity(0.13) : Color.clear, in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("starter-" + method.rawValue)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            StudioRibbon()
+                .overlay { NestraBrandMark().frame(width: 50, height: 50) }
+                .accessibilityHidden(true)
+            Text(pl ? "Co dziś tworzymy?" : "What are we building?")
+                .font(.title.weight(.semibold)).tracking(-0.7)
+                .foregroundStyle(NestraTheme.ink).multilineTextAlignment(.center)
+            if let project = chat.bound {
+                Text(project.name).font(.subheadline).foregroundStyle(NestraTheme.muted)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                if chat.workspaceAccess && chat.supportsWorkspace && !preview && chat.intent == nil && chat.context == nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) { methods }.fixedSize()
+                        VStack(spacing: 0) { methods }
+                    }.padding(.top, 4)
+                }
+            } else {
+                Text(pl ? "Wybierz projekt powyżej albo zacznij od pytania." : "Choose a project above or start with a question.")
+                    .font(.subheadline).foregroundStyle(NestraTheme.muted).multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Button(action: browse) {
+                    Label(pl ? "Otwórz rozmowy" : "Browse conversations", systemImage: "magnifyingglass")
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
+            }
+        }
+        .padding(.top, compact ? 4 : 106)
     }
 }
 
@@ -2775,12 +2947,6 @@ private struct ChatComposerBar: View {
             if chat.input.unicodeScalars.count > 4000 {
                 Text("Shorten your message to 4,000 characters.").font(.footnote).foregroundStyle(NestraTheme.amber)
             }
-            if chat.mode != .auto {
-                Button { chat.mode = .auto } label: {
-                    Label(title(chat.mode), systemImage: "xmark.circle.fill")
-                        .font(.footnote.weight(.semibold))
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
             if let title = chat.context?.title {
                 HStack {
                     Button { chat.context = nil; chat.intent = nil } label: {
@@ -2795,47 +2961,71 @@ private struct ChatComposerBar: View {
                     Spacer(minLength: 0)
                 }
             }
-            HStack(alignment: .bottom, spacing: 4) {
-                Menu {
-                    Menu("\(chat.polish ? "Metoda" : "Method") · \(title(chat.mode))", systemImage: "slider.horizontal.3") {
+            VStack(spacing: 3) {
+                TextField(chat.polish ? "Napisz wiadomość" : "Message Nestra", text: $chat.text,
+                          prompt: Text(chat.polish ? "Napisz wiadomość" : "Message Nestra").foregroundColor(NestraTheme.muted),
+                          axis: .vertical)
+                    .lineLimit(1...5).focused(editing).padding(.horizontal, 11)
+                    .frame(minHeight: 40).font(.callout)
+                    .accessibilityIdentifier("agent-composer")
+                    .disabled(!chat.canChat || chat.loading || isPreview)
+                HStack(spacing: 4) {
+                    Menu {
+                        Button(chat.polish ? "Dołącz pomysł" : "Attach Idea", systemImage: "paperclip", action: onAttachIdea)
+                        Button(chat.polish ? "Przygotuj plan" : "Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
+                        Button(chat.polish ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil", action: onNewChat)
+                    } label: {
+                        Image(systemName: "paperclip").frame(width: 44, height: 44).foregroundStyle(NestraTheme.muted)
+                    }
+                    .accessibilityLabel(chat.polish ? "Załączniki i opcje" : "Attachments and actions")
+                    .accessibilityIdentifier("Attachments and actions").disabled(chat.busy || !chat.canChat || isPreview)
+                    Spacer(minLength: 0)
+                    Menu {
                         ForEach(ConversationMode.allCases, id: \.self) { mode in
                             Button {
                                 chat.intent = nil
                                 chat.mode = mode
                             } label: {
-                                if chat.mode == mode { Label(title(mode), systemImage: "checkmark") }
-                                else { Text(title(mode)) }
+                                Label(title(mode), systemImage: chat.mode == mode ? "checkmark" : mode.symbol)
                             }
                             .disabled(!chat.supportsWorkspace && [.architect, .challenge, .solo].contains(mode))
                         }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: chat.mode.symbol)
+                            Text(chat.mode.shortTitle(chat.polish))
+                            Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(NestraTheme.secondarySurface, in: Capsule())
+                        .frame(minHeight: 44)
                     }
-                    Button(chat.polish ? "Dołącz pomysł" : "Attach Idea", systemImage: "paperclip", action: onAttachIdea)
-                    Button(chat.polish ? "Przygotuj plan" : "Draft Plan", systemImage: "doc.badge.plus", action: onDraftPlan)
-                        .disabled(!chat.canChat)
-                    Button(chat.polish ? "Nowa rozmowa" : "New chat", systemImage: "square.and.pencil", action: onNewChat)
-                } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                .accessibilityLabel(chat.polish ? "Załączniki i opcje" : "Attachments and actions")
-                .accessibilityIdentifier("Attachments and actions").disabled(chat.busy || !chat.canChat || isPreview)
-                TextField(chat.polish ? "Napisz wiadomość" : "Message Nestra", text: $chat.text, axis: .vertical)
-                    .lineLimit(1...5).focused(editing).padding(.vertical, 11)
-                    .accessibilityIdentifier("agent-composer")
-                    .disabled(!chat.canChat || chat.loading || isPreview)
-                if let live = chat.live {
-                    Button { chat.stop() } label: {
-                        Image(systemName: "stop.fill").frame(width: 44, height: 44)
-                            .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Circle())
-                    }.accessibilityLabel("Stop").disabled(live.stopping)
-                } else {
-                    Button(action: onSubmit) {
-                        Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 44, height: 44)
-                            .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
-                            .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
-                    }.accessibilityLabel(chat.polish ? "Wyślij" : "Send message").accessibilityIdentifier("Send message").disabled(!chat.canSend || isPreview)
+                    .accessibilityLabel(title(chat.mode)).accessibilityIdentifier("composer-method")
+                    .disabled(chat.busy || !chat.canChat || isPreview)
+                    if let live = chat.live {
+                        Button { chat.stop() } label: {
+                            Image(systemName: "stop.fill").frame(width: 36, height: 36)
+                                .foregroundStyle(NestraTheme.onAction).background(NestraTheme.actionFill, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel("Stop").disabled(live.stopping)
+                    } else {
+                        Button(action: onSubmit) {
+                            Image(systemName: "arrow.up").font(.headline.bold()).frame(width: 36, height: 36)
+                                .foregroundStyle(chat.canSend ? NestraTheme.onAction : NestraTheme.muted)
+                                .background(chat.canSend ? NestraTheme.actionFill : NestraTheme.secondarySurface, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel(chat.polish ? "Wyślij" : "Send message").accessibilityIdentifier("Send message").disabled(!chat.canSend || isPreview)
+                    }
                 }
             }
-            .padding(4)
-            .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 26))
-            .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(NestraTheme.hairline, lineWidth: 1) }
+            .padding(6)
+            .background(NestraTheme.surface, in: RoundedRectangle(cornerRadius: 22))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22)
+                    .strokeBorder(editing.wrappedValue ? NestraTheme.neon.opacity(0.66) : NestraTheme.hairline, lineWidth: 1)
+            }
+            .shadow(color: NestraTheme.neon.opacity(editing.wrappedValue ? 0.11 : 0.04), radius: 14, y: 3)
         }
         .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 6)
         .background(NestraTheme.canvas)
@@ -2903,6 +3093,7 @@ private struct DeliverySheet: View {
                 } else { ProgressView().frame(maxWidth: .infinity) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
         }
+        .background(NestraTheme.canvas.ignoresSafeArea())
         .navigationTitle(pl ? "Wynik" : "Result").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) {
             Button(pl ? "Gotowe" : "Done") { dismiss() }.accessibilityIdentifier("result-done")

@@ -88,9 +88,11 @@ final class NestraMobileJourneyTests: XCTestCase {
         let commands = app.descendants(matching: .any)["architect-commands"]
         let missionLink = app.buttons["conversation-mission"].firstMatch
 
-        func enterGoal(_ goal: String) {
+        func enterGoal(_ goal: String) throws {
             ready(composer).tap()
             composer.typeText(goal)
+            try capture("typing", "Conversation", "Type a goal", "Keep method and Send visible above the keyboard",
+                        showing: app.buttons["composer-method"])
             ready(app.buttons["Send message"]).tap()
             visible(scope).tap()
             scope.typeText("Sources")
@@ -100,7 +102,14 @@ final class NestraMobileJourneyTests: XCTestCase {
         ready(button(containing: "Project, General")).tap()
         ready(app.buttons["Garden Journal"]).tap()
         ready(button(containing: "Project, Garden Journal"))
-        enterGoal("Zbuduj aplikację do planowania ogrodu")
+        let starter = ready(app.buttons["starter-challenge"])
+        try capture("welcome", "Conversation", "Select project", "Offer methods without submitting", showing: starter)
+        starter.tap()
+        XCTAssertTrue(starter.isSelected)
+        XCTAssertFalse(app.buttons["Send message"].isEnabled)
+        starter.tap()
+        XCTAssertFalse(starter.isSelected)
+        try enterGoal("Zbuduj aplikację do planowania ogrodu")
         XCTAssertTrue(create.label.contains("Przygotuj plan"))
         try capture("polish", "ARCHITECT", "Send a Polish app goal using AUTO",
                     "Review the editable goal, project, scope and limits", showing: create)
@@ -117,7 +126,7 @@ final class NestraMobileJourneyTests: XCTestCase {
 
         ready(app.buttons["conversation-project"]).tap()
         ready(app.buttons["Garden Journal"]).tap()
-        enterGoal("Build an app for spring planting")
+        try enterGoal("Build an app for spring planting")
         create.tap()
         let failure = app.descendants(matching: .any).matching(identifier: "architect-error").firstMatch
         _ = visible(failure)
@@ -175,12 +184,24 @@ final class NestraMobileJourneyTests: XCTestCase {
         let search = ready(app.searchFields.firstMatch)
         search.tap()
         search.typeText("spring planting")
-        ready(button(containing: "Build an app for spring planting")).tap()
+        let found = ready(button(containing: "Build an app for spring planting"))
+        XCTAssertNotEqual(found.identifier, "search-task")
+        try capture("matches", "Search", "Find matching titles", "Show conversations before tasks", showing: found)
+        found.tap()
         XCTAssertTrue(app.staticTexts["Draft restored"].waitForExistence(timeout: 10))
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         _ = visible(missionLink)
         try capture("restored", "Conversation", "Search for the English thread and reopen it",
                     "Restore the unsent draft and its linked work", showing: missionLink)
+        ready(app.buttons["Threads"]).tap()
+        let quickSearch = ready(app.searchFields.firstMatch)
+        quickSearch.tap()
+        quickSearch.typeText("Build a garden journal")
+        let task = ready(app.buttons["search-task"].firstMatch)
+        try capture("search", "Chats", "Look up a task by title", "Show matching tasks on this Mac", showing: task)
+        task.tap()
+        ready(app.navigationBars["Mission"].buttons.firstMatch).tap()
+        XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         // A failed AUTO review may be rewritten as a question before resubmission.
         ready(app.buttons["Threads"]).tap()
         ready(button(containing: "Zbuduj aplikację")).tap()
@@ -205,6 +226,8 @@ final class NestraMobileJourneyTests: XCTestCase {
                                "--demo-appearance", env["NESTRA_JOURNEY_APPEARANCE"] ?? "dark",
                                "-AppleLanguages", "(pl)", "-AppleLocale", "pl_PL"]
         app.launch()
+        let copy = ready(app.buttons["copy-code"])
+        try capture("reply", "Conversation", "Read a Swift example", "Keep code legible and selectable", showing: copy)
         ready(app.buttons["Threads"]).tap()
         try capture("chats", "Rozmowy", "Open history", "Show conversations and active project",
                     showing: button(containing: "Nawigacja na zegarku"))

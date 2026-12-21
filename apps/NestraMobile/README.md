@@ -2,13 +2,19 @@
 
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
+## Studio on iOS in 0.46.0 (55)
+
+The Mac and iPhone apps share the folded violet mark, welcome artwork and code highlighting. In an empty project conversation, tap **Plan**, **Compare** or **Review** to set a method. Tap the selected shortcut again to return to **Auto**. You can also use the method menu beside Send. Changing a method leaves your message unsent.
+
+Use the sidebar icon to search conversations and task titles on the selected Mac. With **All** selected, matching conversations come first and tasks appear separately when the Mac is online. Filtering to a project searches just its conversations. Opening a task takes you to its details and preserves the chat draft.
+
 ## Planning progress in 0.46.0 (50)
 
 During **Compare approaches**, chat shows the current planning step. Tap **Earlier steps** to see how the Mac checked changes, updated affected steps or reviewed the plan. The reply explains which work the Mac kept. If **Project changed · Progress saved** appears, tap **Resume negotiation** on the latest reply when available. This leaves approval and Start as separate decisions.
 
 ## Finding conversations and projects in 0.45
 
-Open the conversation icon to search this Mac’s chats by title, preview or project. Open **All** and choose the current project to narrow the list. Use the compose icon to start a new conversation in the same project.
+Tap the sidebar icon to search this Mac’s chats by title, preview or project. Open **All** and choose the current project to narrow the list. Use the compose icon to start a new conversation in the same project.
 
 Tap the chat title or switch to **Projects** to see projects grouped by Mac. The checkmark identifies the current selection. Use **+** to add a project or **General** to chat without one. If you have paired several Macs, choose the destination for either action. The menu shows which Macs are offline or require access.
 

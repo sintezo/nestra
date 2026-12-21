@@ -156,13 +156,13 @@ private struct OnboardingHero: View {
                         .tracking(4)
                         .padding(.top, 24)
                     Spacer(minLength: 24)
-                    NestraBrandMark()
-                        .frame(width: min(proxy.size.width * 0.62, 265))
+                    StudioRibbon()
+                        .overlay { NestraBrandMark().frame(width: 72, height: 72) }
                         .accessibilityHidden(true)
                     Spacer(minLength: 28)
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Your engineering studio, in your pocket.")
-                            .font(.system(.largeTitle, design: .serif, weight: .bold))
+                            .font(.system(.largeTitle, design: .default, weight: .bold))
                             .tracking(-0.7)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Pair your Mac to follow live work and approve decisions from anywhere.")

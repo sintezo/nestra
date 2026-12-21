@@ -33,19 +33,11 @@ struct NestraDesktopApp: App {
 }
 
 extension Color {
-    static func studio(_ light: Int, _ dark: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,
-                           blue: CGFloat(hex & 255) / 255, alpha: 1)
-        })
-    }
-
     static let paper = studio(0xFFFFFF, 0x0F0E12)
     static let rail = studio(0xF7F6FA, 0x09090B)
     static let raised = studio(0xFFFFFF, 0x1C1B21)
     static let bubble = studio(0xF2F0FA, 0x26232E)
-    static let signal = studio(0x6736CF, 0xB69BFF)
+    static let signal = studioAccent
 }
 
 struct StudioMark: View {
@@ -62,40 +54,9 @@ struct StudioMark: View {
     }
 }
 
-/// A fine ribbon of contours echoing the fold of the app mark.
 struct WelcomeArt: View {
     var body: some View {
-        ZStack {
-            Ellipse().fill(RadialGradient(colors: [Color.signal.opacity(0.12), Color.signal.opacity(0)],
-                                          center: .center, startRadius: 2, endRadius: 53))
-                .frame(width: 210, height: 106)
-            Canvas { context, size in
-                let w = size.width, h = size.height
-                for index in 0..<38 {
-                    let t = CGFloat(index) / 37
-                    var path = Path()
-                    path.move(to: CGPoint(x: 0, y: h * (0.50 + 0.16 * t)))
-                    path.addCurve(to: CGPoint(x: w * 0.50, y: h * (0.56 - 0.12 * t)),
-                        control1: CGPoint(x: w * 0.26, y: h * (1.7 - 1.05 * t)),
-                        control2: CGPoint(x: w * 0.27, y: h * (-0.78 + 1.85 * t)))
-                    path.addCurve(to: CGPoint(x: w, y: h * (0.39 + 0.18 * t)),
-                        control1: CGPoint(x: w * 0.72, y: h * (1.7 - 1.9 * t)),
-                        control2: CGPoint(x: w * 0.76, y: h * (-0.68 + 1.2 * t)))
-                    let ink = Color.studio(0x6533CA, 0x9553FA)
-                    let stops: [Gradient.Stop] = [
-                        .init(color: ink.opacity(0), location: 0.02),
-                        .init(color: ink.opacity(0.35 + t * 0.35), location: 0.26),
-                        .init(color: Color.signal.opacity(0), location: 0.455),
-                        .init(color: Color.signal.opacity(0), location: 0.545),
-                        .init(color: Color.signal.opacity(0.68 - t * 0.35), location: 0.73),
-                        .init(color: ink.opacity(0), location: 0.98)
-                    ]
-                    context.stroke(path, with: .linearGradient(Gradient(stops: stops), startPoint: .zero,
-                                                               endPoint: CGPoint(x: w, y: 0)), lineWidth: 0.65)
-                }
-            }
-            StudioMark().frame(width: 46, height: 46)
-        }.frame(maxWidth: 740).frame(height: 106).accessibilityHidden(true)
+        StudioRibbon().overlay { StudioMark().frame(width: 46, height: 46) }
     }
 }
 

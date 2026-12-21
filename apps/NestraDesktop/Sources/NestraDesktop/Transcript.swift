@@ -830,42 +830,6 @@ private struct CopyControl: View {
     }
 }
 
-enum ReplyBlock: Equatable {
-    case prose(String), heading(String), code(String, String)
-
-    static func parse(_ source: String) -> [Self] {
-        var result: [Self] = []
-        var lines: [String] = []
-        var language: String?
-        func flush() {
-            if let language {
-                result.append(.code(language, lines.joined(separator: "\n")))
-            } else if !lines.isEmpty {
-                result.append(.prose(lines.joined(separator: "\n")))
-            }
-            lines.removeAll(keepingCapacity: true)
-        }
-        for line in source.components(separatedBy: "\n") {
-            if language != nil {
-                if line.trimmed == "```" { flush(); language = nil }
-                else { lines.append(line) }
-            } else if line.hasPrefix("```") && !line.dropFirst(3).contains("`") {
-                flush()
-                language = String(line.dropFirst(3)).trimmed
-            } else if line.trimmed.isEmpty {
-                flush()
-            } else if let prefix = ["# ", "## ", "### ", "#### "].first(where: line.hasPrefix) {
-                flush()
-                result.append(.heading(String(line.dropFirst(prefix.count))))
-            } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
-                lines.append("•  " + line.dropFirst(2))
-            } else { lines.append(line) }
-        }
-        flush()
-        return result
-    }
-}
-
 private struct ReplyText: View, Equatable {
     let source: String
     var body: some View {
@@ -902,43 +866,5 @@ private struct ReplyText: View, Equatable {
         // Keep destinations and raw markup visible without opening model-authored links.
         if text.contains("](") || text.contains("<") { return Text(verbatim: text) }
         return Text(NestraMarkdownCache.shared.attributedString(for: text))
-    }
-}
-
-/// Paint a bounded set of tokens. Source and clipboard data always remain verbatim.
-enum SourceInk {
-    private static let tokens = try! NSRegularExpression(
-        pattern: #""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|//[^\r\n]*|#[^\r\n]*|\b(?:[a-zA-Z_]\w*|\d+(?:\.\d+)?)\b"#)
-    private static let keywords: Set<String> = [
-        "as","async","await","break","case","catch","class","const","continue","def","do","else","enum","export",
-        "false","False","fn","for","from","func","function","guard","if","impl","import","in","interface","let",
-        "match","mut","new","nil","None","null","private","pub","public","return","self","static","struct",
-        "switch","throw","true","True","try","type","use","var","while","yield"
-    ]
-
-    static func render(_ code: String, language: String) -> AttributedString {
-        let kind = language.lowercased()
-        let hashComments = ["python","py","bash","sh","shell","zsh"].contains(kind)
-        guard code.utf8.count <= 16_384, hashComments ||
-                ["swift","rust","rs","javascript","js","jsx","ts","typescript","tsx","java","c","cpp","go","json"].contains(kind)
-        else { return AttributedString(code) }
-        let source = code as NSString
-        let paint = NSMutableAttributedString(string: code)
-        let palette = [0x6940B9, 0x08715C, 0x95500F, 0x546072, 0x1759A0]
-        let night = [0xCA9CFF, 0x89DFCC, 0xF3BA82, 0x9E9DAA, 0x8CBFFF]
-        let colors = zip(palette, night).map { NSColor(Color.studio($0, $1)) }
-        for match in tokens.matches(in: code, range: NSRange(location: 0, length: source.length)) {
-            let word = source.substring(with: match.range)
-            let slot: Int
-            if (hashComments && word.hasPrefix("#")) || (!hashComments && word.hasPrefix("//")) { slot = 3 }
-            else if word.hasPrefix("\"") || word.hasPrefix("'") { slot = 1 }
-            else if keywords.contains(word) { slot = 0 }
-            else if word.first?.isNumber == true { slot = 2 }
-            else if word.first?.isUppercase == true || (NSMaxRange(match.range) < source.length &&
-                        source.character(at: NSMaxRange(match.range)) == 40) { slot = 4 }
-            else { continue }
-            paint.addAttribute(.foregroundColor, value: colors[slot], range: match.range)
-        }
-        return AttributedString(paint)
     }
 }

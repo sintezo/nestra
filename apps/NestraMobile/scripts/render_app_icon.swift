@@ -23,13 +23,8 @@ enum NestraNexus {
                                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             context.restoreGState()
         }
-        #if os(macOS) && (NESTRA_SANDBOX || SWIFT_PACKAGE || DESKTOP_ICON)
         let stemColors = light ? [0x311566, 0x6330D4, 0x994BEA] : [0x5221BA, 0x864AFF, 0xC897FF]
         let foldColors = light ? [0x923CEF, 0x5724C4, 0x37116D] : [0xD5B3FF, 0xF5F0FF, 0xAD7CFF]
-        #else
-        let stemColors = light ? [0x142A68, 0x1265BB, 0x008B96] : [0x1759C0, 0x429EFF, 0x60F4E3]
-        let foldColors = light ? [0x008E98, 0x105CCD, 0x142A68] : [0xB0FFF4, 0xF5FFFE, 0x92D4FF]
-        #endif
         let stem = CGMutablePath()
         stem.move(to: CGPoint(x: -322, y: -190))
         stem.addLine(to: CGPoint(x: -125, y: -190))
@@ -74,11 +69,10 @@ private func renderIcon() throws {
                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     context.translateBy(x: 512, y: 512)
     context.scaleBy(x: 1, y: -1)
-    #if DESKTOP_ICON
     let colors = [NestraNexus.rgb(0x301C4E), NestraNexus.rgb(0x09080D)]
+    #if DESKTOP_ICON
     let url = URL(fileURLWithPath: CommandLine.arguments[1])
     #else
-    let colors = [NestraNexus.rgb(0x16304C), NestraNexus.rgb(0x050D1D)]
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
     #endif
