@@ -281,17 +281,37 @@ final class Conversation {
             receipts.received(id)
             if result.matches(thread, project: app.project) { workspace = result }
         } else {
-            let id = receipts.requestID(["chat", draft.method.rawValue, draft.message])
-            let response = try await api.submitTurn(threadId: thread.id, message: draft.message, clientTurnId: id,
-                intent: draft.method.intent, projectId: thread.projectId)
-            guard response.turn.threadId == thread.id else { throw DesktopError("Unexpected conversation returned by host.") }
-            receipts.active = response.turn.id
-            receipts.received(id)
-            activeTurn = response.turn.id
-            live = LiveReply()
-            if let user = response.userMessage, !messages.contains(where: { $0.id == user.id }) { messages.append(user) }
+            try await submit(message: draft.message, intent: draft.method.intent,
+                             fields: ["chat", draft.method.rawValue, draft.message])
         }
         app.compositions[key] = nil
         revision += 1
+    }
+
+    func choose(_ action: SuggestedAction, from messageID: String, app: Desktop) async throws {
+        guard !sending, !loading, historyError == nil, activeTurn == nil, app.online,
+              app.api === api, app.activeID == thread.id, let project = app.project,
+              thread.projectId == project.id, let uid = thread.projectUid, uid == project.projectUid,
+              let last = messages.last, last.id == messageID, last.availableActions.contains(action),
+              let label = NegotiatePresentation.safeActionLabel(for: action, polish: thread.language == "pl")
+        else { throw DesktopError("Reopen the latest reply in this project.") }
+        sending = true
+        revision += 1
+        defer { sending = false; revision += 1 }
+        // Keep the composer's unsent text and attachments separate from the host-issued choice.
+        try await submit(message: label, intent: action.kind, actionID: action.id,
+                         fields: ["action", messageID, action.id, action.kind, label])
+    }
+
+    private func submit(message: String, intent: String?, actionID: String? = nil, fields: [String]) async throws {
+        let id = receipts.requestID(fields)
+        let response = try await api.submitTurn(threadId: thread.id, message: message, clientTurnId: id,
+            intent: intent, projectId: thread.projectId, actionId: actionID)
+        guard response.turn.threadId == thread.id else { throw DesktopError("Unexpected conversation returned by host.") }
+        receipts.active = response.turn.id
+        receipts.received(id)
+        activeTurn = response.turn.id
+        live = LiveReply()
+        if let user = response.userMessage, !messages.contains(where: { $0.id == user.id }) { messages.append(user) }
     }
 }

@@ -94,3 +94,14 @@ enum ActivitySummary {
         steps.reversed().lazy.compactMap { meaningful($0.summary) }.first
     }
 }
+
+extension ChatMessage {
+    var availableActions: [SuggestedAction] {
+        guard role == .assistant, planCard == nil else { return [] }
+        var seen = Set<String>()
+        return (suggestedActions ?? []).filter {
+            !$0.id.trimmed.isEmpty && seen.insert($0.id).inserted &&
+            NegotiatePresentation.safeActionLabel(for: $0, polish: false) != nil
+        }
+    }
+}

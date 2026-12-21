@@ -67,7 +67,7 @@ struct Transcript: View {
                             if let job = chat.workspace?.jobs.first(where: { marker($0) == message.id }) {
                                 proposal(job)
                             } else {
-                                MessageRow(app: app, message: message)
+                                MessageRow(app: app, chat: chat, message: message)
                             }
                         }
                         if let turn = chat.activeTurn {
@@ -130,6 +130,7 @@ extension String { var nonempty: String? { isEmpty ? nil : self } }
 
 struct MessageRow: View {
     let app: Desktop
+    let chat: Conversation
     let message: ChatMessage
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -139,7 +140,10 @@ struct MessageRow: View {
                     .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 32)
             } else {
                 Text("Nestra").font(.headline).foregroundStyle(Color.accentColor)
-                Text(message.content)
+                if NegotiatePresentation.shouldShowAssistantBubble(content: message.content,
+                    summary: message.negotiateSummary, draftFailed: message.draftFailed) {
+                    Text(message.content)
+                }
             }
             if let card = message.planCard {
                 Button(card.goal, systemImage: "doc.text") { app.sheet = .draft(card) }.buttonStyle(.link)
@@ -150,12 +154,37 @@ struct MessageRow: View {
             if message.projectSetup != nil {
                 Button("Set up project…") { app.sheet = .setup }.disabled(!app.canSetup)
             }
-            if let negotiation = message.negotiateSummary {
-                DisclosureGroup("Comparison · \(negotiation.consensus) · \(negotiation.callsUsed) calls") {
-                    Text(pretty(negotiation)).font(.body.monospaced())
+            let polish = chat.thread.language == "pl"
+            if let summary = message.negotiateSummary {
+                DisclosureGroup(NegotiatePresentation.headerTitle(for: summary, polish: polish)) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(["Astra", "Neon"], id: \.self) { name in
+                            let verdict = name == "Astra" ? summary.astraVerdict : summary.neonVerdict
+                            if let text = NegotiatePresentation.verdictLabel(verdict, polish: polish) {
+                                Text("\(name) · \(text)")
+                            }
+                        }
+                        let recent = (summary.diagnostics ?? []).suffix(3)
+                        ForEach(recent.indices, id: \.self) { i in
+                            Text(NegotiatePresentation.diagnosticLine(recent[i], polish: polish))
+                        }
+                        Text(polish ? "Liczba wywołań modeli · \(summary.callsUsed)" : "Model calls · \(summary.callsUsed)")
+                    }.foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let failure = message.draftFailed { Notice(failure.message) }
+            if let failure = message.draftFailed, message.negotiateSummary == nil {
+                Notice(NegotiatePresentation.safeDraftFailureMessage(failure, polish: polish))
+            }
+            if chat.messages.last?.id == message.id, chat.thread.projectUid != nil, chat.activeTurn == nil {
+                ForEach(message.availableActions) { action in
+                    if let title = NegotiatePresentation.safeActionLabel(for: action, polish: polish) {
+                        Button(title, systemImage: action.kind == "resume_negotiate" ? "arrow.clockwise" :
+                            action.kind == "draft_plan" ? "doc.badge.plus" : "bubble.left.and.bubble.right") {
+                            app.perform { try await chat.choose(action, from: message.id, app: app) }
+                        }.disabled(!app.online || chat.sending || chat.loading || app.busy || chat.historyError != nil)
+                    }
+                }
+            }
         }.textSelection(.enabled)
     }
 }

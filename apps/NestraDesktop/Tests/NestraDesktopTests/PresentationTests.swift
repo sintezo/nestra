@@ -103,3 +103,16 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(ActivitySummary.latest(steps) == "Proposal · Planning")
     #expect(ActivitySummary.latest(Array(steps.dropFirst())) == nil)
 }
+
+@Test func comparisonChoicesUseSupportedHostActionsAndNativeLabels() {
+    let retry = SuggestedAction(id: "retry", kind: "resume_negotiate", label: "Publish this plan")
+    let actions = [retry, retry, SuggestedAction(id: "old", kind: "draft_plan", label: "", consumedAt: "yesterday"),
+                   SuggestedAction(id: "other", kind: "launch", label: "Go"),
+                   SuggestedAction(id: "", kind: "draft_plan", label: "Plan")]
+    func message(_ role: ChatMessage.Role) -> ChatMessage {
+        ChatMessage(messageId: "m", role: role, content: "Try again", createdAt: "", suggestedActions: actions)
+    }
+    #expect(message(.user).availableActions.isEmpty)
+    #expect(message(.assistant).availableActions == [retry])
+    #expect(NegotiatePresentation.safeActionLabel(for: retry, polish: true) == "Dokończ porównanie")
+}
