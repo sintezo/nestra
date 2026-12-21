@@ -20,6 +20,8 @@ struct NestraDesktopApp: App {
         .defaultSize(width: 1190, height: 790)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("Quick Search…") { app.sheet = .search }
+                    .keyboardShortcut("k").disabled(app.busy || app.sheet != nil)
                 Button("New Conversation") { app.perform { try await app.newThread(app.project?.id) } }
                     .keyboardShortcut("n").disabled(!app.online || app.busy || app.sheet != nil)
                 Button("New Project…") { app.sheet = .setup }
@@ -64,26 +66,35 @@ struct StudioMark: View {
 struct WelcomeArt: View {
     var body: some View {
         ZStack {
+            Ellipse().fill(RadialGradient(colors: [Color.signal.opacity(0.12), Color.signal.opacity(0)],
+                                          center: .center, startRadius: 2, endRadius: 104))
+                .frame(width: 210, height: 106)
             Canvas { context, size in
                 let w = size.width, h = size.height
-                for index in 0..<32 {
-                    let t = CGFloat(index) / 31
+                for index in 0..<38 {
+                    let t = CGFloat(index) / 37
                     var path = Path()
-                    path.move(to: CGPoint(x: 0, y: h * (0.48 + 0.26 * t)))
-                    path.addCurve(to: CGPoint(x: w * 0.5, y: h * (0.66 - t * 0.32)),
-                        control1: CGPoint(x: w * 0.27, y: h * (1.5 - t * 0.96)),
-                        control2: CGPoint(x: w * 0.28, y: h * (-0.62 + t * 1.72)))
-                    path.addCurve(to: CGPoint(x: w, y: h * (0.28 + t * 0.26)),
-                        control1: CGPoint(x: w * 0.75, y: h * (1.49 - 1.58 * t)),
-                        control2: CGPoint(x: w * 0.68, y: h * (-0.46 + t * 1.2)))
-                    context.stroke(path, with: .linearGradient(Gradient(stops: [
-                        .init(color: .clear, location: 0), .init(color: Color.studio(0x6E34DF, 0x935AFF).opacity(0.60), location: 0.28),
-                        .init(color: .clear, location: 0.45), .init(color: .clear, location: 0.55),
-                        .init(color: .signal.opacity(0.56), location: 0.73), .init(color: .clear, location: 1)
-                    ]), startPoint: .zero, endPoint: CGPoint(x: w, y: 0)), lineWidth: 0.65)
+                    path.move(to: CGPoint(x: 0, y: h * (0.50 + 0.16 * t)))
+                    path.addCurve(to: CGPoint(x: w * 0.50, y: h * (0.56 - 0.12 * t)),
+                        control1: CGPoint(x: w * 0.26, y: h * (1.7 - 1.05 * t)),
+                        control2: CGPoint(x: w * 0.27, y: h * (-0.78 + 1.85 * t)))
+                    path.addCurve(to: CGPoint(x: w, y: h * (0.39 + 0.18 * t)),
+                        control1: CGPoint(x: w * 0.72, y: h * (1.7 - 1.9 * t)),
+                        control2: CGPoint(x: w * 0.76, y: h * (-0.68 + 1.2 * t)))
+                    let ink = Color.studio(0x6533CA, 0x9553FA)
+                    let stops: [Gradient.Stop] = [
+                        .init(color: ink.opacity(0), location: 0.02),
+                        .init(color: ink.opacity(0.35 + t * 0.35), location: 0.26),
+                        .init(color: Color.signal.opacity(0), location: 0.455),
+                        .init(color: Color.signal.opacity(0), location: 0.545),
+                        .init(color: Color.signal.opacity(0.68 - t * 0.35), location: 0.73),
+                        .init(color: ink.opacity(0), location: 0.98)
+                    ]
+                    context.stroke(path, with: .linearGradient(Gradient(stops: stops), startPoint: .zero,
+                                                               endPoint: CGPoint(x: w, y: 0)), lineWidth: 0.65)
                 }
             }
-            StudioMark().frame(width: 44, height: 44)
+            StudioMark().frame(width: 46, height: 46)
         }.frame(maxWidth: 740).frame(height: 106).accessibilityHidden(true)
     }
 }

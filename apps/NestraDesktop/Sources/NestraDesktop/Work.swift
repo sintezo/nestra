@@ -16,7 +16,12 @@ struct WorkInspector: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
-                    Text("In this conversation").font(.headline)
+                    HStack(spacing: 9) {
+                        Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(Color.signal)
+                        Text("In this conversation").font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        if !linked.isEmpty { Text(linked.count.formatted()).foregroundStyle(.secondary) }
+                    }
                     if let error = chat.workError { Notice(error) }
                     else if chat.thread.projectId == nil {
                         Text("Open a conversation in a project to plan a task or link an existing one.").foregroundStyle(.secondary)
@@ -29,30 +34,28 @@ struct WorkInspector: View {
                             Button(job.stageTitle) { app.sheet = .proposal(job) }.buttonStyle(.link)
                             Text(job.goal).lineLimit(3).foregroundStyle(.secondary)
                         } else {
-                            Text("A task follows a plan you approve. Start it separately and track its progress here.")
-                                .foregroundStyle(.secondary)
-                            Button("Draft a project plan", systemImage: "doc.badge.plus") {
-                                var draft = app.draft(for: chat.thread)
-                                draft.mode = .architect
-                                app.updateDraft(draft, for: chat.thread)
-                            }.buttonStyle(.link)
+                            VStack(alignment: .leading, spacing: 12) {
+                                Image(systemName: "square.3.layers.3d").font(.title2).foregroundStyle(Color.signal)
+                                Text("No linked tasks").fontWeight(.semibold)
+                                Text("Draft a plan, then review it here. You choose when to start.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Button("Draft a project plan", systemImage: "plus") {
+                                    var draft = app.draft(for: chat.thread)
+                                    draft.mode = .architect
+                                    app.updateDraft(draft, for: chat.thread)
+                                }.buttonStyle(DialogButton())
+                            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.signal.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
                         }
+                    } else if linked.isEmpty {
+                        Text(chat.loading ? "Loading tasks…" : "Task details unavailable").foregroundStyle(.secondary)
                     }
                     ForEach(linked, id: \.self) { key in
                         let run = app.runs.first { $0.runKey == key }
                         Button {
                             app.sheet = .run(key)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(run?.goal ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "Open task")
-                                    .font(.headline).lineLimit(4)
-                                if let run {
-                                    Text(run.openQuestion == nil ? run.progressText : "Question for you").foregroundStyle(.secondary)
-                                    if run.milestonesTotal > 0 { ProgressView(value: run.progressFraction).controlSize(.small) }
-                                    if let reason = run.reason?.nonempty { Text(reason).lineLimit(3) }
-                                }
-                                Label("Open task", systemImage: "arrow.up.right.square").foregroundStyle(Color.signal)
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            LinkedTaskRow(title: run?.goal.nonempty ?? chat.workspace?.runs.first { $0.runKey == key }?.title ?? "Open task", run: run)
                         }
                     }
                     if !available.isEmpty {
@@ -93,6 +96,43 @@ struct WorkInspector: View {
             }
             .disabled(app.busy || !app.online)
         }.buttonStyle(.plain)
+    }
+}
+
+private struct LinkedTaskRow: View {
+    let title: String
+    let run: RunSummary?
+
+    var body: some View {
+        let attention = (run?.ownerPriority ?? 2) < 2
+        let color = attention ? Color.studio(0x994805, 0xFFBD74) : Color.signal
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if let run {
+                    Label(run.openQuestion != nil ? "Question for you" : taskProgress(status: run.status, done: 0, total: 0),
+                          systemImage: attention ? "exclamationmark.circle" : run.isRunning ? "waveform.path.ecg" : "checklist")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+                }
+                Spacer(minLength: 0)
+                if let run, run.milestonesTotal > 0 {
+                    Text("\(run.milestonesDone)/\(run.milestonesTotal)").font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).fixedSize()
+                        .accessibilityLabel("\(run.milestonesDone) of \(run.milestonesTotal) milestones")
+                }
+                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+            }
+            Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+            if let run, run.milestonesTotal > 0 {
+                ProgressView(value: run.progressFraction).controlSize(.small).tint(color)
+            }
+            if let detail = run?.openQuestion?.prompt ?? run?.reason?.nonempty {
+                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.raised, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(color.opacity(0.18)))
+            .modifier(DialogRow()).accessibilityHint("Open task details")
     }
 }
 

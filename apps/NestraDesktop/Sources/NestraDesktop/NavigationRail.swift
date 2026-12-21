@@ -42,6 +42,7 @@ struct NavigationRail: View {
     @State private var search = ""
     @State private var expanded: Set<String?> = []
     @FocusState private var searching: Bool
+    @State private var filtering = false
 
     var body: some View {
         let groups = ProjectGroup.groups(projects: app.projects, threads: app.threads, search: search)
@@ -67,36 +68,58 @@ struct NavigationRail: View {
             }.disabled(!app.online || app.chatError != nil)
                 .help("New conversation in " + (app.project?.label ?? "General"))
                 .padding(.bottom, 7)
-            HStack(spacing: 10) {
-                Button("Search", systemImage: "magnifyingglass") { searching = true }
-                    .keyboardShortcut("f").labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 18)
-                TextField("Search", text: $search, prompt: Text("Search").foregroundStyle(Color.primary.opacity(0.82)))
-                    .textFieldStyle(.plain).focused($searching)
-                    .onSubmit {
-                        if !search.trimmed.isEmpty, let first = groups.lazy.compactMap({ $0.threads.first }).first {
-                            select(first)
+            if !filtering && search.isEmpty {
+                Button { app.sheet = .search } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").frame(width: 18).foregroundStyle(.secondary)
+                        Text("Quick search").foregroundStyle(.primary.opacity(0.84))
+                        Spacer()
+                        KeyHint(keys: "⌘K").foregroundStyle(.secondary)
+                    }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle()).modifier(RailHover())
+                }.help("Find conversations and tasks on this Mac")
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).frame(width: 18)
+                    TextField("Search", text: $search, prompt: Text("Filter chats").foregroundStyle(Color.primary.opacity(0.82)))
+                        .textFieldStyle(.plain).focused($searching)
+                        .onSubmit {
+                            if !search.trimmed.isEmpty, let first = groups.lazy.compactMap({ $0.threads.first }).first {
+                                select(first)
+                            }
                         }
-                    }
-                    .onExitCommand { search = ""; searching = false }
-                if !search.isEmpty {
-                    Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                        .onExitCommand { search = ""; filtering = false }
+                    Button("Clear search", systemImage: "xmark.circle.fill") { search = ""; filtering = false }
                         .labelStyle(.iconOnly).foregroundStyle(.secondary)
-                } else {
-                    KeyHint(keys: "⌘F").foregroundStyle(.secondary)
-                }
-            }.padding(.horizontal, 12).frame(height: 36)
-                .background(searching || !search.isEmpty ? Color.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle()).modifier(RailHover()).onTapGesture { searching = true }
+                }.padding(.horizontal, 12).frame(height: 36)
+                    .background(searching || !search.isEmpty ? Color.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle()).modifier(RailHover()).onTapGesture { searching = true }
+                .onAppear { searching = true }
+            }
             Button { app.sheet = .work } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "checklist").frame(width: 18).foregroundStyle(.secondary)
                     Text("All tasks").foregroundStyle(.primary.opacity(0.84))
                     Spacer()
+                    let waiting = app.runs.filter { $0.ownerPriority < 2 }.count
+                    if app.online && waiting > 0 {
+                        Text(waiting.formatted()).font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                            .foregroundStyle(Color.studio(0x96480F, 0xFFC687)).padding(.horizontal, 6).frame(height: 18)
+                            .background(.orange.opacity(0.12), in: Capsule())
+                            .accessibilityLabel("\(waiting) need attention")
+                    }
                 }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle()).modifier(RailHover())
             }.help("See every task on \(app.name)").disabled(!app.online)
             HStack {
                 Text("PROJECTS").font(.system(size: 11, weight: .semibold)).tracking(1.05).foregroundStyle(.secondary)
                 Spacer()
+                Button {
+                    filtering = true
+                    searching = true
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease").frame(width: 24, height: 24)
+                        .contentShape(Rectangle()).modifier(RailHover())
+                }.foregroundStyle(filtering ? Color.signal : .secondary)
+                    .help("Filter conversations").keyboardShortcut("f").accessibilityLabel("Filter conversations")
                 Button { app.sheet = .setup } label: {
                     Image(systemName: "plus").font(.system(size: 13, weight: .medium))
                         .frame(width: 24, height: 24).contentShape(Rectangle()).modifier(RailHover())
@@ -124,7 +147,7 @@ struct NavigationRail: View {
                         }
                     }
                 }
-                .onChange(of: app.activeID) { _, _ in search = "" }
+                .onChange(of: app.activeID) { _, _ in search = ""; filtering = false }
                 .task(id: [app.activeID ?? "", search]) {
                     if search.trimmed.isEmpty, let active = app.active {
                         expanded.insert(active.projectId)
@@ -177,6 +200,7 @@ struct NavigationRail: View {
         expanded.insert(thread.projectId)
         app.choose(thread.id)
         search = ""
+        filtering = false
         searching = false
     }
 

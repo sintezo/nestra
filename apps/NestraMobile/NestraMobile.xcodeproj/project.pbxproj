@@ -39,6 +39,7 @@
 		AC4600000000000000000069 /* Hosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CD /* Hosts.swift */; };
 		AC460000000000000000006A /* NavigationRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CE /* NavigationRail.swift */; };
 		AC46000000000000000001A1 /* StudioDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000001A2 /* StudioDialog.swift */; };
+		AC46000000000000000001B1 /* StudioSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000001B2 /* StudioSearch.swift */; };
 		AC460000000000000000006B /* OutcomePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000CF /* OutcomePresentation.swift */; };
 		AC460000000000000000006C /* RunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D0 /* RunView.swift */; };
 		AC460000000000000000006D /* TaskPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC46000000000000000000D1 /* TaskPresentation.swift */; };
@@ -96,6 +97,7 @@
 		AC46000000000000000000CD /* Hosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hosts.swift; sourceTree = "<group>"; };
 		AC46000000000000000000CE /* NavigationRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationRail.swift; sourceTree = "<group>"; };
 		AC46000000000000000001A2 /* StudioDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioDialog.swift; sourceTree = "<group>"; };
+		AC46000000000000000001B2 /* StudioSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSearch.swift; sourceTree = "<group>"; };
 		AC46000000000000000000CF /* OutcomePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutcomePresentation.swift; sourceTree = "<group>"; };
 		AC46000000000000000000D0 /* RunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunView.swift; sourceTree = "<group>"; };
 		AC46000000000000000000D1 /* TaskPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskPresentation.swift; sourceTree = "<group>"; };
@@ -218,6 +220,7 @@
 				AC46000000000000000000CD /* Hosts.swift */,
 				AC46000000000000000000CE /* NavigationRail.swift */,
 				AC46000000000000000001A2 /* StudioDialog.swift */,
+				AC46000000000000000001B2 /* StudioSearch.swift */,
 				AC46000000000000000000CF /* OutcomePresentation.swift */,
 				AC46000000000000000000D0 /* RunView.swift */,
 				AC46000000000000000000D1 /* TaskPresentation.swift */,
@@ -392,6 +395,7 @@
 				AC4600000000000000000069 /* Hosts.swift */,
 				AC460000000000000000006A /* NavigationRail.swift */,
 				AC46000000000000000001A1 /* StudioDialog.swift */,
+				AC46000000000000000001B1 /* StudioSearch.swift */,
 				AC460000000000000000006B /* OutcomePresentation.swift */,
 				AC460000000000000000006C /* RunView.swift */,
 				AC460000000000000000006D /* TaskPresentation.swift */,

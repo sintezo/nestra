@@ -24,7 +24,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>NestraDesktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.46.0</string>
-<key>CFBundleVersion</key><string>53</string>
+<key>CFBundleVersion</key><string>54</string>
 <key>CFBundleIconFile</key><string>Nestra.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

@@ -166,3 +166,31 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
     #expect(TaskFilter.completed.results(tasks, matching: "Release").map(\.runKey) == ["d"])
     #expect(TaskFilter.active.results(tasks, matching: "Release").isEmpty)
 }
+
+@Test func studioSearchKeepsThreadAndTaskIdentitiesDistinct() throws {
+    let chats = try (0...6).map { try thread(String($0), "Atlas", "Release \($0)") }
+    let task = try decode(RunSummary.self, """
+        {"run_key":"0","run_id":"0","status":"BLOCKED","goal":"Release with Atlas"}
+        """)
+    func results(_ query: String, _ tasks: [RunSummary] = [task]) -> [StudioMatch.Target] {
+        StudioMatch.results(query, projects: [], threads: chats, runs: tasks).map(\.id)
+    }
+    #expect(results("Atlas release").count == 8)
+    #expect(results("  ") == [.thread("0"), .thread("1"), .thread("2"), .thread("3"), .run("0")])
+    #expect(results("atlas ship 6") == [.thread("6")])
+    #expect(results("BLOCKED release") == [.run("0")])
+    #expect(results("blocked", []).isEmpty)
+    #expect(results("missing").isEmpty)
+}
+
+@Test func highlightedSourceIsAlwaysVerbatim() {
+    let original = "fn update_svg() {\r\n  let name = \"Przęsło 🏗️\"; // #1\n}\n"
+    let ink = SourceInk.render(original, language: "Rust")
+    #expect(String(ink.characters).utf8.elementsEqual(original.utf8))
+    #expect(ink.runs.count > 4)
+    for (sample, language) in [("<!-- <a href='url'> -->", "html"), (String(repeating: original, count: 500), "swift")] {
+        let plain = SourceInk.render(sample, language: language)
+        #expect(String(plain.characters).utf8.elementsEqual(sample.utf8))
+        #expect(plain.runs.count == 1)
+    }
+}

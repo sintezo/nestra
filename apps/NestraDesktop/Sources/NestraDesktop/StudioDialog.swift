@@ -4,6 +4,7 @@ import NestraCore
 extension Panel {
     var presentation: (title: String, icon: String, width: CGFloat, height: CGFloat) {
         switch self {
+        case .search: ("Quick search", "magnifyingglass", 610, 568)
         case .work: ("All tasks", "checklist", 680, 568)
         case .hosts: ("Manage Macs", "desktopcomputer", 590, 409)
         case .setup: ("Add project", "folder.badge.plus", 610, 540)
@@ -88,6 +89,7 @@ struct StudioDialog: View {
 
     @ViewBuilder private var contents: some View {
         switch panel {
+        case .search: StudioSearch(app: app).id(app.selectionKey)
         case .hosts: HostsView(app: app)
         case .setup: SetupView(app: app)
         case .work: AllRuns(app: app)

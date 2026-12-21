@@ -69,7 +69,7 @@ struct Transcript: View {
                 Spacer(minLength: 0)
                 WelcomeArt().frame(minHeight: 0).clipped()
                 Text("What are we building?")
-                    .font(.system(size: 27, weight: .semibold)).tracking(-0.9).padding(.bottom, 14)
+                    .font(.system(size: 27, weight: .semibold)).tracking(-0.9).padding(.bottom, 18)
             } else {
                 history
             }
@@ -77,8 +77,15 @@ struct Transcript: View {
                 NextStepBar(app: app, step: step).frame(maxWidth: 768)
             }
             Composer(app: app, chat: chat, draft: draftBinding, focus: $composing)
-                .frame(maxWidth: 768).padding(.horizontal, 26).padding(.bottom, 24)
-            if isNewChat { Spacer(minLength: 0) }
+                .frame(maxWidth: 768).padding(.horizontal, 26).padding(.bottom, isNewChat ? 14 : 24)
+            if isNewChat {
+                if app.supportsWork, app.canSetup, let project = app.project,
+                   let uid = project.projectUid, uid == chat.thread.projectUid {
+                    StartOptions(mode: draftBinding.mode) { composing = true }
+                        .disabled(app.busy || chat.sending)
+                }
+                Spacer(minLength: 0)
+            }
         }
         .task(id: chat.revision) {
             guard chat.api != nil else { chat.loading = false; return }
@@ -239,6 +246,12 @@ struct MessageRow: View {
             } else {
                 if NegotiatePresentation.shouldShowAssistantBubble(content: message.content,
                     summary: message.negotiateSummary, draftFailed: message.draftFailed) {
+                    if message.role == .assistant {
+                        HStack(spacing: 7) {
+                            StudioMark().frame(width: 17, height: 17)
+                            Text("Nestra").font(.system(size: 13, weight: .semibold)).tracking(-0.2)
+                        }.foregroundStyle(Color.studio(0x48267E, 0xDACEFF))
+                    }
                     ReplyText(source: message.content).equatable()
                     CopyControl(text: message.content, title: "Copy response", compact: true)
                 }
@@ -290,6 +303,63 @@ struct MessageRow: View {
     }
 }
 
+private extension ConversationMode {
+    var glyph: String {
+        switch self {
+        case .auto: "sparkles"
+        case .plan: "list.bullet.indent"
+        case .solo: "bubble.left"
+        case .architect: "square.3.layers.3d"
+        case .challenge: "checkmark.bubble"
+        case .negotiate: "arrow.triangle.branch"
+        case .climb: "chart.line.uptrend.xyaxis"
+        }
+    }
+
+    var composerPrompt: String {
+        switch self {
+        case .auto, .solo: "Ask Nestra anything…"
+        case .plan, .architect: "Describe the goal and constraints…"
+        case .challenge: "Which changes should I review?"
+        case .negotiate: "What should we compare?"
+        case .climb: "What should improve, and by how much?"
+        }
+    }
+}
+
+private struct StartOptions: View {
+    @Binding var mode: ConversationMode
+    let focus: () -> Void
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            options(compact: false)
+            options(compact: true)
+        }.padding(.bottom, 8)
+    }
+
+    private func options(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach([ConversationMode.plan, .negotiate, .challenge], id: \.self) { item in
+                let selected = item == mode
+                Button {
+                    mode = selected ? .auto : item
+                    focus()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: selected ? "checkmark" : item.glyph).foregroundStyle(Color.signal)
+                        Text(compact ? (item == .plan ? "Plan" : item == .challenge ? "Review" : "Compare") : item.menuTitle)
+                    }.font(.system(size: 12, weight: .medium)).fixedSize()
+                        .foregroundStyle(selected ? Color.signal : Color.primary.opacity(0.76))
+                        .padding(.horizontal, 10).frame(height: 31)
+                        .background(Color.signal.opacity(selected ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 9))
+                        .modifier(DialogRow())
+                }.buttonStyle(.plain).help(selected ? "Switch back to Auto" : item.menuTitle)
+                    .accessibilityLabel(item.menuTitle).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 struct Composer: View {
     let app: Desktop
     let chat: Conversation
@@ -307,7 +377,7 @@ struct Composer: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Generate a proposal only. Review, approval and execution are separate decisions.")
                         TextField("Allowed paths, one per line", text: $draft.scope, axis: .vertical)
-                            .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                            .textFieldStyle(.plain).lineLimit(2...4).padding(10).insetSurface()
                         HStack { limit("Total (s)", $draft.wall); limit("Sessions", $draft.sessions)
                             limit("Each (s)", $draft.seconds); limit("Retries", $draft.retries) }
                         if !draft.valid {
@@ -332,12 +402,24 @@ struct Composer: View {
                 Text("\(count) / 4,000 characters").foregroundStyle(count > 4000 ? Color.red : Color.secondary)
             }
             VStack(alignment: .leading, spacing: 15) {
-                TextField("Message", text: $draft.text, prompt: Text("Ask Nestra anything…").foregroundStyle(.secondary), axis: .vertical)
+                TextField("Message", text: $draft.text, prompt: Text(draft.mode.composerPrompt).foregroundStyle(.secondary), axis: .vertical)
                     .focused(focus).lineLimit(1...7).font(.system(size: 14)).textFieldStyle(.plain)
+                    .task(id: app.sheet == nil) {
+                        // AppKit selects the entire restored draft on programmatic focus.
+                        // Leave partial selections, marked text and any active user edit alone.
+                        guard app.sheet == nil, !draft.text.isEmpty else { return }
+                        let original = draft.text
+                        try? await Task.sleep(for: .milliseconds(65))
+                        guard !Task.isCancelled, focus.wrappedValue, app.sheet == nil, draft.text == original,
+                              let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                              !editor.hasMarkedText(), editor.string == original,
+                              editor.selectedRange() == NSRange(location: 0, length: original.utf16.count) else { return }
+                        editor.setSelectedRange(NSRange(location: original.utf16.count, length: 0))
+                    }
                     .onSubmit { if ready { submit() } }
                     .padding(.horizontal, 6).padding(.top, 6)
                 HStack(spacing: 12) {
-                    Button("Attach text", systemImage: "plus") {
+                    Button("Attach text", systemImage: "paperclip") {
                         let panel = NSOpenPanel()
                         panel.allowsMultipleSelection = true
                         if panel.runModal() == .OK {
@@ -351,14 +433,17 @@ struct Composer: View {
                             .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    StudioMark().frame(width: 15, height: 15).padding(.trailing, -6)
+
                     Menu {
                         Picker("Mode", selection: $draft.mode) {
                             ForEach(ConversationMode.allCases, id: \.self) { mode in Text(mode.menuTitle).tag(mode) }
                         }.pickerStyle(.inline)
                     } label: {
-                        Text(draft.mode.menuTitle).lineLimit(1)
-                    }.fixedSize().menuStyle(.borderlessButton).help("Choose how Nestra handles this message")
+                        Label(draft.mode.menuTitle, systemImage: draft.mode.glyph).lineLimit(1)
+                    }.fixedSize().menuStyle(.borderlessButton)
+                        .padding(.horizontal, 9).frame(height: 27)
+                        .background(Color.signal.opacity(0.085), in: Capsule())
+                        .help("Choose how Nestra handles this message")
                     Button(action: submit) {
                         Group {
                             if draft.method == .architect { Text("Plan").padding(.horizontal, 12) }
@@ -372,9 +457,16 @@ struct Composer: View {
                 }
             }.padding(12)
                 .background(Color.raised, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .strokeBorder(focus.wrappedValue ? Color.signal.opacity(0.58) : Color.primary.opacity(0.12)))
-                .shadow(color: .black.opacity(0.055), radius: 8, y: 3)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(
+                        LinearGradient(colors: focus.wrappedValue
+                                       ? [Color.signal.opacity(0.72), Color.signal.opacity(0.22), Color.signal.opacity(0.52)]
+                                       : [Color.primary.opacity(0.14), Color.primary.opacity(0.09)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: Color.signal.opacity(focus.wrappedValue ? 0.095 : 0), radius: 20, y: 4)
+                .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
         }.padding(.top, 12).disabled(chat.sending || app.busy)
     }
 
@@ -788,14 +880,15 @@ private struct ReplyText: View, Equatable {
                 case .code(let language, let code):
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(Color.signal)
                             Text(language.nonempty ?? "Code").font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Color.signal).lineLimit(1)
                             Spacer()
                             CopyControl(text: code, title: "Copy")
-                        }.padding(.horizontal, 15).padding(.vertical, 9)
+                        }.padding(.horizontal, 15).padding(.vertical, 9).background(Color.primary.opacity(0.028))
                         Divider().opacity(0.55)
                         ScrollView(.horizontal) {
-                            Text(verbatim: code).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Color.studio(0x392670, 0xD5C9F8))
+                            Text(SourceInk.render(code, language: language)).font(.system(size: 12.5, design: .monospaced))
                                 .fixedSize().padding(15)
                         }
                     }.background(Color.rail, in: RoundedRectangle(cornerRadius: 13))
@@ -809,5 +902,43 @@ private struct ReplyText: View, Equatable {
         // Keep destinations and raw markup visible without opening model-authored links.
         if text.contains("](") || text.contains("<") { return Text(verbatim: text) }
         return Text(NestraMarkdownCache.shared.attributedString(for: text))
+    }
+}
+
+/// Paint a bounded set of tokens. Source and clipboard data always remain verbatim.
+enum SourceInk {
+    private static let tokens = try! NSRegularExpression(
+        pattern: #""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|//[^\r\n]*|#[^\r\n]*|\b(?:[a-zA-Z_]\w*|\d+(?:\.\d+)?)\b"#)
+    private static let keywords: Set<String> = [
+        "as","async","await","break","case","catch","class","const","continue","def","do","else","enum","export",
+        "false","False","fn","for","from","func","function","guard","if","impl","import","in","interface","let",
+        "match","mut","new","nil","None","null","private","pub","public","return","self","static","struct",
+        "switch","throw","true","True","try","type","use","var","while","yield"
+    ]
+
+    static func render(_ code: String, language: String) -> AttributedString {
+        let kind = language.lowercased()
+        let hashComments = ["python","py","bash","sh","shell","zsh"].contains(kind)
+        guard code.utf8.count <= 16_384, hashComments ||
+                ["swift","rust","rs","javascript","js","jsx","ts","typescript","tsx","java","c","cpp","go","json"].contains(kind)
+        else { return AttributedString(code) }
+        let source = code as NSString
+        let paint = NSMutableAttributedString(string: code)
+        let palette = [0x6940B9, 0x08715C, 0x95500F, 0x546072, 0x1759A0]
+        let night = [0xCA9CFF, 0x89DFCC, 0xF3BA82, 0x9E9DAA, 0x8CBFFF]
+        let colors = zip(palette, night).map { NSColor(Color.studio($0, $1)) }
+        for match in tokens.matches(in: code, range: NSRange(location: 0, length: source.length)) {
+            let word = source.substring(with: match.range)
+            let slot: Int
+            if (hashComments && word.hasPrefix("#")) || (!hashComments && word.hasPrefix("//")) { slot = 3 }
+            else if word.hasPrefix("\"") || word.hasPrefix("'") { slot = 1 }
+            else if keywords.contains(word) { slot = 0 }
+            else if word.first?.isNumber == true { slot = 2 }
+            else if word.first?.isUppercase == true || (NSMaxRange(match.range) < source.length &&
+                        source.character(at: NSMaxRange(match.range)) == 40) { slot = 4 }
+            else { continue }
+            paint.addAttribute(.foregroundColor, value: colors[slot], range: match.range)
+        }
+        return AttributedString(paint)
     }
 }
