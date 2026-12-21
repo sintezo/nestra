@@ -3,6 +3,12 @@
 Open **Chat**, choose the Mac and project, and describe what you want to build. **Auto** suggests a method. Use **Work** to find results, link existing tasks and return to the same conversation. [Project conversations](../../docs/conversation.md) covers ARCHITECT approvals, host requirements and retries.
 
 
+## Returning to work in 0.43 and 0.44
+
+Reopen a thread to recover its unsent draft and check for new replies. The draft stays on this device under the same pairing, permission revision and project registration. After an interrupted submission, retry the same request to reuse its identifier. Restoring a draft sends nothing.
+
+Tap **View result** on a completed task to inspect its screenshots and file changes. Open a screenshot for a closer look. Code requires the host’s code-read permission. A completed task can have only a report. A preview does not imply that anything has been deployed.
+
 ## Review and repair in 0.33.0 (36)
 
 [Follow a rejected proposal through repair](../../docs/hill-climbing.md#reproducing-a-veto-and-repairing-it-in-033). On new built-in routing missions the Mac checks both authors against public PL/EN requests. A reproducible objection can use the next approved trial for a replacement by the same author. Inspect the original example and fresh verdict on iPhone or in Mission Control. Run `nestra climb-replay --state-dir "$STATE" --trial 1` on the Mac to reproduce the differences locally.

@@ -24,13 +24,17 @@ Starting the bundled host requires Python 3 and Git. Set up and authenticate the
 - Local decisions use macOS owner authentication, including password authentication on Macs without Touch ID. Paired decisions require the shared biometric gate. Full workspace access needs read, chat, code_read and decide scopes. Mac-only proposals require the executing Mac for review and approval.
 - The plus button attaches explicitly selected UTF-8 text. Inspect or remove attachments before sending. The combined message, names and contents must fit the host's 4,000-character limit. Binary uploads are unavailable.
 - Use **Tasks & tools** to inspect linked results, answer questions, link existing project work, and review Git changes or evidence. **All tasks** shows the selected host's runs. Start, stop and resume go to that host. Closing the client does not cancel a turn or run.
-- The host keeps the transcript. In-memory drafts survive switching hosts and threads within the app session. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
+- The host keeps the transcript. Unsent text and attachments stay in private files under Application Support on this Mac. They are scoped to your account, host, permissions, project registration and conversation. The app does not separately encrypt these files. Forgetting the host removes its local drafts and offline history. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
 
 ## Local workspace
 
 The local tools use the registered project ID and UID in `~/.nestra/auth/projects.json` or the process's `NESTRA_AUTH_DIR`. For a custom host auth directory start the executable with the same environment. Remote projects expose host-provided evidence and diffs only.
 
 Files supports UTF-8 editing up to 1 MB, stale-write detection, Markdown inline formatting, images, PDFs and text preview up to 8 MB. Save with Command-S. Git offers status, working and staged diffs, and recent history. Use the terminal for other Git operations. The terminal starts only on request. It uses macOS `script` to provide a PTY to interactive zsh with line-oriented input and bounded output. It does not emulate full-screen terminal programs. Commands run under the current Mac account with access outside the project. Only open trusted repositories and avoid entering passwords in the visible input field.
+
+## Picking up finished work
+
+The conversation highlights new replies and completed tasks since your last visit. Expand a completed task to inspect its available preview, changed files and limitations. Remote file lists and diffs require code-read permission. Offline, you can still edit a saved draft. Reconnect for fresh results. Inspecting the result never deploys it.
 
 ## Verification
 

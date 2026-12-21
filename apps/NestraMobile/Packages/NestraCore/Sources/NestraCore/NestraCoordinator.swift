@@ -321,6 +321,7 @@ public final class NestraCoordinator {
     }
 
     private func purgeContent(for node: PairedNodeConfig, retainAllowed: Bool = false) {
+        ConversationMemory(node: node).forgetNode()
         let prefix = "\(node.id)::"
         if !retainAllowed || !node.hasScope("read") {
             runsByNode[node.id] = nil

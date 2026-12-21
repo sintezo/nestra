@@ -60,7 +60,7 @@ enum NextStep {
 
 extension Conversation {
     func linkedKeys(in app: Desktop) -> [String] {
-        guard api === app.api, thread.id == app.activeID else { return [] }
+        guard let api, api === app.api, thread.id == app.activeID else { return [] }
         var keys = (workspace?.runs ?? []).filter(\.linked).map(\.runKey)
         var seen = Set(keys)
         for link in app.active?.linkedRuns ?? [] where link.nodeId == api.nodeId && seen.insert(link.runKey).inserted {

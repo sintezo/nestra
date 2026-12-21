@@ -2,9 +2,13 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
-## Project conversations in 0.42.0 (build 46)
+## Project conversations in 0.44.0 (build 48)
 
 Use the chat bubbles to find conversations or tap the title to search projects by name and Mac. Tasks puts decisions and ongoing work first. [Product roadmap (Polish)](docs/vision/nestra-042.md)
+
+iPhone saves drafts in protected, backup-excluded app storage. Reopen the conversation to recover text, a plan brief and any unresolved submission ID. Drafts are local to the pairing, access grant, project registration and conversation. Changing devices does not transfer unsent text. Previously submitted work is still on the project Mac. Restore never sends a turn or approves a plan.
+
+Open a completed task in the conversation to inspect its evidence and recorded file changes. Code access follows the host grant. Viewing a result never publishes it.
 
 Build and open the standalone Mac app from this checkout with Swift 6 and the macOS SDK.
 

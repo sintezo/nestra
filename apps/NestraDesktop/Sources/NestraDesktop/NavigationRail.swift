@@ -159,9 +159,26 @@ struct NavigationRail: View {
 
     private func row(_ thread: ChatThread) -> some View {
         let title = thread.title.nonempty ?? "New conversation"
+        let hasDraft = app.hasDraft(for: thread)
+        let hasUnread = app.hasUnreadUpdates(for: thread)
         return Button { select(thread) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).lineLimit(1)
+                HStack(spacing: 6) {
+                    if hasUnread {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                            .accessibilityLabel("New results")
+                    }
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if hasDraft {
+                        Text("Draft")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
                 if !search.trimmed.isEmpty && !thread.lastMessagePreview.isEmpty {
                     Text(thread.lastMessagePreview).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

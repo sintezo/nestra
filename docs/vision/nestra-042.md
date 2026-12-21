@@ -12,11 +12,11 @@ Po otwarciu Nestry chcę wrócić do rozmowy, zobaczyć wynik i wiedzieć, czy p
 
 ## 0.43 • Powrót do przerwanej pracy
 
-Najpierw sprawdzić, czy po zamknięciu aplikacji, utracie sieci i zmianie Maca użytkownik odnajdzie szkic i ostatni wynik. Zapisać lokalne szkice z przypisaniem do urządzenia, projektu i uprawnień. Po wznowieniu pokazać zmianę od ostatniej wizyty. Warunkiem odbioru jest brak podwójnego wysłania i brak szkicu u innego właściciela.
+Po powrocie do rozmowy użytkownik odzyskuje lokalny szkic i widzi nowe odpowiedzi. Szkic należy do urządzenia, hosta, projektu, rozmowy i uprawnień. Niewysłany tekst pozostaje na tym urządzeniu. Ponowienie tej samej wiadomości po utracie odpowiedzi korzysta z jej poprzedniego identyfikatora. Samo otwarcie wątku niczego nie wysyła.
 
 ## 0.44 • Odbiór wyniku
 
-Każdy zakończony projekt powinien prowadzić z rozmowy prosto do sprawdzalnego efektu. Pokazać podgląd, pliki, ograniczenia i jedną sensowną kolejną czynność. Dla wdrożeń zachować osobne zatwierdzenie. Sprawdzić na aplikacji, zmianie kodu i projekcie bez gotowego artefaktu.
+Zakończone zadanie prowadzi z rozmowy do wyniku. Najpierw widać dostępny podgląd, zmiany lub raport. Szczegóły kodu wymagają uprawnienia do odczytu. Brak plików i brak dostępu to osobne sytuacje. Obejrzenie wyniku niczego nie wdraża.
 
 ## Sprawdzian na rzeczywistych urządzeniach
 

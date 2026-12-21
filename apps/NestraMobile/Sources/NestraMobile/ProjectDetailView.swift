@@ -800,12 +800,13 @@ private struct MorningReport: View {
     }
 }
 
-private struct MissionDiff: View {
+struct MissionDiff: View {
     @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     let lastEvent: JournalEntryView?
     let refreshID: UUID
+    var supplied: RunChanges? = nil
     @State private var changes: RunChanges?
     @State private var file: String?
     @State private var errorText: String?
@@ -865,6 +866,7 @@ private struct MissionDiff: View {
             }
         }
         .task(id: Revision(event: lastEvent, refresh: refreshID)) {
+            if let supplied { changes = supplied; return }
             if let preview {
                 changes = preview.changes[item.run.runKey]
                 if changes == nil { errorText = "Changes unavailable." }
@@ -930,21 +932,27 @@ private struct MissionDiff: View {
     }
 }
 
-private struct EvidenceTile: View {
+struct EvidenceTile: View {
     @Environment(\.demoPreview) private var preview
     let coordinator: NestraCoordinator
     let item: FederatedRunItem
     let name: String
+    var fitImage = false
     @State private var image: UIImage?
     @State private var failed = false
     @State private var presented = false
+
+    private var aspect: CGFloat {
+        guard let image, image.size.height > 0 else { return 1.5 }
+        return max(0.9, min(2, image.size.width / image.size.height))
+    }
 
     var body: some View {
         Button { presented = true } label: {
             VStack(alignment: .leading, spacing: 8) {
                 RoundedRectangle(cornerRadius: 14)
                     .fill(NestraTheme.secondarySurface)
-                    .aspectRatio(0.85, contentMode: .fit)
+                    .aspectRatio(fitImage ? aspect : 0.85, contentMode: .fit)
                     .overlay {
                         if let image {
                             Image(uiImage: image).resizable().scaledToFit()

@@ -6,8 +6,8 @@ struct Transcript: View {
     let chat: Conversation
     @FocusState var composing: Bool
     var draftBinding: Binding<Composition> {
-        let key = app.draftKey
-        return Binding(get: { app.compositions[key] ?? Composition() }, set: { app.compositions[key] = $0 })
+        let thread = chat.thread
+        return Binding(get: { app.draft(for: thread) }, set: { app.updateDraft($0, for: thread) })
     }
 
     func marker(_ job: WorkspaceJob) -> String { "workspace_\(job.id)_\(job.stage)" }
@@ -31,10 +31,10 @@ struct Transcript: View {
                     Button("Open task") { app.sheet = .run(job.runKey) }.buttonStyle(.link)
                 } else {
                     Button("Revise in chat") {
-                        var draft = app.compositions[app.draftKey] ?? Composition()
+                        var draft = app.draft(for: chat.thread)
                         if draft.text.isEmpty { draft.text = job.goal }
                         draft.mode = .architect
-                        app.compositions[app.draftKey] = draft
+                        app.updateDraft(draft, for: chat.thread)
                         composing = true
                     }.buttonStyle(.link)
                 }
@@ -53,17 +53,28 @@ struct Transcript: View {
                 Toggle("Tasks & tools", systemImage: "sidebar.right", isOn: $app.showWork)
                     .toggleStyle(.button).fixedSize()
                     .buttonStyle(.borderless).keyboardShortcut("i", modifiers: [.command, .option])
+                    .disabled(!app.online)
             }.padding(.horizontal, 22).frame(height: 64)
             Divider()
             if let error = chat.historyError { Notice(error).padding() }
+            if let change = chat.visitChange {
+                SinceLastVisitBanner(app: app, chat: chat, change: change)
+            }
+            if let pending = chat.unconfirmed {
+                UnconfirmedSendBanner(app: app, chat: chat, pending: pending, draft: draftBinding.wrappedValue)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         if chat.loading && chat.messages.isEmpty { ProgressView().controlSize(.small) }
                         else if chat.messages.isEmpty && chat.workspace?.jobs.isEmpty != false && chat.historyError == nil {
-                            Text("What would you like to work on?").font(.title2.weight(.semibold))
+                            Text(app.online ? "What would you like to work on?" : "No saved replies for this conversation yet.")
+                                .font(.title2.weight(.semibold))
                         }
                         ForEach(chat.messages) { message in
+                            if message.id == chat.visitChange?.firstNewMessageId {
+                                NewSinceDivider()
+                            }
                             if let job = chat.workspace?.jobs.first(where: { marker($0) == message.id }) {
                                 proposal(job)
                             } else {
@@ -71,18 +82,23 @@ struct Transcript: View {
                             }
                         }
                         if let turn = chat.activeTurn {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                    app.perform {
-                                        _ = try await chat.api.cancelTurn(threadId: chat.thread.id, turnId: turn)
-                                        chat.revision += 1
+                            if app.online, let api = chat.api {
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text(chat.live.answer.isEmpty ? chat.live.activity : "Writing reply…").lineLimit(2).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Stop", systemImage: "stop.circle", role: .destructive) {
+                                        app.perform {
+                                            _ = try await api.cancelTurn(threadId: chat.thread.id, turnId: turn)
+                                            chat.revision += 1
+                                        }
                                     }
                                 }
+                                if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
+                            } else {
+                                Label("Reply in progress on \(app.name). Reconnect to resume.", systemImage: "clock.arrow.circlepath")
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
-                            if !chat.live.answer.isEmpty { Text(chat.live.answer).textSelection(.enabled) }
                         }
                         if let library = chat.workspace?.library, !library.summary.isEmpty || library.conflicts > 0 {
                             VStack(alignment: .leading, spacing: 7) {
@@ -94,11 +110,68 @@ struct Transcript: View {
                             }
                         }
                         ForEach(unplacedJobs) { job in proposal(job) }
+                        let completedKeys = chat.completedLinkedKeys(in: app)
+                        if !completedKeys.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(Array(completedKeys.enumerated()), id: \.element) { index, runKey in
+                                    if let loaded = chat.completedOutcomes[runKey] {
+                                        let outcome = CompletedOutcome.build(
+                                            detail: loaded.detail,
+                                            changes: loaded.changes,
+                                            canReadCode: app.canReadCode,
+                                            isLocalHost: app.local
+                                        )
+                                        if index == 0 {
+                                            CompletedWorkCard(
+                                                app: app,
+                                                chat: chat,
+                                                outcome: outcome,
+                                                previewImage: loaded.previewImage,
+                                                previewError: loaded.previewError,
+                                                focusComposer: { composing = true }
+                                            )
+                                        } else {
+                                            DisclosureGroup {
+                                                CompletedWorkCard(
+                                                    app: app,
+                                                    chat: chat,
+                                                    outcome: outcome,
+                                                    previewImage: loaded.previewImage,
+                                                    previewError: loaded.previewError,
+                                                    focusComposer: { composing = true }
+                                                )
+                                                .padding(.top, 6)
+                                            } label: {
+                                                HStack(spacing: 8) {
+                                                    Image(systemName: outcome.kind.symbol).foregroundStyle(Color.accentColor)
+                                                    Text(outcome.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                    Spacer()
+                                                    Text(outcome.statusLabel).font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                    } else if let summary = app.runs.first(where: { $0.runKey == runKey }) {
+                                        HStack(spacing: 10) {
+                                            ProgressView().controlSize(.small)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(summary.goal).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                                Text("Loading completed result…").font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Button("Open task") { app.sheet = .run(runKey) }.buttonStyle(.link)
+                                        }
+                                        .padding(12)
+                                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+                                    }
+                                }
+                            }
+                        }
                         Color.clear.frame(height: 1).id("tail")
                     }.font(.system(size: 15)).lineSpacing(3).padding(24)
                 }
                 .onChange(of: chat.messages.last?.id, initial: true) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.workspace?.jobs.first?.id) { _, _ in proxy.scrollTo("tail") }
+                .onChange(of: chat.completedOutcomes.count) { _, _ in proxy.scrollTo("tail") }
                 .onChange(of: chat.live.answer) { _, _ in proxy.scrollTo("tail") }
             }
             if let step = chat.nextStep(in: app) {
@@ -107,6 +180,7 @@ struct Transcript: View {
             Composer(app: app, chat: chat, draft: draftBinding, focus: $composing)
         }
         .task(id: chat.revision) {
+            guard chat.api != nil else { chat.loading = false; return }
             while !Task.isCancelled {
                 await chat.reload(app)
                 let busy = chat.activeTurn != nil || chat.workspace?.jobs.contains(where: \.isBusy) == true
@@ -114,9 +188,9 @@ struct Transcript: View {
             }
         }
         .task(id: chat.activeTurn) {
-            guard let id = chat.activeTurn else { return }
+            guard let id = chat.activeTurn, let api = chat.api else { return }
             do {
-                for try await event in chat.api.streamTurnEvents(threadId: chat.thread.id, turnId: id, afterSeq: chat.live.seq) {
+                for try await event in api.streamTurnEvents(threadId: chat.thread.id, turnId: id, afterSeq: chat.live.seq) {
                     guard !Task.isCancelled, chat.activeTurn == id else { return }
                     chat.live.receive(event)
                 }
@@ -230,6 +304,16 @@ struct Composer: View {
             if count > 3200 || !draft.attachments.isEmpty {
                 Text("\(count) / 4,000 characters").foregroundStyle(count > 4000 ? Color.red : Color.secondary)
             }
+            if !draft.isEmpty && app.draftScope(for: chat.thread) != nil {
+                Label(
+                    app.online
+                        ? "Draft saved locally for this conversation"
+                        : "Draft saved offline — send unlocks when reconnected",
+                    systemImage: app.online ? "doc.badge.clock" : "icloud.slash"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
             HStack(alignment: .center, spacing: 12) {
                 Button("Attach text", systemImage: "plus") {
                     let panel = NSOpenPanel()
@@ -259,9 +343,14 @@ struct Composer: View {
     }
 
     @State private var expanded = true
+    var blockedByUnconfirmed: Bool {
+        guard let pending = chat.unconfirmed, let digest = pending.draftDigest else { return false }
+        return digest != draft.digest
+    }
     var ready: Bool {
         draft.valid && app.online && !chat.sending && chat.activeTurn == nil && !chat.loading
-            && chat.historyError == nil && (draft.method != .architect || chat.workspace != nil)
+            && chat.historyError == nil && !blockedByUnconfirmed
+            && (draft.method != .architect || chat.workspace != nil)
     }
 
     func submit() {
@@ -307,5 +396,283 @@ private struct NextStepBar: View {
             Spacer(minLength: 0)
             Button(action) { app.sheet = panel }.fixedSize()
         }.padding(12).background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct SinceLastVisitBanner: View {
+    let app: Desktop
+    let chat: Conversation
+    let change: VisitChange
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Since your last visit").font(.subheadline.weight(.semibold))
+                Text(change.summaryItems.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if let run = change.attentionRuns.first ?? change.completedRuns.first, app.online {
+                Button("Open task") { app.sheet = .run(run.runKey) }
+                    .buttonStyle(.link).fixedSize()
+            }
+            Button("Mark seen", systemImage: "xmark") {
+                chat.acknowledgeVisit(app)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("Dismiss new-results summary")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.rail, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 22)
+        .padding(.top, 10)
+    }
+}
+
+private struct NewSinceDivider: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack { Divider() }
+            Text("New since your last visit")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+            VStack { Divider() }
+        }
+    }
+}
+
+private struct UnconfirmedSendBanner: View {
+    let app: Desktop
+    let chat: Conversation
+    let pending: UnconfirmedSubmission
+    let draft: Composition
+
+    var canRetrySafely: Bool {
+        app.online && !chat.sending && !app.busy && chat.activeTurn == nil
+            && pending.draftDigest == draft.digest && draft.valid
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Previous send not confirmed").font(.subheadline.weight(.semibold))
+                Text("Connection dropped before a reply arrived. Check status or retry safely with the same request ID so it won’t send twice.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if app.online {
+                Button("Check status") { chat.revision += 1 }.disabled(chat.sending || app.busy)
+                if canRetrySafely {
+                    Button("Retry safely") {
+                        let snapshot = draft
+                        app.perform { try await chat.send(snapshot, app: app) }
+                    }
+                }
+            }
+            Button("Dismiss", systemImage: "xmark") { chat.dismissUnconfirmed() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Clear unconfirmed send guard")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 22)
+        .padding(.top, 10)
+    }
+}
+
+struct CompletedWorkCard: View {
+    let app: Desktop
+    let chat: Conversation
+    let outcome: CompletedOutcome
+    let previewImage: NSImage?
+    let previewError: String?
+    let focusComposer: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(outcome.kind.badgeTitle, systemImage: outcome.kind.symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("·").foregroundStyle(.secondary)
+                Text(outcome.statusLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if case .draftFollowUp = outcome.nextStep.action {
+                    Button("Open task") { app.sheet = .run(outcome.runKey) }
+                        .buttonStyle(.link).font(.caption).disabled(!app.online || app.busy)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(outcome.goal)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(2)
+                Text(outcome.summary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Preview
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if outcome.kind == .app {
+                    if let previewImage {
+                        Button {
+                            app.sheet = .run(outcome.runKey)
+                        } label: {
+                            Image(nsImage: previewImage)
+                                .resizable()
+                                .scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                                .frame(maxWidth: 340, maxHeight: 120, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!app.online || app.busy)
+                    } else if let previewError {
+                        Text(previewError).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text(outcome.previewNote)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Files (code-access gated)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(outcome.files.isEmpty ? "Files" : "Files (\(outcome.files.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if outcome.files.first?.isPlannedScopeOnly == true {
+                        Text("Planned scope").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                if outcome.filesAccessGated {
+                    Label(outcome.filesEmptyMessage, systemImage: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if outcome.files.isEmpty {
+                    Text(outcome.filesEmptyMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(outcome.files.prefix(5)) { file in
+                            HStack(spacing: 8) {
+                                Text(file.path)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if let ins = file.insertions, let del = file.deletions {
+                                    Text("+\(ins) −\(del)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else if file.isDirty {
+                                    Text("Modified").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if outcome.files.count > 5 {
+                            Button("View all \(outcome.files.count) files in task") {
+                                app.sheet = .run(outcome.runKey)
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .disabled(!app.online || app.busy)
+                        }
+                    }
+                }
+            }
+
+            // Limitations
+            if !outcome.limitations.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Limitations").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(outcome.limitations.prefix(4), id: \.self) { note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("•").foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if !outcome.deliveryLines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Delivery").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(outcome.deliveryLines) { line in
+                        HStack(spacing: 8) {
+                            Text(line.title).font(.caption)
+                            Text(line.status).font(.caption).foregroundStyle(.secondary)
+                            if let url = line.safeURL {
+                                Link(PipelinePresentation.safeURLDisplayHost(url), destination: url)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            // Single sensible next step (never auto-deploys)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Next step").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(outcome.nextStep.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Button(outcome.nextStep.title, systemImage: outcome.nextStep.symbol) {
+                    performNextStep(outcome.nextStep.action)
+                }
+                .fixedSize()
+                .disabled(!app.online || app.busy)
+            }
+
+            if let deploymentNote = outcome.deploymentNote {
+                Label(deploymentNote, systemImage: "hand.raised")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color.rail, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
+    }
+
+    private func performNextStep(_ action: OutcomeNextAction) {
+        switch action {
+        case .openTask(let key):
+            app.sheet = .run(key)
+        case .draftFollowUp(let prompt):
+            var draft = app.draft(for: chat.thread)
+            if draft.text.trimmed.isEmpty {
+                draft.text = prompt
+                app.updateDraft(draft, for: chat.thread)
+            }
+            focusComposer()
+        }
     }
 }
