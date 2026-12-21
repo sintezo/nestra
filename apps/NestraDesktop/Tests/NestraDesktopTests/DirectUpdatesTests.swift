@@ -6,7 +6,7 @@ import SwiftUI
 import Testing
 @testable import NestraDesktop
 
-@Test func hostUpdateCommandsAreLocalAndIsolated() async throws {
+@Test @MainActor func hostUpdateCommandsAreLocalAndIsolated() async throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let resources = home.appendingPathComponent("Resources with spaces")
     let host = resources.appendingPathComponent("host")
@@ -22,8 +22,11 @@ import Testing
     action = sys.argv[2]
     if action == "enable": flag.touch()
     elif action == "disable": flag.unlink()
-    elif action == "check": assert flag.exists()
+    elif action == "check":
+        assert flag.exists()
+        if (Path.home() / "offline").exists(): sys.exit(1)
     else: assert action == "status"
+    if flag.exists() and (Path.home() / "offline").exists(): action = "offline"
     print(json.dumps(dict(enabled=flag.exists(), state=action, version="0.47.0")))
     """.write(to: host.appendingPathComponent("nestra_ui.py"), atomically: true, encoding: .utf8)
     for action: HostUpdateStatus.Action in [.status, .enable, .check, .disable, .status] {
@@ -35,6 +38,17 @@ import Testing
     await #expect(throws: (any Error).self) {
         try await HostUpdateStatus.run(.check, resources: resources, home: home.path)
     }
+    let updates = DirectUpdates(resources: resources, home: home.path)
+    await updates.runHost(.enable)
+    try Data().write(to: home.appendingPathComponent("offline"))
+    await updates.runHost(.check)
+    let saved = try #require(updates.host)
+    #expect(!updates.hostError && saved.enabled)
+    #expect(saved.summary(running: nil).contains("retry"))
+    let legacy = try JSONDecoder().decode(NodeInfo.self, from: Data(#"{"version":"0.46.0"}"#.utf8))
+    #expect(saved.summary(running: legacy).contains("0.46.0"))
+    await updates.runHost(.disable)
+    #expect(updates.host?.enabled == false)
 }
 
 @Test @MainActor func onlyExplicitSafeRestartCanInvokeSparkle() throws {

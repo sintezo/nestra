@@ -11,6 +11,24 @@ struct HostUpdateStatus: Decodable, Sendable {
 
     enum Action: String, Sendable { case status, enable, disable, check }
 
+    func summary(running: NodeInfo?) -> String {
+        if let running, running.capabilities?.contains("managed_host_updates") != true {
+            return "Host \(running.version ?? "") · Start with the 0.47 or newer launcher to apply updates."
+        }
+        let label = switch state {
+        case "checking": "Checking for updates…"
+        case "ready": "Downloaded · Waiting for a break in work"
+        case "restarting": "Verifying the new host…"
+        case "rolled_back": "Restored the previous version"
+        case "rejected": "Couldn’t verify update · Kept current version"
+        case "offline": "Check unavailable · Will retry automatically"
+        case "current": "Up to date"
+        case "disabled": "Off"
+        default: "Automatic checks enabled"
+        }
+        return running?.version.map { "\($0) · \(label)" } ?? label
+    }
+
     static func run(_ action: Action, resources: URL?, home: String?) async throws -> Self {
         guard let resources, let home, home.hasPrefix("/") else { throw DesktopError("Missing Mac host.") }
         return try await Task.detached {
@@ -143,7 +161,16 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
         hostError = false
         defer { hostBusy = false }
         do { host = try await HostUpdateStatus.run(action, resources: resources, home: home) }
-        catch { hostError = true; host = nil }
+        catch {
+            // A failed download still leaves a usable local preference.
+            if action == .check, let status = try? await HostUpdateStatus.run(.status, resources: resources, home: home) {
+                host = status
+                hostError = !["checking", "offline", "rejected"].contains(status.state)
+            } else {
+                hostError = true
+                host = nil
+            }
+        }
     }
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
@@ -165,7 +192,7 @@ final class DirectUpdates: NSObject, SPUUpdaterDelegate, SPUUserDriver {
 
     func stage(version: String, install: @escaping () -> Void) {
         self.install = install
-        message = "\(version) will install when you quit."
+        message = "\(version) downloaded · Installs on quit"
     }
 
     func restart() {
@@ -235,7 +262,7 @@ struct UpdatePreferences: View {
                 VStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Update Nestra for Mac").fontWeight(.semibold)
+                            Text(updates.staged ? "Download future Mac updates" : "Update Nestra for Mac").fontWeight(.semibold)
                             Spacer()
                             Toggle("Update Nestra for Mac", isOn: Binding(
                                 get: { updates.enabled }, set: { updates.setEnabled($0) }
@@ -263,15 +290,15 @@ struct UpdatePreferences: View {
                         Text("Download signed host updates and apply them between jobs. Paired Macs keep their own settings.")
                         HStack {
                             if updates.hostBusy { ProgressView().controlSize(.small) }
-                            if let host = updates.host {
-                                Text("\(host.version) · \(host.state.replacingOccurrences(of: "_", with: " ").capitalized)")
+                            if updates.hostError {
+                                Text(updates.host == nil ? "Local updater unavailable. Check Python 3 and retry." : "Check failed. Try again.")
                                     .foregroundStyle(.secondary)
-                            } else if updates.hostError {
-                                Text("Couldn’t read host status. Check Python 3 and retry.").foregroundStyle(.secondary)
+                            } else if let host = updates.host {
+                                Text(host.summary(running: app.local && app.online ? app.info : nil)).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if updates.hostError {
-                                Button("Retry") { Task { await updates.runHost(.status) } }
+                                Button("Retry") { Task { await updates.runHost(updates.host == nil ? .status : .check) } }
                             } else if updates.host?.enabled == true {
                                 Button("Check now") { Task { await updates.runHost(.check) } }.disabled(updates.hostBusy)
                             }
@@ -301,6 +328,12 @@ struct UpdatePreferences: View {
         .task {
             app.defaults.set(true, forKey: "updates.offered")
             await updates.runHost(.status)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                if updates.host?.enabled == true && !updates.restarting && !updates.hostError {
+                    await updates.runHost(.status)
+                }
+            }
         }
     }
 }
