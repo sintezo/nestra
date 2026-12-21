@@ -9,6 +9,12 @@ struct StudioMatch: Identifiable {
     let icon: String
     let attention: Bool
 
+    static func moved(_ selection: Target?, by step: Int, in rows: [Self]) -> Target? {
+        guard !rows.isEmpty else { return nil }
+        let index = rows.firstIndex { $0.id == selection } ?? 0
+        return rows[(index + step + rows.count) % rows.count].id
+    }
+
     static func results(_ query: String, projects: [RegisteredProject], threads: [ChatThread], runs: [RunSummary]) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         func matches(_ fields: String...) -> Bool {
@@ -41,8 +47,12 @@ struct StudioSearch: View {
     @State private var selection: StudioMatch.Target?
     @FocusState private var focused: Bool
 
+    private var matches: [StudioMatch] {
+        StudioMatch.results(query, projects: app.projects, threads: app.threads, runs: app.online ? app.runs : [])
+    }
+
     var body: some View {
-        let rows = StudioMatch.results(query, projects: app.projects, threads: app.threads, runs: app.online ? app.runs : [])
+        let rows = matches
         let firstTask = rows.first(where: { isTask($0.id) })?.id
         let current = rows.firstIndex { $0.id == selection } ?? 0
         VStack(spacing: 0) {
@@ -51,9 +61,9 @@ struct StudioSearch: View {
                 TextField(app.online ? "Search conversations and tasks" : "Search saved conversations", text: $query)
                     .focused($focused).textFieldStyle(.plain)
                     .onChange(of: query) { _, _ in selection = nil }
-                    .onKeyPress(.downArrow) { move(1, from: current, in: rows) }
-                    .onKeyPress(.upArrow) { move(-1, from: current, in: rows) }
-                    .onSubmit { if !rows.isEmpty { open(rows[current].id) } }
+                    .onKeyPress(.downArrow) { move(1) }
+                    .onKeyPress(.upArrow) { move(-1) }
+                    .onSubmit { openHighlighted() }
                 if !query.isEmpty {
                     Button("Clear", systemImage: "xmark.circle.fill") { query = ""; focused = true }
                         .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
@@ -113,8 +123,17 @@ struct StudioSearch: View {
         return false
     }
 
-    private func move(_ step: Int, from index: Int, in rows: [StudioMatch]) -> KeyPress.Result {
-        if !rows.isEmpty { selection = rows[(index + step + rows.count) % rows.count].id }
+    // AppKit can retain the field's submit closure across SwiftUI highlight changes.
+    // Read the current query and selection at key time, including on repeated arrows.
+    private func openHighlighted() {
+        let rows = matches
+        if let target = selection ?? rows.first?.id, rows.contains(where: { $0.id == target }) {
+            open(target)
+        }
+    }
+
+    private func move(_ step: Int) -> KeyPress.Result {
+        selection = StudioMatch.moved(selection, by: step, in: matches)
         return .handled
     }
 

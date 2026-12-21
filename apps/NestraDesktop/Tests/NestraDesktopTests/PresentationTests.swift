@@ -194,3 +194,16 @@ private func thread(_ id: String, _ project: String?, _ title: String) throws ->
         #expect(plain.runs.count == 1)
     }
 }
+
+@Test func quickSearchMovesAcrossKindsAndWrapsUsingLiveSelection() throws {
+    let chats = try [thread("one", nil, "First"), thread("two", nil, "Second")]
+    let task = try decode(RunSummary.self, #"{"run_id":"job","run_key":"one","goal":"Build","status":"RUNNING"}"#)
+    let rows = StudioMatch.results("", projects: [], threads: chats, runs: [task])
+    let second = StudioMatch.moved(nil, by: 1, in: rows)
+    #expect(second == .thread("two"))
+    let third = StudioMatch.moved(second, by: 1, in: rows)
+    #expect(third == .run("one"))
+    #expect(StudioMatch.moved(third, by: 1, in: rows) == .thread("one"))
+    #expect(StudioMatch.moved(nil, by: -1, in: rows) == third)
+    #expect(StudioMatch.moved(third, by: 1, in: []) == nil)
+}
