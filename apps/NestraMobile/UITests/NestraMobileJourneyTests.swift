@@ -187,6 +187,9 @@ final class NestraMobileJourneyTests: XCTestCase {
         result.tap()
         let image = visible(app.buttons["evidence-tile-living_eyes_garden.png"])
         try capture("delivery", "Result", "Open result", "Read the recorded preview and any limitations", showing: image)
+        XCTAssertTrue(sessions.waitForExistence(timeout: 5) && duration.exists)
+        try capture("delivery_facts", "Result", "Check cost", "Show sessions and time below the result",
+                    showing: visible(duration))
         ready(app.buttons["result-done"]).tap()
         XCTAssertTrue((ready(composer).value as? String)?.contains("Keep this draft") == true)
         ready(app.buttons["Threads"]).tap()

@@ -286,7 +286,7 @@ private struct MissionDetail: View {
                 Text(HillClimbPresentation.statusLabel(climbSnapshot.normalizedStatus, polish: climbPolish))
                     .font(.footnote.weight(.medium)).foregroundStyle(NestraTheme.muted)
             }
-            if let detail, !card.sections.isEmpty {
+            if climbSnapshot == nil, let detail, !card.sections.isEmpty {
                 RunCardSections(card.sections, values: RunCardValues(detail), polish: climbPolish) {
                     if !detail.milestones.isEmpty {
                         MilestoneRail(steps: detail.milestones, done: done, showCount: !card.sections.contains(.progress))

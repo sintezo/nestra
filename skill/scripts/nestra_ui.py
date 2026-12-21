@@ -6116,6 +6116,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             except PermissionError as exc:
                 reason = "manual_review_required_on_mac" if str(exc) == "manual_review_required_on_mac" else "insufficient_scope"
                 self._send_json(403, {"error": reason}, ctx=ctx)
+            except updates.UpdateError:
+                self._send_json(409, {"error": "worker_unavailable"}, ctx=ctx)
             except workspace.Conflict as exc:
                 self._send_json(409, {"error": str(exc)}, ctx=ctx)
             except FileNotFoundError:
@@ -6428,7 +6430,14 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 run_key = parts[3]
                 detail = get_run_detail(self.server.runs_root, run_key)
                 changes = get_run_changes(self.server.runs_root, run_key)
+                worker_version = None
+                if live.version():
+                    directory = resolve_run_dir(self.server.runs_root, run_key)
+                    if not pipeline.is_mirror(directory):
+                        _, approval = nr._load_and_verify_approval(directory)
+                        worker_version = approval.get("worker_version")
                 entry = self.server.chat_store.append_consult_exchange(
+                    worker_version=worker_version,
                     scope_key=f"run:{run_key}",
                     question=str(body.get("message") or ""),
                     run_snapshot=detail,
@@ -6985,6 +6994,8 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "not_found"}, ctx=ctx)
+        except updates.UpdateError:
+            self._send_json(409, {"error": "worker_unavailable"})
         except ClimbValidationError as exc:
             self._send_json(exc.status, {"error": exc.code})
         except PermissionError as exc:

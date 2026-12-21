@@ -399,6 +399,7 @@ class _WorkspaceJourneyFixture:
         self.runs = {}
         self.requests = {}
         self.events = []
+        self.show_result_card = True
         self.old = next(run for run in nestra_ui.discover_runs(root / "runs") if run["run_id"] == "spring")
 
     def record(self, action, thread_id, request_id):
@@ -553,14 +554,19 @@ class _WorkspaceJourneyFixture:
 
                 with patch.object(handler, "_send_json", with_runs):
                     return original_get(handler)
-            # Keep the linked result on an old payload even when the real host supports cards.
+            # Show the linked result with cards, then simulate an older host on the next visit.
             if path == "/api/v1/runs/" + self.old["run_key"]:
                 original_send = handler._send_json
 
                 def legacy_detail(code, payload, ctx=None):
                     if code == 200:
                         payload = dict(payload)
-                        payload.pop("presentation", None)
+                        with self.lock:
+                            if self.show_result_card:
+                                payload["presentation"] = dict(schema=1, sections=["sessions", "duration"])
+                                self.show_result_card = False
+                            else:
+                                payload.pop("presentation", None)
                     return original_send(code, payload, ctx=ctx)
 
                 with patch.object(handler, "_send_json", legacy_detail):

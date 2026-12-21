@@ -35,7 +35,18 @@ def ready():
     import nestra_architect
     import nestra_climb
     ui.parse_args(["ui"])
-    for bridge in ("run_astra.py", "run_neon.py", "nestra_run.py"):
+    import run_astra
+    import run_neon
+    for module, finder in ((run_astra, run_astra.find_codex_binary), (run_neon, run_neon.find_agy_binary)):
+        if not callable(finder):
+            raise ValueError("missing provider discovery")
+        for lens in ("mobile-chat", "mobile-plan"):
+            args = ["--task-file", "-", "--mode", "read-only", "--nestra-mode", "SOLO",
+                    "--idle-timeout-seconds", "30", "--timeout-seconds", "60", "--lens", lens]
+            if module is run_astra:
+                args.extend(["--effort", "high"])
+            module.parse_args(args)
+    for bridge in ("run_astra.py", "run_neon.py", "nestra_run.py", "nestra_pipeline.py"):
         subprocess.run([sys.executable, "-E", "-s", "-B", str(Path(__file__).with_name(bridge)), "--help"],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=5)
     print(json.dumps([ui.VERSION, policy()]))

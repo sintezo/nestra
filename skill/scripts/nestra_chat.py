@@ -764,15 +764,23 @@ class HostLLMAdapter:
             # All four responses must be bare JSON. A general review preamble
             # requests prose and can otherwise turn a valid correction into a pause.
             options.extend(["--lens", "mobile-plan"])
+        if self.generation and self.generation.scripts != _SCRIPTS_DIR:
+            # Run discovery with the selected release's own module. Do not load
+            # hot bridge code into the long-lived gateway's module cache.
+            if partner not in ("astra", "neon") or not self.generation.available(partner):
+                return None
+            if partner == "astra":
+                options[:0] = ["--effort", "high" if self._conversation_role else "medium"]
+            return [sys.executable, str(self.generation.scripts / f"run_{partner}.py"), *options]
         if partner == "neon":
-            neon = (self.generation.scripts if self.generation else _SCRIPTS_DIR) / "run_neon.py"
+            neon = _SCRIPTS_DIR / "run_neon.py"
             if neon.is_file():
                 from run_neon import find_agy_binary
                 if find_agy_binary():
                     return [sys.executable, str(neon), *options]
             return None
         if partner == "astra":
-            astra = (self.generation.scripts if self.generation else _SCRIPTS_DIR) / "run_astra.py"
+            astra = _SCRIPTS_DIR / "run_astra.py"
             if astra.is_file():
                 from run_astra import find_codex_binary
                 if find_codex_binary():
@@ -843,6 +851,8 @@ class HostLLMAdapter:
 
         try:
             env = ns.build_minimal_subprocess_env()
+            if self.generation and wrapper:
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
             # Keep prompts off the process command line and built-in clients out of the host repo.
             with (tempfile.TemporaryDirectory(prefix="nestra-chat-") if wrapper else nullcontext()) as workspace:
                 actor = wrapper.title() if wrapper else "Nestra"
@@ -1948,8 +1958,10 @@ class ChatAndDraftStore:
         linked_climb_run_key: str | None = None
         thread_lang = "en"
         try:
-            with self._thread_flock(thread_id, blocking=False), self._locked():
+            with self._thread_flock(thread_id, blocking=False), ExitStack() as store_lock:
+                store_lock.enter_context(self._locked())
                 thread = self._read_thread(thread_id)
+                original = copy.deepcopy(thread)
                 existing_turns = self._list_thread_turns(thread_id)
                 if ctid is not None:
                     dup = next((t for t in existing_turns if t.get("client_turn_id") == ctid), None)
@@ -2295,9 +2307,15 @@ class ChatAndDraftStore:
                 pin = None
                 if routed_action == "resume_negotiate":
                     pin = (_read_checkpoint() or {}).get("worker_version")
-                elif from_offer and current_offer and pending.get("retry_draft"):
+                elif from_offer and current_offer and (pending.get("retry_draft") or pending.get("retry_negotiate")):
                     pin = pending.get("worker_version")
+                # Keep the per-thread lock, but avoid serializing other conversations
+                # behind signature checks or startup of a historical worker.
+                store_lock.close()
                 generation = live.resolve(pin)
+                store_lock.enter_context(self._locked())
+                if self._read_thread(thread_id) != original:
+                    raise TurnConflictError("thread_changed")
                 worker_version = generation.version if generation else None
                 user_msg: dict[str, Any] = {
                     "message_id": f"msg_{secrets.token_hex(8)}",
@@ -3739,6 +3757,14 @@ class ChatAndDraftStore:
     def get_thread_messages(self, thread_id: str) -> list[dict[str, Any]]:
         return self._read_thread(thread_id)["messages"]
 
+    def _selected_adapter(self, worker_version=None):
+        generation = live.resolve(worker_version)
+        if generation is None:
+            return self.llm_adapter
+        adapter = copy.copy(self.llm_adapter)
+        adapter.generation = generation
+        return adapter
+
     def send_thread_message(
         self, thread_id: str, message: str, *,
         snapshot: dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]],
@@ -3751,7 +3777,7 @@ class ChatAndDraftStore:
         with self._edit_thread(thread_id) as thread:
             sent_at = _thread_timestamp()
             context = snapshot(self._thread_summary(thread)) if callable(snapshot) else snapshot
-            reply, status = self.llm_adapter.chat(
+            reply, status = self._selected_adapter().chat(
                 message=content, history=_conversation(thread["messages"], guard),
                 snapshot=context, redactor=guard,
             )
@@ -3863,6 +3889,7 @@ class ChatAndDraftStore:
         scope_key: str,
         question: str,
         run_snapshot: dict[str, Any],
+        worker_version: str | None = None,
         changes: dict[str, Any] | None = None,
         author: str = "owner",
         redactor: ns.RedactionGuard | None = None,
@@ -3874,7 +3901,7 @@ class ChatAndDraftStore:
             raise ValueError(f"message exceeds {_MAX_MESSAGE_CHARS} characters")
         guard = redactor or ns.RedactionGuard()
         scrubbed_q = guard.scrub_text(clean_q)
-        reply, model_status = self.llm_adapter.consult(
+        reply, model_status = self._selected_adapter(worker_version).consult(
             question=scrubbed_q,
             run_snapshot=guard.scrub_obj(run_snapshot),
             changes=guard.scrub_obj(changes) if changes else None,
@@ -3907,7 +3934,7 @@ class ChatAndDraftStore:
             raise ValueError("invalid question")
         guard = redactor or ns.RedactionGuard()
         clean_q = guard.scrub_text(question.strip())
-        reply, status = self.llm_adapter.consult_project(
+        reply, status = self._selected_adapter().consult_project(
             project_snapshot=project_snapshot, selected_ideas=selected_ideas, question=clean_q, redactor=guard,
         )
         return self._append_exchange(scope_key, {
@@ -3976,7 +4003,7 @@ class ChatAndDraftStore:
             raise FileNotFoundError(f"repository not found: {resolved_repo}")
         planning_target = revision.branch(resolved_repo)
         base_commit = pinned_commit or _git_head_sha(resolved_repo)
-        adapter = copy.copy(planner or self.llm_adapter)
+        adapter = copy.copy(planner or self._selected_adapter())
         adapter.pinned_commit = base_commit
         guard = redactor or ns.RedactionGuard()
         scrubbed_vision = guard.scrub_text(vision)
@@ -4022,6 +4049,8 @@ class ChatAndDraftStore:
             "approved": False,
             "approved_run_key": None,
         }
+        if isinstance(getattr(adapter, "generation", None), live.Generation):
+            draft["worker_version"] = adapter.generation.version
         if persist:
             with self._locked():
                 self._persist_draft_unlocked(draft)

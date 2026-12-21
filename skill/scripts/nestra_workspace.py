@@ -326,7 +326,7 @@ class Workspace:
                 target = _target(self.repo)
                 base = self._head(dict(target=target))
                 job = dict(id=secrets.token_hex(16), binding=[self.node, self.uid, self.tid],
-                           created=time.time_ns(), worker_version=live.version(), stage="planning", goal=goal, base=base, target=target,
+                           created=time.time_ns(), stage="planning", goal=goal, base=base, target=target,
                            scope=arch.scope(body["scope"]), limits=limits, requests={})
                 path = self.root / ("job_" + job["id"] + ".json")
             else:
@@ -362,6 +362,11 @@ class Workspace:
                 else:
                     job.update(return_stage=job["stage"], stage="reviewing" if action == "review" else "approving", error="")
                     job.pop("notice", None)
+            # Never consume a decision ID until the pinned generation is usable.
+            # Only a new plan may fall back to another healthy release.
+            worker = live.resolve(job.get("worker_version"))
+            if worker:
+                job["worker_version"] = worker.version
             job["requests"][req] = signature
             active = os.open(path.with_suffix(".active"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:

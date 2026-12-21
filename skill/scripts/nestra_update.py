@@ -519,14 +519,8 @@ def supervise(seed, args, host, port, *, soak=60, interval=2):
                             continue
                         parent.sendall(b'?')
                         response = parent.recv(1)
-                        if response == b'L':
-                            # A compatible worker is already serving. Do not
-                            # close admission, sever streams or rebind the port.
-                            with lock('download.lock'):
-                                if candidate(seed) == next_script:
-                                    write('previous', read('current'))
-                                    write('current', version_of(next_script))
-                                    write('state', 'current')
+                        # A live switch has already committed the durable pointer
+                        # in the child under download.lock. Only cold swaps exit.
                         if response == b'Y':
                             write('state', 'restarting')
                             child.wait()

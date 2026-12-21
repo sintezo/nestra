@@ -279,6 +279,8 @@ class TestUpdate(unittest.TestCase):
         # Simulate the old host keeping a workspace task alive during staging.
         seed = self.tmp/'installed'/'scripts'
         seed.mkdir(parents=True)
+        (seed.parent/'benchmarks').mkdir()
+        (seed.parent/'benchmarks/climb_routing_manifest.json').write_bytes(b'{}')
         marker = self.tmp/'busy'
         marker.touch()
         for name, contents in self.files.items():
@@ -364,6 +366,8 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
         import nestra_live as live
         seed = self.tmp/'installed'/'scripts'
         seed.mkdir(parents=True)
+        (seed.parent/'benchmarks').mkdir()
+        (seed.parent/'benchmarks/climb_routing_manifest.json').write_bytes(b'{}')
         for k, contents in self.files.items():
             if k.startswith('scripts/'):
                 (seed/Path(k).name).write_bytes(contents)
@@ -501,21 +505,24 @@ sys.exit(u.supervise(Path(sys.argv[1])/'nestra_ui.py',['ui','--port',sys.argv[2]
         import run_astra
         live, candidate = self.stage_worker()
         # Two executable provider doubles, each loaded from its own release slot.
-        bridge = b"""
-import sys,time
-from pathlib import Path
-if '--help' in sys.argv:
-    raise SystemExit(0)
-work = Path(sys.stdin.read().strip().splitlines()[-1])
-label = 'RELEASE'
-(work/label).touch()
-for _ in range(300):
-    if label == 'new' or (work/'allow').exists():
-        break
-    time.sleep(.05)
-print('=== ASTRA RESPONSE ===')
-print(label)
-print('=== END ASTRA RESPONSE ===')
+        bridge = self.files['scripts/run_astra.py'].split(b'if __name__ ==')[0] + b"""
+def find_codex_binary():
+    return 'selected-provider'
+if __name__ == '__main__':
+    import sys,time
+    from pathlib import Path
+    if '--help' in sys.argv:
+        raise SystemExit(0)
+    work = Path(sys.stdin.read().strip().splitlines()[-1])
+    label = 'RELEASE'
+    (work/label).touch()
+    for _ in range(300):
+        if label == 'new' or (work/'allow').exists():
+            break
+        time.sleep(.05)
+    print('=== ASTRA RESPONSE ===')
+    print(label)
+    print('=== END ASTRA RESPONSE ===')
 """
         (live._seed.parent/'run_astra.py').write_bytes(bridge.replace(b'RELEASE', b'old'))
         # Construct a second release to ensure that the newest wins.
@@ -530,7 +537,7 @@ print('=== END ASTRA RESPONSE ===')
             adapter = ui.nc.HostLLMAdapter()
             adapter.generation = live.resolve()
             return adapter._invoke_prompt('chat', str(self.tmp), partner='astra')
-        with patch.object(run_astra, 'find_codex_binary', return_value='unused'), \
+        with patch.object(run_astra, 'find_codex_binary', return_value=None), \
                 patch.dict(os.environ, {'NESTRA_CHAT_LLM_DISABLED': '', 'PYTHONDONTWRITEBYTECODE': '1'}), \
                 ThreadPoolExecutor(max_workers=1) as pool:
             previous = pool.submit(invoke)
@@ -547,7 +554,7 @@ print('=== END ASTRA RESPONSE ===')
             finally:
                 (self.tmp/'allow').touch()
             self.assertEqual(previous.result(), ('old', 'llm'))
-            self.assertEqual(u.candidate(live._seed).parent, live.resolve().scripts)
+            self.assertEqual(u.selected(live._seed).parent, live.resolve().scripts)
 
     def test_workspace_review_and_approval_stay_on_original_worker(self):
         sys.path.insert(0, str(REPO/'tests'))
@@ -581,3 +588,72 @@ print('=== END ASTRA RESPONSE ===')
             self.assertEqual(record['plan_sha256'], reviewed['sha256'])
             self.assertFalse(ui.nr.get_status(state)['sessions_used'])
             self.assertEqual(live.version(), self.version)
+
+    def stage_second(self, live, change=None):
+        files = self.files.copy()
+        self.version = '0.48.2'
+        files['scripts/nestra_ui.py'] = files['scripts/nestra_ui.py'].replace(b'0.48.0', b'0.48.2')
+        if change:
+            change(files)
+        host_release.package(files, self.version, self.key, self.feed)
+        with patch.object(u, 'download', side_effect=self.download):
+            u.check(live._seed)
+        return u.staged(live._seed)
+
+    def test_two_live_upgrades_agree_with_cli_even_during_download(self):
+        live, first = self.stage_worker()
+        self.assertEqual(live.prepare(first), b'L')
+        second = self.stage_second(live)
+        self.assertEqual(u.selected(live._seed), first)
+        self.assertEqual(live.prepare(second), b'L')
+        self.assertEqual(u.selected(live._seed), second)
+        second.with_name('run_neon.py').write_text('damaged')
+        with u.lock('download.lock'):
+            self.assertEqual(live.resolve().version, '0.48.1')
+        self.assertEqual(u.selected(live._seed), first)
+        self.assertEqual(u.read('quarantine'), '0.48.2')
+        self.assertEqual(live.version(), '0.48.1')
+        with self.assertRaises(u.UpdateError):
+            live.resolve('0.48.2')
+
+    def test_shared_benchmark_requires_idle(self):
+        live, first = self.stage_worker()
+        self.assertEqual(live.prepare(first), b'L')
+        second = self.stage_second(live, lambda files: files.update({'benchmarks/climb_routing_manifest.json': b'[]'}))
+        self.assertEqual(live.prepare(second), b'C')
+        self.assertEqual(u.selected(live._seed), first)
+        self.assertEqual(live.version(), '0.48.1')
+
+    def test_reject_bridge_missing_required_cli_option(self):
+        live, first = self.stage_worker()
+        def break_parser(files):
+            path = 'scripts/run_astra.py'
+            files[path] = files[path].replace(b'"--effort",', b'"--obsolete",')
+        second = self.stage_second(live, break_parser)
+        self.assertEqual(live.prepare(second), b'N')
+        self.assertEqual(live.version(), '0.48.0')
+        self.assertEqual(u.read('quarantine'), '0.48.2')
+
+    def test_damaged_worker_blocks_review_before_consuming_request_and_new_plan_recovers(self):
+        sys.path.insert(0, str(REPO/'tests'))
+        self.addCleanup(sys.path.remove, str(REPO/'tests'))
+        from test_nestra_workspace import WorkspaceTests
+        case = WorkspaceTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.use_registered_profiles()
+        live, candidate = self.stage_worker()
+        self.assertEqual(live.prepare(candidate), b'L')
+        case.api(case.plan)
+        draft = case.stage('draft')
+        request = case.action(draft, 'review')
+        candidate.with_name('run_neon.py').write_text('damaged')
+        self.assertEqual(case.api(request, expected=409)['error'], 'worker_unavailable')
+        self.assertEqual(case.stage('draft')['sha256'], draft['sha256'])
+        self.assertEqual(case.api(request, expected=409)['error'], 'worker_unavailable')
+        self.assertEqual(len(case.calls), 5)
+        self.assertEqual(live.version(), '0.48.0')
+        case.thread = case.new_thread()
+        case.api(case.plan)
+        case.stage('draft')
+        self.assertEqual(len(case.calls), 10)

@@ -35,6 +35,19 @@ class Generation:
     scripts: Path
     policy: dict
 
+    def available(self, partner):
+        discovery = {"astra": "from run_astra import find_codex_binary as find",
+                     "neon": "from run_neon import find_agy_binary as find"}
+        probe = ("import sys; sys.path.insert(0,sys.argv[1]); " + discovery[partner]
+                 + "; sys.exit(0 if find() else 1)")
+        try:
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(self.scripts)],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=5)
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def prompt(self, kind, text):
         instruction = self.policy["instructions"].get(kind)
         return instruction + "\n" + text if instruction else text
@@ -63,7 +76,12 @@ def compatible(source, candidate):
     def core(folder):
         return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.glob("*.py")
                 if p.name not in HOT and p.name != "nestra_ui.py"}
-    return (core(source.parent) == core(candidate.parent)
+    def benchmarks(script):
+        folder = script.parent.parent / "benchmarks"
+        return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.glob("*.json")
+                if updates.allowed("benchmarks/" + p.name)}
+    return (benchmarks(source) == benchmarks(candidate)
+            and core(source.parent) == core(candidate.parent)
             and source.read_bytes().replace(f'VERSION = "{updates.version_of(source)}"'.encode(),
                                             f'VERSION = "{updates.version_of(candidate)}"'.encode(), 1)
             == candidate.read_bytes())
@@ -115,7 +133,12 @@ def prepare(candidate):
         if updates.candidate(source) != candidate:
             return b"N"
         with _guard:
+            # Commit both selections here, before acknowledging the supervisor.
+            # A newer download may replace pending immediately after this block.
+            updates.write("previous", updates.read("current"))
+            updates.write("current", target)
             _active = generation
+            updates.write("state", "current")
     return b"L"
 
 
@@ -148,18 +171,20 @@ def resolve(release=None):
         if current.version == target and current is not _gateway:
             with _guard:
                 if _active is current:
-                    _active = _gateway
-                    try:
-                        with updates.lock("download.lock"):
-                            updates.write("quarantine", max(target, updates.read("quarantine", "0.0.0"),
-                                                            key=updates.number))
-                            if updates.read("current") == target:
-                                updates.recover(_seed)
-                            updates.write("state", "rolled_back")
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        pass
+                    # Only this control thread promotes hot slots. The downloader
+                    # owns pending, never current/previous. Repair the durable
+                    # selection even during a long download, without lock inversion.
+                    fallback = updates.recover(_seed)
+                    if fallback == _gateway.scripts / "nestra_ui.py":
+                        _active = _gateway
+                    elif compatible(_gateway.scripts / "nestra_ui.py", fallback):
+                        _active = warm(fallback)
+                    else:
+                        # If even the previous slot is gone, never mix an older
+                        # cold runtime with this gateway.
+                        raise updates.UpdateError("worker unavailable") from error
             if release is None:
-                return resolve(_gateway.version)
+                return resolve(_active.version)
         raise updates.UpdateError("pinned worker unavailable") from error
 
 

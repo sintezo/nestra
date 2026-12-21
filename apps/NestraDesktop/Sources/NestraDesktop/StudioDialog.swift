@@ -122,7 +122,7 @@ struct StudioDialog: View {
         case .tools(let tool): LocalTools(app: app, initial: tool)
         #endif
         case .run(let key):
-            if let api = app.api { RunView(app: app, api: api, key: key) } else { unavailable }
+            if let api = app.api { RunView(app: app, api: api, key: key).id(key) } else { unavailable }
         case .proposal(let job):
             if let chat { ProposalView(app: app, chat: chat, original: job) } else { unavailable }
         case .draft(let card): DraftView(app: app, card: card)
