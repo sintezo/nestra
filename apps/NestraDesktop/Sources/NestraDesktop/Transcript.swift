@@ -18,7 +18,7 @@ struct Transcript: View {
     func proposal(_ job: WorkspaceJob) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(job.stageTitle).font(.headline).foregroundStyle(Color.signal)
-            Text(job.goal).font(.system(size: 17, weight: .semibold)).lineLimit(4)
+            Text(job.goal).font(.system(size: 16, weight: .semibold)).lineLimit(4)
             if !job.summary.isEmpty { Text(job.summary).lineLimit(5).textSelection(.enabled) }
             if !job.error.isEmpty { Notice(job.error) }
             HStack {
@@ -57,7 +57,7 @@ struct Transcript: View {
                     .labelStyle(.iconOnly).font(.system(size: 16)).toggleStyle(.button).buttonStyle(.borderless)
                     .help("Tasks & tools").keyboardShortcut("i", modifiers: [.command, .option])
                     .disabled(!app.online)
-            }.font(.system(size: 14)).padding(.horizontal, 22).padding(.leading, app.showSidebar ? 0 : 76).frame(height: 34).padding(.bottom, 14)
+            }.font(.system(size: 13)).padding(.horizontal, 22).padding(.leading, app.showSidebar ? 0 : 76).frame(height: 34).padding(.bottom, 14)
             if let error = chat.historyError { Notice(error).padding() }
             if let change = chat.visitChange {
                 SinceLastVisitBanner(app: app, chat: chat, change: change)
@@ -69,7 +69,7 @@ struct Transcript: View {
                 Spacer(minLength: 0)
                 WelcomeArt().frame(minHeight: 0).clipped()
                 Text("What are we building?")
-                    .font(.system(size: 29, weight: .semibold)).tracking(-0.9).padding(.bottom, 14)
+                    .font(.system(size: 27, weight: .semibold)).tracking(-0.9).padding(.bottom, 14)
             } else {
                 history
             }
@@ -212,7 +212,7 @@ struct Transcript: View {
                         }
                     }
                     Color.clear.frame(height: 1).id("tail")
-                }.font(.system(size: 15)).lineSpacing(4)
+                }.font(.system(size: 14)).lineSpacing(4)
                     .frame(maxWidth: 752, alignment: .leading).padding(.horizontal, 34)
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
             }
@@ -333,7 +333,7 @@ struct Composer: View {
             }
             VStack(alignment: .leading, spacing: 15) {
                 TextField("Message", text: $draft.text, prompt: Text("Ask Nestra anything…").foregroundStyle(.secondary), axis: .vertical)
-                    .focused(focus).lineLimit(1...7).font(.system(size: 15)).textFieldStyle(.plain)
+                    .focused(focus).lineLimit(1...7).font(.system(size: 14)).textFieldStyle(.plain)
                     .onSubmit { if ready { submit() } }
                     .padding(.horizontal, 6).padding(.top, 6)
                 HStack(spacing: 12) {
@@ -784,7 +784,7 @@ private struct ReplyText: View, Equatable {
                 case .prose(let text):
                     inline(text)
                 case .heading(let text):
-                    inline(text).font(.system(size: 17, weight: .semibold)).padding(.top, i == 0 ? 0 : 4)
+                    inline(text).font(.system(size: 16, weight: .semibold)).padding(.top, i == 0 ? 0 : 4)
                 case .code(let language, let code):
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
@@ -795,7 +795,7 @@ private struct ReplyText: View, Equatable {
                         }.padding(.horizontal, 15).padding(.vertical, 9)
                         Divider().opacity(0.55)
                         ScrollView(.horizontal) {
-                            Text(verbatim: code).font(.system(size: 13, design: .monospaced)).foregroundStyle(Color.studio(0x392670, 0xD5C9F8))
+                            Text(verbatim: code).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Color.studio(0x392670, 0xD5C9F8))
                                 .fixedSize().padding(15)
                         }
                     }.background(Color.rail, in: RoundedRectangle(cornerRadius: 13))

@@ -2,7 +2,7 @@
 
 Native macOS 14+ project conversations, built with SwiftUI and the shared local NestraCore package. The app talks directly to Nestra hosts. Both builds run independently of T3 Code.
 
-## Workspace in 0.46.0 (51)
+## Workspace in 0.46.0 (52)
 
 The window header shows the current project and conversation next to the Mac window controls. Use Control-Command-S to toggle projects and Option-Command-I to toggle **Tasks & tools**. Command-F searches conversations in the sidebar. New chats open with the composer in the center. In a reply, **Copy** on a code block copies just its contents. The copy button below the reply keeps the original Markdown.
 
@@ -35,10 +35,10 @@ Starting the bundled host requires Python 3 and Git. Set up and authenticate the
 
 ## Work in a conversation
 
-- Use the folder-plus button or Shift-Command-N to create or register a project within the host's named workspaces. Check the target folder and Git changes before accepting. A successful registration opens a conversation. Use the pencil or Command-N for parallel conversations.
+- Use the plus beside **Projects** or Shift-Command-N to create or register a project within the host's named workspaces. Check the target folder and Git changes before accepting. A successful registration opens a conversation. Hover over a project to reveal its pencil, or use Command-N to open another chat in the current project. A violet mark follows the selected conversation.
 - **Auto** leaves standard routing to the host. A suggested or explicit **Architect** request opens the goal, path scope and budget editor. Enter paths relative to the project, one per line. Planning, review with experiments, approval and Start are separate actions. Inspect the host, details and revision before authorizing. The host must advertise `conversation_workspace` for these operations and project-specific linking. A 0.37 host still supports ordinary conversations and run inspection.
 - Local decisions use macOS owner authentication, including password authentication on Macs without Touch ID. Paired decisions require the shared biometric gate. Full workspace access needs read, chat, code_read and decide scopes. Mac-only proposals require the executing Mac for review and approval.
-- The plus button attaches explicitly selected UTF-8 text. Inspect or remove attachments before sending. The combined message, names and contents must fit the host's 4,000-character limit. Binary uploads are unavailable.
+- The plus in the composer attaches explicitly selected UTF-8 text. Inspect or remove attachments before sending. The combined message, names and contents must fit the host's 4,000-character limit. Binary uploads are unavailable.
 - Use **Tasks & tools** to inspect linked results, answer questions, link existing project work, and review Git changes or evidence. **All tasks** shows the selected host's runs. Start, stop and resume go to that host. Closing the client does not cancel a turn or run.
 - The host keeps the transcript. Unsent text and attachments stay in private files under Application Support on this Mac. They are scoped to your account, host, permissions, project registration and conversation. The app does not separately encrypt these files. Forgetting the host removes its local drafts and offline history. Relaunch restores the selected conversation and tracks acknowledged turns by ID. An identical retry of an unacknowledged request reuses the saved request ID. The client never automatically resubmits a message on reconnect.
 
