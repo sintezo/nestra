@@ -224,6 +224,7 @@ install_target() {
     cp "$SCRIPT_DIR"/benchmarks/climb_routing_*.json "$skill_dir/benchmarks/"
     cp "$SKILL_SRC/scripts/nestra_climb_eval.py" "$skill_dir/scripts/nestra_climb_eval.py"
     cp "$SKILL_SRC/scripts/nestra_run.py" "$skill_dir/scripts/nestra_run.py"
+    cp "$SKILL_SRC/scripts/nestra_update.py" "$skill_dir/scripts/nestra_update.py"
     cp "$SKILL_SRC/scripts/nestra_ui.py" "$skill_dir/scripts/nestra_ui.py"
     chmod +x \
       "$skill_dir/scripts/run_neon.py" \
@@ -291,6 +292,9 @@ if [[ "$UNINSTALL" -eq 0 ]]; then
       cat >"$CLI_WRAPPER" <<EOF
 #!/usr/bin/env bash
 $WRAPPER_MARKER
+if [[ -f "${CLI_TARGET%/*}/nestra_update.py" ]]; then
+  exec python3 -I -B "${CLI_TARGET%/*}/nestra_update.py" "\$@"
+fi
 exec python3 "$CLI_TARGET" "\$@"
 EOF
       chmod +x "$CLI_WRAPPER"
@@ -333,6 +337,9 @@ else
         cat >"$CLI_WRAPPER" <<EOF
 #!/usr/bin/env bash
 $WRAPPER_MARKER
+if [[ -f "${REMAINING_TARGET%/*}/nestra_update.py" ]]; then
+  exec python3 -I -B "${REMAINING_TARGET%/*}/nestra_update.py" "\$@"
+fi
 exec python3 "$REMAINING_TARGET" "\$@"
 EOF
         chmod +x "$CLI_WRAPPER"

@@ -2,6 +2,10 @@
 
 **Nestra** brings two coding agents into one project conversation. Start on [macOS](apps/NestraDesktop/README.md) or [iPhone](apps/NestraMobile/README.md). The Mac hosts the work and calls the providers directly. Astra writes and repairs code, Neon reviews it, and both can negotiate a plan. The [skill](skill/SKILL.md) also works inside T3 Code, Codex and Antigravity.
 
+## Nestra Studio 0.47.0
+
+[Background updates](docs/background-updates.md) let each Mac download signed host releases while you work and switch between tasks. On a managed 0.47 installation, use `nestra update enable` once per Mac. Apple clients reconnect without resending messages or approvals. The direct Mac distribution has a separate Sparkle update channel.
+
 ## Nestra Studio 0.46.0
 
 The [Mac workspace](apps/NestraDesktop/README.md) and [iPhone and iPad app](apps/NestraMobile/README.md) share a violet theme, project shortcuts and syntax-highlighted code. In a project conversation, choose **Plan**, **Compare** or **Review** before sending, or leave **Auto** on. Press **Command-K** on Mac or tap the sidebar icon on iPhone to search conversations and tasks on the selected Mac.

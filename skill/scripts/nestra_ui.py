@@ -74,7 +74,9 @@ import nestra_secrets as ns  # noqa: E402
 
 import nestra_pipeline as pipeline
 
-VERSION = "0.46.0"
+import nestra_update as updates
+
+VERSION = "0.47.0"
 NESTRA_RUN_SCRIPT = SCRIPT_DIR / "nestra_run.py"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -5020,6 +5022,7 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         sse_heartbeat_interval: float = 10.0,
     ) -> None:
         self.address_family = socket.AF_INET6 if ":" in str(server_address[0]) else socket.AF_INET
+        self.admission = updates.Admission()
         self.runs_root = runs_root
         self.csrf_token = csrf_token
         self.worker_argv = worker_argv
@@ -5052,6 +5055,15 @@ class MissionControlServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self._scan_lock = threading.Lock()
         self._scan: concurrent.futures.Future | None = None
         super().__init__(server_address, _MissionControlHandler)
+
+    def busy_for_update(self) -> bool:
+        # Called with write admission locked. All asynchronous submissions register
+        # their thread or detached process before the initiating request returns.
+        if any(t.name.startswith(("nestra-turn-", "nestra-workspace-")) for t in threading.enumerate()):
+            return True
+        if _HANDOFF_WATCHERS or any(p.poll() is None for p in _DETACHED_PROCS):
+            return True
+        return any(run["is_running"] for run in discover_runs(self.runs_root, include_archived=True))
 
     def discover_plans(self) -> list[dict[str, Any]]:
         """Bound the HTTP wait even if a mounted workspace stalls inside a filesystem call."""
@@ -5170,6 +5182,7 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             "node_id": self.server.node_id,
             "hostname": socket.gethostname().split(".")[0],
             "version": VERSION,
+            "host_update": updates.status(VERSION),
             "api_version": "v1",
             "capabilities": [
                 "runs", "changes", "digest", "sse_events", "device_pairing", "device_scope_sync",
@@ -5439,6 +5452,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(500, {"error": "push_store_unavailable"}, ctx=ctx)
 
     def do_DELETE(self) -> None:  # noqa: N802
+        with self.server.admission.admit() as accepted:
+            if not accepted:
+                self._send_json(503, {"error": "host_restarting"}, extra_headers={"Retry-After": "2"})
+                return
+            self._delete()
+
+    def _delete(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/v1/push/unregister":
             self._handle_device_push(path)
@@ -6199,6 +6219,13 @@ class _MissionControlHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(503, {"error": "model_unavailable", "thread_id": thread_id}, ctx=ctx)
 
     def do_POST(self) -> None:  # noqa: N802
+        with self.server.admission.admit() as accepted:
+            if not accepted:
+                self._send_json(503, {"error": "host_restarting"}, extra_headers={"Retry-After": "2"})
+                return
+            self._post()
+
+    def _post(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
@@ -7149,6 +7176,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command")
 
     p_ui = sub.add_parser("ui", help="Launch loopback-only Web Mission Control & Private Gateway.")
+    sub.add_parser("update", help="Manage automatic host updates on this Mac.")
     p_ui.add_argument("--runs-root", default="", help="Root directory for Autopilot runs (default: ~/.nestra/runs).")
     p_ui.add_argument("--auth-dir", default="", help="Auth/pairing store directory (default: ~/.nestra/auth).")
     p_ui.add_argument("--projects-dir", action="append", default=[],
@@ -7290,6 +7318,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "update":
+        try:
+            return updates.command(Path(__file__).resolve(), raw_argv[1:])
+        except (OSError, ValueError, updates.BadZipFile, subprocess.SubprocessError) as error:
+            print(f"Nestra update: {error}", file=sys.stderr)
+            return 1
     if raw_argv and raw_argv[0] == "library":
         import nestra_library
         return nestra_library.main(raw_argv[1:])
@@ -7728,6 +7762,12 @@ def main(argv: list[str] | None = None) -> int:
                 public_origins=args.public_origin,
                 cors_origins=args.cors_origin,
             )
+            control = os.environ.pop("NESTRA_CONTROL_FD", None)
+            if control is not None:
+                srv.admission.closed = True
+                channel = socket.socket(fileno=int(control))
+                threading.Thread(target=updates.child_control,
+                                 args=(srv, channel, srv.busy_for_update, VERSION), daemon=True).start()
             extra = f" | public_origins={list(args.public_origin)}" if args.public_origin else ""
             print(f"Nestra v{VERSION} Mission Control listening at {url} (loopback-only{extra}; Ctrl+C stops UI without killing detached runs)", flush=True)
             if args.open_browser:

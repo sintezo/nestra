@@ -366,7 +366,7 @@ class Workspace:
             try:
                 fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 auth._atomic_write_json_0600(path, job)
-                threading.Thread(target=self._work, args=(job, path, active), daemon=True).start()
+                threading.Thread(target=self._work, name="nestra-workspace-" + job["id"], args=(job, path, active), daemon=True).start()
             except BaseException:
                 os.close(active)
                 raise

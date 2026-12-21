@@ -32,3 +32,25 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           PUSH_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
         run: python3 scripts/github-release.py
+      - name: Attach signed background host update when signing is configured
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          HOST_KEY: ${{ secrets.NESTRA_HOST_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOST_KEY" || ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! -f scripts/host_release.py ]]; then
+            echo "No automatic host publication for this build"
+            exit 0
+          fi
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$HOST_KEY" > "$dir/key"
+          unset HOST_KEY
+          if ! git cat-file -e "refs/tags/$RELEASE_TAG:skill/scripts/nestra_update.py" 2>/dev/null; then exit 0; fi
+          # Never replace assets from a previous run.
+          names="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          if grep -qx nestra-host.json <<< "$names" && grep -qx nestra-host.zip <<< "$names"; then exit 0; fi
+          python3 -I scripts/host_release.py --tag "$RELEASE_TAG" --key "$dir/key" --out "$dir/out" --publish
