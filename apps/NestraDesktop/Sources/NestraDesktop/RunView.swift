@@ -270,6 +270,7 @@ struct RunView: View {
                     let id = receipts.requestID([question.questionId, String(question.seq), value])
                     let result = try await api.submitDecisionAnswer(runKey: key, questionId: question.questionId,
                         answer: value, expectedStateSeq: question.seq, idempotencyKey: id, resume: false)
+                    receipts.received(id)
                     notice = result.alreadyCommitted == true ? "Decision recorded." : "Decision queued."
                     answer = ""
                     refresh += 1
